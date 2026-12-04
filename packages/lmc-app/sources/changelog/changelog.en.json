@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.65 — Personal Open-Source Edition Baseline (Multi-Host 3-CLI Hub, Personal Marketplace, Multi-PC LAN SSH, Fast Isolated Browser & Mobile UI Polish)",
+  "latestTitle": "Yulor 2.0.66 — Reclaim Mobile Marketplace & Settings Viewport Height",
   "entries": [
+    {
+      "title": "Yulor 2.0.66 — Reclaim Mobile Marketplace & Settings Viewport Height",
+      "summary": "2026-12-04 · Fixed cramped mobile Capability Marketplace scrolling by pinning only the slim category tabs and moving summary, search, and status filter pills into the unified scroll body.",
+      "markdown": "- **Spacious Mobile Capability Marketplace**: On narrow screens (`< 680px`), Marketplace now pins only a compact ~42px category tab strip (`MCP / Skills / Workflows / Contexts`) while moving the summary strip, Add Custom button, compact search input (with quick clear), and horizontal-scroll status pills into the scrollable card body.\n- **Cleaner Narrow Settings Chrome**: Removed the redundant section heading above Marketplace on narrow viewports and increased usable dialog height, nearly tripling visible card height on phones."
+    },
     {
       "title": "Yulor 2.0.65 — Personal Open-Source Edition Baseline (Multi-Host 3-CLI Hub, Personal Marketplace, Multi-PC LAN SSH, Fast Isolated Browser & Mobile UI Polish)",
       "summary": "2026-12-04 · Focused the open-source repository as a clean self-hosted single-owner multi-machine AI workspace (Community Edition · MIT) featuring Claude Code / OpenAI Codex / Google Antigravity, Hub/Worker + Git Worktree orchestration, Personal Capability Marketplace (MCP / Skills / Workflows / Pinned Contexts), multi-PC passwordless LAN SSH, low-latency isolated browser handoff & QA diagnostics, 24/7 daemon routines, per-session Bearer-authenticated local MCP, and mobile composer toolbar alignment fixes.",

@@ -459,138 +459,207 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         );
     };
 
-    return (
-        <View style={{ flex: 1, minHeight: 0 }} testID="marketplace-pane">
-            {/* Sticky Controls Header */}
-            <View
+    const isCompact = width < 680;
+
+    const kindTabsNode = (
+        <SegmentedTabs
+            compact
+            testID="marketplace-kind-tabs"
+            idPrefix="marketplace-kind"
+            selected={kindTab}
+            onSelect={setKindTab}
+            items={[
+                { value: 'mcp', label: 'MCP' },
+                { value: 'skill', label: 'Skills' },
+                { value: 'workflow', label: 'Workflows' },
+                { value: 'context', label: zh ? '固定上下文' : 'Contexts' },
+            ]}
+        />
+    );
+
+    const searchBoxNode = (
+        <View
+            style={{
+                flex: isCompact ? undefined : 1,
+                minWidth: isCompact ? undefined : 160,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                paddingHorizontal: 10,
+                height: isCompact ? 36 : 38,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: theme.colors.divider,
+                backgroundColor: theme.dark ? 'rgba(255,255,255,0.035)' : theme.colors.surface,
+            }}
+        >
+            <Ionicons name="search-outline" size={14.5} color={colors.tertiary} />
+            <TextInput
+                value={query}
+                onChangeText={setQuery}
+                placeholder={zh ? '搜索钉钉、云效、Skill、/工作流或固定上下文…' : 'Search MCPs, Skills, Workflows, Contexts…'}
+                placeholderTextColor={colors.tertiary}
+                autoCapitalize="none"
+                autoCorrect={false}
                 style={{
-                    paddingHorizontal: 16,
-                    paddingTop: 12,
-                    paddingBottom: 10,
-                    gap: 10,
-                    borderBottomWidth: 1,
-                    borderBottomColor: theme.colors.divider,
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: 13,
+                    color: theme.colors.text,
+                    ...Typography.default(),
+                    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+                }}
+            />
+            {query.length > 0 ? (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={zh ? '清空搜索' : 'Clear search'}
+                    onPress={() => setQuery('')}
+                    style={{ padding: 2 }}
+                >
+                    <Ionicons name="close-circle" size={15} color={colors.tertiary} />
+                </Pressable>
+            ) : null}
+        </View>
+    );
+
+    const filterPillsItems: Array<{ key: FilterPill; label: string }> = [
+        { key: 'all', label: zh ? '全部状态' : 'All Status' },
+        { key: 'enabled', label: zh ? '已开启' : 'Enabled' },
+        { key: 'available', label: zh ? '未开启' : 'Available' },
+    ];
+
+    const summaryAndActionsNode = (
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap', flexShrink: 1 }}>
+                {summary ? (
+                    <Text style={{ fontSize: isCompact ? 11.5 : 12.5, color: theme.colors.textSecondary, ...Typography.default() }}>
+                        {zh
+                            ? `MCP ${summary.mcpActive}/${summary.mcpTotal} · Skills ${summary.skillActive}/${summary.skillTotal} · Workflows ${summary.workflowActive}/${summary.workflowTotal} · 上下文 ${summary.contextActive ?? 0}/${summary.contextTotal ?? 0}`
+                            : `MCP ${summary.mcpActive}/${summary.mcpTotal} · Skills ${summary.skillActive}/${summary.skillTotal} · Workflows ${summary.workflowActive}/${summary.workflowTotal} · Contexts ${summary.contextActive ?? 0}/${summary.contextTotal ?? 0}`}
+                    </Text>
+                ) : null}
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Pressable
+                    testID="marketplace-add-custom-button"
+                    onPress={() => setShowCustomCreator(true)}
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4.5,
+                        paddingHorizontal: isCompact ? 10 : 11,
+                        paddingVertical: isCompact ? 4.5 : 5.5,
+                        borderRadius: 9,
+                        backgroundColor: colors.brand,
+                    }}
+                >
+                    <Ionicons name="add" size={14.5} color="#FFFFFF" />
+                    <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                        {zh ? '自定义添加' : 'Add Custom'}
+                    </Text>
+                </Pressable>
+            </View>
+        </View>
+    );
+
+    const renderFilterPill = (pill: { key: FilterPill; label: string }) => {
+        const active = filterPill === pill.key;
+        return (
+            <Pressable
+                key={pill.key}
+                interaction="none"
+                onPress={() => setFilterPill(pill.key)}
+                style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 999,
+                    backgroundColor: active ? (theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)') : 'transparent',
                 }}
             >
-                {/* Summary + Actions */}
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        {summary ? (
-                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                {zh
-                                    ? `MCP ${summary.mcpActive}/${summary.mcpTotal} · Skills ${summary.skillActive}/${summary.skillTotal} · Workflows ${summary.workflowActive}/${summary.workflowTotal} · 上下文 ${summary.contextActive ?? 0}/${summary.contextTotal ?? 0}`
-                                    : `MCP ${summary.mcpActive}/${summary.mcpTotal} · Skills ${summary.skillActive}/${summary.skillTotal} · Workflows ${summary.workflowActive}/${summary.workflowTotal} · Contexts ${summary.contextActive ?? 0}/${summary.contextTotal ?? 0}`}
-                            </Text>
-                        ) : null}
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <Pressable
-                            testID="marketplace-add-custom-button"
-                            onPress={() => setShowCustomCreator(true)}
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 5,
-                                paddingHorizontal: 11,
-                                paddingVertical: 5.5,
-                                borderRadius: 9,
-                                backgroundColor: colors.brand,
-                            }}
-                        >
-                            <Ionicons name="add" size={15} color="#FFFFFF" />
-                            <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
-                                {zh ? '自定义添加' : 'Add Custom'}
-                            </Text>
-                        </Pressable>
-                    </View>
-                </View>
+                <Text style={{ fontSize: 12, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    {pill.label}
+                </Text>
+            </Pressable>
+        );
+    };
 
-                {/* Kind Tabs (fixed equal-width SegmentedTabs — zero layout shift) + Search */}
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    <View style={{ width: width < 680 ? '100%' : 384, flexShrink: 0 }}>
-                        <SegmentedTabs
-                            compact
-                            testID="marketplace-kind-tabs"
-                            idPrefix="marketplace-kind"
-                            selected={kindTab}
-                            onSelect={setKindTab}
-                            items={[
-                                { value: 'mcp', label: 'MCP' },
-                                { value: 'skill', label: 'Skills' },
-                                { value: 'workflow', label: 'Workflows' },
-                                { value: 'context', label: zh ? '固定上下文' : 'Contexts' },
-                            ]}
-                        />
+    return (
+        <View style={{ flex: 1, minHeight: 0 }} testID="marketplace-pane">
+            {isCompact ? (
+                /* Mobile / Narrow: pin ONLY slim single-row category tabs (~42px) so list body gets maximum height */
+                <View
+                    testID="marketplace-compact-tabs-bar"
+                    style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.colors.divider,
+                    }}
+                >
+                    {kindTabsNode}
+                </View>
+            ) : (
+                /* Desktop / Wide: full sticky controls header */
+                <View
+                    testID="marketplace-sticky-controls"
+                    style={{
+                        paddingHorizontal: 16,
+                        paddingTop: 12,
+                        paddingBottom: 10,
+                        gap: 10,
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.colors.divider,
+                    }}
+                >
+                    {summaryAndActionsNode}
+
+                    {/* Kind Tabs (fixed equal-width SegmentedTabs — zero layout shift) + Search */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <View style={{ width: 384, flexShrink: 0 }}>
+                            {kindTabsNode}
+                        </View>
+                        {searchBoxNode}
                     </View>
 
-                    <View
-                        style={{
-                            flex: 1,
-                            minWidth: 160,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 6,
-                            paddingHorizontal: 11,
-                            height: 44,
-                            borderRadius: 12,
-                            borderWidth: 1,
-                            borderColor: theme.colors.divider,
-                            backgroundColor: theme.dark ? 'rgba(255,255,255,0.035)' : theme.colors.surface,
-                        }}
-                    >
-                        <Ionicons name="search-outline" size={15} color={colors.tertiary} />
-                        <TextInput
-                            value={query}
-                            onChangeText={setQuery}
-                            placeholder={zh ? '搜索钉钉、云效、Skill、/工作流或固定上下文…' : 'Search MCPs, Skills, Workflows, Contexts…'}
-                            placeholderTextColor={colors.tertiary}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            style={{
-                                flex: 1,
-                                fontSize: 13,
-                                color: theme.colors.text,
-                                ...Typography.default(),
-                                ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
-                            }}
-                        />
+                    {/* Status Filter Pills */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {filterPillsItems.map(renderFilterPill)}
+                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, marginLeft: 'auto' as any }}>
+                            {zh ? '修改后新会话自动生效' : 'Applies automatically on new sessions'}
+                        </Text>
                     </View>
                 </View>
-
-                {/* Status Filter Pills */}
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {([
-                        { key: 'all', label: zh ? '全部状态' : 'All Status' },
-                        { key: 'enabled', label: zh ? '已开启' : 'Enabled' },
-                        { key: 'available', label: zh ? '未开启' : 'Available' },
-                    ] as Array<{ key: FilterPill; label: string }>).map((pill) => {
-                        const active = filterPill === pill.key;
-                        return (
-                            <Pressable
-                                key={pill.key}
-                                interaction="none"
-                                onPress={() => setFilterPill(pill.key)}
-                                style={{
-                                    paddingHorizontal: 9,
-                                    paddingVertical: 4,
-                                    borderRadius: 999,
-                                    backgroundColor: active ? (theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)') : 'transparent',
-                                }}
-                            >
-                                <Text style={{ fontSize: 12, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {pill.label}
-                                </Text>
-                            </Pressable>
-                        );
-                    })}
-                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, marginLeft: 'auto' as any }}>
-                        {zh ? '修改后新会话自动生效' : 'Applies automatically on new sessions'}
-                    </Text>
-                </View>
-            </View>
+            )}
 
             {/* Body */}
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+            <ScrollView
+                testID="marketplace-scroll-body"
+                style={{ flex: 1 }}
+                contentContainerStyle={{ padding: isCompact ? 12 : 16, gap: isCompact ? 10 : 12 }}
+                keyboardShouldPersistTaps="handled"
+            >
+                {isCompact ? (
+                    <View
+                        testID="marketplace-scroll-controls"
+                        style={{
+                            gap: 8,
+                            paddingBottom: 6,
+                            borderBottomWidth: 1,
+                            borderBottomColor: theme.colors.divider,
+                        }}
+                    >
+                        {summaryAndActionsNode}
+                        {searchBoxNode}
+                        <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                        >
+                            {filterPillsItems.map(renderFilterPill)}
+                        </ScrollView>
+                    </View>
+                ) : null}
                 {kindTab === 'context' ? (
                     <View
                         testID="marketplace-context-budget-strip"
@@ -656,6 +725,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         {filteredItems.map(renderCard)}
                     </View>
                 )}
+
+                {isCompact ? (
+                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, textAlign: 'center', paddingTop: 4, paddingBottom: 2 }}>
+                        {zh ? '修改后新会话自动生效' : 'Applies automatically on new sessions'}
+                    </Text>
+                ) : null}
             </ScrollView>
 
             <ItemConfigOverlay

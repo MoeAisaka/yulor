@@ -95,13 +95,13 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.divider,
     },
     contentHeaderTitle: { flex: 1, minWidth: 0, fontSize: 16.5, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
-    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 18, paddingRight: 10, minHeight: 52, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
-    title: { fontSize: 18, lineHeight: 26, color: theme.colors.text, ...Typography.default('semiBold') },
-    close: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-    search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, height: 34, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider, marginHorizontal: 14, marginTop: 10, marginBottom: 8 },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 8, minHeight: 46, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
+    title: { fontSize: 17, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
+    close: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, height: 34, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider, marginHorizontal: 12, marginTop: 7, marginBottom: 6 },
     searchInput: { flex: 1, minWidth: 0, height: '100%', fontSize: 14.5, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
     nav: { flexGrow: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
-    navContent: { gap: 4, paddingHorizontal: 14, paddingBottom: 8 },
+    navContent: { gap: 4, paddingHorizontal: 12, paddingBottom: 6 },
     navItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 11, paddingVertical: 6, minHeight: 34, borderRadius: 9 },
     navLabel: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
     pane: { flex: 1, minWidth: 0, minHeight: 0 },
@@ -478,7 +478,7 @@ export function LmcSettingsDialog({
     }
 
     return (
-        <View testID="lmc-settings-dialog" style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 24), height: Math.min(720, availableHeight * 0.86) }]}>
+        <View testID="lmc-settings-dialog" style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 16), height: Math.min(780, availableHeight * 0.92) }]}>
             <View style={styles.header}>
                 <Text accessibilityRole="header" style={styles.title}>{t('settings.title')}</Text>
                 {closeButtonNode}
@@ -514,9 +514,9 @@ export function LmcSettingsDialog({
                         <View testID="settings-subpage-header" style={styles.subpageHeader}>
                             {subpageHeaderInner}
                         </View>
-                    ) : (
+                    ) : section !== 'marketplace' ? (
                         <Text accessibilityRole="header" style={styles.paneTitle}>{current.label}</Text>
-                    )}
+                    ) : null}
                     {mountedPaneNode}
                 </>}
             </View>
