@@ -1,0 +1,136 @@
+import { homedir } from 'node:os';
+import { EngineLoginManager } from './engineLoginManager';
+import { startNativeEngineLogin } from './nativeEngineLogin';
+import { checkEngineAuth } from '@/utils/engineAuth';
+import { engineLoginContext, engineLoginEnvironment } from '@/utils/engineLoginContext';
+import { findAgyBin } from '@/agy/constants';
+import type { ApiMachineClient } from '@/api/apiMachine';
+import type { Metadata } from '@/api/types';
+import type {
+    DeviceEngineAuthStatus,
+    DeviceEngineLoginStatusReply,
+    EngineLoginContext,
+    LoginEngine,
+    LoginRecovery,
+} from 'lmc-wire';
+
+const ALL_LOGIN_ENGINES: readonly LoginEngine[] = ['agy', 'codex', 'claude'];
+
+function isLoginEngine(value: unknown): value is LoginEngine {
+    return value === 'claude' || value === 'codex' || value === 'agy';
+}
+
+type Sessions = {
+    ids(): string[] | Promise<string[]>;
+    metadata(id: string): Promise<Metadata | null>;
+    call(id: string, method: string, params: unknown): Promise<any>;
+    alive(id: string): Promise<boolean>;
+    defaultCwd?: () => string;
+    isInstalled?: (engine: LoginEngine) => boolean;
+};
+
+export function recoveryProgress(job: LoginRecovery, metadata: Metadata | null, alive = true, now = Date.now()): LoginRecovery {
+    if (!metadata) return job;
+    if (!alive && now - job.requestedAt > 120_000) return { ...job, state: 'failed' };
+    if (metadata.engineAuth?.status === 'required' && metadata.engineAuth.checkedAt >= job.requestedAt) return { ...job, state: 'failed' };
+    if ((metadata.sessionConfigUpdatedAt ?? 0) < job.requestedAt) return job;
+    if (metadata.sessionConfigState === 'error') return { ...job, state: 'failed' };
+    // An RPC acknowledgement or old ready flag is not a restored process.
+    if (alive && metadata.sessionConfigState === 'applied' && metadata.hostPid && metadata.hostPid !== job.previousPid && metadata.engineAuth?.status === 'ready' && metadata.engineAuth.checkedAt >= job.requestedAt) return { ...job, state: 'restored' };
+    return job;
+}
+
+export function registerEngineLogin(machine: ApiMachineClient, sessions: Sessions) {
+    const resolveCwd = () => sessions.defaultCwd?.() || homedir();
+    const installed = (engine: LoginEngine): boolean => {
+        if (sessions.isInstalled) return sessions.isInstalled(engine);
+        if (engine === 'agy') return Boolean(findAgyBin());
+        return true;
+    };
+    const deviceContext = (engine: LoginEngine): EngineLoginContext => {
+        const ctx = engineLoginContext(engine, resolveCwd(), process.env);
+        if (!installed(engine)) return { ...ctx, supported: false };
+        return ctx;
+    };
+    const context = async (id: string, engine: LoginEngine): Promise<EngineLoginContext> => {
+        if (!id) return deviceContext(engine);
+        const metadata = await sessions.metadata(id);
+        if (!metadata) throw new Error('offline');
+        if (!metadata.sessionCapabilities?.authenticationRecovery) throw new Error('upgrade');
+        return sessions.call(id, 'engine-login-context', {});
+    };
+    const manager = new EngineLoginManager({
+        context,
+        check: ctx => checkEngineAuth(ctx.engine, ctx.cwd, engineLoginEnvironment(ctx) as Record<string, string>, false),
+        launch: startNativeEngineLogin,
+        recover: async (ctx, sourceId) => {
+            const jobs: LoginRecovery[] = [];
+            const candidates = new Set([...(sourceId ? [sourceId] : []), ...await sessions.ids()]);
+            for (const id of candidates) {
+                const metadata = await sessions.metadata(id);
+                if (!metadata || metadata.flavor !== ctx.engine) continue;
+                if (id !== sourceId && metadata.engineAuth?.status !== 'required' && metadata.engineAuth?.status !== 'unknown' && metadata.sessionConfigErrorKind !== 'auth') continue;
+                const job: LoginRecovery = { sessionId: id, state: 'waiting', requestedAt: Date.now(), previousPid: metadata.hostPid };
+                if (!metadata.sessionCapabilities?.authenticationRecovery) {
+                    jobs.push({ ...job, state: 'upgrade' });
+                    continue;
+                }
+                try {
+                    const candidate = await context(id, ctx.engine);
+                    if (!candidate.supported || candidate.key !== ctx.key) {
+                        if (id === sourceId) jobs.push({ ...job, state: 'failed' });
+                        continue;
+                    }
+                    // All engines' configure-session handlers wait for their real safe
+                    // boundary. Do not stop/resend/reset the session here.
+                    await sessions.call(id, 'configure-session', { refreshCli: true });
+                    jobs.push(job);
+                } catch { jobs.push({ ...job, state: 'failed' }); }
+            }
+            return jobs;
+        },
+        inspect: async job => recoveryProgress(job, await sessions.metadata(job.sessionId), await sessions.alive(job.sessionId)),
+    });
+    machine.registerDeviceHandler('engine-login', async (params: unknown) => {
+        const p = params as Record<string, unknown> | null;
+        if (!p) return { flow: null, error: 'unsupported' };
+        if (p.action === 'device-status') {
+            const results = await Promise.all(ALL_LOGIN_ENGINES.map(async (engine) => {
+                if (!installed(engine)) {
+                    return [engine, 'uninstalled' as DeviceEngineAuthStatus, false] as const;
+                }
+                const ctx = deviceContext(engine);
+                const status: DeviceEngineAuthStatus = await checkEngineAuth(
+                    engine,
+                    ctx.cwd,
+                    engineLoginEnvironment(ctx) as Record<string, string>,
+                    false,
+                ).catch(() => 'unknown' as const);
+                return [engine, status, ctx.supported] as const;
+            }));
+            const statuses = {} as Record<LoginEngine, DeviceEngineAuthStatus>;
+            const flows = {} as Record<LoginEngine, ReturnType<typeof manager.status>['flow']>;
+            const supported = {} as Record<LoginEngine, boolean>;
+            for (const [engine, status, isSupported] of results) {
+                statuses[engine] = status;
+                flows[engine] = manager.status(engine).flow;
+                supported[engine] = isSupported;
+            }
+            return { statuses, flows, supported } satisfies DeviceEngineLoginStatusReply;
+        }
+        if (!isLoginEngine(p.engine)) return { flow: null, error: 'unsupported' };
+        if (p.action === 'status') return manager.status(p.engine);
+        const hasSessionId = typeof p.sessionId === 'string' && p.sessionId.length > 0 && p.sessionId.length < 256;
+        const isDeviceAction = p.sessionId === undefined || p.sessionId === '';
+        if (hasSessionId || isDeviceAction) {
+            const sourceId = hasSessionId ? (p.sessionId as string) : '';
+            if (p.action === 'start') return manager.start(p.engine, sourceId);
+            if (p.action === 'check') return manager.recheck(p.engine, sourceId);
+            if (p.action === 'auto' && hasSessionId) return manager.autoCheck(p.engine, sourceId);
+        }
+        if (p.action === 'submit' && typeof p.id === 'string') return manager.submit(p.engine, p.id, p.code);
+        if (p.action === 'cancel' && typeof p.id === 'string') return manager.cancel(p.engine, p.id);
+        return { flow: null, error: 'unsupported' };
+    });
+    return () => manager.dispose();
+}

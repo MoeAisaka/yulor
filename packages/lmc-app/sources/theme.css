@@ -1,0 +1,280 @@
+/* Disable overscroll bounce / pull-to-refresh on the whole page.
+   Prevents scroll-chaining from inner scrollable elements to the body. */
+html, body {
+    overscroll-behavior: none;
+    /* macOS Safari's default subpixel AA aliases badly under the body zoom
+       below ("chopped" bold, faint regular text); Chrome re-rasterizes and is
+       unaffected. Force grayscale AA, and stop Safari faux-bolding the
+       already-bold IBMPlexSans-SemiBold family. All three inherit. */
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-synthesis: none;
+}
+
+/* Let the browser grow the input. The mirror is the no-measurement fallback
+   for engines without field-sizing; both paths share exact text metrics. */
+.lmc-auto-textarea {
+    display: grid;
+    position: relative;
+    width: 100%;
+    min-width: 0;
+}
+.lmc-auto-textarea > textarea,
+.lmc-auto-textarea > .lmc-textarea-mirror {
+    grid-area: 1 / 1 / 2 / 2;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: var(--lmc-field-min-height);
+    max-height: min(var(--lmc-field-max-height), var(--lmc-composer-max-height, var(--lmc-field-max-height)));
+    margin: 0;
+    padding: var(--lmc-field-padding);
+    font: inherit;
+    line-height: inherit;
+    letter-spacing: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    border: 0;
+}
+.lmc-auto-textarea > textarea {
+    outline: none;
+    resize: none;
+    background: transparent;
+    scrollbar-width: none;
+    overflow-y: auto;
+}
+.lmc-textarea-mirror { visibility: hidden; overflow: hidden; pointer-events: none; }
+.lmc-auto-textarea[data-native-sizing="true"] > .lmc-textarea-mirror { display: none; }
+.lmc-auto-textarea[data-native-sizing="true"] > textarea { field-sizing: content; }
+
+/* Feather the transcript underneath the status row with a pure gradient veil
+   (zero backdrop-filter readback over the updating chat transcript). */
+[data-lmc-composer-fade]::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: min(100%, 84px);
+    pointer-events: none;
+    background: linear-gradient(
+        to bottom,
+        transparent 0%,
+        color-mix(in srgb, var(--colors-surface, #ffffff) 78%, transparent) 62%,
+        var(--colors-surface, #ffffff) 100%
+    );
+}
+
+/* Blur the workspace itself. The sibling modal portal scrolls independently
+   and never needs to sample the page through its backdrop. */
+html[data-lmc-static-modal-open] body > #root {
+    filter: blur(5px);
+    pointer-events: none;
+}
+
+/* Terminate scroll chaining at the viewport shell. Nested scrollers can
+   still hand off to their own dialog's outer scroller. */
+[data-lmc-static-modal] {
+    overscroll-behavior: none;
+}
+
+html[data-lmc-static-modal-open] body [data-lmc-composer-fade]::before,
+html[data-lmc-static-modal-open] body :is([data-lmc-chat-backdrop], [data-lmc-session-header]) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+
+html.lmc-app-zoomed {
+    overflow: hidden;
+}
+
+html.lmc-app-zoomed body {
+    /* Browser chrome/rotation size the page. Keyboard occlusion belongs only
+       to the composer, never to a second body-height/top correction. */
+    width: calc(var(--lmc-layout-width, 100vw) / var(--lmc-app-zoom));
+    height: calc(100vh / var(--lmc-app-zoom));
+    height: calc(100dvh / var(--lmc-app-zoom));
+    transform-origin: top left;
+}
+
+@supports (zoom: 1) {
+    html.lmc-app-zoomed body {
+        zoom: var(--lmc-app-zoom);
+    }
+}
+
+@supports not (zoom: 1) {
+    html.lmc-app-zoomed body {
+        transform: scale(var(--lmc-app-zoom));
+    }
+}
+
+/* Theme-aware scrollbar styles using Unistyles CSS variables.
+   Use text-secondary for the thumb so it stays visible on all
+   surface colors (divider == surfaceHighest in dark theme). */
+
+/* Webkit Scrollbars (Chrome, Safari, Edge) */
+::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+}
+
+::-webkit-scrollbar-track {
+    background: transparent;
+    border-radius: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+    background: rgba(150, 150, 150, 0.4);
+    border-radius: 6px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(150, 150, 150, 0.64);
+    background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+/* All browsers — scrollbar-color overrides webkit pseudo-elements
+   in modern Chrome/Edge, so this must also use text-secondary. */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(150, 150, 150, 0.4) transparent;
+}
+
+
+/* The working-session title uses CSS on web because MaskedView intentionally
+   renders as a no-op there. The last 28% of the cycle is a quiet pause. */
+@keyframes happy-session-title-shimmer {
+    0% {
+        background-position: 100% 0;
+    }
+    72%,
+    100% {
+        background-position: 0% 0;
+    }
+}
+
+[data-happy-session-title-shimmer] > * {
+    animation: happy-session-title-shimmer 2350ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [data-happy-session-title-shimmer] > * {
+        animation: none;
+        background-position: 0% 0;
+    }
+}
+
+/* CJK opening brackets ship with half a character of leading space, which makes
+   a column of titles look ragged when only some of them start with one. Chrome
+   trims that space at the start of a line; browsers without support are
+   unaffected. */
+:root {
+    text-spacing-trim: trim-start;
+}
+
+/* Personalization: transform/opacity only, never animate chat width or height. */
+@keyframes lmc-message-in {
+    from { opacity: 0; transform: translateY(var(--lmc-motion-distance, 8px)); }
+    to { opacity: 1; transform: translateY(0); }
+}
+html[data-lmc-motion="full"] [data-lmc-message],
+html[data-lmc-motion="gentle"] [data-lmc-message] {
+    animation: lmc-message-in var(--lmc-motion-duration, 220ms) ease-out;
+}
+html[data-lmc-motion="off"] [data-lmc-message],
+html[data-lmc-motion="off"] [data-happy-session-title-shimmer] > *,
+html[data-lmc-motion="gentle"] [data-happy-session-title-shimmer] > * {
+    animation: none !important;
+    background-position: 0% 0;
+}
+html[data-lmc-motion="off"] [data-lmc-resource-window] { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+    [data-lmc-message] { animation: none !important; }
+}
+
+/* iPadOS trackpad two-finger tap hit overlay: must remain selectable for
+   WebCore's selectClosestContextualWordOrLinkFromHitTestResult while staying
+   completely invisible (selectstart is preventDefault()ed in JS). */
+[data-lmc-context-hit] {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    -webkit-touch-callout: none !important;
+    color: transparent !important;
+    -webkit-text-fill-color: transparent !important;
+}
+[data-lmc-context-hit="inert"] {
+    user-select: none !important;
+    -webkit-user-select: none !important;
+}
+[data-lmc-context-hit]::selection {
+    background: transparent !important;
+    color: transparent !important;
+}
+
+/* Compositor-only Web status animations: smooth when focused & visible, and
+   automatically paused when the tab is hidden or the window is unfocused. */
+@keyframes lmc-ring-spin {
+    from { transform: rotate(0turn); }
+    to { transform: rotate(1turn); }
+}
+@keyframes lmc-ring-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+}
+@keyframes lmc-dot-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+}
+@keyframes lmc-skeleton-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+}
+@keyframes lmc-pane-enter {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+[data-lmc-ring-anim="spin"] {
+    animation: lmc-ring-spin 1.05s linear infinite;
+}
+[data-lmc-ring-anim="pulse"] {
+    animation: lmc-ring-pulse 1.8s ease-in-out infinite;
+}
+[data-lmc-dot-pulse="true"] {
+    animation: lmc-dot-pulse 2s ease-in-out infinite;
+}
+[data-lmc-skeleton-pulse="true"] {
+    animation: lmc-skeleton-pulse 1.4s ease-in-out infinite;
+}
+[data-lmc-pane-enter="true"] {
+    animation: lmc-pane-enter 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+/* Isolate layout/style invalidation per chat row without clipping popovers. */
+[data-lmc-chat-row="true"] {
+    contain: layout style;
+}
+html[data-lmc-motion="off"] :is([data-lmc-ring-anim], [data-lmc-dot-pulse="true"], [data-lmc-skeleton-pulse="true"], [data-lmc-pane-enter="true"]) {
+    animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    :is([data-lmc-ring-anim], [data-lmc-dot-pulse="true"], [data-lmc-skeleton-pulse="true"], [data-lmc-pane-enter="true"]) {
+        animation: none !important;
+    }
+}
+
+/* Pause every CSS animation (including react-native-web ActivityIndicator,
+   status rings, dots, title shimmers, and composer glow) whenever the page is
+   hidden/occluded OR the browser window has been unfocused for >3s so idle /
+   windowed-streaming / second-monitor Yulor windows submit 0 frames/sec. */
+html[data-lmc-page-hidden="true"] *,
+html[data-lmc-page-hidden="true"] *::before,
+html[data-lmc-page-hidden="true"] *::after,
+html[data-lmc-window-idle="true"] *,
+html[data-lmc-window-idle="true"] *::before,
+html[data-lmc-window-idle="true"] *::after {
+    animation-play-state: paused !important;
+}

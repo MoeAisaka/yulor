@@ -1,0 +1,7 @@
+{$YULOR_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy yulor:4193 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+}

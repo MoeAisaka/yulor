@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import type { ScheduledRoutine } from '@/sync/settings';
+import {
+    buildAgentSchedulePrompt,
+    computeRoutineBucket,
+    detectSessionSchedules,
+    evaluateRoutineDueBucket,
+} from './scheduledRoutines';
+
+function makeRoutine(overrides: Partial<ScheduledRoutine> = {}): ScheduledRoutine {
+    return {
+        id: 'r1',
+        title: 'Daily health check',
+        sessionId: 'sess-1',
+        prompt: 'Check CI status',
+        scheduleKind: 'daily',
+        intervalMinutes: 60,
+        timeOfDay: '09:30',
+        enabled: true,
+        lastRunAt: null,
+        lastBucket: null,
+        ...overrides,
+    };
+}
+
+describe('scheduledRoutines', () => {
+    it('fires daily routine once inside the catch-up window and stays idempotent per bucket', () => {
+        const routine = makeRoutine();
+        const before = new Date(2026, 10, 26, 9, 29, 0).getTime();
+        const atTime = new Date(2026, 10, 26, 9, 35, 0).getTime();
+        const late = new Date(2026, 10, 26, 12, 0, 0).getTime();
+
+        expect(evaluateRoutineDueBucket(routine, before)).toBeNull();
+        const bucket = evaluateRoutineDueBucket(routine, atTime);
+        expect(bucket).toBe('daily:2026-11-26@09:30');
+        expect(evaluateRoutineDueBucket({ ...routine, lastBucket: bucket }, atTime)).toBeNull();
+        expect(evaluateRoutineDueBucket(routine, late)).toBeNull();
+    });
+
+    it('skips weekends for weekdays routines', () => {
+        const routine = makeRoutine({ scheduleKind: 'weekdays', timeOfDay: '10:00' });
+        // 2026-11-28 is Saturday, 2026-11-30 is Monday
+        const saturday = new Date(2026, 10, 28, 10, 5, 0).getTime();
+        const monday = new Date(2026, 10, 30, 10, 5, 0).getTime();
+        expect(computeRoutineBucket(routine, saturday)).toBeNull();
+        expect(evaluateRoutineDueBucket(routine, monday)).toBe('weekdays:2026-11-30@10:00');
+    });
+
+    it('respects interval spacing from lastRunAt', () => {
+        const start = 1_700_000_000_000;
+        const routine = makeRoutine({ scheduleKind: 'interval', intervalMinutes: 30, lastRunAt: start });
+        expect(evaluateRoutineDueBucket(routine, start + 10 * 60_000)).toBeNull();
+        const due = evaluateRoutineDueBucket(routine, start + 31 * 60_000);
+        expect(due).toMatch(/^interval:/);
+        expect(evaluateRoutineDueBucket({ ...routine, lastRunAt: start + 31 * 60_000, lastBucket: due }, start + 32 * 60_000)).toBeNull();
+    });
+
+    it('detects agent schedule tool calls from session messages and builds agent push prompt', () => {
+        const detected = detectSessionSchedules(
+            {
+                s1: { id: 's1', metadata: { summary: { text: 'Ops Bot', updatedAt: 1 } } } as any,
+            },
+            {
+                s1: {
+                    messages: [
+                        {
+                            kind: 'tool-call',
+                            id: 'm1',
+                            localId: null,
+                            createdAt: 100,
+                            children: [],
+                            tool: {
+                                name: 'schedule',
+                                state: 'completed',
+                                input: { CronExpression: '0 9 * * *', Prompt: 'Inspect error logs' },
+                                createdAt: 100,
+                                startedAt: 100,
+                                completedAt: 101,
+                                description: null,
+                            },
+                        },
+                    ],
+                },
+            },
+        );
+        expect(detected).toHaveLength(1);
+        expect(detected[0]).toMatchObject({
+            sessionId: 's1',
+            expression: '0 9 * * *',
+            prompt: 'Inspect error logs',
+        });
+
+        const prompt = buildAgentSchedulePrompt(makeRoutine({ scheduleKind: 'weekdays', timeOfDay: '09:00' }));
+        expect(prompt).toContain('0 9 * * 1-5');
+    });
+});

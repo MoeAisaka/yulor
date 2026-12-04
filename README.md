@@ -1,0 +1,378 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/yulor-hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="brand/yulor-hero-light.svg" />
+  <img src="brand/yulor-hero-light.svg" alt="Yulor · 悠络 — Self-hosted workspace for Claude Code, OpenAI Codex, and Antigravity" width="100%" />
+</picture>
+
+<h3>Command Claude Code, Codex &amp; Antigravity across every machine — from one self-hosted control plane.</h3>
+
+<p><strong>Zero subscription markup</strong> · <strong>100% local code &amp; E2EE</strong> · <strong>Multi-agent Hub/Workers</strong> · <strong>30s Docker quick start</strong></p>
+
+<p>
+  <a href="https://github.com/MoeAisaka/yulor/stargazers"><img src="https://img.shields.io/github/stars/MoeAisaka/yulor?style=flat-square&logo=github&color=0f172a&label=Stars" alt="GitHub Stars" /></a>
+  <a href="https://github.com/MoeAisaka/yulor/releases"><img src="https://img.shields.io/github/v/release/MoeAisaka/yulor?style=flat-square&color=2563eb&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/MoeAisaka/yulor/pkgs/container/yulor"><img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fmoeaisaka%2Fyulor-0d9488?style=flat-square&logo=docker&logoColor=white" alt="Docker Image on GHCR" /></a>
+  <a href="https://github.com/MoeAisaka/yulor/actions"><img src="https://img.shields.io/github/actions/workflow/status/MoeAisaka/yulor/server.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/MoeAisaka/yulor?style=flat-square&color=475569" alt="MIT License" /></a>
+  <a href="#languages"><img src="https://img.shields.io/badge/UI_Locales-11_Languages-4f46e5?style=flat-square" alt="11 UI Languages" /></a>
+</p>
+
+<p>
+  <a href="#quick-start"><strong>🚀 Quick Start</strong></a> ·
+  <a href="#who-is-it-for">👥 Who It's For</a> ·
+  <a href="#highlights">✨ Highlights</a> ·
+  <a href="#comparison">⚖️ Comparison</a> ·
+  <a href="#how-it-works">🏗️ Architecture</a> ·
+  <a href="#sharing-and-privacy">🛡️ Security</a> ·
+  <a href="#documentation">📚 Docs</a>
+</p>
+
+<p id="languages">
+  <strong>English</strong> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="README.zh-TW.md">繁體中文（台灣）</a> ·
+  <a href="README.zh-HK.md">繁體中文（香港）</a> ·
+  <a href="README.zh-MO.md">繁體中文（澳門）</a> ·
+  <a href="README.zh-SG.md">简体中文（新加坡）</a><br />
+  <a href="README.ja.md">日本語</a> ·
+  <a href="README.fr.md">Français</a> ·
+  <a href="README.de.md">Deutsch</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.ru.md">Русский</a>
+</p>
+
+<p>
+  <sub>Formerly <strong>LMC / Link my Cli</strong> (<code>lmc-workspace</code>) — same project &amp; history, existing commands remain compatible (<a href="docs/branding.md">rename notes</a>).</sub>
+</p>
+
+</div>
+
+---
+
+Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity** subscriptions on your own machines—while steering every session, multi-agent team, and 24/7 routine from any browser or phone.
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/yulor-ui-showcase-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/yulor-ui-showcase.png" />
+    <img src="docs/images/yulor-ui-showcase.png" alt="Real Yulor Web workspace screenshot: three online machines in the sidebar across Claude Code, Codex, and Antigravity, structured tool execution summary, syntax-highlighted Markdown reply, and unified model/effort/permission composer" width="100%" />
+  </picture>
+  <p><sub>Actual Yulor Web UI in light &amp; dark themes — multi-machine sidebar, Claude Code / Codex / Antigravity sessions, folded tool activity, and unified model/effort/permission composer (demo fixture data).</sub></p>
+</div>
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/yulor-bento-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/yulor-bento-light.png" />
+    <img src="docs/images/yulor-bento-light.png" alt="Yulor three-pillar overview: Fleet & Knowledge Governance, Cross-CLI Multi-Agent Mesh, and Multi-Device Continuity with Execution Boundary Guardrails" width="100%" />
+  </picture>
+</div>
+
+---
+
+<a id="who-is-it-for"></a>
+## 👥 Who Is Yulor For
+
+<table>
+  <tr>
+    <td width="33.3%" valign="top">
+      <h3>🖥️ Multi-Machine Power Users</h3>
+      <p><em>All your rigs and engines under one roof.</em></p>
+      <ul>
+        <li>Unify Claude Code, Codex &amp; Antigravity across Mac, Linux &amp; Windows</li>
+        <li>Coordinate parallel Workers in isolated Git worktrees</li>
+        <li>Track per-host quotas and migrate live sessions in-place</li>
+      </ul>
+    </td>
+    <td width="33.3%" valign="top">
+      <h3>📱 Remote &amp; Mobile Builders</h3>
+      <p><em>Step away from your desk without pausing.</em></p>
+      <ul>
+        <li>Full Web UI on phone, tablet, or laptop—zero app install</li>
+        <li>Review diffs, annotate plans, and click live previews to fix UI</li>
+        <li>Take over shared PTY terminals &amp; run 24/7 daemon routines</li>
+      </ul>
+    </td>
+    <td width="33.3%" valign="top">
+      <h3>🛠️ Multi-Device &amp; Personal LAN</h3>
+      <p><em>Own every host, tool &amp; knowledge layer.</em></p>
+      <ul>
+        <li>Manage all your Macs, Linux servers &amp; Windows PCs in one hub</li>
+        <li>Personal Capability Marketplace: MCPs, Skills, Workflows &amp; Pinned Contexts</li>
+        <li>One-click passwordless LAN SSH + isolated browser &amp; QA diagnostics</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
+> **Editions**: This repository is **Yulor Personal / Community Edition (MIT)** — built for individual power users running across their own machines. Need multi-user accounts, shared-host isolation, team marketplace policies, blind secrets vault, prompt guardrails, and per-user analytics? Those ship in the separate self-hosted commercial **Yulor Team &amp; Enterprise Edition**.
+
+<br />
+
+<a id="highlights"></a>
+## ✨ Highlights
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎛️ Unified Subscriptions, Hosts &amp; Personal LAN SSH</h3>
+      Manage <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong> across your macOS, Linux, and Windows machines with per-host subscription slots, grounded 5h/monthly usage analytics, and built-in <strong>multi-PC passwordless LAN SSH</strong> setup.
+    </td>
+    <td width="50%" valign="top">
+      <h3>📚 Personal Capability Marketplace &amp; Contexts</h3>
+      Organize your <strong>MCP servers, Skills, slash Workflows, and Pinned Contexts</strong> in one place—with automatic local discovery, one-click starter templates, smart <code>mcpServers</code> / CLI paste import, and live token footprint estimates.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🔀 Cross-CLI Interop, Hub/Worker &amp; Session Mail</h3>
+      Hand off structured context cleanly across all three CLIs; let a Hub controller delegate to parallel execution nodes in <strong>isolated Git worktrees</strong>, coordinate across sessions via durable internal mail, and run <strong>24/7 daemon routines</strong> unattended.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🎨 Approachable Web UI, Isolated Browser &amp; Review</h3>
+      Skip SSH and tmux—get live <strong>isolated browser handoff &amp; QA diagnostics</strong>, app previews with click-to-annotate UI pins, inline plan comments, interactive HTML panels, <strong>side-by-side split sessions</strong>, message forking, <strong>11 locales</strong>, and 4 themes.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📲 Multi-Device Continuity &amp; Live Migration</h3>
+      Pick up any active session from desktop, tablet, or phone with zero app install while code and processes stay running on the host; step into a <strong>native PTY terminal</strong> (OAuth/2FA), share expiring E2EE files, or <strong>migrate live sessions in-place</strong> between your machines.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛡️ Execution Boundaries &amp; 30s Self-Hosted Setup</h3>
+      Monitor permission tiers, context occupancy, no-progress watchdogs, file checkpoints, and per-hunk reverts—plus per-session Bearer-authenticated local MCP, client-side E2EE, zero inbound ports, and 30-second Docker + optional <strong>Caddy auto-HTTPS</strong> deployment.
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>Full capability matrix (6 domains · 18 personal capabilities)</summary>
+
+<br />
+
+| Domain | Capability | Key Details | Scope |
+|---|---|---|---|
+| **Personal Fleet** | **Unified Subscriptions &amp; Multi-Host Control** | First-class Claude Code, OpenAI Codex, and Google Antigravity drivers with live model discovery, per-host subscription slots, and centralized machine management | `macOS · Linux · Win` |
+| **Personal Fleet** | **Multi-PC Passwordless LAN SSH** | Guided setup wizard and `manage_lan_ssh` MCP tool with isolated host SSH keys and one-click PowerShell/bash scripts to connect your desktop, laptop, VM, or Linux box | `macOS · Linux · Win` |
+| **Personal Fleet** | **Real Usage &amp; Quota Analytics** | Grounded 5-hour official rolling windows, monthly heatmaps, per-model/host token breakdowns, and cache-hit tracking from real CLI ledgers (no synthetic cost guesses) | `Multi-Host · Local` |
+| **Capabilities &amp; Context** | **Personal Capability Marketplace** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with live token estimates, starter templates, `.md`/`.json` import, and smart paste parsing | `All Engines` |
+| **Capabilities &amp; Context** | **Automatic Local Discovery &amp; Prompt Assistant** | Scans installed host Skills/Workflows/MCPs automatically; contextual composer assistant switches between Prompt Suggestions (empty) and 3-mode Prompt Optimizer (drafting) | `Full Web UI` |
+| **Cross-CLI &amp; Agents** | **Cross-CLI Interop &amp; Handoffs** | Break single-vendor silos—hand tasks across Claude Code, Codex, and Antigravity (e.g., plan → build → review) via explicit structured handoff context | `Claude · Codex · Agy` |
+| **Cross-CLI &amp; Agents** | **Hub / Worker Node Division** | Hub controllers delegate across your machines (`spawn_worker` / `assign_task` / `await_report` / `review_report`) while execution Workers build in isolated native Git worktrees | `Multi-Host · Parallel` |
+| **Cross-CLI &amp; Agents** | **Cross-Session Mail &amp; Coordination** | Durable cross-session/cross-host messaging and wake-ups with read-only sibling transcript access (`list_sessions` / `send_to_session` / `read_session_transcript`) | `All Engines · Durable` |
+| **Cross-CLI &amp; Agents** | **24/7 Daemon Routines** | Cron and event-driven routines execute in the device daemon even with every browser closed, with CAS deduplication, Review Queue intake, and push alerts | `Unattended · 24/7` |
+| **Continuity &amp; Terminal** | **Zero-Install Multi-Device Continuity** | Resume any live session from desktop, tablet, or phone browser without moving files or interrupting running host processes | `Desktop / Mobile Web` |
+| **Continuity &amp; Terminal** | **In-Place Cross-Machine Migration** | Move an active session and branch to another of your online hosts seamlessly with 5-tier automatic workspace sync (clean push, local commit, or patch relay) | `Cross-Host · Cross-OS` |
+| **Continuity &amp; Terminal** | **Isolated Browser Handoff &amp; QA Diagnostics** | Low-latency WebP split-pane isolated browser handoff for login/captcha/testing plus `browser_inspect_diagnostics` (Console Errors, JS exceptions, 4xx/5xx &amp; slow requests) | `Desktop / Mobile Web` |
+| **Continuity &amp; Terminal** | **Interactive Native PTY Terminal** | Step into a real interactive PTY in the browser for OAuth, 2FA, SSH, or manual commands, then hand control smoothly back to the agent | `Owned Hosts · Web` |
+| **Web UI &amp; Review** | **Inline Plan Annotations &amp; Review Queue** | Versioned Markdown plans with step-level inline comments, bidirectional HTML panels (`window.lmc.submit`), and a unified cross-session Review Queue | `Full Web UI` |
+| **Web UI &amp; Review** | **Split Sessions &amp; Message Forking** | `Alt + click` side-by-side dual sessions, branch/fork from any earlier message, text-selection quotes, and side-thread follow-ups | `Desktop Web` |
+| **Web UI &amp; Review** | **Rich Copy, Share Cards &amp; Reflect** | One-click rich-text copy (preserves formatting in Notion / Word / Feishu), HD share image cards, `Cmd/Ctrl+F` search, and Reflect workspace recaps | `Full Web UI` |
+| **Web UI &amp; Review** | **Encrypted Files &amp; Expiring Links** | Persistent E2EE deliverables (`publish_file` / `share_file`) with inline modal previews and optional time-limited anonymous download links | `E2EE · Full Web UI` |
+| **Boundaries &amp; Security** | **Checkpoints, Watchdogs &amp; E2EE Self-Hosting** | Per-session permission tiers, no-progress stall watchdogs, file checkpoints &amp; per-hunk revert, per-session Bearer-auth local MCP, client-side E2EE, zero inbound ports, 30s Docker deploy | `100% Self-Hosted` |
+
+</details>
+
+---
+
+<a id="comparison"></a>
+<a id="why-yulor"></a>
+<a id="why-lmc"></a>
+## ⚖️ How Yulor Compares
+
+| | Raw CLI | Desktop AI IDE | Cloud SaaS | **Yulor Personal (Self-Hosted)** |
+|---|---|---|---|---|
+| **Subscriptions &amp; Fleet** | Scattered per host | Per-seat desktop | Cloud + markup | **All your CLI plans &amp; hosts in one hub (zero markup)** |
+| **Capabilities &amp; Context** | Manual per laptop | Local workspace | Vendor cloud | **Unified MCPs, Skills, Workflows &amp; Pinned Contexts** |
+| **Cross-CLI &amp; Agents** | Isolated tabs | Single engine | Single vendor | **3-CLI interop · Hub/Worker · session mail** |
+| **Web UI &amp; Continuity** | SSH / tmux only | Desktop bound | Web-first | **Easy full Web UI · multi-device · isolated browser** |
+| **Boundaries &amp; Safety** | No guardrails | Manual watching | Code leaves host | **Checkpoints · watchdogs · E2EE · code stays local** |
+| **Unattended 24/7** | Stops on exit | Foreground app | Extra billing | **24/7 daemon routines · CAS dedup · Review Queue** |
+
+> [!NOTE]
+> Execution machines keep your repos, dependencies, and CLI subscriptions locally. Switching browsers never moves local files or processes, and cross-engine handoffs pass explicit structured task context.
+
+---
+
+<a id="quick-start"></a>
+## 🚀 Quick Start
+
+Requires **Docker** (centre), **Node.js 20+** (execution machines), and any modern browser.
+
+### 1. Start the centre
+
+```sh
+# Local 30-second trial (http://localhost:4193)
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
+
+# Public server with automatic Caddy HTTPS
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh -s -- --domain yulor.example.com
+```
+
+> [!TIP]
+> Pulls `ghcr.io/moeaisaka/yulor:latest`, starts MySQL 8.4, and runs migrations automatically. Open the printed URL to create your first admin account right in the browser (public HTTPS requires the one-time setup token from script output or `docker compose logs yulor`).
+
+<details>
+<summary>Alternative: standalone Compose file or build from source</summary>
+
+Copy [`deploy/docker/docker-compose.yml`](deploy/docker/docker-compose.yml) and [`.env.example`](deploy/docker/.env.example), or build from source:
+
+```sh
+git clone https://github.com/MoeAisaka/yulor.git
+cd yulor
+deploy/lmc/up.sh https://lmc.example.com
+```
+
+See the [deployment guide](deploy/lmc/README.md) for custom reverse proxies, backups, and upgrades.
+
+</details>
+
+### 2. Connect an execution machine
+
+```sh
+# macOS / Linux (Node.js 20+)
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect https://yulor.example.com
+```
+
+```powershell
+# Windows (PowerShell)
+$env:YULOR_CONNECT="https://yulor.example.com"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
+```
+
+Replace `https://yulor.example.com` with `http://localhost:4193` for local trials.
+
+> [!IMPORTANT]
+> Install and sign into your CLI engines on each host first—**Yulor does not replace provider accounts or subscriptions.**
+
+### 3. Start working
+
+Open the centre in any browser, or launch directly from a terminal:
+
+```sh
+yulor                 # Claude Code
+yulor codex           # OpenAI Codex
+yulor agy             # Google Antigravity
+yulor doctor          # Check agent, engines, and connectivity
+yulor connect <url>   # Reconnect or switch centres later
+```
+
+<sub>Note: <code>npm i -g happy</code> installs the upstream project, not Yulor.</sub>
+
+<details>
+<summary>Updates and optional <code>.env</code> variables</summary>
+
+Update Docker with `docker compose pull && docker compose up -d`, or source installs with `deploy/lmc/up.sh https://lmc.example.com`.
+
+| `.env` variable | Purpose |
+|---|---|
+| `LMC_PUBLIC_ORIGIN` / `PUBLIC_URL` | Canonical HTTPS URL used by browsers (include non-default port if any). |
+| `LMC_FILE_SHARE_ORIGIN` | Optional separate origin for external file-download links. |
+| `LMC_TRUSTED_PROXIES` | Trusted reverse-proxy IPs or CIDRs for forwarded headers. |
+
+Back up the database, file storage, and `LMC_MASTER_KEY` (stored separately from DB backups).
+
+</details>
+
+---
+
+<a id="how-it-works"></a>
+## 🏗️ How It Works
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/yulor-connected-workspace-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/yulor-connected-workspace.png" />
+    <img src="docs/images/yulor-connected-workspace.png" alt="Concept illustration of browser devices connected through a self-hosted Yulor centre to multiple execution machines" width="100%" />
+  </picture>
+  <p><sub>Concept illustration (light &amp; dark editions). Actual topology below.</sub></p>
+</div>
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/yulor-architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/yulor-architecture-light.svg" />
+    <img src="docs/images/yulor-architecture-light.svg" alt="Yulor system architecture: Browser workspaces connect over HTTPS and WebSocket to a self-hosted centre relaying outbound reverse RPC to device agents" width="100%" />
+  </picture>
+</div>
+
+- **Zero inbound ports on hosts.** Device agents connect outbound over reverse RPC—only the centre needs to be reachable.
+- **Clean layer separation.** Session logs and encrypted files persist in the centre even when hosts go offline; source code never leaves your machines.
+
+<details>
+<summary>Text Mermaid diagram &amp; interactive architecture views</summary>
+
+```mermaid
+flowchart TB
+    users["People · individual accounts"] <--> browser["Browser workspace · desktop / tablet / phone"]
+    browser <-->|HTTPS + WebSocket| centre["Self-hosted Yulor centre"]
+    centre <--> storage[("Session / task records and encrypted file storage")]
+    agent["Execution machines · Yulor device agents"] <-->|Outbound connection + reverse RPC| centre
+    agent <--> cli["Claude Code · Codex · Antigravity"]
+    cli <--> work["Project files · tools · model providers"]
+    cli -. "Optional configured tools" .-> memory[("External memory service")]
+```
+
+Local interactive diagrams: [architecture](docs/diagrams/architecture.html), [session-start](docs/diagrams/spawn-session.html), [encryption](docs/diagrams/encryption.html), plus [centre architecture](docs/backend-architecture.md) and [CLI architecture](docs/cli-architecture.md).
+
+</details>
+
+---
+
+<a id="sharing-and-privacy"></a>
+## 🛡️ Security & Privacy
+
+- **Single-owner isolation &amp; authenticated local MCP.** Designed as a private single-owner control plane; localhost MCP endpoints require a per-session 32-byte Bearer token, and LAN SSH targets block loopback/link-local addresses.
+- **Client-side E2EE.** Session content and file chunks encrypt before upload; account root keys are sealed by `LMC_MASTER_KEY` (**centre operator is inside the trust boundary**). See [encryption details](docs/encryption.md).
+- **100% self-hosted control plane.** No Happy relay, mandatory mobile app, upstream voice, push, or telemetry; Yulor permissions are not an OS sandbox.
+
+<details>
+<summary>Compatibility &amp; known limits</summary>
+
+- **Browser first.** Web is the primary client; native iOS, Android, and Tauri builds require your own signing config.
+- **Keep hosts awake.** Browsers can close while agents run, but sleeping or powered-off hosts pause live execution.
+- **Isolate external services.** Shared databases or memory services require their own account/project boundaries.
+- **Legacy compatibility.** Some internal scripts retain `happy` naming; `yulor gemini` is deprecated in favor of `yulor agy`.
+
+</details>
+
+<a id="documentation"></a>
+## 📚 Documentation
+
+| Topic | Guide |
+|---|---|
+| **Install, deploy &amp; update** | [English](deploy/lmc/README.md) · [简体中文](deploy/lmc/README.zh-CN.md) |
+| **Protocol &amp; sessions** | [Wire protocol](docs/protocol.md) · [Session protocol](docs/session-protocol.md) |
+| **Encryption &amp; keys** | [Encryption](docs/encryption.md) |
+| **Architecture &amp; scaling** | [Backend](docs/backend-architecture.md) · [CLI](docs/cli-architecture.md) · [Multi-process](docs/multi-process.md) |
+| **Models, mail &amp; quotas** | [Model discovery](docs/model-discovery.md) · [Reliable mail](docs/reliable-agent-mail.md) · [No-progress](docs/engine-no-progress.md) · [Quotas](docs/account-quota.md) |
+| **Contribute** | [Contributing](docs/CONTRIBUTING.md) · [Issues](https://github.com/MoeAisaka/yulor/issues) |
+
+<details>
+<summary>Repository layout</summary>
+
+| Path | Role |
+|---|---|
+| `packages/lmc-app` | Expo / React Native Web workspace and client-side encryption. |
+| `packages/lmc-server` | Fastify + Socket.IO centre, Prisma/MySQL, ACLs, and file APIs. |
+| `packages/lmc-cli` | Device daemon, engine wrappers, file delivery, orchestration, and mail. |
+| `packages/lmc-wire` | Shared protocol schemas and contracts. |
+| `deploy/docker` &amp; `deploy/lmc` | Standalone Docker Compose (with optional Caddy HTTPS) and source deploy scripts. |
+| `packages/codium` | Experimental desktop integration. |
+
+</details>
+
+---
+
+<div align="center">
+  <p>
+    <strong>If Yulor levels up your multi-machine personal AI workflow, give it a ⭐ on GitHub!</strong><br /><br />
+    <a href="https://github.com/MoeAisaka/yulor/stargazers"><img src="https://img.shields.io/github/stars/MoeAisaka/yulor?style=for-the-badge&logo=github&color=2563eb&label=Star%20Yulor" alt="GitHub Stars" /></a>
+  </p>
+  <p>
+    Yulor forked <a href="https://github.com/slopus/happy">Happy</a> in September 2026 and evolves independently as a self-hosted multi-engine workspace.<br />
+    Released under the <a href="LICENSE">MIT License</a>.
+  </p>
+</div>

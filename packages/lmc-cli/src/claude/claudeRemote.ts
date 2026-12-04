@@ -1,0 +1,467 @@
+import { EnhancedMode } from "./loop";
+import { claudeChromeChoice } from '@/runtime/computerUse';
+import { query, type CanCallToolOptions, type QueryOptions, type SDKMessage, type SDKSystemMessage, AbortError, SDKUserMessage } from '@/claude/sdk'
+import type { MessageParam } from '@anthropic-ai/sdk/resources'
+import { mapToClaudeMode } from "./utils/permissionMode";
+import { claudeCheckSession } from "./utils/claudeCheckSession";
+import { join } from 'node:path';
+import { parseSpecialCommand } from "@/parsers/specialCommands";
+import { logger } from "@/lib";
+import { PushableAsyncIterable } from "@/utils/PushableAsyncIterable";
+import { getProjectPath } from "./utils/path";
+import { awaitFileExist } from "@/modules/watcher/awaitFileExist";
+import { systemPrompt } from "./utils/systemPrompt";
+import { PermissionResult } from "./sdk/types";
+import type { JsRuntime } from "./runClaude";
+import { fromRateLimitEvent, windowsFromGetUsage, type UnboundRateLimit, type UsageLimitsPatch, type RateLimitEventInfo } from "./utils/usageLimits";
+import type { UsageLimitWindow } from "@/api/types";
+import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
+import { readSharedUsage, usageAccountKey } from "./utils/sharedUsageCache";
+import { configuration } from "@/configuration";
+
+export async function claudeRemote(opts: {
+
+    // Fixed parameters
+    sessionId: string | null,
+    lmcSessionId?: string,
+    path: string,
+    mcpServers?: Record<string, any>,
+    claudeEnvVars?: Record<string, string>,
+    claudeArgs?: string[],
+    allowedTools: string[],
+    /** Capability only; permissionMode remains the effective decision. */
+    allowWorkerPermissionControl?: boolean,
+    signal?: AbortSignal,
+    canCallTool: (toolName: string, input: unknown, mode: EnhancedMode, options: CanCallToolOptions) => Promise<PermissionResult>,
+    /** Called when the Query object is ready — allows permission handler to call setPermissionMode */
+    onQueryReady?: (query: {
+        setPermissionMode: (mode: string) => Promise<void>;
+        setFastMode?: (fastMode: boolean | null | undefined) => Promise<void>;
+    }) => void,
+    /** Path to temporary settings file with SessionStart hook (required for session tracking) */
+    hookSettingsPath: string,
+    /** JavaScript runtime to use for spawning Claude Code (default: 'node') */
+    jsRuntime?: JsRuntime,
+    /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
+    marketplaceCatalogPrompt?: string,
+
+    // Dynamic parameters
+    nextMessage: () => Promise<{ message: MessageParam['content'], mode: EnhancedMode, goalText?: string } | null>,
+    prepareGoalMessage?: (input: ClaudeGoalMessage, commands: string[]) => Promise<ClaudeGoalMessage>,
+    onReady: () => void | Promise<void>,
+    isAborted: (toolCallId: string) => boolean,
+
+    // Callbacks
+    onSessionFound: (id: string) => void,
+    onThinkingChange?: (thinking: boolean) => void,
+    onMessage: (message: SDKMessage) => void,
+    onCompletionEvent?: (message: string) => void,
+    onSessionReset?: () => void,
+    onSDKMetadata?: (metadata: { tools?: string[]; slashCommands?: string[]; mcpServers?: { name: string; status: string }[]; skills?: string[] }) => void,
+    /** Per-turn plan rate-limit delta; the launcher merges it into agent state. */
+    onUsageLimits?: (patch: UsageLimitsPatch) => void
+}) {
+
+    // Check if session is valid
+    let startFrom = opts.sessionId;
+    if (opts.sessionId && !claudeCheckSession(opts.sessionId, opts.path)) {
+        if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) throw new Error('Claude 恢复记录不可用，已拒绝创建替代会话');
+        startFrom = null;
+    }
+    
+    // Extract --resume from claudeArgs if present (for first spawn)
+    if (!startFrom && opts.claudeArgs) {
+        for (let i = 0; i < opts.claudeArgs.length; i++) {
+            if (opts.claudeArgs[i] === '--resume') {
+                // Check if next arg exists and looks like a session ID
+                if (i + 1 < opts.claudeArgs.length) {
+                    const nextArg = opts.claudeArgs[i + 1];
+                    // If next arg doesn't start with dash and contains dashes, it's likely a UUID
+                    if (!nextArg.startsWith('-') && nextArg.includes('-')) {
+                        startFrom = nextArg;
+                        logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);
+                        break;
+                    } else {
+                        // Just --resume without UUID - SDK doesn't support this
+                        logger.debug('[claudeRemote] Found --resume without session ID - not supported in remote mode');
+                        break;
+                    }
+                } else {
+                    // --resume at end of args - SDK doesn't support this
+                    logger.debug('[claudeRemote] Found --resume without session ID - not supported in remote mode');
+                    break;
+                }
+            }
+        }
+    }
+
+    // Set environment variables for Claude Code SDK
+    if (opts.claudeEnvVars) {
+        Object.entries(opts.claudeEnvVars).forEach(([key, value]) => {
+            process.env[key] = value;
+        });
+    }
+
+    // Get initial message
+    const initial = await opts.nextMessage();
+    if (!initial) { // No initial message - exit
+        return;
+    }
+
+    // Handle special commands (extract text for parsing when content is a block array)
+    const initialText = typeof initial.message === 'string'
+        ? initial.message
+        : (initial.message.find((b) => b.type === 'text') as { type: 'text'; text: string } | undefined)?.text ?? '';
+    const specialCommand = parseSpecialCommand(initialText);
+
+    // Handle /clear command
+    if (specialCommand.type === 'clear') {
+        if (opts.onCompletionEvent) {
+            opts.onCompletionEvent('Context was reset');
+        }
+        if (opts.onSessionReset) {
+            opts.onSessionReset();
+        }
+        await opts.onReady();
+        return;
+    }
+
+    // Handle /compact command
+    let isCompactCommand = false;
+    if (specialCommand.type === 'compact') {
+        logger.debug('[claudeRemote] /compact command detected - will process as normal but with compaction behavior');
+        isCompactCommand = true;
+        if (opts.onCompletionEvent) {
+            opts.onCompletionEvent('Compaction started');
+        }
+    }
+
+    // Prepare SDK options
+    let mode = initial.mode;
+    const effectiveSystemPrompt = opts.marketplaceCatalogPrompt?.trim()
+        ? `${systemPrompt}\n\n${opts.marketplaceCatalogPrompt.trim()}`
+        : systemPrompt;
+    const sdkOptions: QueryOptions = {
+        cwd: opts.path,
+        resume: startFrom ?? undefined,
+        mcpServers: opts.mcpServers,
+        chrome: claudeChromeChoice(opts.claudeArgs),
+        permissionMode: mapToClaudeMode(initial.mode.permissionMode),
+        allowDangerouslySkipPermissions: opts.allowWorkerPermissionControl
+            || initial.mode.permissionMode === 'bypassPermissions' || initial.mode.permissionMode === 'yolo' || undefined,
+        model: initial.mode.model,
+        fallbackModel: initial.mode.fallbackModel,
+        customSystemPrompt: initial.mode.customSystemPrompt ? initial.mode.customSystemPrompt + '\n\n' + effectiveSystemPrompt : undefined,
+        appendSystemPrompt: initial.mode.appendSystemPrompt ? initial.mode.appendSystemPrompt + '\n\n' + effectiveSystemPrompt : effectiveSystemPrompt,
+        allowedTools: initial.mode.allowedTools ? initial.mode.allowedTools.concat(opts.allowedTools) : opts.allowedTools,
+        disallowedTools: initial.mode.disallowedTools,
+        effort: initial.mode.effort,
+        canCallTool: (toolName: string, input: unknown, options: CanCallToolOptions) => opts.canCallTool(toolName, input, mode, options),
+        abort: opts.signal,
+        settingsPath: opts.hookSettingsPath,
+    }
+
+    // Track thinking state
+    let thinking = false;
+    const updateThinking = (newThinking: boolean) => {
+        if (thinking !== newThinking) {
+            thinking = newThinking;
+            logger.debug(`[claudeRemote] Thinking state changed to: ${thinking}`);
+            if (opts.onThinkingChange) {
+                opts.onThinkingChange(thinking);
+            }
+        }
+    };
+
+    // Push initial message
+    let messages = new PushableAsyncIterable<SDKUserMessage>();
+
+    // Start the loop
+    const response = query({
+        prompt: messages,
+        options: sdkOptions,
+    });
+
+    let appliedFastMode: boolean | null | undefined = undefined;
+    const applyFastMode = async (nextFastMode: boolean | null | undefined) => {
+        if (nextFastMode === appliedFastMode) return;
+        if (nextFastMode === undefined && appliedFastMode === undefined) return;
+        const fn = (response as any).applyFlagSettings;
+        if (typeof fn !== 'function') return;
+        try {
+            await fn.call(response, { fastMode: nextFastMode ?? null });
+            appliedFastMode = nextFastMode;
+        } catch (err) {
+            logger.debug('[claudeRemote] applyFlagSettings(fastMode) unavailable:', err);
+        }
+    };
+
+    let goalCommands: string[] = [];
+    if (opts.prepareGoalMessage && typeof response.initializationResult === 'function') {
+        try {
+            const initialized = await response.initializationResult();
+            goalCommands = initialized.commands.map(command => command.name);
+        } catch {
+            logger.debug('[claudeRemote] Native goal capability unavailable; continuing normally');
+        }
+    }
+    const prepare = async (input: ClaudeGoalMessage) => {
+        try {
+            return await opts.prepareGoalMessage?.(input, goalCommands) ?? input;
+        } catch {
+            logger.debug('[claudeRemote] Automatic goal unavailable; preserving the user turn');
+            return input;
+        }
+    };
+    if (initial.mode.fastMode !== undefined) {
+        await applyFastMode(initial.mode.fastMode);
+    }
+    const preparedInitial = await prepare(initial);
+    messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: preparedInitial.message } });
+
+    // Expose query control methods to permission handler
+    if (opts.onQueryReady) {
+        opts.onQueryReady({
+            setPermissionMode: (mode: string) => response.setPermissionMode(mode as any),
+            setFastMode: applyFastMode,
+        });
+    }
+
+    // Refresh full quota snapshots while the query lives, including idle time.
+    // Push events are published immediately; they often omit percentages.
+    const pendingUsageWindows = new Map<string, UsageLimitWindow>();
+    let pendingUnbound: UnboundRateLimit | null = null;
+    let lastUsagePull = -Infinity;
+    // The account behind this query, as a hash: the shared reading is keyed by
+    // it so sessions signed in to different accounts never share numbers.
+    let usageAccount: Promise<string> | null = null;
+    const accountKey = () => usageAccount ??= (async () => {
+        try {
+            const info = await (response as any).accountInfo?.();
+            if (info && (info.email || info.organization)) return usageAccountKey([info.apiProvider, info.email, info.organization]);
+        } catch { /* fall through to the config directory */ }
+        return usageAccountKey(['config', process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME ?? '', '.claude')]);
+    })();
+    let seededCapturedAt: number | null = null;
+    let lastUsageSignature: string | null = null;
+    let lastUsageEmittedAt = 0;
+    // Identical data still gets re-written occasionally so the snapshot's
+    // capturedAt (the app's "as of" footer) doesn't misreport freshness.
+    const USAGE_REFRESH_INTERVAL_MS = 30_000;
+    const flushUsageLimits = async () => {
+        if (!opts.onUsageLimits) return;
+        // Poe points are read by the device balance connector, not the old official account.
+        if (process.env.ANTHROPIC_BASE_URL === 'https://api.poe.com') return;
+        let seededThisFlush = false;
+        if (Date.now() - lastUsagePull >= 30_000) {
+            lastUsagePull = Date.now();
+            // typeof-gated: the method is experimental and absent in older SDKs.
+            const usageFn = (response as any).usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+            if (typeof usageFn === 'function') {
+                try {
+                    // One real call per account per device every few minutes,
+                    // whichever session gets there first; the rest read its result.
+                    const usage = await readSharedUsage({
+                        dir: join(configuration.lmcHomeDir, 'claude-usage'),
+                        accountKey: await accountKey(),
+                        fetchUsage: async () => {
+                            const result = await usageFn.call(response, { skipBehaviors: true });
+                            return { available: !!result?.rate_limits_available, rateLimits: result?.rate_limits ?? null };
+                        },
+                    });
+                    if (usage) {
+                        seededCapturedAt = usage.capturedAt;
+                        for (const w of windowsFromGetUsage(usage.rateLimits)) {
+                            // Events are fresher than the seed for the same
+                            // window, but allowed events carry no utilization —
+                            // backfill the snapshot's percentage so it isn't
+                            // dropped on the floor.
+                            const pending = pendingUsageWindows.get(w.id);
+                            if (!pending) {
+                                pendingUsageWindows.set(w.id, w);
+                            } else if (pending.utilization === null || pending.utilization === undefined) {
+                                pendingUsageWindows.set(w.id, {
+                                    ...pending,
+                                    utilization: w.utilization,
+                                    resetsAt: pending.resetsAt ?? w.resetsAt,
+                                });
+                            }
+                        }
+                        seededThisFlush = true;
+                    }
+                } catch (e) {
+                    logger.debug('[claudeRemote] usage refresh unavailable');
+                }
+            }
+        }
+        if (pendingUsageWindows.size === 0 && !pendingUnbound) return;
+        // A reading taken from the shared cache is as old as the cache, not
+        // this flush; events are always new.
+        const capturedAt = seededThisFlush && !pendingUnbound && seededCapturedAt !== null ? seededCapturedAt : Date.now();
+        const patch: UsageLimitsPatch = {
+            capturedAt,
+            windows: [...pendingUsageWindows.values()],
+            unbound: pendingUnbound ?? undefined,
+            // A full snapshot replaces persisted windows so ones the backend
+            // stopped reporting don't linger with a stale status.
+            replace: seededThisFlush || undefined,
+        };
+        pendingUsageWindows.clear();
+        pendingUnbound = null;
+        const signature = JSON.stringify([patch.windows, patch.unbound ?? null]);
+        if (signature === lastUsageSignature && Date.now() - lastUsageEmittedAt < USAGE_REFRESH_INTERVAL_MS) return;
+        lastUsageSignature = signature;
+        lastUsageEmittedAt = Date.now();
+        if (!usageStopped) opts.onUsageLimits(patch);
+    };
+    // Coalesce refreshes instead of queueing polls behind a slow provider.
+    let usageFlushRunning = false;
+    let usageStopped = false;
+    const scheduleUsageFlush = () => {
+        if (usageStopped || usageFlushRunning) return;
+        usageFlushRunning = true;
+        void flushUsageLimits().catch(() => {
+            logger.debug('[claudeRemote] usage refresh unavailable');
+        }).finally(() => { usageFlushRunning = false; });
+    };
+    const usageTimer = opts.onUsageLimits ? setInterval(scheduleUsageFlush, 30_000) : null;
+    usageTimer?.unref();
+    scheduleUsageFlush();
+
+    updateThinking(true);
+    try {
+        logger.debug(`[claudeRemote] Starting to iterate over response`);
+
+        for await (const message of response) {
+            logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
+
+            // Handle messages. During /compact, Claude emits the generated
+            // summary as a normal assistant text message before the result.
+            // Mark it so downstream UI/protocol mapping can treat it as
+            // housekeeping instead of a real assistant response.
+            const outboundMessage = isCompactCommand && message.type === 'assistant'
+                ? { ...message, isCompactSummary: true } as SDKMessage
+                : message;
+            opts.onMessage(outboundMessage);
+
+            // Handle special system messages
+            if (message.type === 'system' && message.subtype === 'init') {
+                // Start thinking when session initializes
+                updateThinking(true);
+
+                const systemInit = message as SDKSystemMessage;
+
+                // Session id is still in memory, wait until session file is written to disk
+                // Start a watcher for to detect the session id
+                // Emit SDK metadata (tools, slash commands) from init message
+                if (opts.onSDKMetadata) {
+                    opts.onSDKMetadata({
+                        tools: systemInit.tools,
+                        slashCommands: systemInit.slash_commands,
+                        mcpServers: systemInit.mcp_servers?.map(s => ({ name: s.name, status: s.status })),
+                        skills: systemInit.skills,
+                    });
+                }
+
+                // Session id is still in memory, wait until session file is written to disk
+                // Start a watcher for to detect the session id
+                if (systemInit.session_id) {
+                    logger.debug(`[claudeRemote] Waiting for session file to be written to disk: ${systemInit.session_id}`);
+                    const projectDir = getProjectPath(opts.path);
+                    const found = await awaitFileExist(join(projectDir, `${systemInit.session_id}.jsonl`), 30000);
+                    logger.debug(`[claudeRemote] Session file found: ${systemInit.session_id} ${found}`);
+                    if (!found) {
+                        // The transcript never landed on disk within the grace
+                        // window. We still register the id so the (now
+                        // bounded) scanner watcher can pick it up if it shows
+                        // up late and otherwise drops it cleanly instead of
+                        // wedging — but surface the anomaly so a stuck remote
+                        // launch is visible in the app rather than a silent
+                        // "dead instance".
+                        logger.debug(`[claudeRemote] WARNING: session transcript ${systemInit.session_id} never appeared after 30s`);
+                        opts.onCompletionEvent?.('⚠️ Claude session did not produce a transcript — the agent may be unresponsive. Try sending your message again.');
+                    }
+                    opts.onSessionFound(systemInit.session_id);
+                }
+            }
+
+            // Publish provider events without waiting for the turn to finish
+            if (message.type === 'rate_limit_event') {
+                const info = (message as { rate_limit_info?: RateLimitEventInfo }).rate_limit_info;
+                if (info) {
+                    const normalized = fromRateLimitEvent(info);
+                    if (normalized.window) {
+                        pendingUsageWindows.set(normalized.window.id, normalized.window);
+                    } else if (normalized.unbound) {
+                        pendingUnbound = normalized.unbound;
+                    }
+                }
+            }
+
+            if (message.type === 'rate_limit_event') scheduleUsageFlush();
+
+            // Handle result messages
+            if (message.type === 'result') {
+                updateThinking(false);
+                logger.debug('[claudeRemote] Result received');
+
+                // Fire-and-forget: unavailable for API key / Bedrock / Vertex
+                // sessions and experimental besides, so failures are ignored.
+                scheduleUsageFlush();
+
+                // Send completion messages
+                if (isCompactCommand) {
+                    logger.debug('[claudeRemote] Compaction completed');
+                    if (opts.onCompletionEvent) {
+                        opts.onCompletionEvent('Compaction completed');
+                    }
+                    isCompactCommand = false;
+                }
+
+                // Send ready event
+                await opts.onReady();
+
+                // Wait for next user message without blocking the message loop.
+                // Background task messages (task_started, task_progress, task_notification)
+                // continue flowing through while we wait for user input.
+                opts.nextMessage().then(async (next) => {
+                    if (!next) {
+                        messages.end();
+                    } else {
+                        mode = next.mode;
+                        await applyFastMode(next.mode.fastMode);
+                        updateThinking(true);
+                        const prepared = await prepare(next);
+                        messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: prepared.message } });
+                    }
+                }).catch(() => {
+                    messages.end();
+                });
+            }
+
+            // Handle tool result
+            if (message.type === 'user') {
+                const msg = message as SDKUserMessage;
+                if (msg.message.role === 'user' && Array.isArray(msg.message.content)) {
+                    for (let c of msg.message.content) {
+                        if (c.type === 'tool_result' && c.tool_use_id && opts.isAborted(c.tool_use_id)) {
+                            logger.debug('[claudeRemote] Tool aborted, exiting claudeRemote');
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    } catch (e) {
+        if (e instanceof AbortError) {
+            logger.debug(`[claudeRemote] Aborted`);
+            // Ignore
+        } else {
+            throw e;
+        }
+    } finally {
+        usageStopped = true;
+        if (usageTimer) clearInterval(usageTimer);
+        updateThinking(false);
+    }
+}

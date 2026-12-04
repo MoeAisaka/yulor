@@ -1,0 +1,758 @@
+import * as React from 'react';
+import { ActivityIndicator, Image, Platform, ScrollView, TextInput, View } from 'react-native';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Ionicons } from '@expo/vector-icons';
+import { useUnistyles } from 'react-native-unistyles';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { t } from '@/text';
+import { useSession } from '@/sync/storage';
+import {
+    closeBrowserHandoff,
+    completeBrowserHandoff,
+    fetchBrowserHandoffFrame,
+    sendBrowserHandoffInput,
+    startBrowserHandoff,
+    type BrowserHandoffTab,
+} from '@/sync/workspaceFeatures';
+import { lmcColors } from './lmcColors';
+import { showToast } from './Toast';
+import { Modal } from '@/modal';
+import { UtilityDialog } from './UtilityDialog';
+
+/**
+ * Interactive Remote Browser Handoff pane bound strictly to the session's
+ * isolated persistent Chrome instance. Streams live viewport frames and
+ * forwards mouse/keyboard events directly over the encrypted session RPC so
+ * users (or admins) can scan QR codes, enter passwords, or finish 2FA without
+ * credentials ever touching chat history or LLM context.
+ */
+export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
+    sessionId,
+    onClose,
+}: {
+    sessionId: string;
+    onClose?: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const session = useSession(sessionId);
+    const handoffMeta = session?.metadata?.activeBrowserHandoff;
+    const isReadOnlyShared = Boolean(session?.shared && !session.accessActions?.includes('send'));
+
+    const [frameDataUri, setFrameDataUri] = React.useState<string>('');
+    const [viewport, setViewport] = React.useState<{ width: number; height: number }>({ width: 1280, height: 900 });
+    const [urlDraft, setUrlDraft] = React.useState<string>(handoffMeta?.url ?? '');
+    const [pageTitle, setPageTitle] = React.useState<string>(handoffMeta?.title ?? '');
+    const [tabs, setTabs] = React.useState<BrowserHandoffTab[]>([]);
+    const [loading, setLoading] = React.useState<boolean>(true);
+    const [error, setError] = React.useState<string>('');
+    const [handoffNote, setHandoffNote] = React.useState<string>('');
+    const [completing, setCompleting] = React.useState<boolean>(false);
+    const [typeInput, setTypeInput] = React.useState<string>('');
+    const [maskTypeInput, setMaskTypeInput] = React.useState<boolean>(true);
+    const [canvasSize, setCanvasSize] = React.useState<{ width: number; height: number }>({ width: 0, height: 0 });
+    const urlEditingRef = React.useRef<boolean>(false);
+    const mountedRef = React.useRef<boolean>(true);
+    const activeSessionIdRef = React.useRef<string>(sessionId);
+    const sessionEpochRef = React.useRef<number>(0);
+    const inFlightFrameReqRef = React.useRef<number | null>(null);
+    const nextFrameReqIdRef = React.useRef<number>(0);
+    const lastFrameHashRef = React.useRef<string>('');
+    const unchangedStreakRef = React.useRef<number>(0);
+    const activeUntilRef = React.useRef<number>(Date.now() + 3500);
+    const scheduleNextRef = React.useRef<((delayMs?: number) => void) | null>(null);
+    const canvasRef = React.useRef<any>(null);
+    const preferredFormat: 'webp' | 'jpeg' = Platform.OS === 'web' ? 'webp' : 'jpeg';
+    const preferredQuality = Platform.OS === 'web' ? 64 : 68;
+
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
+
+    const refreshFrame = React.useCallback(async (silent = true, opts?: { forceRefreshTabs?: boolean }): Promise<boolean> => {
+        const targetSid = sessionId;
+        const epoch = sessionEpochRef.current;
+        if (inFlightFrameReqRef.current !== null) return false;
+        const reqId = ++nextFrameReqIdRef.current;
+        inFlightFrameReqRef.current = reqId;
+        if (!silent) setLoading(true);
+        try {
+            const res = await fetchBrowserHandoffFrame(targetSid, {
+                format: preferredFormat,
+                quality: preferredQuality,
+                ...(lastFrameHashRef.current ? { ifNoneMatch: lastFrameHashRef.current } : {}),
+                ...(opts?.forceRefreshTabs ? { forceRefreshTabs: true } : {}),
+            });
+            if (!mountedRef.current || activeSessionIdRef.current !== targetSid || sessionEpochRef.current !== epoch) {
+                return false;
+            }
+            if (!res.ok) {
+                setError(res.error || t('lmc.workspace.browserFrameFailed'));
+                return false;
+            }
+            setError('');
+            let changed = false;
+            if (res.unchanged) {
+                unchangedStreakRef.current += 1;
+            } else if (res.imageBase64) {
+                unchangedStreakRef.current = 0;
+                changed = true;
+                if (res.frameHash) lastFrameHashRef.current = res.frameHash;
+                setFrameDataUri(`data:${res.mimeType || (preferredFormat === 'webp' ? 'image/webp' : 'image/jpeg')};base64,${res.imageBase64}`);
+            }
+            if (res.width && res.height) {
+                setViewport((prev) => (prev.width === res.width && prev.height === res.height ? prev : { width: res.width!, height: res.height! }));
+            }
+            if (typeof res.url === 'string' && !urlEditingRef.current) setUrlDraft(res.url);
+            if (typeof res.title === 'string') setPageTitle(res.title);
+            if (Array.isArray(res.tabs)) setTabs(res.tabs);
+            return changed;
+        } finally {
+            if (inFlightFrameReqRef.current === reqId) {
+                inFlightFrameReqRef.current = null;
+            }
+            if (mountedRef.current && activeSessionIdRef.current === targetSid && sessionEpochRef.current === epoch) {
+                setLoading(false);
+            }
+        }
+    }, [sessionId, preferredFormat, preferredQuality]);
+
+    // Ensure the isolated browser is started on mount (returning the first frame in the
+    // same RPC round-trip), then adaptively stream frames (fast during interaction, calm when static).
+    React.useEffect(() => {
+        let active = true;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        activeSessionIdRef.current = sessionId;
+        sessionEpochRef.current += 1;
+        const myEpoch = sessionEpochRef.current;
+        inFlightFrameReqRef.current = null;
+        lastFrameHashRef.current = '';
+        unchangedStreakRef.current = 0;
+        activeUntilRef.current = Date.now() + 3500;
+        setFrameDataUri('');
+        setError('');
+        setLoading(true);
+
+        const scheduleNext = (overrideMs?: number) => {
+            if (!active || sessionEpochRef.current !== myEpoch) return;
+            if (timer) clearTimeout(timer);
+            const now = Date.now();
+            const isInteracting = now < activeUntilRef.current;
+            const delay = typeof overrideMs === 'number'
+                ? overrideMs
+                : isInteracting
+                    ? 220
+                    : unchangedStreakRef.current >= 3
+                        ? 850
+                        : 380;
+            timer = setTimeout(() => {
+                void tick();
+            }, delay);
+        };
+
+        const tick = async () => {
+            if (!active || sessionEpochRef.current !== myEpoch) return;
+            if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) {
+                scheduleNext(1000);
+                return;
+            }
+            const changed = await refreshFrame(true);
+            if (!active || sessionEpochRef.current !== myEpoch) return;
+            if (changed) {
+                activeUntilRef.current = Math.max(activeUntilRef.current, Date.now() + 1800);
+            }
+            scheduleNext();
+        };
+
+        scheduleNextRef.current = scheduleNext;
+
+        void (async () => {
+            let gotInitialFrame = false;
+            if (!isReadOnlyShared) {
+                const started = await startBrowserHandoff(sessionId, {
+                    includeInitialFrame: true,
+                    format: preferredFormat,
+                    quality: preferredQuality,
+                });
+                if (!active || sessionEpochRef.current !== myEpoch) return;
+                if (!started.ok) {
+                    setError(started.error || t('lmc.workspace.browserStartFailed'));
+                    setLoading(false);
+                    return;
+                }
+                if (started.tabs) setTabs(started.tabs);
+                if (started.meta?.url && !urlEditingRef.current) setUrlDraft(started.meta.url);
+                if (started.meta?.title) setPageTitle(started.meta.title);
+                if (started.frame?.imageBase64) {
+                    gotInitialFrame = true;
+                    lastFrameHashRef.current = started.frame.frameHash || '';
+                    setFrameDataUri(`data:${started.frame.mimeType || 'image/webp'};base64,${started.frame.imageBase64}`);
+                    if (started.frame.width && started.frame.height) {
+                        setViewport({ width: started.frame.width, height: started.frame.height });
+                    }
+                    setLoading(false);
+                }
+            }
+            if (!gotInitialFrame) {
+                await refreshFrame(false);
+            }
+            if (!active || sessionEpochRef.current !== myEpoch) return;
+            scheduleNext(260);
+        })();
+
+        return () => {
+            active = false;
+            scheduleNextRef.current = null;
+            if (timer) clearTimeout(timer);
+        };
+    }, [sessionId, isReadOnlyShared, refreshFrame, preferredFormat, preferredQuality]);
+
+    const sendInput = React.useCallback(async (action: Parameters<typeof sendBrowserHandoffInput>[1]) => {
+        if (isReadOnlyShared) return;
+        const targetSid = sessionId;
+        const epoch = sessionEpochRef.current;
+        activeUntilRef.current = Date.now() + 3500;
+        unchangedStreakRef.current = 0;
+        if (action.type === 'switchTab' || action.type === 'closeTab' || action.type === 'newTab') {
+            lastFrameHashRef.current = '';
+        }
+        const res = await sendBrowserHandoffInput(targetSid, action);
+        if (!mountedRef.current || activeSessionIdRef.current !== targetSid || sessionEpochRef.current !== epoch) {
+            return;
+        }
+        if (!res.ok) {
+            setError(res.error || t('lmc.workspace.browserInputFailed'));
+            return;
+        }
+        if (typeof res.url === 'string' && !urlEditingRef.current) setUrlDraft(res.url);
+        if (typeof res.title === 'string') setPageTitle(res.title);
+        if (Array.isArray(res.tabs)) setTabs(res.tabs);
+        const fastDelay = action.type === 'navigate' || action.type === 'reload' ? 160 : 50;
+        scheduleNextRef.current?.(fastDelay);
+    }, [isReadOnlyShared, sessionId]);
+
+    const handleNavigate = React.useCallback(() => {
+        const target = urlDraft.trim();
+        if (!target) return;
+        urlEditingRef.current = false;
+        void sendInput({ type: 'navigate', url: target });
+    }, [urlDraft, sendInput]);
+
+    const resolveViewportPoint = React.useCallback((nativeEvent: any): { x: number; y: number } | null => {
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) return null;
+        const locX = nativeEvent?.locationX ?? nativeEvent?.offsetX;
+        const locY = nativeEvent?.locationY ?? nativeEvent?.offsetY;
+        if (typeof locX !== 'number' || typeof locY !== 'number') return null;
+        return {
+            x: Math.max(0, Math.min(viewport.width, Math.round((locX / canvasSize.width) * viewport.width))),
+            y: Math.max(0, Math.min(viewport.height, Math.round((locY / canvasSize.height) * viewport.height))),
+        };
+    }, [canvasSize.height, canvasSize.width, viewport.height, viewport.width]);
+
+    // Web direct mouse wheel + keyboard event forwarding when the browser canvas is focused.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || isReadOnlyShared) return;
+        const el = canvasRef.current as HTMLElement | null;
+        if (!el || typeof el.addEventListener !== 'function') return;
+
+        let wheelTimer: ReturnType<typeof setTimeout> | null = null;
+        let wheelAcc = { x: 0, y: 0, deltaX: 0, deltaY: 0 };
+        const flushWheel = () => {
+            wheelTimer = null;
+            if (wheelAcc.deltaX === 0 && wheelAcc.deltaY === 0) return;
+            const payload = { type: 'wheel' as const, ...wheelAcc };
+            wheelAcc = { x: 0, y: 0, deltaX: 0, deltaY: 0 };
+            void sendInput(payload);
+        };
+
+        const onWheel = (e: WheelEvent) => {
+            e.preventDefault();
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            wheelAcc.x = Math.round(((e.clientX - rect.left) / rect.width) * viewport.width);
+            wheelAcc.y = Math.round(((e.clientY - rect.top) / rect.height) * viewport.height);
+            wheelAcc.deltaX += e.deltaX;
+            wheelAcc.deltaY += e.deltaY;
+            if (!wheelTimer) {
+                wheelTimer = setTimeout(flushWheel, 75);
+            }
+        };
+
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (document.activeElement !== el) return;
+            const modifiers = (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+                // Allow browser paste event to handle clipboard text securely.
+                return;
+            }
+            if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                void sendInput({ type: 'text', text: e.key });
+                return;
+            }
+            if (['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key) || modifiers !== 0) {
+                e.preventDefault();
+                void sendInput({ type: 'key', key: e.key, code: e.code, keyCode: e.keyCode, modifiers });
+            }
+        };
+
+        const onPaste = (e: ClipboardEvent) => {
+            if (document.activeElement !== el) return;
+            const pasted = e.clipboardData?.getData('text/plain');
+            if (pasted) {
+                e.preventDefault();
+                void sendInput({ type: 'text', text: pasted });
+            }
+        };
+
+        el.addEventListener('wheel', onWheel, { passive: false });
+        el.addEventListener('keydown', onKeyDown);
+        el.addEventListener('paste', onPaste);
+        return () => {
+            if (wheelTimer) clearTimeout(wheelTimer);
+            el.removeEventListener('wheel', onWheel);
+            el.removeEventListener('keydown', onKeyDown);
+            el.removeEventListener('paste', onPaste);
+        };
+    }, [isReadOnlyShared, sendInput, viewport.height, viewport.width]);
+
+    const handleCanvasPress = React.useCallback((event: any) => {
+        if (isReadOnlyShared) return;
+        if (Platform.OS === 'web' && canvasRef.current && typeof canvasRef.current.focus === 'function') {
+            canvasRef.current.focus();
+        }
+        const pt = resolveViewportPoint(event?.nativeEvent);
+        if (!pt) return;
+        void sendInput({ type: 'click', x: pt.x, y: pt.y, button: 'left' });
+    }, [isReadOnlyShared, resolveViewportPoint, sendInput]);
+
+    const handleSendDirectText = React.useCallback(async () => {
+        if (!typeInput || isReadOnlyShared) return;
+        const textToSend = typeInput;
+        setTypeInput('');
+        await sendInput({ type: 'text', text: textToSend });
+    }, [typeInput, isReadOnlyShared, sendInput]);
+
+    const handleCompleteHandoff = React.useCallback(async () => {
+        if (completing || isReadOnlyShared) return;
+        setCompleting(true);
+        try {
+            const res = await completeBrowserHandoff(sessionId, handoffNote);
+            if (!res.ok) {
+                showToast(res.error || t('common.error'), 'error');
+                return;
+            }
+            setHandoffNote('');
+            showToast(t('lmc.workspace.browserHandoffDoneToast'), 'info');
+            onClose?.();
+        } finally {
+            if (mountedRef.current) setCompleting(false);
+        }
+    }, [completing, isReadOnlyShared, sessionId, handoffNote, onClose]);
+
+    const handleClosePane = React.useCallback(() => {
+        if (!isReadOnlyShared && handoffMeta?.status !== 'awaiting_handoff') {
+            void closeBrowserHandoff(sessionId);
+        }
+        onClose?.();
+    }, [isReadOnlyShared, handoffMeta?.status, sessionId, onClose]);
+
+    const aspectRatio = viewport.width / Math.max(1, viewport.height);
+
+    return (
+        <View testID="remote-browser-pane" style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+            {/* Top navigation bar */}
+            <View
+                style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    borderBottomWidth: 1,
+                    borderBottomColor: theme.colors.divider,
+                    backgroundColor: theme.colors.surfaceHigh,
+                    gap: 8,
+                }}
+            >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Back"
+                        disabled={isReadOnlyShared}
+                        onPress={() => { void sendInput({ type: 'back' }); }}
+                        style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
+                    >
+                        <Ionicons name="arrow-back" size={15} color={theme.colors.textSecondary} />
+                    </Pressable>
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Forward"
+                        disabled={isReadOnlyShared}
+                        onPress={() => { void sendInput({ type: 'forward' }); }}
+                        style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
+                    >
+                        <Ionicons name="arrow-forward" size={15} color={theme.colors.textSecondary} />
+                    </Pressable>
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Reload"
+                        disabled={isReadOnlyShared}
+                        onPress={() => { void sendInput({ type: 'reload' }); }}
+                        style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
+                    >
+                        <Ionicons name="refresh" size={15} color={theme.colors.textSecondary} />
+                    </Pressable>
+
+                    <TextInput
+                        value={urlDraft}
+                        onChangeText={setUrlDraft}
+                        onFocus={() => { urlEditingRef.current = true; }}
+                        onBlur={() => { urlEditingRef.current = false; }}
+                        onSubmitEditing={handleNavigate}
+                        placeholder={t('lmc.workspace.browserUrlPlaceholder')}
+                        placeholderTextColor={theme.colors.textSecondary}
+                        editable={!isReadOnlyShared}
+                        autoComplete="off"
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                        textContentType="none"
+                        {...(Platform.OS === 'web'
+                            ? ({
+                                name: 'yulor-remote-browser-url',
+                                'data-lpignore': 'true',
+                                'data-1p-ignore': 'true',
+                                'data-form-type': 'other',
+                              } as any)
+                            : {})}
+                        style={{
+                            flex: 1,
+                            height: 30,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: theme.colors.divider,
+                            backgroundColor: theme.colors.surface,
+                            color: theme.colors.text,
+                            paddingHorizontal: 9,
+                            fontSize: 12,
+                            ...Typography.mono(),
+                        }}
+                    />
+                    <Pressable
+                        accessibilityRole="button"
+                        disabled={isReadOnlyShared}
+                        onPress={handleNavigate}
+                        style={({ pressed }) => ({
+                            height: 30,
+                            paddingHorizontal: 10,
+                            borderRadius: 8,
+                            backgroundColor: colors.brand,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: isReadOnlyShared ? 0.45 : pressed ? 0.8 : 1,
+                        })}
+                    >
+                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                            {t('lmc.workspace.browserGo')}
+                        </Text>
+                    </Pressable>
+                    {onClose && (
+                        <Pressable
+                            accessibilityRole="button"
+                            onPress={handleClosePane}
+                            style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' }}
+                        >
+                            <Ionicons name="close-outline" size={18} color={theme.colors.textSecondary} />
+                        </Pressable>
+                    )}
+                </View>
+
+                {/* Tab strip */}
+                {tabs.length > 0 && (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+                        {tabs.map((tab) => (
+                            <View
+                                key={tab.id}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    paddingLeft: 9,
+                                    paddingRight: tabs.length > 1 && !isReadOnlyShared ? 4 : 9,
+                                    paddingVertical: 4,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: tab.active ? colors.brand : theme.colors.divider,
+                                    backgroundColor: tab.active ? `${colors.brand}16` : theme.colors.surface,
+                                    maxWidth: 180,
+                                }}
+                            >
+                                <Pressable
+                                    accessibilityRole="tab"
+                                    onPress={() => { void sendInput({ type: 'switchTab', targetId: tab.id }); }}
+                                    style={{ flexShrink: 1 }}
+                                >
+                                    <Text numberOfLines={1} style={{ fontSize: 11.5, color: tab.active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {tab.title || tab.url || 'Tab'}
+                                    </Text>
+                                </Pressable>
+                                {tabs.length > 1 && !isReadOnlyShared && (
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        onPress={() => { void sendInput({ type: 'closeTab', targetId: tab.id }); }}
+                                        style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}
+                                    >
+                                        <Ionicons name="close" size={12} color={theme.colors.textSecondary} />
+                                    </Pressable>
+                                )}
+                            </View>
+                        ))}
+                        {!isReadOnlyShared && (
+                            <Pressable
+                                accessibilityRole="button"
+                                onPress={() => { void sendInput({ type: 'newTab' }); }}
+                                style={{
+                                    width: 24,
+                                    height: 24,
+                                    borderRadius: 7,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.divider,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    backgroundColor: theme.colors.surface,
+                                }}
+                            >
+                                <Ionicons name="add" size={14} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        )}
+                    </ScrollView>
+                )}
+            </View>
+
+            {/* Privacy / Handoff Banner */}
+            <View
+                style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderBottomWidth: 1,
+                    borderBottomColor: handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : theme.colors.divider,
+                    backgroundColor: handoffMeta?.status === 'awaiting_handoff' ? 'rgba(217, 119, 6, 0.12)' : theme.colors.surface,
+                }}
+            >
+                <Ionicons
+                    name="shield-checkmark-outline"
+                    size={15}
+                    color={handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : colors.brandInk}
+                />
+                <Text numberOfLines={2} style={{ flex: 1, fontSize: 12, lineHeight: 17, color: theme.colors.text }}>
+                    {handoffMeta?.status === 'awaiting_handoff' && handoffMeta.reason
+                        ? `${handoffMeta.reason} · ${t('lmc.workspace.browserPrivacyHint')}`
+                        : t('lmc.workspace.browserPrivacyHint')}
+                </Text>
+            </View>
+
+            {/* Interactive viewport canvas */}
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 10, gap: 10 }}>
+                {!!error && (
+                    <View style={{ padding: 10, borderRadius: 10, backgroundColor: 'rgba(239,68,68,0.12)', borderWidth: 1, borderColor: 'rgba(239,68,68,0.35)' }}>
+                        <Text style={{ fontSize: 12, color: theme.colors.textDestructive }}>{error}</Text>
+                    </View>
+                )}
+
+                <Pressable
+                    ref={canvasRef}
+                    {...(Platform.OS === 'web' ? { tabIndex: 0 } as any : {})}
+                    onPress={handleCanvasPress}
+                    onLayout={(e) => {
+                        const { width, height } = e.nativeEvent.layout;
+                        if (width > 0 && height > 0) setCanvasSize({ width, height });
+                    }}
+                    style={{
+                        width: '100%',
+                        aspectRatio,
+                        borderRadius: 10,
+                        overflow: 'hidden',
+                        borderWidth: 1,
+                        borderColor: theme.colors.divider,
+                        backgroundColor: theme.dark ? '#0B0D12' : '#F3F5F8',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                    }}
+                >
+                    {frameDataUri ? (
+                        <Image
+                            source={{ uri: frameDataUri }}
+                            resizeMode="contain"
+                            style={{ width: '100%', height: '100%' }}
+                        />
+                    ) : loading ? (
+                        <ActivityIndicator />
+                    ) : (
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {pageTitle || t('lmc.workspace.browserEmptyHint')}
+                        </Text>
+                    )}
+                </Pressable>
+
+                {/* Direct secret-safe text/IME/password sender (never goes into chat or logs) */}
+                {!isReadOnlyShared && (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <TextInput
+                            value={typeInput}
+                            onChangeText={setTypeInput}
+                            onSubmitEditing={() => { void handleSendDirectText(); }}
+                            secureTextEntry={Platform.OS !== 'web' && maskTypeInput}
+                            autoComplete="off"
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            textContentType="none"
+                            placeholder={t('lmc.workspace.browserDirectInputPlaceholder')}
+                            placeholderTextColor={theme.colors.textSecondary}
+                            {...(Platform.OS === 'web'
+                                ? ({
+                                    name: 'yulor-remote-browser-direct-input',
+                                    'data-lpignore': 'true',
+                                    'data-1p-ignore': 'true',
+                                    'data-form-type': 'other',
+                                  } as any)
+                                : {})}
+                            style={{
+                                flex: 1,
+                                height: 34,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                                backgroundColor: theme.colors.surfaceHigh,
+                                color: theme.colors.text,
+                                paddingHorizontal: 10,
+                                fontSize: 12.5,
+                                ...(Platform.OS === 'web' && maskTypeInput
+                                    ? ({ WebkitTextSecurity: 'disc' } as any)
+                                    : {}),
+                            }}
+                        />
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Toggle mask"
+                            onPress={() => setMaskTypeInput((v) => !v)}
+                            style={{ width: 32, height: 34, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.divider, alignItems: 'center', justifyContent: 'center' }}
+                        >
+                            <Ionicons name={maskTypeInput ? 'eye-off-outline' : 'eye-outline'} size={15} color={theme.colors.textSecondary} />
+                        </Pressable>
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={!typeInput}
+                            onPress={() => { void handleSendDirectText(); }}
+                            style={{
+                                height: 34,
+                                paddingHorizontal: 11,
+                                borderRadius: 8,
+                                backgroundColor: colors.brand,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                opacity: !typeInput ? 0.45 : 1,
+                            }}
+                        >
+                            <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                {t('lmc.workspace.browserSendInput')}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            accessibilityRole="button"
+                            onPress={() => { void sendInput({ type: 'key', key: 'Enter' }); }}
+                            style={{
+                                height: 34,
+                                paddingHorizontal: 9,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                                backgroundColor: theme.colors.surfaceHigh,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                            }}
+                        >
+                            <Text style={{ fontSize: 11.5, color: theme.colors.text, ...Typography.default('semiBold') }}>↵</Text>
+                        </Pressable>
+                    </View>
+                )}
+            </ScrollView>
+
+            {/* Hand back to Agent footer */}
+            {!isReadOnlyShared && (
+                <View
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        borderTopWidth: 1,
+                        borderTopColor: theme.colors.divider,
+                        backgroundColor: theme.colors.surfaceHigh,
+                    }}
+                >
+                    <TextInput
+                        value={handoffNote}
+                        onChangeText={setHandoffNote}
+                        autoComplete="off"
+                        textContentType="none"
+                        placeholder={t('lmc.workspace.browserHandoffNotePlaceholder')}
+                        placeholderTextColor={theme.colors.textSecondary}
+                        style={{
+                            flex: 1,
+                            height: 34,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: theme.colors.divider,
+                            backgroundColor: theme.colors.surface,
+                            color: theme.colors.text,
+                            paddingHorizontal: 10,
+                            fontSize: 12,
+                        }}
+                    />
+                    <Pressable
+                        testID="remote-browser-handback-button"
+                        accessibilityRole="button"
+                        disabled={completing}
+                        onPress={() => { void handleCompleteHandoff(); }}
+                        style={({ pressed }) => ({
+                            height: 34,
+                            paddingHorizontal: 12,
+                            borderRadius: 8,
+                            backgroundColor: handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : colors.brand,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: completing ? 0.5 : pressed ? 0.85 : 1,
+                        })}
+                    >
+                        {completing ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                            <Text numberOfLines={1} style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                {t('lmc.workspace.browserHandbackButton')}
+                            </Text>
+                        )}
+                    </Pressable>
+                </View>
+            )}
+        </View>
+    );
+});
+
+export function openRemoteBrowserDialog(sessionId: string): void {
+    Modal.show({
+        component: function RemoteBrowserDialog({ onClose }: { onClose?: () => void }) {
+            return (
+                <UtilityDialog title={t('lmc.workspace.browserPaneTitle')} onClose={onClose} maxWidth={960}>
+                    <View style={{ height: 640 }}>
+                        <RemoteBrowserPane sessionId={sessionId} onClose={onClose} />
+                    </View>
+                </UtilityDialog>
+            );
+        },
+        props: {},
+        blurBackdrop: true,
+    });
+}

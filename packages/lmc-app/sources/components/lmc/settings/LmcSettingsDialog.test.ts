@@ -1,0 +1,530 @@
+import React from 'react';
+// @ts-expect-error local renderer has no declarations
+import { act, create } from 'react-test-renderer';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const {
+    modalShow,
+    routerPush,
+    navigateToSession,
+    fetchCurrentLmcAccountMock,
+    mockMachines,
+    mockSessions,
+    mockLanguage,
+} = vi.hoisted(() => ({
+    modalShow: vi.fn(),
+    routerPush: vi.fn(),
+    navigateToSession: vi.fn(),
+    fetchCurrentLmcAccountMock: vi.fn(),
+    mockMachines: [
+        {
+            id: 'm-mini',
+            active: true,
+            activeAt: 1_790_000_000_000,
+            metadataVersion: 1,
+            daemonStateVersion: 1,
+            metadata: {
+                displayName: 'MacMini',
+                host: 'macmini.local',
+                platform: 'darwin',
+                managedUpgrades: false,
+            },
+            daemonState: null,
+        },
+    ] as any[],
+    mockSessions: [
+        {
+            id: 's-alpha',
+            seq: 1,
+            createdAt: 1_790_000_000_000,
+            updatedAt: 1_790_000_100_000,
+            active: true,
+            activeAt: 1_790_000_100_000,
+            metadataVersion: 1,
+            agentStateVersion: 1,
+            thinking: false,
+            thinkingAt: 0,
+            metadata: {
+                path: '/work/lmc',
+                host: 'macmini.local',
+                machineId: 'm-mini',
+                name: '设置窗口改造会话',
+                flavor: 'claude',
+            },
+            agentState: null,
+        },
+    ] as any[],
+    mockLanguage: { current: 'zh-Hans' as string },
+}));
+
+vi.mock('react-native', () => ({
+    View: 'View',
+    ScrollView: 'ScrollView',
+    Pressable: 'Pressable',
+    TextInput: 'TextInput',
+    ActivityIndicator: 'ActivityIndicator',
+    RefreshControl: 'RefreshControl',
+    Image: 'RNImage',
+    Keyboard: { dismiss: vi.fn() },
+    Appearance: { getColorScheme: () => 'light', setColorScheme: vi.fn() },
+    Platform: {
+        OS: 'web',
+        select: (map: Record<string, unknown>) => map.web ?? map.default,
+    },
+    useWindowDimensions: () => ({ width: 1280, height: 900 }),
+}));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons', Octicons: 'Octicons' }));
+vi.mock('expo-image', () => ({ Image: 'ExpoImage' }));
+vi.mock('expo-status-bar', () => ({ StatusBar: 'StatusBar' }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn().mockResolvedValue(true) }));
+vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '1.0.0' } } }));
+vi.mock('expo-system-ui', () => ({ setBackgroundColorAsync: vi.fn() }));
+vi.mock('expo-router', () => ({
+    useRouter: () => ({ push: routerPush, back: vi.fn() }),
+    useLocalSearchParams: () => ({}),
+    Stack: { Screen: 'StackScreen' },
+}));
+vi.mock('react-native-safe-area-context', () => ({
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+vi.mock('react-native-reanimated', () => ({
+    default: { View: 'AnimatedView' },
+    Easing: { out: (fn: any) => fn, in: (fn: any) => fn, cubic: {} },
+    runOnJS: (fn: any) => fn,
+    useSharedValue: (v: any) => ({ value: v }),
+    useDerivedValue: (fn: () => any) => ({ value: fn() }),
+    useAnimatedStyle: (fn: () => any) => fn(),
+    withTiming: (v: any) => v,
+}));
+vi.mock('react-native-unistyles', () => {
+    const theme = {
+        dark: false,
+        personalization: { messageGap: 8 },
+        colors: {
+            surface: '#ffffff',
+            surfaceHigh: '#f8f8f8',
+            surfacePressed: '#f0f0f2',
+            divider: '#e5e7eb',
+            text: '#111827',
+            textSecondary: '#6b7280',
+            textLink: '#0060F0',
+            textDestructive: '#dc2626',
+            success: '#34C759',
+            groupped: { background: '#f9fafb', chevron: '#9ca3af' },
+            status: { connected: '#34C759', connecting: '#0060F0', disconnected: '#9ca3af' },
+            glass: { overlay: '#fff', backgroundStrong: '#fff', border: '#eee', shadow: '#000' },
+            switch: { track: { active: '#2563eb', inactive: '#d1d5db' }, thumb: { active: '#fff' } },
+        },
+    };
+    return {
+        StyleSheet: {
+            hairlineWidth: 1,
+            absoluteFillObject: {},
+            create: (fn: any) => (typeof fn === 'function' ? fn(theme) : fn),
+        },
+        UnistylesRuntime: {
+            setAdaptiveThemes: vi.fn(),
+            setTheme: vi.fn(),
+            setRootViewBackgroundColor: vi.fn(),
+        },
+        useUnistyles: () => ({ theme }),
+    };
+});
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/components/Item', () => ({ Item: 'Item' }));
+vi.mock('@/components/ItemGroup', () => ({ ItemGroup: 'ItemGroup' }));
+vi.mock('@/components/ItemList', () => ({ ItemList: 'ItemList' }));
+vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
+vi.mock('@/components/FileIcon', () => ({ FileIcon: 'FileIcon' }));
+vi.mock('@/components/MobileGlass', () => ({ MobileGlassSurface: 'MobileGlassSurface' }));
+vi.mock('@/components/OAuthView', () => ({ OAuthView: 'OAuthView' }));
+vi.mock('@/components/RuntimeUpdatesPanel', () => ({
+    RuntimeUpdatesPanel: 'RuntimeUpdatesPanel',
+    RuntimeUpdatesRows: 'RuntimeUpdatesRows',
+}));
+vi.mock('@/components/lmc/DetailSummary', () => ({ DetailSummary: 'DetailSummary' }));
+vi.mock('@/components/lmc/SponsorDialog', () => ({
+    openSponsorDialog: vi.fn(),
+    SponsorDialog: 'SponsorDialog',
+    SponsorOverlay: ({ visible, onClose }: { visible: boolean; onClose: () => void }) =>
+        visible ? React.createElement('View', { testID: 'sponsor-dialog', onClose }) : null,
+}));
+vi.mock('@/components/lmc/settings/ProfileSection', () => ({ ProfileSection: 'ProfileSection' }));
+vi.mock('@/components/lmc/settings/MarketplacePane', () => ({
+    MarketplacePane: () => React.createElement('View', { testID: 'marketplace-pane' }),
+}));
+vi.mock('@/app/(app)/settings/general', () => ({
+    default: () => React.createElement('View', { testID: 'general-pane' }),
+}));
+vi.mock('@/app/(app)/settings/conversation', () => ({
+    default: () => React.createElement('View', { testID: 'conversation-pane' }),
+}));
+vi.mock('@/app/(app)/settings/appearance', () => ({
+    default: () => React.createElement('View', { testID: 'appearance-pane' }),
+}));
+vi.mock('@/app/(app)/settings/agents', () => ({
+    default: () => React.createElement('View', { testID: 'agents-pane' }),
+}));
+vi.mock('@/app/(app)/changelog', () => ({
+    default: () => React.createElement('View', { testID: 'changelog-screen-body' }),
+}));
+vi.mock('@/modal', () => ({
+    Modal: { show: modalShow, confirm: vi.fn().mockResolvedValue(true), alert: vi.fn(), prompt: vi.fn() },
+}));
+vi.mock('@/auth/AuthContext', () => ({
+    useAuth: () => ({ credentials: { token: 'tok', secret: 'sec' }, logout: vi.fn() }),
+}));
+vi.mock('@/hooks/useConnectTerminal', () => ({
+    useConnectTerminal: () => ({ connectTerminal: vi.fn(), isLoading: false }),
+}));
+vi.mock('@/hooks/useMultiClick', () => ({ useMultiClick: (cb: () => void) => cb }));
+vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => navigateToSession }));
+vi.mock('@/utils/webInputProbeBootstrap', () => ({
+    clearWebInputProbeQuery: vi.fn(),
+    setWebInputProbeEnabled: vi.fn(),
+    webInputProbeQueryEnabled: () => false,
+}));
+vi.mock('@/brand', () => ({
+    APP_NAME: 'Yulor',
+    APP_PREVIOUS_NAME: 'LMC / Link my Cli',
+    APP_REPOSITORY: 'https://github.com/MoeAisaka/yulor',
+    APP_LOGO: 1,
+}));
+vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example.com' }));
+vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn(), connectService: vi.fn() }));
+vi.mock('@/sync/apiFileAssets', () => ({
+    listFileAssets: vi.fn().mockResolvedValue({ files: [], next: null }),
+    getFileAsset: vi.fn(),
+}));
+vi.mock('@/sync/ops', () => ({
+    machineStopDaemon: vi.fn(),
+    machineUpdateMetadata: vi.fn(),
+    machineDelete: vi.fn(),
+}));
+vi.mock('@/sync/sync', () => ({
+    sync: {
+        refreshProfile: vi.fn(),
+        refreshMachines: vi.fn(),
+        ensureSessionsLoaded: vi.fn().mockResolvedValue(undefined),
+        getCredentials: () => ({ token: 'tok', secret: 'sec' }),
+    },
+}));
+vi.mock('@/sync/storage', () => ({
+    storage: {
+        getState: () => ({
+            sessions: Object.fromEntries(mockSessions.map((s) => [s.id, s])),
+            machines: Object.fromEntries(mockMachines.map((m) => [m.id, m])),
+        }),
+    },
+    useProfile: () => ({ id: 'u-admin', firstName: 'Alice', connectedServices: [] }),
+    useLocalSettingMutable: () => [false, vi.fn()],
+    useSettingMutable: () => [{}, vi.fn()],
+    useSetting: (key?: string) => (key === 'preferredLanguage' ? mockLanguage.current : 'blue'),
+    useAllMachines: () => mockMachines,
+    useAllSessions: () => mockSessions,
+    useSessions: () => mockSessions,
+    useMachine: (id: string) => mockMachines.find((m) => m.id === id) ?? null,
+    useSession: (id: string) => mockSessions.find((s) => s.id === id) ?? null,
+}));
+vi.mock('@/sync/apiAccounts', () => ({
+    fetchCurrentLmcAccount: fetchCurrentLmcAccountMock,
+    fetchMachineLanSshStatus: vi.fn().mockResolvedValue({
+        publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest',
+        fingerprint: 'SHA256:test',
+        keyGenerated: true,
+        hostPlatform: 'darwin',
+        hostName: 'MacMini',
+        sshConfigPath: '~/.ssh/config',
+        devices: [],
+    }),
+    testAndSaveMachineLanSsh: vi.fn(),
+    removeMachineLanSsh: vi.fn(),
+}));
+vi.mock('@/text', () => ({
+    SUPPORTED_LANGUAGES: {
+        en: {},
+        'zh-Hans': {},
+        'zh-SG': {},
+        'zh-TW': {},
+        'zh-HK': {},
+        'zh-MO': {},
+        ja: {},
+        fr: {},
+        de: {},
+        es: {},
+        ru: {},
+    },
+    getCurrentLanguage: () => mockLanguage.current,
+    isChineseLanguage: (language: string | null | undefined = mockLanguage.current) =>
+        typeof language === 'string' && /^zh(?:[-_]|$)/i.test(language.trim()),
+    getDateLocale: () => 'zh-CN',
+    t: (key: string, params?: Record<string, unknown>) =>
+        ({
+            'common.back': '返回',
+            'common.save': '保存',
+            'common.cancel': '取消',
+            'common.rename': '重命名',
+            'common.delete': '删除',
+            'settings.title': '设置',
+            'settings.machines': '设备',
+            'settings.account': '账户',
+            'tabs.sessions': '会话',
+            'status.online': '在线',
+            'status.offline': '离线',
+            'lmc.settings.close': '关闭设置',
+            'lmc.settings.search': '搜索设置',
+            'lmc.settings.general': '常规',
+            'lmc.settings.generalKeywords': '外观',
+            'lmc.settings.devices': '设备与 Agent 升级',
+            'lmc.settings.devicesKeywords': '升级',
+            'lmc.settings.agents': 'Agent 默认参数',
+            'lmc.settings.agentsKeywords': '模型',
+            'lmc.settings.account': '账户与设备授权',
+            'lmc.settings.accountKeywords': '账号 共享',
+            'lmc.settings.about': '关于',
+            'lmc.settings.aboutKeywords': '更新日志',
+            'lmc.dialogs.closeDialog': `关闭${params?.title ?? ''}`,
+            'lmc.dialogs.changelog': '更新日志',
+            'lmc.dialogs.machineDetails': '设备详情',
+            'lmc.about.title': '关于 Yulor',
+            'lmc.about.heroTagline': `自托管多引擎 AI 工作台 · 原 ${params?.previousName ?? ''}`,
+            'lmc.about.githubRepo': 'GitHub 开源仓库',
+            'lmc.about.githubRepoSubtitle': '查看源码、发布记录与使用文档',
+            'lmc.about.githubIssues': '问题反馈与建议',
+            'lmc.about.githubIssuesSubtitle': '前往 GitHub Issues 报告问题或提出想法',
+            'lmc.about.sponsor': '请我喝杯咖啡',
+            'lmc.about.sponsorSubtitle': '项目免费开源，觉得好用欢迎自愿赞赏',
+            'lmc.about.sponsorScanHint': '微信扫一扫或长按识别赞赏码',
+            'lmc.about.sponsorFootnote': 'Yulor 为免费开源项目，赞赏纯属自愿，不涉及任何功能解锁。',
+            'lmc.about.changelog': '更新日志',
+            'lmc.about.changelogSubtitle': '看看最近改了什么',
+            'lmc.about.webVersion': '网页版本',
+            'lmc.about.localBuild': '本地构建',
+            'lmc.about.developerMode': '开发者模式',
+            'lmc.about.developerModeSubtitle': '',
+            'lmc.devices.section': '设备',
+            'lmc.devices.detail': '设备详情',
+            'lmc.devices.stopDaemon': '停止守护进程',
+            'lmc.account.sharingSection': '共享与成员',
+            'lmc.account.mySharing': '我的共享',
+            'lmc.account.mySharingSubtitle': '',
+            'lmc.account.members': '成员与权限',
+            'lmc.account.membersSubtitle': '',
+            'lmc.account.connectClaude': '连接 Claude Code 账号',
+            'lmc.sharing.membersTitle': '成员与权限',
+            'lmc.sharing.resourceSharingTitle': '资源共享',
+            'lmc.sharing.sharedResources': '共享资源',
+            'lmc.sharing.settingsTitle': '共享设置',
+            'lmc.sharing.openSession': '打开会话',
+            'lmc.sharing.kindSession': '会话',
+            'lmc.sharing.kindMachine': '设备',
+            'lmc.sharing.privateOnly': '仅自己可见',
+        }[key] ?? key),
+}));
+
+import { LmcSettingsDialog } from './LmcSettingsDialog';
+import { UtilityDialog } from '../UtilityDialog';
+
+describe('LmcSettingsDialog single-window navigation', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockLanguage.current = 'zh-Hans';
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({
+                ok: true,
+                json: async () => ({ devices: [] }),
+            })),
+        );
+        fetchCurrentLmcAccountMock.mockResolvedValue({
+            account: { id: 'u-owner', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 },
+        });
+    });
+
+    it('opens Changelog in-place inside About without spawning a new Modal or closing Settings', async () => {
+        const onClose = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose }));
+        });
+
+        expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
+        const changelogRow = tree.root.findAllByType('Item').find((n: any) => n.props.title === '更新日志');
+        expect(changelogRow).toBeDefined();
+
+        await act(async () => {
+            changelogRow.props.onPress();
+        });
+
+        expect(modalShow).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(tree.root.findAllByProps({ testID: 'lmc-settings-dialog' })).toHaveLength(1);
+        expect(tree.root.findByProps({ testID: 'settings-subpage-header' })).toBeDefined();
+        expect(tree.root.findByProps({ testID: 'changelog-dialog' })).toBeDefined();
+        expect(tree.root.findByProps({ testID: 'changelog-screen-body' })).toBeDefined();
+        expect(
+            tree.root.findAllByProps({ accessibilityLabel: '关闭更新日志' }),
+        ).toHaveLength(0);
+
+        const backButton = tree.root.findByProps({ testID: 'settings-back-button' });
+        await act(async () => {
+            backButton.props.onPress();
+        });
+
+        expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'changelog-dialog' })).toHaveLength(0);
+
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('drills Devices -> Machine Details inside one window and closes Settings when opening a session', async () => {
+        const onClose = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LmcSettingsDialog, { section: 'devices', onClose }));
+        });
+
+        const deviceCardHeader = tree.root.findAllByType('Item').find((n: any) => n.props.title === 'MacMini');
+        await act(async () => {
+            deviceCardHeader.props.onPress();
+        });
+
+        const detailItem = tree.root.findAllByType('Item').find((n: any) => n.props.title === '设备详情');
+        expect(detailItem).toBeDefined();
+        await act(async () => {
+            detailItem.props.onPress();
+        });
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        expect(modalShow).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(tree.root.findByProps({ testID: 'machine-dialog' })).toBeDefined();
+
+        // Personal Edition removes multi-member Sharing Settings from Machine Details
+        const activeSubpage = tree.root.findByProps({ testID: 'settings-active-subpage' });
+        const sharingRow = activeSubpage
+            .findAllByType('Item')
+            .find((n: any) => n.props.title === '共享设置');
+        expect(sharingRow).toBeUndefined();
+
+        // Clicking a session row closes the Settings dialog and navigates to that session
+        const sessionRow = activeSubpage
+            .findAllByType('Item')
+            .find((n: any) => n.props.title === '设置窗口改造会话');
+        expect(sessionRow).toBeDefined();
+        await act(async () => {
+            sessionRow.props.onPress();
+        });
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(navigateToSession).toHaveBeenCalledWith('s-alpha');
+
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('keeps Account settings clean for Personal Edition without team Members or Sharing entries', async () => {
+        const onClose = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LmcSettingsDialog, { section: 'account', onClose }));
+            await Promise.resolve();
+        });
+
+        const rootItems = tree.root
+            .findByProps({ testID: 'settings-root-pane' })
+            .findAllByType('Item')
+            .map((n: any) => n.props.title);
+        expect(rootItems).not.toContain('连接 Claude Code 账号');
+        expect(rootItems).not.toContain('成员与权限');
+        expect(rootItems).not.toContain('我的共享');
+
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('keeps standalone UtilityDialog chrome intact when rendered outside LmcSettingsDialog', async () => {
+        const onClose = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(
+                React.createElement(UtilityDialog, {
+                    title: '共享设置',
+                    onClose,
+                    testID: 'standalone-utility',
+                    children: React.createElement('View', { testID: 'standalone-body' }),
+                }),
+            );
+        });
+        const closeBtn = tree.root.findByProps({ accessibilityLabel: '关闭共享设置' });
+        expect(closeBtn).toBeDefined();
+        await act(async () => {
+            closeBtn.props.onPress();
+        });
+        expect(onClose).toHaveBeenCalledTimes(1);
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('shows the coffee sponsor entry only for Simplified and Traditional Chinese locales', async () => {
+        for (const lang of ['zh-Hans', 'zh-SG', 'zh-TW', 'zh-HK', 'zh-MO']) {
+            mockLanguage.current = lang;
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() }));
+            });
+            const sponsorItems = tree.root.findAllByProps({ title: '请我喝杯咖啡' });
+            expect(sponsorItems).toHaveLength(1);
+            if (lang === 'zh-Hans') {
+                // Pressing sponsor floats the overlay above Settings without closing or calling Modal.show
+                await act(async () => {
+                    sponsorItems[0].props.onPress();
+                });
+                expect(modalShow).not.toHaveBeenCalled();
+                expect(tree.root.findAllByProps({ testID: 'lmc-settings-dialog' })).toHaveLength(1);
+                const overlay = tree.root.findByProps({ testID: 'sponsor-dialog' });
+                expect(overlay).toBeDefined();
+                await act(async () => {
+                    overlay.props.onClose();
+                });
+                expect(tree.root.findAllByProps({ testID: 'sponsor-dialog' })).toHaveLength(0);
+                expect(tree.root.findAllByProps({ testID: 'lmc-settings-dialog' })).toHaveLength(1);
+            }
+            const searchInput = tree.root.findByType('TextInput');
+            await act(async () => {
+                searchInput.props.onChangeText('coffee');
+            });
+            const paneTexts = tree.root
+                .findByProps({ testID: 'settings-pane' })
+                .findAllByType('Text')
+                .map((n: any) => n.children.join(''));
+            expect(paneTexts).toContain('关于');
+            await act(async () => tree.unmount());
+        }
+
+        for (const lang of ['en', 'ja', 'fr', 'de', 'es', 'ru']) {
+            mockLanguage.current = lang;
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() }));
+            });
+            expect(tree.root.findAllByProps({ title: '请我喝杯咖啡' })).toHaveLength(0);
+            // Searching "coffee" should also not surface the About section for non-Chinese locales
+            const searchInput = tree.root.findByType('TextInput');
+            await act(async () => {
+                searchInput.props.onChangeText('coffee');
+            });
+            const paneTexts = tree.root
+                .findByProps({ testID: 'settings-pane' })
+                .findAllByType('Text')
+                .map((n: any) => n.children.join(''));
+            expect(paneTexts).not.toContain('关于');
+            await act(async () => tree.unmount());
+        }
+        vi.unstubAllGlobals();
+    });
+});

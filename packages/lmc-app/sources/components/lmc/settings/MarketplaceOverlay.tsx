@@ -1,0 +1,1290 @@
+import * as React from 'react';
+import {
+    ActivityIndicator,
+    Modal as RNModal,
+    Platform,
+    ScrollView,
+    TextInput,
+    View,
+    useWindowDimensions,
+} from 'react-native';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Ionicons } from '@expo/vector-icons';
+import { useUnistyles } from 'react-native-unistyles';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { getCurrentLanguage, isChineseLanguage } from '@/text';
+import { lmcColors } from '../lmcColors';
+import { lmcElevation, lmcSurfaceBorder } from '../elevation';
+import {
+    createPersonalMarketplaceItem,
+    estimateContextTokens,
+    renderMarketplaceWorkflow,
+    updateMarketplaceSubscription,
+    type CustomItemPayload,
+    type MarketplaceCategory,
+    type MarketplaceItemView,
+    type MarketplaceKind,
+} from '@/sync/apiMarketplace';
+import {
+    CUSTOM_STARTER_TEMPLATES,
+    deriveSafeSlug,
+    extractWorkflowPlaceholders,
+    hasForbiddenContextMarker,
+    parseMarkdownCapabilityImport,
+    parseMcpQuickImport,
+    tokenizeArgsLine,
+    type CustomStarterTemplate,
+    type ParsedMcpCandidate,
+} from '@/utils/lmc/customCapabilityParser';
+
+function FloatingBlurShell({
+    visible,
+    title,
+    subtitle,
+    onClose,
+    maxWidth = 540,
+    testID,
+    children,
+}: {
+    visible: boolean;
+    title: string;
+    subtitle?: string;
+    onClose: () => void;
+    maxWidth?: number;
+    testID?: string;
+    children: React.ReactNode;
+}) {
+    const { theme } = useUnistyles();
+    const { width, height } = useWindowDimensions();
+
+    React.useEffect(() => {
+        if (!visible || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                onClose();
+            }
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [visible, onClose]);
+
+    if (!visible) return null;
+
+    const card = (
+        <View
+            testID={testID}
+            style={{
+                width: Math.min(maxWidth, width - 28),
+                maxHeight: Math.min(680, height - 48),
+                borderRadius: 16,
+                overflow: 'hidden',
+                backgroundColor: theme.colors.surface,
+                ...lmcSurfaceBorder(theme),
+                ...lmcElevation(theme, 3),
+            }}
+        >
+            <View
+                style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    paddingHorizontal: 18,
+                    paddingVertical: 14,
+                    borderBottomWidth: 1,
+                    borderBottomColor: theme.colors.divider,
+                }}
+            >
+                <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text numberOfLines={1} style={{ fontSize: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                        {title}
+                    </Text>
+                    {subtitle ? (
+                        <Text numberOfLines={2} style={{ fontSize: 12.5, color: theme.colors.textSecondary, marginTop: 2, ...Typography.default() }}>
+                            {subtitle}
+                        </Text>
+                    ) : null}
+                </View>
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close"
+                    onPress={onClose}
+                    style={({ pressed }) => ({
+                        width: 32,
+                        height: 32,
+                        borderRadius: 16,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: pressed ? 0.65 : 1,
+                    })}
+                >
+                    <Ionicons name="close" size={19} color={theme.colors.text} />
+                </Pressable>
+            </View>
+            <ScrollView
+                style={{ flexGrow: 0 }}
+                contentContainerStyle={{ padding: 18, gap: 14 }}
+                keyboardShouldPersistTaps="handled"
+            >
+                {children}
+            </ScrollView>
+        </View>
+    );
+
+    if (Platform.OS === 'web') {
+        const reactDom = require('react-dom') as typeof import('react-dom');
+        if (typeof document === 'undefined') return null;
+        return reactDom.createPortal(
+            <View
+                style={{
+                    position: 'fixed' as any,
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    zIndex: 10200,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 16,
+                    backgroundColor: theme.dark ? 'rgba(6, 10, 18, 0.56)' : 'rgba(15, 23, 42, 0.36)',
+                    backdropFilter: 'blur(8px)',
+                    WebkitBackdropFilter: 'blur(8px)',
+                } as any}
+            >
+                <Pressable
+                    interaction="none"
+                    accessibilityRole="button"
+                    accessibilityLabel="Dismiss"
+                    onPress={onClose}
+                    style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                />
+                {card}
+            </View>,
+            document.body,
+        );
+    }
+
+    return (
+        <RNModal visible transparent animationType="fade" onRequestClose={onClose}>
+            <View
+                style={{
+                    flex: 1,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 16,
+                    backgroundColor: theme.dark ? 'rgba(6, 10, 18, 0.68)' : 'rgba(15, 23, 42, 0.44)',
+                }}
+            >
+                <Pressable
+                    interaction="none"
+                    onPress={onClose}
+                    style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                />
+                {card}
+            </View>
+        </RNModal>
+    );
+}
+
+export function ItemConfigOverlay({
+    item,
+    onClose,
+    onSaved,
+}: {
+    item: MarketplaceItemView | null;
+    onClose: () => void;
+    onSaved: () => Promise<void> | void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const [configDraft, setConfigDraft] = React.useState<Record<string, string>>({});
+    const [secretDraft, setSecretDraft] = React.useState<Record<string, string>>({});
+    const [clearSecretKeys, setClearSecretKeys] = React.useState<Record<string, boolean>>({});
+    const [enableOnSave, setEnableOnSave] = React.useState(true);
+    const [saving, setSaving] = React.useState(false);
+    const [error, setError] = React.useState<string | null>(null);
+
+    React.useEffect(() => {
+        if (!item) return;
+        const initCfg: Record<string, string> = {};
+        for (const f of item.fields) {
+            if (typeof f.value === 'string') initCfg[f.key] = f.value;
+        }
+        setConfigDraft(initCfg);
+        setSecretDraft({});
+        setClearSecretKeys({});
+        setEnableOnSave(true);
+        setError(null);
+    }, [item]);
+
+    if (!item) return null;
+
+    const fieldSpecs = item.mcp?.fields ?? [];
+    const statusByKey = new Map(item.fields.map((f) => [f.key, f]));
+
+    const handleSave = async () => {
+        setSaving(true);
+        setError(null);
+        try {
+            const config: Record<string, string> = {};
+            const secrets: Record<string, string> = {};
+            for (const spec of fieldSpecs) {
+                if (spec.secret) {
+                    if (clearSecretKeys[spec.key]) {
+                        secrets[spec.key] = '';
+                    } else if (secretDraft[spec.key]?.trim()) {
+                        secrets[spec.key] = secretDraft[spec.key].trim();
+                    }
+                } else {
+                    config[spec.key] = (configDraft[spec.key] ?? '').trim();
+                }
+            }
+            await updateMarketplaceSubscription(item.id, {
+                enabled: enableOnSave,
+                ...(Object.keys(config).length > 0 ? { config } : {}),
+                ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
+            });
+            await onSaved();
+            onClose();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : (zh ? '保存失败，请检查输入' : 'Failed to save configuration'));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const title = zh ? `配置 · ${item.name}` : `Configure · ${item.nameEn}`;
+    const subtitle = zh
+        ? '个人凭据将加密保存，仅注入你的会话运行环境。'
+        : 'Credentials are encrypted at rest and injected into your sessions.';
+
+    return (
+        <FloatingBlurShell visible={Boolean(item)} title={title} subtitle={subtitle} onClose={onClose} testID="marketplace-config-overlay">
+            {fieldSpecs.map((spec) => {
+                const st = statusByKey.get(spec.key);
+                const hasSavedSecret = spec.secret && (st?.source === 'personal' || st?.source === 'member' || Boolean(st?.configured));
+                return (
+                    <View key={spec.key} style={{ gap: 5 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {(zh ? spec.label : (spec.labelEn || spec.label))}{spec.required ? ' *' : ''}
+                            </Text>
+                            {hasSavedSecret ? (
+                                <Pressable
+                                    onPress={() => setClearSecretKeys((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))}
+                                    style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                                >
+                                    <Text style={{ fontSize: 11.5, color: clearSecretKeys[spec.key] ? '#DC2626' : colors.brand, ...Typography.default() }}>
+                                        {clearSecretKeys[spec.key]
+                                            ? (zh ? '保存时将清除' : 'Will clear on save')
+                                            : (zh ? '已加密保存 · 清除' : 'Saved · Clear')}
+                                    </Text>
+                                </Pressable>
+                            ) : null}
+                        </View>
+                        <TextInput
+                            value={spec.secret ? (secretDraft[spec.key] ?? '') : (configDraft[spec.key] ?? '')}
+                            onChangeText={(val) => {
+                                if (spec.secret) {
+                                    setSecretDraft((prev) => ({ ...prev, [spec.key]: val }));
+                                    if (val.trim()) setClearSecretKeys((prev) => ({ ...prev, [spec.key]: false }));
+                                } else {
+                                    setConfigDraft((prev) => ({ ...prev, [spec.key]: val }));
+                                }
+                            }}
+                            editable={!saving}
+                            secureTextEntry={spec.secret}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            placeholder={
+                                hasSavedSecret
+                                    ? (zh ? '留空保持原密钥不变，输入新值可覆盖' : 'Leave blank to keep existing secret')
+                                    : (spec.placeholder ?? '')
+                            }
+                            placeholderTextColor={colors.tertiary}
+                            style={{
+                                paddingHorizontal: 12,
+                                paddingVertical: 9,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                                backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh,
+                                color: theme.colors.text,
+                                fontSize: 13.5,
+                                ...Typography.default(),
+                                ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+                            }}
+                        />
+                        {(spec.helpText || spec.helpTextEn) ? (
+                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                {zh ? spec.helpText : (spec.helpTextEn || spec.helpText)}
+                            </Text>
+                        ) : null}
+                    </View>
+                );
+            })}
+
+            {error ? (
+                <Text style={{ fontSize: 12.5, color: '#DC2626', ...Typography.default() }}>{error}</Text>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10, paddingTop: 4 }}>
+                <Pressable
+                    onPress={onClose}
+                    disabled={saving}
+                    style={{
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: theme.colors.divider,
+                    }}
+                >
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '取消' : 'Cancel'}
+                    </Text>
+                </Pressable>
+                <Pressable
+                    testID="marketplace-config-save"
+                    onPress={() => void handleSave()}
+                    disabled={saving}
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingHorizontal: 16,
+                        paddingVertical: 8,
+                        borderRadius: 10,
+                        backgroundColor: colors.brand,
+                        opacity: saving ? 0.55 : 1,
+                    }}
+                >
+                    {saving ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
+                    <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                        {zh ? '保存并启用' : 'Save & Enable'}
+                    </Text>
+                </Pressable>
+            </View>
+        </FloatingBlurShell>
+    );
+}
+
+export function CustomExtensionOverlay({
+    visible,
+    defaultKind = 'mcp',
+    onClose,
+    onCreated,
+}: {
+    visible: boolean;
+    defaultKind?: MarketplaceKind;
+    onClose: () => void;
+    onCreated: () => Promise<void> | void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const zh = isChineseLanguage(getCurrentLanguage());
+
+    const [kind, setKind] = React.useState<MarketplaceKind>(defaultKind);
+    const [name, setName] = React.useState('');
+    const [description, setDescription] = React.useState('');
+    // MCP fields
+    const [serverName, setServerName] = React.useState('');
+    const [transport, setTransport] = React.useState<'http' | 'sse' | 'stdio'>('http');
+    const [url, setUrl] = React.useState('');
+    const [headersText, setHeadersText] = React.useState('');
+    const [command, setCommand] = React.useState('');
+    const [argsText, setArgsText] = React.useState('');
+    const [envText, setEnvText] = React.useState('');
+    // Skill / Workflow fields
+    const [slug, setSlug] = React.useState('');
+    const [content, setContent] = React.useState('');
+    // Out-of-the-box quick import & progressive disclosure state
+    const [smartPasteText, setSmartPasteText] = React.useState('');
+    const [importCandidates, setImportCandidates] = React.useState<ParsedMcpCandidate[]>([]);
+    const [selectedCandidateIdx, setSelectedCandidateIdx] = React.useState(0);
+    const [selectedTemplateId, setSelectedTemplateId] = React.useState<string | null>(null);
+    const [importNotice, setImportNotice] = React.useState<string | null>(null);
+    const [showAdvanced, setShowAdvanced] = React.useState(false);
+    const [saving, setSaving] = React.useState(false);
+    const [error, setError] = React.useState<string | null>(null);
+    const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+    const resetTransientQuickStart = React.useCallback(() => {
+        setSmartPasteText('');
+        setImportCandidates([]);
+        setSelectedCandidateIdx(0);
+        setSelectedTemplateId(null);
+        setImportNotice(null);
+        setShowAdvanced(false);
+        setError(null);
+    }, []);
+
+    React.useEffect(() => {
+        if (!visible) return;
+        setKind(defaultKind);
+        setName('');
+        setDescription('');
+        setServerName('');
+        setTransport('http');
+        setUrl('');
+        setHeadersText('');
+        setCommand('');
+        setArgsText('');
+        setEnvText('');
+        setSlug('');
+        setContent('');
+        resetTransientQuickStart();
+    }, [visible, defaultKind, resetTransientQuickStart]);
+
+    const handleSwitchKind = React.useCallback((nextKind: MarketplaceKind) => {
+        if (selectedTemplateId !== null) {
+            setName('');
+            setDescription('');
+            setServerName('');
+            setUrl('');
+            setHeadersText('');
+            setCommand('');
+            setArgsText('');
+            setEnvText('');
+            setSlug('');
+            setContent('');
+        }
+        setKind(nextKind);
+        setSelectedTemplateId(null);
+        setImportCandidates([]);
+        setSelectedCandidateIdx(0);
+        setImportNotice(null);
+        setShowAdvanced(false);
+        setError(null);
+    }, [selectedTemplateId]);
+
+    const applyMcpCandidate = React.useCallback((cand: ParsedMcpCandidate, idx: number, notice?: string) => {
+        setSelectedCandidateIdx(idx);
+        setName(cand.name);
+        if (cand.description) setDescription(cand.description);
+        setServerName(cand.serverName);
+        setTransport(cand.transport);
+        setUrl(cand.url ?? '');
+        setHeadersText(cand.headersText ?? '');
+        setCommand(cand.command ?? '');
+        setArgsText(cand.argsText ?? '');
+        setEnvText(cand.envText ?? '');
+        if ((cand.headersText && cand.headersText.trim()) || (cand.envText && cand.envText.trim())) {
+            setShowAdvanced(true);
+        }
+        setError(null);
+        if (notice) {
+            const secretSuffix = cand.secretHints.length > 0
+                ? (zh ? `（检测到凭据字段 ${cand.secretHints.join(' / ')}，提交后自动加密）` : ` (credentials ${cand.secretHints.join(', ')} will be encrypted on save)`)
+                : '';
+            setImportNotice(`${notice}${secretSuffix}`);
+        }
+    }, [zh]);
+
+    const handleParseMcpInput = React.useCallback((rawInput?: string) => {
+        const source = typeof rawInput === 'string' ? rawInput : smartPasteText;
+        const result = parseMcpQuickImport(source, zh);
+        if (!result.ok || result.candidates.length === 0) {
+            setError(result.error ?? (zh ? '无法识别该配置' : 'Unable to parse config'));
+            setImportNotice(null);
+            return;
+        }
+        setSelectedTemplateId(null);
+        setImportCandidates(result.candidates);
+        applyMcpCandidate(result.candidates[0], 0, result.summary);
+    }, [smartPasteText, zh, applyMcpCandidate]);
+
+    const handleApplyStarterTemplate = React.useCallback((tpl: CustomStarterTemplate) => {
+        setSelectedTemplateId(tpl.id);
+        setImportCandidates([]);
+        setSelectedCandidateIdx(0);
+        setName(zh ? tpl.name : tpl.nameEn);
+        setDescription(zh ? tpl.description : tpl.descriptionEn);
+        setError(null);
+        if (tpl.kind === 'mcp' && tpl.mcp) {
+            setServerName(tpl.mcp.serverName);
+            setTransport(tpl.mcp.transport);
+            setUrl(tpl.mcp.url ?? '');
+            setHeadersText(tpl.mcp.headersText ?? '');
+            setCommand(tpl.mcp.command ?? '');
+            setArgsText(tpl.mcp.argsText ?? '');
+            setEnvText(tpl.mcp.envText ?? '');
+            setShowAdvanced(Boolean(tpl.mcp.headersText || tpl.mcp.envText));
+        } else {
+            setSlug(tpl.slug ?? '');
+            setContent(zh ? (tpl.content ?? '') : (tpl.contentEn ?? tpl.content ?? ''));
+            setShowAdvanced(false);
+        }
+        setImportNotice(
+            zh
+                ? `已套用「${tpl.chipLabel}」开箱模板，可直接创建或按需微调`
+                : `Applied "${tpl.chipLabelEn}" starter template — ready to create or customize`,
+        );
+    }, [zh]);
+
+    const handleMarkdownContentChange = React.useCallback((nextText: string) => {
+        const wasEmpty = content.trim().length === 0;
+        setContent(nextText);
+        if (
+            wasEmpty
+            && nextText.trim().length >= 24
+            && !name.trim()
+            && (kind === 'skill' || kind === 'workflow' || kind === 'context')
+            && (/^---\n/.test(nextText.trim()) || /^#{1,2}\s+/m.test(nextText))
+        ) {
+            const parsed = parseMarkdownCapabilityImport(nextText, kind);
+            if (parsed.name) {
+                setName(parsed.name);
+                if (!description.trim() && parsed.description) {
+                    setDescription(parsed.description);
+                }
+                if (!slug.trim() && parsed.slug) {
+                    setSlug(parsed.slug);
+                }
+                setImportNotice(
+                    zh
+                        ? `已从粘贴内容自动识别名称「${parsed.name}」${parsed.description ? '与简介' : ''}`
+                        : `Auto-detected name "${parsed.name}"${parsed.description ? ' and description' : ''} from pasted Markdown`,
+                );
+            }
+        }
+    }, [content, name, description, slug, kind, zh]);
+
+    const handleSmartPasteChange = React.useCallback((nextText: string) => {
+        const delta = nextText.length - smartPasteText.length;
+        setSmartPasteText(nextText);
+        if (delta >= 10 && nextText.trim().length >= 10) {
+            const result = parseMcpQuickImport(nextText, zh);
+            if (result.ok && result.candidates.length > 0) {
+                setSelectedTemplateId(null);
+                setImportCandidates(result.candidates);
+                applyMcpCandidate(result.candidates[0], 0, result.summary);
+            }
+        }
+    }, [smartPasteText, zh, applyMcpCandidate]);
+
+    const handleImportWebFile = React.useCallback(async (file: File | null | undefined) => {
+        if (!file) return;
+        setError(null);
+        if (file.size > 128 * 1024) {
+            setError(zh ? '文件大小超过 128 KB 上限，请精简后再导入' : 'File exceeds 128 KB limit');
+            return;
+        }
+        try {
+            const text = await file.text();
+            if (kind === 'mcp') {
+                setSmartPasteText(text);
+                handleParseMcpInput(text);
+                return;
+            }
+            const parsed = parseMarkdownCapabilityImport(text, kind, file.name);
+            if (!parsed.content) {
+                setError(zh ? '所选文件内容为空' : 'Selected file is empty');
+                return;
+            }
+            const maxChars = kind === 'context' ? 32_768 : 65_536;
+            if (parsed.content.length > maxChars) {
+                setError(
+                    zh
+                        ? `文件内容超过 ${maxChars.toLocaleString()} 字符上限，请精简后再导入`
+                        : `File content exceeds the ${maxChars.toLocaleString()} character limit`,
+                );
+                return;
+            }
+            if (kind === 'context' && hasForbiddenContextMarker(parsed.content)) {
+                setError(zh ? '固定上下文内容不能包含系统保留标记' : 'Pinned context cannot contain reserved system markers');
+                return;
+            }
+            setSelectedTemplateId(null);
+            if (parsed.name) setName(parsed.name);
+            if (parsed.description) setDescription(parsed.description);
+            if (parsed.slug) setSlug(parsed.slug);
+            setContent(parsed.content);
+            setImportNotice(
+                zh
+                    ? `已导入 ${file.name}（自动识别${parsed.name ? '名称、' : ''}正文${kind === 'workflow' ? '与参数占位符' : ''}）`
+                    : `Imported ${file.name} and auto-filled fields`,
+            );
+        } catch (err) {
+            setError(err instanceof Error ? err.message : (zh ? '读取本地文件失败' : 'Failed to read file'));
+        }
+    }, [kind, zh, handleParseMcpInput]);
+
+    const effectiveSlug = React.useMemo(
+        () => deriveSafeSlug(
+            kind === 'mcp' ? (serverName.trim() || name.trim()) : (slug.trim() || name.trim()),
+            kind,
+            name.trim() || url.trim() || command.trim(),
+        ),
+        [kind, serverName, slug, name, url, command],
+    );
+
+    const workflowScan = React.useMemo(
+        () => (kind === 'workflow' ? extractWorkflowPlaceholders(content) : { inputs: [], unsupportedPlaceholders: [] }),
+        [kind, content],
+    );
+
+    const parseKvLines = (raw: string, primarySep: ':' | '='): Record<string, string> => {
+        const fallbackSep = primarySep === ':' ? '=' : ':';
+        const out: Record<string, string> = {};
+        for (const line of raw.split('\n')) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) continue;
+            const sepIdx = trimmed.includes(primarySep) ? trimmed.indexOf(primarySep) : trimmed.indexOf(fallbackSep);
+            if (sepIdx <= 0) continue;
+            const k = trimmed.slice(0, sepIdx).trim();
+            const v = trimmed.slice(sepIdx + 1).trim();
+            if (k && v) out[k] = v;
+        }
+        return out;
+    };
+
+    const handleSubmit = async () => {
+        setSaving(true);
+        setError(null);
+        try {
+            const cleanName = name.trim();
+            if (!cleanName) throw new Error(zh ? '请填写名称' : 'Name is required');
+            const normalizedSlug = deriveSafeSlug(
+                kind === 'mcp' ? (serverName.trim() || cleanName) : (slug.trim() || cleanName),
+                kind,
+                cleanName,
+            );
+
+            const payload: CustomItemPayload = {
+                kind,
+                name: cleanName,
+                description: description.trim(),
+                category: 'custom' as MarketplaceCategory,
+                enabled: true,
+            };
+
+            if (kind === 'mcp') {
+                const srvName = normalizedSlug;
+                if (transport === 'http' || transport === 'sse') {
+                    if (!url.trim()) throw new Error(zh ? '请填写远程 MCP 地址 (http/https)' : 'Remote MCP URL is required');
+                    const headers = parseKvLines(headersText, ':');
+                    payload.mcp = {
+                        serverName: srvName,
+                        transport,
+                        url: url.trim(),
+                        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+                        fields: [],
+                    };
+                } else {
+                    if (!command.trim()) throw new Error(zh ? '请填写 Stdio 启动命令' : 'Stdio command is required');
+                    const args = argsText.trim() ? tokenizeArgsLine(argsText.trim()) : [];
+                    const env = parseKvLines(envText, '=');
+                    payload.mcp = {
+                        serverName: srvName,
+                        transport: 'stdio',
+                        command: command.trim(),
+                        args,
+                        ...(Object.keys(env).length > 0 ? { env } : {}),
+                        fields: [],
+                    };
+                }
+            } else if (kind === 'skill') {
+                if (!content.trim()) throw new Error(zh ? '请填写 Skill 指令内容 (SKILL.md)' : 'Skill markdown content is required');
+                payload.skill = { slug: normalizedSlug, content: content.trim() };
+            } else if (kind === 'context') {
+                if (!content.trim()) throw new Error(zh ? '请填写固定上下文内容 (Markdown)' : 'Pinned context markdown content is required');
+                if (hasForbiddenContextMarker(content)) {
+                    throw new Error(zh ? '固定上下文内容不能包含系统保留标记' : 'Pinned context cannot contain reserved system markers');
+                }
+                payload.context = { slug: normalizedSlug, content: content.trim() };
+            } else {
+                if (!content.trim()) throw new Error(zh ? '请填写 Workflow 步骤模板' : 'Workflow template content is required');
+                payload.workflow = {
+                    slug: normalizedSlug,
+                    slashCommand: normalizedSlug,
+                    content: content.trim(),
+                    inputs: workflowScan.inputs,
+                    requiredMcps: [],
+                    requiredSkills: [],
+                };
+            }
+
+            await createPersonalMarketplaceItem(payload);
+            await onCreated();
+            onClose();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : (zh ? '创建失败' : 'Failed to create extension'));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const inputStyle = {
+        paddingHorizontal: 11,
+        paddingVertical: 8,
+        borderRadius: 9,
+        borderWidth: 1,
+        borderColor: theme.colors.divider,
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh,
+        color: theme.colors.text,
+        fontSize: 13,
+        ...Typography.default(),
+        ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+    };
+
+    const pillBtn = (active: boolean) => ({
+        paddingHorizontal: 11,
+        paddingVertical: 6,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: active ? colors.brand : theme.colors.divider,
+        backgroundColor: active ? `${colors.brand}1A` : 'transparent',
+    });
+
+    const starterTemplates = CUSTOM_STARTER_TEMPLATES[kind];
+    const hasMcpAdvancedContent = Boolean(headersText.trim() || envText.trim() || serverName.trim());
+
+    return (
+        <FloatingBlurShell
+            visible={visible}
+            title={zh ? '自定义添加能力' : 'Add Custom Capability'}
+            subtitle={zh ? '选开箱模板一键填入，或直接导入文件 / 粘贴配置自动识别，无需手写繁琐参数。' : 'Pick a starter template, import a file, or paste a config snippet to auto-fill.'}
+            onClose={onClose}
+            maxWidth={600}
+            testID="marketplace-custom-overlay"
+        >
+            {/* Kind selector */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {(['mcp', 'skill', 'workflow', 'context'] as MarketplaceKind[]).map((k) => (
+                    <Pressable key={k} onPress={() => handleSwitchKind(k)} style={pillBtn(kind === k)}>
+                        <Text style={{ fontSize: 12.5, color: kind === k ? colors.brand : theme.colors.text, ...Typography.default(kind === k ? 'semiBold' : undefined) }}>
+                            {k === 'mcp' ? 'MCP' : k === 'skill' ? 'Skill' : k === 'workflow' ? 'Workflow' : (zh ? '固定上下文' : 'Context')}
+                        </Text>
+                    </Pressable>
+                ))}
+            </View>
+
+            {/* Out-of-the-box Quick Start: Starter Templates + Local File Import + MCP Smart Paste */}
+            <View
+                testID="marketplace-custom-quickstart"
+                style={{
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: theme.colors.divider,
+                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
+                    padding: 12,
+                    gap: 9,
+                }}
+            >
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Ionicons name="sparkles-outline" size={14} color={colors.brand} />
+                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            {zh ? '开箱模板（点一下自动填好）' : 'Starter Templates (1-click fill)'}
+                        </Text>
+                    </View>
+                    {Platform.OS === 'web' ? (
+                        <>
+                            {React.createElement('input', {
+                                ref: fileInputRef,
+                                type: 'file',
+                                accept: kind === 'mcp' ? '.json,.txt,application/json' : '.md,.markdown,.txt,text/markdown,text/plain',
+                                style: { display: 'none' },
+                                onChange: (ev: any) => {
+                                    const picked = ev?.target?.files?.[0] as File | undefined;
+                                    if (ev?.target) ev.target.value = '';
+                                    void handleImportWebFile(picked);
+                                },
+                            })}
+                            <Pressable
+                                testID="marketplace-custom-import-file"
+                                onPress={() => fileInputRef.current?.click()}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: `${colors.brand}55`,
+                                    backgroundColor: `${colors.brand}12`,
+                                }}
+                            >
+                                <Ionicons name="cloud-upload-outline" size={13} color={colors.brand} />
+                                <Text style={{ fontSize: 12, color: colors.brand, ...Typography.default('semiBold') }}>
+                                    {kind === 'mcp'
+                                        ? (zh ? '导入 .json' : 'Import .json')
+                                        : (zh ? '导入 .md 文件' : 'Import .md')}
+                                </Text>
+                            </Pressable>
+                        </>
+                    ) : null}
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {starterTemplates.map((tpl) => {
+                        const active = selectedTemplateId === tpl.id;
+                        return (
+                            <Pressable
+                                key={tpl.id}
+                                testID={`marketplace-custom-tpl-${tpl.id}`}
+                                onPress={() => handleApplyStarterTemplate(tpl)}
+                                style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: active ? colors.brand : theme.colors.divider,
+                                    backgroundColor: active ? `${colors.brand}1A` : theme.colors.surface,
+                                }}
+                            >
+                                <Text style={{ fontSize: 12, color: active ? colors.brand : theme.colors.text, ...Typography.default(active ? 'semiBold' : undefined) }}>
+                                    {zh ? tpl.chipLabel : tpl.chipLabelEn}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+
+                {kind === 'mcp' ? (
+                    <View style={{ gap: 6, paddingTop: 2 }}>
+                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                            {zh
+                                ? '或直接粘贴 Cursor / Claude / Codex 的 mcpServers JSON、npx/uvx 命令、https:// 地址：'
+                                : 'Or paste mcpServers JSON, an npx/uvx/claude mcp add command, or an https:// URL:'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+                            <TextInput
+                                testID="marketplace-custom-mcp-smart-paste"
+                                value={smartPasteText}
+                                onChangeText={handleSmartPasteChange}
+                                multiline
+                                numberOfLines={2}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                placeholder={zh ? '例：{"mcpServers":{"fetch":{"command":"uvx","args":["mcp-server-fetch"]}}} 或 npx -y ...' : '{"mcpServers":{...}} or npx -y ... or https://...'}
+                                placeholderTextColor={colors.tertiary}
+                                style={[inputStyle, { flex: 1, minHeight: 46, maxHeight: 88, textAlignVertical: 'top', fontSize: 12 }]}
+                            />
+                            <Pressable
+                                testID="marketplace-custom-mcp-parse"
+                                onPress={() => handleParseMcpInput()}
+                                style={{
+                                    paddingHorizontal: 11,
+                                    paddingVertical: 10,
+                                    borderRadius: 9,
+                                    backgroundColor: colors.brand,
+                                    opacity: smartPasteText.trim() ? 1 : 0.45,
+                                }}
+                                disabled={!smartPasteText.trim()}
+                            >
+                                <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                    {zh ? '智能填入' : 'Auto-fill'}
+                                </Text>
+                            </Pressable>
+                        </View>
+                        {importCandidates.length > 1 ? (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                    {zh ? '选择服务：' : 'Select server:'}
+                                </Text>
+                                {importCandidates.map((cand, idx) => (
+                                    <Pressable
+                                        key={`${cand.serverName}-${idx}`}
+                                        onPress={() => applyMcpCandidate(cand, idx, zh ? `已切换至「${cand.name}」` : `Switched to "${cand.name}"`)}
+                                        style={pillBtn(selectedCandidateIdx === idx)}
+                                    >
+                                        <Text style={{ fontSize: 11.5, color: selectedCandidateIdx === idx ? colors.brand : theme.colors.text }}>
+                                            {cand.name}
+                                        </Text>
+                                    </Pressable>
+                                ))}
+                            </View>
+                        ) : null}
+                    </View>
+                ) : null}
+
+                {importNotice ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                        <Ionicons name="checkmark-circle" size={14} color="#16A34A" />
+                        <Text style={{ flex: 1, fontSize: 11.5, color: '#15803D', ...Typography.default() }}>
+                            {importNotice}
+                        </Text>
+                    </View>
+                ) : null}
+            </View>
+
+            <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '名称 *' : 'Name *'}</Text>
+                <TextInput value={name} onChangeText={setName} placeholder={zh ? '例如：周报整理助手 / 内部工单 MCP' : 'Display name'} placeholderTextColor={colors.tertiary} style={inputStyle} />
+            </View>
+
+            <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '简介（可选）' : 'Description (optional)'}</Text>
+                <TextInput value={description} onChangeText={setDescription} placeholder={zh ? '一句话说明什么时候用到它' : 'Short one-line summary'} placeholderTextColor={colors.tertiary} style={inputStyle} />
+            </View>
+
+            {kind === 'mcp' ? (
+                <>
+                    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '传输方式：' : 'Transport:'}</Text>
+                        {(['http', 'sse', 'stdio'] as const).map((tr) => (
+                            <Pressable key={tr} onPress={() => setTransport(tr)} style={pillBtn(transport === tr)}>
+                                <Text style={{ fontSize: 12, color: transport === tr ? colors.brand : theme.colors.text }}>
+                                    {tr === 'http' ? 'Remote HTTP' : tr === 'sse' ? 'Remote SSE' : 'Local Stdio'}
+                                </Text>
+                            </Pressable>
+                        ))}
+                    </View>
+                    {transport === 'stdio' ? (
+                        <>
+                            <View style={{ gap: 6 }}>
+                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '启动命令 (Command) *' : 'Command *'}</Text>
+                                <TextInput value={command} onChangeText={setCommand} autoCapitalize="none" autoCorrect={false} placeholder="npx / uvx / node / python3" placeholderTextColor={colors.tertiary} style={inputStyle} />
+                            </View>
+                            <View style={{ gap: 6 }}>
+                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '命令参数 (Args)' : 'Args'}</Text>
+                                <TextInput value={argsText} onChangeText={setArgsText} autoCapitalize="none" autoCorrect={false} placeholder="-y @modelcontextprotocol/server-memory" placeholderTextColor={colors.tertiary} style={inputStyle} />
+                            </View>
+                        </>
+                    ) : (
+                        <View style={{ gap: 6 }}>
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '远程地址 (URL) *' : 'URL *'}</Text>
+                            <TextInput value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} placeholder="https://example.com/mcp" placeholderTextColor={colors.tertiary} style={inputStyle} />
+                        </View>
+                    )}
+
+                    {/* Collapsible advanced MCP fields (Server Name + Headers/Env) */}
+                    <Pressable
+                        testID="marketplace-custom-advanced-toggle"
+                        onPress={() => setShowAdvanced((v) => !v)}
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            paddingVertical: 6,
+                            paddingHorizontal: 10,
+                            borderRadius: 9,
+                            backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
+                        }}
+                    >
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {zh
+                                ? `高级设置（标识：${effectiveSlug}${hasMcpAdvancedContent ? ' · 已填鉴权/环境变量' : ' · 鉴权头与环境变量可选'}）`
+                                : `Advanced (server: ${effectiveSlug}${hasMcpAdvancedContent ? ' · configured' : ' · optional auth/env'})`}
+                        </Text>
+                        <Ionicons name={showAdvanced ? 'chevron-up' : 'chevron-down'} size={15} color={theme.colors.textSecondary} />
+                    </Pressable>
+
+                    {showAdvanced ? (
+                        <View style={{ gap: 10 }}>
+                            <View style={{ gap: 6 }}>
+                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {zh ? 'Server 标识（留空自动生成）' : 'Server Name (auto-generated if empty)'}
+                                </Text>
+                                <TextInput value={serverName} onChangeText={setServerName} autoCapitalize="none" autoCorrect={false} placeholder={effectiveSlug} placeholderTextColor={colors.tertiary} style={inputStyle} />
+                            </View>
+                            {transport === 'stdio' ? (
+                                <View style={{ gap: 6 }}>
+                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Env ({zh ? '每行 KEY=VALUE，提交后加密隐藏' : 'KEY=VALUE per line, encrypted at rest'})</Text>
+                                    <TextInput value={envText} onChangeText={setEnvText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder="API_KEY=your-token" placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
+                                </View>
+                            ) : (
+                                <View style={{ gap: 6 }}>
+                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Headers ({zh ? '每行 Header: Value，提交后加密隐藏' : 'Header: Value per line, encrypted at rest'})</Text>
+                                    <TextInput value={headersText} onChangeText={setHeadersText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder="Authorization: Bearer your-token" placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
+                                </View>
+                            )}
+                        </View>
+                    ) : null}
+                </>
+            ) : (
+                <>
+                    <View style={{ gap: 6 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {kind === 'workflow'
+                                    ? (zh ? 'Workflow 指令模板 (Markdown) *' : 'Workflow Prompt Template *')
+                                    : kind === 'context'
+                                        ? (zh ? '固定注入上下文内容 (Markdown) *' : 'Pinned Context Content (Markdown) *')
+                                        : (zh ? 'SKILL.md 指令内容 *' : 'SKILL.md Content *')}
+                            </Text>
+                            {kind === 'context' ? (
+                                <Text
+                                    testID="marketplace-custom-context-tokens"
+                                    style={{ fontSize: 11.5, color: colors.brand, ...Typography.mono('semiBold') }}
+                                >
+                                    {zh
+                                        ? `预计 ~${estimateContextTokens(content).toLocaleString()} tokens · ${content.trim().length} 字`
+                                        : `~${estimateContextTokens(content).toLocaleString()} tokens · ${content.trim().length} chars`}
+                                </Text>
+                            ) : null}
+                        </View>
+                        <TextInput
+                            value={content}
+                            onChangeText={handleMarkdownContentChange}
+                            multiline
+                            numberOfLines={6}
+                            placeholder={kind === 'workflow'
+                                ? (zh ? '直接写执行步骤，用 {{doc_link}} / {{topic}} 定义运行参数...' : 'Write workflow steps using {{topic}} for dynamic inputs...')
+                                : kind === 'context'
+                                    ? (zh ? '可直接粘贴 AGENTS.md / 个人工作规范正文，粘贴带 # 标题会自动填名称...' : 'Paste personal conventions or AGENTS.md content...')
+                                    : (zh ? '可直接粘贴完整的 SKILL.md（含 frontmatter 或 # 标题会自动识别名称与简介）...' : 'Paste full SKILL.md (frontmatter or # title auto-fills name & description)...')}
+                            placeholderTextColor={colors.tertiary}
+                            style={[inputStyle, { minHeight: 136, textAlignVertical: 'top' }]}
+                        />
+                        {kind === 'workflow' ? (
+                            <View testID="marketplace-custom-workflow-vars" style={{ gap: 4 }}>
+                                {workflowScan.inputs.length > 0 ? (
+                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                                        <Text style={{ fontSize: 11.5, color: '#15803D' }}>
+                                            {zh ? `✓ 已自动识别 ${workflowScan.inputs.length} 个运行参数：` : `✓ Auto-detected ${workflowScan.inputs.length} inputs:`}
+                                        </Text>
+                                        {workflowScan.inputs.map((inp) => (
+                                            <View
+                                                key={inp.key}
+                                                style={{
+                                                    paddingHorizontal: 6,
+                                                    paddingVertical: 1.5,
+                                                    borderRadius: 6,
+                                                    backgroundColor: `${colors.brand}16`,
+                                                }}
+                                            >
+                                                <Text style={{ fontSize: 11, color: colors.brand, ...Typography.mono('semiBold') }}>
+                                                    {`{{${inp.key}}}`}
+                                                </Text>
+                                            </View>
+                                        ))}
+                                    </View>
+                                ) : (
+                                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                        {zh ? '提示：在正文里使用 {{topic}} 等英文占位符，运行工作流时会自动生成输入框。' : 'Tip: use {{topic}} placeholders to auto-generate runtime form inputs.'}
+                                    </Text>
+                                )}
+                                {workflowScan.unsupportedPlaceholders.length > 0 ? (
+                                    <Text style={{ fontSize: 11.5, color: '#B45309' }}>
+                                        {zh
+                                            ? `检测到非英文占位符 {{${workflowScan.unsupportedPlaceholders.join('}} / {{')}}}，如需生成输入框请改用英文变量名（如 {{topic}}）。`
+                                            : `Non-ASCII placeholders (${workflowScan.unsupportedPlaceholders.join(', ')}) require ASCII keys like {{topic}} to generate form inputs.`}
+                                    </Text>
+                                ) : null}
+                            </View>
+                        ) : null}
+                    </View>
+
+                    {/* Clean auto-generated slug preview with optional inline edit */}
+                    <View style={{ gap: 6 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                {kind === 'workflow'
+                                    ? (zh ? `斜杠命令：/${effectiveSlug}${slug.trim() ? '' : '（自动生成）'}` : `Slash command: /${effectiveSlug}${slug.trim() ? '' : ' (auto)'}`)
+                                    : (zh ? `能力标识：${effectiveSlug}${slug.trim() ? '' : '（自动生成）'}` : `Identifier: ${effectiveSlug}${slug.trim() ? '' : ' (auto)'}`)}
+                            </Text>
+                            <Pressable
+                                testID="marketplace-custom-advanced-toggle"
+                                onPress={() => setShowAdvanced((v) => !v)}
+                                style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                            >
+                                <Text style={{ fontSize: 12, color: colors.brand, ...Typography.default('semiBold') }}>
+                                    {showAdvanced
+                                        ? (zh ? '收起' : 'Hide')
+                                        : kind === 'workflow'
+                                            ? (zh ? '修改命令' : 'Edit command')
+                                            : (zh ? '自定义标识' : 'Edit slug')}
+                                </Text>
+                            </Pressable>
+                        </View>
+                        {showAdvanced ? (
+                            <TextInput
+                                value={slug}
+                                onChangeText={setSlug}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                placeholder={effectiveSlug}
+                                placeholderTextColor={colors.tertiary}
+                                style={inputStyle}
+                            />
+                        ) : null}
+                    </View>
+                </>
+            )}
+
+            {error ? <Text style={{ fontSize: 12.5, color: '#DC2626' }}>{error}</Text> : null}
+
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+                <Pressable onPress={onClose} disabled={saving} style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}>
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '取消' : 'Cancel'}</Text>
+                </Pressable>
+                <Pressable
+                    testID="marketplace-custom-submit"
+                    onPress={() => void handleSubmit()}
+                    disabled={saving}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.brand, opacity: saving ? 0.55 : 1 }}
+                >
+                    {saving ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
+                    <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                        {zh ? '创建并启用' : 'Create & Enable'}
+                    </Text>
+                </Pressable>
+            </View>
+        </FloatingBlurShell>
+    );
+}
+
+export function WorkflowRunOverlay({
+    item,
+    onClose,
+    onInsertPrompt,
+}: {
+    item: MarketplaceItemView | null;
+    onClose: () => void;
+    onInsertPrompt: (prompt: string) => void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const [inputs, setInputs] = React.useState<Record<string, string>>({});
+    const [running, setRunning] = React.useState(false);
+    const [error, setError] = React.useState<string | null>(null);
+
+    React.useEffect(() => {
+        if (!item?.workflow) return;
+        const defaults: Record<string, string> = {};
+        for (const inp of item.workflow.inputs) {
+            if (inp.defaultValue) defaults[inp.key] = inp.defaultValue;
+        }
+        setInputs(defaults);
+        setError(null);
+    }, [item]);
+
+    if (!item?.workflow) return null;
+
+    const handleRun = async () => {
+        setRunning(true);
+        setError(null);
+        try {
+            const res = await renderMarketplaceWorkflow(item.id, inputs);
+            onInsertPrompt(res.prompt);
+            onClose();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : (zh ? '渲染工作流失败' : 'Failed to render workflow'));
+        } finally {
+            setRunning(false);
+        }
+    };
+
+    return (
+        <FloatingBlurShell
+            visible={Boolean(item)}
+            title={`/${item.workflow.slashCommand} · ${zh ? item.name : item.nameEn}`}
+            subtitle={zh ? item.description : item.descriptionEn}
+            onClose={onClose}
+            testID="marketplace-workflow-run-overlay"
+        >
+            {item.workflow.inputs.map((inp) => (
+                <View key={inp.key} style={{ gap: 5 }}>
+                    <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                        {(zh ? inp.label : (inp.labelEn || inp.label))}{inp.required ? ' *' : ''}
+                    </Text>
+                    <TextInput
+                        value={inputs[inp.key] ?? ''}
+                        onChangeText={(val) => setInputs((prev) => ({ ...prev, [inp.key]: val }))}
+                        placeholder={inp.placeholder ?? ''}
+                        placeholderTextColor={colors.tertiary}
+                        style={{
+                            paddingHorizontal: 11,
+                            paddingVertical: 8,
+                            borderRadius: 9,
+                            borderWidth: 1,
+                            borderColor: theme.colors.divider,
+                            backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh,
+                            color: theme.colors.text,
+                            fontSize: 13,
+                            ...Typography.default(),
+                        }}
+                    />
+                </View>
+            ))}
+
+            <View
+                style={{
+                    padding: 11,
+                    borderRadius: 10,
+                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
+                    borderWidth: 1,
+                    borderColor: theme.colors.divider,
+                }}
+            >
+                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, marginBottom: 4, ...Typography.default('semiBold') }}>
+                    {zh ? '工作流模板预览' : 'Playbook Preview'}
+                </Text>
+                <Text style={{ fontSize: 12, lineHeight: 18, color: theme.colors.text, ...Typography.mono() }}>
+                    {item.workflow.content}
+                </Text>
+            </View>
+
+            {error ? <Text style={{ fontSize: 12.5, color: '#DC2626' }}>{error}</Text> : null}
+
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+                <Pressable onPress={onClose} style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}>
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '取消' : 'Cancel'}</Text>
+                </Pressable>
+                <Pressable
+                    onPress={() => void handleRun()}
+                    disabled={running}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.brand, opacity: running ? 0.6 : 1 }}
+                >
+                    {running ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Ionicons name="play" size={14} color="#FFFFFF" />}
+                    <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                        {zh ? '填入输入框执行' : 'Insert Into Composer'}
+                    </Text>
+                </Pressable>
+            </View>
+        </FloatingBlurShell>
+    );
+}
+
+export function ItemPreviewOverlay({
+    item,
+    onClose,
+}: {
+    item: MarketplaceItemView | null;
+    onClose: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const zh = isChineseLanguage(getCurrentLanguage());
+    if (!item) return null;
+    const body = item.skill?.content ?? item.workflow?.content ?? item.context?.content ?? '';
+    const contextTokens = item.context ? (item.estimatedTokens ?? estimateContextTokens(body)) : 0;
+    return (
+        <FloatingBlurShell
+            visible={Boolean(item)}
+            title={zh ? item.name : item.nameEn}
+            subtitle={item.skill
+                ? `SKILL · ${item.skill.slug}`
+                : item.workflow
+                    ? `WORKFLOW · /${item.workflow.slashCommand}`
+                    : item.context
+                        ? `CONTEXT · ${item.context.slug} · ${zh ? `预计约 ~${contextTokens.toLocaleString()} tokens` : `est. ~${contextTokens.toLocaleString()} tokens`}`
+                        : item.id}
+            onClose={onClose}
+            maxWidth={600}
+            testID="marketplace-preview-overlay"
+        >
+            <View
+                style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
+                    borderWidth: 1,
+                    borderColor: theme.colors.divider,
+                }}
+            >
+                <Text selectable style={{ fontSize: 12.5, lineHeight: 19, color: theme.colors.text, ...Typography.mono() }}>
+                    {body}
+                </Text>
+            </View>
+        </FloatingBlurShell>
+    );
+}

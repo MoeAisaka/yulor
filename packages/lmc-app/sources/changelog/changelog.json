@@ -1,0 +1,10 @@
+{
+  "latestTitle": "Yulor 2.0.65 — 个人开源版基线（多机三引擎、个人能力市场、局域网免密 SSH、隔离浏览器极速接管与移动端排版修复）",
+  "entries": [
+    {
+      "title": "Yulor 2.0.65 — 个人开源版基线（多机三引擎、个人能力市场、局域网免密 SSH、隔离浏览器极速接管与移动端排版修复）",
+      "summary": "2026-12-04 · Yulor 开源仓库聚焦为纯净单人多机自托管工作台（Community Edition · MIT），整合 Claude Code / OpenAI Codex / Google Antigravity 三引擎、中枢编排与 Worktree 隔离、个人能力市场（MCP / Skills / Workflows / 固定上下文）、个人多机局域网免密 SSH、极速隔离浏览器与 QA 诊断、24/7 定时巡检及本机 MCP 会话级 Bearer Token 鉴权，并修复移动端输入框按钮对齐问题。",
+      "markdown": "- **三引擎统一控制台与中枢编排（Agent `1.2.197`）**：统一纳管名下多台 macOS / Linux / Windows 执行机的 Claude Code、OpenAI Codex 与 Google Antigravity；支持跨引擎交接、Hub / Worker 并行编排与原生 Git Worktree 隔离、持久化会话内部邮件及 24/7 守护进程定时巡检。\n- **个人能力市场与开箱即用自定义弹窗**：整合 MCP（HTTP/SSE 与 Stdio）、Skills、斜杠工作流与固定注入上下文（实时估算 Token）；内置四类一键开箱模板、本地 `.md/.json` 导入、`mcpServers` JSON / CLI 命令智能粘贴识别、自动提取工作流 `{{变量}}` 与本机已装能力自动扫描。\n- **多台个人电脑局域网免密 SSH**：内置个人局域网设备引导弹窗与 `manage_lan_ssh` MCP 工具，生成专属密钥与一键 PowerShell/Shell 脚本，支持多行批量连通保存并严格拦截回环与本机地址。\n- **隔离浏览器极速分屏接管与 QA 诊断**：通过零开销 CDP 复用快路径、首包直出 WebP 首帧、`optimizeForSpeed` 编码、SHA-1 静态帧去重与自适应帧率大幅降低首屏与交互延迟；内置 `browser_inspect_diagnostics` 一键采集页面 Console Error、JS 异常、4xx/5xx 与慢请求。\n- **安全与体验打磨**：本机 Happy MCP 服务升级为会话级 32 字节随机 Bearer Token 鉴权（Claude `--mcp-config` 改用 `0o600` 临时文件）；修复移动端输入框底部工具栏按钮贴边碰撞与间距不均，统一 `30×30` 居中排布。"
+    }
+  ]
+}

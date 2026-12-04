@@ -1,0 +1,200 @@
+import { z } from 'zod';
+
+/** Non-secret CLI subscription slot label declared locally per device (never emails or tokens). */
+export const CliAccountSlotSchema = z.object({
+    poolId: z.string().regex(/^[a-zA-Z0-9._-]{1,48}$/).optional(),
+    label: z.string().min(1).max(40).optional(),
+    egress: z.string().min(1).max(40).optional(),
+});
+export const CliAccountsMetadataSchema = z.object({
+    claude: CliAccountSlotSchema.optional(),
+    codex: CliAccountSlotSchema.optional(),
+    agy: CliAccountSlotSchema.optional(),
+});
+export type CliAccountSlot = z.infer<typeof CliAccountSlotSchema>;
+export type CliAccountsMetadata = z.infer<typeof CliAccountsMetadataSchema>;
+
+/** Sanitized dashboard projection; no identities, tokens, raw errors or other dashboard sources. */
+export const AccountQuotaWindowSchema = z.object({
+    id: z.enum(['five_hour', 'seven_day', 'fable_week']),
+    remaining: z.number().finite().min(0).max(100).nullable(),
+    resetsAt: z.number().finite().positive().nullable(), // milliseconds
+    durationMins: z.number().finite().positive().nullable(),
+    pending: z.boolean(),
+});
+export const AccountQuotaProviderSchema = z.object({
+    engine: z.enum(['codex', 'claude', 'agy']),
+    /** Optional logical subscription pool shared by devices signed into the same CLI account. */
+    poolId: z.string().regex(/^[a-zA-Z0-9._-]{1,48}$/).optional(),
+    /** Optional human-friendly subscription label (e.g. "Gemini #1"). */
+    accountLabel: z.string().min(1).max(40).optional(),
+    /** Optional egress / proxy route label (e.g. "US-Resi", "JP-Node"). */
+    egressLabel: z.string().min(1).max(40).optional(),
+    /** Source machine identity (populated during multi-machine aggregation). */
+    machineId: z.string().max(128).optional(),
+    machineIds: z.array(z.string().max(128)).max(16).optional(),
+    machineNames: z.array(z.string().max(80)).max(16).optional(),
+    status: z.enum(['ready', 'region_restricted', 'sign_in_required', 'unavailable', 'not_installed']).optional(),
+    checkedAt: z.number().finite().positive().optional(),
+    groups: z.array(z.object({
+        id: z.enum(['gemini', 'claude_gpt']),
+        windows: z.array(AccountQuotaWindowSchema).max(2),
+    })).max(2).optional(),
+    plan: z.string().max(40).nullable(),
+    capturedAt: z.number().finite().positive().nullable(),
+    refreshFailed: z.boolean(),
+    stale: z.boolean(),
+    windows: z.array(AccountQuotaWindowSchema).max(3),
+    usageCredits: z.object({
+        balance: z.number().finite().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+        unlimited: z.boolean(), capturedAt: z.number().finite().positive(), stale: z.boolean(),
+    }).nullable().optional(),
+    supplemental: z.object({
+        remaining: z.number().finite().min(0).max(100).nullable(),
+        capturedAt: z.number().finite().positive().nullable(),
+        resetsAt: z.number().finite().positive().nullable(),
+        pending: z.boolean(),
+        stale: z.boolean(),
+    }).nullable().optional(),
+    resetCredits: z.object({ count: z.number().int().min(0), expiresAt: z.number().finite().positive().nullable() }).nullable(),
+});
+export const AccountQuotaSnapshotSchema = z.object({
+    providers: z.array(AccountQuotaProviderSchema).max(24),
+    refreshing: z.boolean().optional(),
+});
+export type AccountQuotaWindow = z.infer<typeof AccountQuotaWindowSchema>;
+export type AccountQuotaProvider = z.infer<typeof AccountQuotaProviderSchema>;
+export type AccountQuotaSnapshot = z.infer<typeof AccountQuotaSnapshotSchema>;
+
+const ENGINE_SORT_RANK: Record<AccountQuotaProvider['engine'], number> = {
+    codex: 0,
+    claude: 1,
+    agy: 2,
+};
+
+function quotaSampleScore(provider: AccountQuotaProvider): [number, number] {
+    const ready = provider.engine === 'agy'
+        ? (provider.status === 'ready' && !provider.stale ? 2 : provider.capturedAt != null ? 1 : 0)
+        : (!provider.stale && provider.capturedAt != null ? 2 : provider.capturedAt != null ? 1 : 0);
+    const ts = provider.capturedAt ?? provider.checkedAt ?? 0;
+    return [ready, ts];
+}
+
+function isBetterQuotaSample(candidate: AccountQuotaProvider, current: AccountQuotaProvider): boolean {
+    const [cReady, cTs] = quotaSampleScore(candidate);
+    const [curReady, curTs] = quotaSampleScore(current);
+    if (cReady !== curReady) return cReady > curReady;
+    return cTs > curTs;
+}
+
+export interface MachineQuotaSourceEntry {
+    machineId: string;
+    machineName?: string;
+    snapshot: AccountQuotaSnapshot;
+}
+
+/**
+ * Merge per-machine quota snapshots into one multi-pool snapshot:
+ * - Providers sharing the same `(engine, poolId)` merge into a single subscription pool,
+ *   keeping the freshest ready sample and combining attached device lists.
+ * - Providers with distinct `poolId`s (or without `poolId` on different devices) stay
+ *   separate so independent per-machine CLI accounts are never conflated or summed.
+ */
+export function mergeMachineQuotaSnapshots(entries: readonly MachineQuotaSourceEntry[]): AccountQuotaSnapshot {
+    const groups = new Map<string, {
+        winner: AccountQuotaProvider;
+        machineIds: string[];
+        machineNames: string[];
+    }>();
+
+    for (const entry of entries) {
+        const name = entry.machineName?.trim() || undefined;
+        for (const rawProvider of entry.snapshot.providers) {
+            const key = rawProvider.poolId
+                ? `${rawProvider.engine}::pool:${rawProvider.poolId}`
+                : `${rawProvider.engine}::machine:${entry.machineId}`;
+            const candidate: AccountQuotaProvider = {
+                ...rawProvider,
+                machineId: rawProvider.machineId ?? entry.machineId,
+            };
+            const existing = groups.get(key);
+            if (!existing) {
+                const machineIds = rawProvider.machineIds?.length ? [...rawProvider.machineIds] : [entry.machineId];
+                const machineNames = rawProvider.machineNames?.length
+                    ? [...rawProvider.machineNames]
+                    : (name ? [name] : []);
+                groups.set(key, { winner: candidate, machineIds, machineNames });
+                continue;
+            }
+            for (const id of rawProvider.machineIds?.length ? rawProvider.machineIds : [entry.machineId]) {
+                if (id && !existing.machineIds.includes(id)) existing.machineIds.push(id);
+            }
+            for (const mn of rawProvider.machineNames?.length ? rawProvider.machineNames : (name ? [name] : [])) {
+                if (mn && !existing.machineNames.includes(mn)) existing.machineNames.push(mn);
+            }
+            if (isBetterQuotaSample(candidate, existing.winner)) {
+                existing.winner = {
+                    ...candidate,
+                    accountLabel: candidate.accountLabel ?? existing.winner.accountLabel,
+                    egressLabel: candidate.egressLabel ?? existing.winner.egressLabel,
+                    plan: candidate.plan ?? existing.winner.plan,
+                };
+            } else {
+                existing.winner = {
+                    ...existing.winner,
+                    accountLabel: existing.winner.accountLabel ?? candidate.accountLabel,
+                    egressLabel: existing.winner.egressLabel ?? candidate.egressLabel,
+                    plan: existing.winner.plan ?? candidate.plan,
+                };
+            }
+        }
+    }
+
+    const providers = [...groups.values()]
+        .map(({ winner, machineIds, machineNames }): AccountQuotaProvider => ({
+            ...winner,
+            machineIds: machineIds.slice(0, 16),
+            ...(machineNames.length > 0 ? { machineNames: machineNames.slice(0, 16) } : {}),
+        }))
+        .sort((a, b) => {
+            const rankDiff = ENGINE_SORT_RANK[a.engine] - ENGINE_SORT_RANK[b.engine];
+            if (rankDiff !== 0) return rankDiff;
+            const aKey = a.accountLabel ?? a.poolId ?? a.machineNames?.[0] ?? a.machineId ?? '';
+            const bKey = b.accountLabel ?? b.poolId ?? b.machineNames?.[0] ?? b.machineId ?? '';
+            return aKey.localeCompare(bKey);
+        })
+        .slice(0, 24);
+
+    return {
+        providers,
+        refreshing: entries.some((entry) => entry.snapshot.refreshing === true),
+    };
+}
+
+const DAY_MS = 86_400_000;
+const PACE_BUFFER_MS = 12 * 3_600_000;
+
+/** Rolling 24h dynamic pace with a 12h daytime burst buffer that tapers
+ * smoothly to 0 over the final 24h before reset (continuous, zero day-step jumps). */
+export function quotaDailyPace(window: AccountQuotaWindow, now: number) {
+    if (window.pending || !window.resetsAt || !window.durationMins) return null;
+    const total = window.durationMins * 60_000;
+    const left = window.resetsAt - now;
+    const days = total / DAY_MS;
+    if (days < 1 || left <= 0 || left > total) return null;
+    const day = Math.min(Math.ceil(days), Math.floor((total - left) / DAY_MS) + 1);
+    const buffer = left >= DAY_MS ? PACE_BUFFER_MS : PACE_BUFFER_MS * (left / DAY_MS);
+    const floor = Math.max(0, Math.min(100, ((left - buffer) / total) * 100));
+    return { day, days: Math.round(days), floor };
+}
+
+/** Dashboard convention: a full Fable pool consumes 50 weekly points.
+ * This is a visualization assumption, not a provider guarantee or extra quota. */
+export function fableWeeklyShare(weekly: number | null, fable: number | null) {
+    if (weekly === null || fable === null || !Number.isFinite(weekly) || !Number.isFinite(fable)) return null;
+    const weeklyLeft = Math.max(0, Math.min(100, weekly));
+    const fableLeft = Math.max(0, Math.min(100, fable));
+    const need = fableLeft * 0.5;
+    return { need, spent: 50 - need, covered: Math.min(need, weeklyLeft),
+        overflow: Math.max(0, need - weeklyLeft), reachPoolPercent: Math.min(100, weeklyLeft * 2) };
+}

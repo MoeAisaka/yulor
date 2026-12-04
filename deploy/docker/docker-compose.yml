@@ -1,0 +1,70 @@
+name: yulor
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-lmc}
+      MYSQL_USER: ${MYSQL_USER:-lmc}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_bin']
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 --silent']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  yulor:
+    image: ghcr.io/moeaisaka/yulor:${YULOR_VERSION:-latest}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: mysql://${MYSQL_USER:-lmc}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-lmc}
+      LMC_BIND_HOST: 0.0.0.0
+      LMC_WEB_DIR: /srv/web
+      DATA_DIR: /srv/data
+      PORT: ${PORT:-4193}
+    ports:
+      - '${YULOR_BIND_IP:-127.0.0.1}:${PORT:-4193}:${PORT:-4193}'
+    volumes:
+      - yulor-data:/srv/data
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'node -e "fetch(\"http://127.0.0.1:\" + (process.env.PORT || 4193) + \"/health\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  # Optional automatic HTTPS reverse proxy (Let's Encrypt + WebSocket support).
+  # Enable with: docker compose --profile caddy up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: ['caddy']
+    restart: unless-stopped
+    environment:
+      YULOR_DOMAIN: ${YULOR_DOMAIN:?Set YULOR_DOMAIN in .env when using the caddy profile}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      yulor:
+        condition: service_healthy
+
+volumes:
+  mysql-data:
+  yulor-data:
+  caddy-data:
+  caddy-config:

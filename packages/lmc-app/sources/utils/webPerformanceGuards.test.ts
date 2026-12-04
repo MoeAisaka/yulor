@@ -1,0 +1,147 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isWebDocumentHidden } from './webVisibility';
+
+const src = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8');
+const stripComments = (code: string) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+
+describe('Web GPU / CPU / background-tab performance guards', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('detects document.hidden safely across web and non-DOM runtimes', () => {
+        expect(isWebDocumentHidden()).toBe(false);
+        vi.stubGlobal('document', { hidden: true });
+        expect(isWebDocumentHidden()).toBe(true);
+        vi.stubGlobal('document', { hidden: false });
+        expect(isWebDocumentHidden()).toBe(false);
+    });
+
+    it('keeps composer working rainbow perimeter-tracking, contour-masked bloom blur-free, uncapped on wide displays, and hidden-pausable', () => {
+        const rainbowCss = stripComments(src('utils/lmcRainbow.ts'));
+        expect(rainbowCss).not.toContain('100vmax');
+        expect(rainbowCss).not.toContain('min(1024px');
+        expect(rainbowCss).not.toMatch(/filter:\s*blur\(/);
+        expect(rainbowCss).not.toContain('box-shadow');
+        expect(rainbowCss).toContain('offset-path: inset(12px round 20px)');
+        expect(rainbowCss).toContain('offset-path: inset(0 round 21.5px)');
+        expect(rainbowCss).toContain('offset-rotate: 0deg');
+        expect(rainbowCss).toContain('circle closest-side');
+        expect(rainbowCss).toContain('-webkit-mask-box-image-slice: 36 fill');
+        expect(rainbowCss).toContain('@keyframes lmc-rainbow-orbit');
+        expect(rainbowCss).toContain('@keyframes lmc-rainbow-breathe');
+        expect(rainbowCss).toContain('data-lmc-bloom="true"');
+        expect(rainbowCss).toContain('data-lmc-page-hidden="true"');
+        expect(rainbowCss).toContain('data-lmc-motion="off"');
+
+        const agentInput = src('components/AgentInput.tsx');
+        const rainbowMounts = agentInput.match(/lmcRainbow:\s*'true'/g) ?? [];
+        expect(rainbowMounts.length).toBe(1);
+        expect(agentInput).toContain("lmcBloom: 'true'");
+        expect(agentInput).toContain('left: 4, right: 4, top: -12, bottom: -12');
+    });
+
+    it('keeps bottom transcript fade blur-free while frosting the top header veil against text bleed-through', () => {
+        const themeCss = src('theme.css');
+        const fadeStart = themeCss.indexOf('[data-lmc-composer-fade]::before');
+        const fadeEnd = themeCss.indexOf('}', fadeStart);
+        const fadeRule = themeCss.slice(fadeStart, fadeEnd + 1);
+        expect(fadeRule).not.toContain('backdrop-filter');
+
+        const chatHeader = src('components/ChatHeaderView.tsx');
+        expect(chatHeader).toContain("backdropFilter: 'blur(16px) saturate(1.12)'");
+        expect(chatHeader).toContain("rgba(0, 0, 0, 0.02) 91%, transparent 100%");
+        expect(chatHeader).toContain('+ 76');
+        expect(chatHeader).toContain("lmcChatBackdrop: 'true'");
+        expect(chatHeader).not.toContain('{!isTablet && (');
+
+        // Floating top notices/banners, resource popover, and tool overlay must sit above
+        // the header's zIndex 1000 frosted webScrim so they are never blurred by it.
+        const sessionView = src('-session/SessionView.tsx');
+        const headerIdx = sessionView.indexOf("lmcSessionHeader: 'true'");
+        const noticeIdx = sessionView.indexOf('<NewVersionNotice />');
+        expect(headerIdx).toBeGreaterThan(-1);
+        expect(noticeIdx).toBeGreaterThan(headerIdx);
+        expect(sessionView).toContain('zIndex: 1050');
+        expect(sessionView).toContain('zIndex: 1060');
+        expect(src('components/lmc/SessionToolOverlay.tsx')).toContain('zIndex: 1080');
+    });
+
+    it('defines compositor-only Web status animations and global hidden-tab animation pause', () => {
+        const themeCss = src('theme.css');
+        expect(themeCss).toContain('@keyframes lmc-ring-spin');
+        expect(themeCss).toContain('@keyframes lmc-ring-pulse');
+        expect(themeCss).toContain('@keyframes lmc-dot-pulse');
+        expect(themeCss).toContain('@keyframes lmc-skeleton-pulse');
+        expect(themeCss).toContain('html[data-lmc-page-hidden="true"] *');
+        expect(themeCss).toContain('animation-play-state: paused !important');
+
+        const runtime = src('components/lmc/PersonalizationRuntime.tsx');
+        expect(runtime).toContain('lmcPageHidden');
+        expect(runtime).toContain('visibilitychange');
+    });
+
+    it('keeps Web status indicators off Reanimated rAF loops and avoids box-shadow animation repaints', () => {
+        const ring = src('components/lmc/SessionStatusRing.tsx');
+        expect(ring).toContain("if (Platform.OS === 'web') return;");
+        expect(ring).toContain('lmcRingAnim');
+        expect(ring).toContain('return () => {');
+
+        const dot = src('components/StatusDot.tsx');
+        expect(dot).toContain("if (Platform.OS === 'web') return;");
+        expect(dot).toContain('lmcDotPulse');
+        expect(dot).toContain('cancelAnimation(opacity)');
+
+        const enter = src('components/lmc/SessionContentEnter.tsx');
+        expect(enter).toContain("if (Platform.OS === 'web' || reduceMotion) return;");
+        expect(enter).toContain('lmcSkeletonPulse');
+        expect(enter).toContain('cancelAnimation(pulse)');
+
+        const indicator = stripComments(src('components/SessionStatusIndicator.web.tsx'));
+        expect(indicator).not.toContain('box-shadow');
+        expect(indicator).not.toContain('steps(');
+        expect(indicator).toContain('ease-in-out');
+    });
+
+    it('keeps foreground animations smooth while preserving unfocused idle freeze, zero-clone session switching, and retired /settings/usage', () => {
+        const themeCss = stripComments(src('theme.css'));
+        expect(themeCss).toContain('lmc-ring-spin 1.05s linear infinite');
+        expect(themeCss).toContain('lmc-ring-pulse 1.8s ease-in-out infinite');
+        expect(themeCss).toContain('lmc-dot-pulse 2s ease-in-out infinite');
+        expect(themeCss).not.toContain('steps(');
+        expect(themeCss).toContain('html[data-lmc-window-idle="true"] *');
+        expect(themeCss).toContain('contain: layout style');
+
+        const rainbowCss = stripComments(src('utils/lmcRainbow.ts'));
+        expect(rainbowCss).not.toContain('steps(');
+        expect(rainbowCss).toContain('data-lmc-window-idle="true"');
+
+        const usageRoute = stripComments(src('app/(app)/settings/usage.tsx'));
+        expect(usageRoute).toContain("router.replace('/')");
+        expect(usageRoute).toContain('openUsage(');
+        expect(usageRoute).not.toContain('Stack.Screen');
+
+        const usageDialog = stripComments(src('components/lmc/UsageDialog.tsx'));
+        expect(usageDialog).not.toContain('@/app/(app)/settings/usage');
+
+        const runtime = src('components/lmc/PersonalizationRuntime.tsx');
+        expect(runtime).toContain('lmcWindowIdle');
+        expect(runtime).toContain('WINDOW_BLUR_IDLE_MS');
+
+        const reveal = stripComments(src('components/lmc/useSessionReveal.ts'));
+        expect(reveal).not.toContain('cloneNode');
+        expect(reveal).not.toContain('querySelectorAll');
+
+        const chatList = src('components/ChatList.tsx');
+        expect(chatList).toContain("windowSize={Platform.OS === 'web' ? 7 : 21}");
+
+        const markdownView = src('components/markdown/MarkdownView.tsx');
+        expect(markdownView).toContain('loading="lazy"');
+        expect(markdownView).toContain('decoding="async"');
+
+        const syncSource = src('sync/sync.ts');
+        expect(syncSource).toContain('this.encryptionCache.clearSessionCache(evicted)');
+    });
+});

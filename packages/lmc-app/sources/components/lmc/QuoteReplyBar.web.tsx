@@ -1,0 +1,506 @@
+import * as React from 'react';
+import { createPortal } from 'react-dom';
+import { useUnistyles } from 'react-native-unistyles';
+import { Ionicons } from '@expo/vector-icons';
+import { t } from '@/text';
+import { Modal } from '@/modal';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { canCopyImage } from '@/components/markdown/tableCopy';
+import {
+    clampFloatingBarPosition,
+    createQuoteBarScheduler,
+    formatQuotedReply,
+    QUOTE_BAR_TIMING,
+} from '@/utils/lmc/quoteReply';
+import { extractMessageSelection, type ExtractedSelection } from '@/utils/lmc/selectionExtract';
+import { writePlainTextToClipboard, writeRichTextToClipboard } from '@/utils/lmc/richClipboard';
+import { showToast } from './Toast';
+import { useWorkspaceBus } from './workspaceBusStore';
+import { lmcColors } from './lmcColors';
+
+interface SelectionSnapshot extends ExtractedSelection {
+    left: number;
+    top: number;
+    isAgentMessage: boolean;
+}
+
+interface ImageExportJob {
+    markdown: string;
+    resolve: (blob: Blob) => void;
+    reject: (error: unknown) => void;
+}
+
+function closestSelectableMessageContainer(node: Node | null): HTMLElement | null {
+    let cur: Node | null = node;
+    while (cur) {
+        if (
+            cur instanceof HTMLElement
+            && (cur.dataset.lmcSelectableMessage === 'true' || cur.dataset.lmcAgentMessage === 'true')
+        ) {
+            return cur;
+        }
+        cur = cur.parentNode;
+    }
+    return null;
+}
+
+function isInsideIgnoredArea(node: Node | null): boolean {
+    let cur: Node | null = node;
+    while (cur) {
+        if (cur instanceof HTMLElement && cur.dataset.lmcCopyIgnore === 'true') {
+            return true;
+        }
+        cur = cur.parentNode;
+    }
+    return false;
+}
+
+function prefersInstantMotion(): boolean {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return true;
+    if (document.documentElement.getAttribute('data-lmc-motion') === 'off') return true;
+    return typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
+    sessionId: string;
+    allowSideAsk?: boolean;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const [selection, setSelection] = React.useState<SelectionSnapshot | null>(null);
+    const [barState, setBarState] = React.useState<'entering' | 'open' | 'closing'>('entering');
+    const [canReposition, setCanReposition] = React.useState(false);
+    const [imageJob, setImageJob] = React.useState<ImageExportJob | null>(null);
+    const imageBusyRef = React.useRef(false);
+    const imageNodeRef = React.useRef<HTMLDivElement>(null);
+    const barRef = React.useRef<HTMLDivElement>(null);
+    const selectionRef = React.useRef<SelectionSnapshot | null>(null);
+    const barStateRef = React.useRef<'entering' | 'open' | 'closing'>('entering');
+    const exitTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const enterRafRef = React.useRef<number | null>(null);
+
+    selectionRef.current = selection;
+    barStateRef.current = barState;
+
+    const cancelAnimationTimers = React.useCallback(() => {
+        if (exitTimerRef.current !== null) {
+            clearTimeout(exitTimerRef.current);
+            exitTimerRef.current = null;
+        }
+        if (enterRafRef.current !== null) {
+            cancelAnimationFrame(enterRafRef.current);
+            enterRafRef.current = null;
+        }
+    }, []);
+
+    const dismissBar = React.useCallback((instant = false) => {
+        if (!selectionRef.current) return;
+        if (enterRafRef.current !== null) {
+            cancelAnimationFrame(enterRafRef.current);
+            enterRafRef.current = null;
+        }
+        if (instant || prefersInstantMotion()) {
+            if (exitTimerRef.current !== null) {
+                clearTimeout(exitTimerRef.current);
+                exitTimerRef.current = null;
+            }
+            setCanReposition(false);
+            setSelection(null);
+            return;
+        }
+        if (barStateRef.current === 'closing') return;
+        setBarState('closing');
+        if (exitTimerRef.current !== null) clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = setTimeout(() => {
+            exitTimerRef.current = null;
+            setCanReposition(false);
+            setSelection(null);
+        }, QUOTE_BAR_TIMING.exitDurationMs);
+    }, []);
+
+    const showBar = React.useCallback((next: SelectionSnapshot) => {
+        if (exitTimerRef.current !== null) {
+            clearTimeout(exitTimerRef.current);
+            exitTimerRef.current = null;
+        }
+        const alreadyOpen = Boolean(selectionRef.current) && barStateRef.current === 'open';
+        if (alreadyOpen) {
+            setCanReposition(true);
+            setSelection(next);
+            return;
+        }
+        if (prefersInstantMotion()) {
+            setCanReposition(false);
+            setSelection(next);
+            setBarState('open');
+            return;
+        }
+        setCanReposition(false);
+        setSelection(next);
+        setBarState('entering');
+        if (enterRafRef.current !== null) cancelAnimationFrame(enterRafRef.current);
+        enterRafRef.current = requestAnimationFrame(() => {
+            enterRafRef.current = requestAnimationFrame(() => {
+                enterRafRef.current = null;
+                setBarState('open');
+            });
+        });
+    }, []);
+
+    React.useEffect(() => () => cancelAnimationTimers(), [cancelAnimationTimers]);
+
+    React.useEffect(() => {
+        if (!imageJob || !imageNodeRef.current) return;
+        let cancelled = false;
+        import('@/utils/messageImage.web')
+            .then((mod) => mod.renderMessageImage(imageNodeRef.current!))
+            .then(
+                (blob) => { if (!cancelled) imageJob.resolve(blob); },
+                (err) => { if (!cancelled) imageJob.reject(err); },
+            );
+        return () => {
+            cancelled = true;
+            imageJob.reject(new Error(t('lmc.messageImage.cancelled')));
+        };
+    }, [imageJob]);
+
+    React.useEffect(() => {
+        if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+        const isSelectionCollapsed = () => {
+            const sel = window.getSelection();
+            return !sel || sel.isCollapsed || sel.rangeCount === 0 || sel.toString().trim().length < 1;
+        };
+
+        const readSelection = () => {
+            const sel = window.getSelection();
+            if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+                dismissBar();
+                return;
+            }
+            const raw = sel.toString().trim();
+            if (raw.length < 1) {
+                dismissBar();
+                return;
+            }
+            if (isInsideIgnoredArea(sel.anchorNode) && isInsideIgnoredArea(sel.focusNode)) {
+                dismissBar();
+                return;
+            }
+            const anchorHost = closestSelectableMessageContainer(sel.anchorNode);
+            const focusHost = closestSelectableMessageContainer(sel.focusNode);
+            if (!anchorHost || !focusHost) {
+                dismissBar();
+                return;
+            }
+            if (
+                anchorHost.dataset.lmcSessionId !== props.sessionId
+                || focusHost.dataset.lmcSessionId !== props.sessionId
+            ) {
+                dismissBar();
+                return;
+            }
+            const range = sel.getRangeAt(0);
+            const rect = range.getBoundingClientRect();
+            if (rect.width <= 0 && rect.height <= 0) {
+                dismissBar();
+                return;
+            }
+
+            const commonHost = anchorHost === focusHost ? anchorHost : (anchorHost.parentElement ?? anchorHost);
+            const extracted = extractMessageSelection(range, commonHost);
+            if (!extracted || !extracted.plainText) {
+                dismissBar();
+                return;
+            }
+
+            const isAgentMessage = anchorHost.dataset.lmcAgentMessage === 'true'
+                && focusHost.dataset.lmcAgentMessage === 'true';
+            const estimatedWidth = isAgentMessage
+                ? (props.allowSideAsk ? 428 : 332)
+                : 226;
+            const pos = clampFloatingBarPosition(
+                rect,
+                { width: estimatedWidth, height: 38 },
+                { width: window.innerWidth, height: window.innerHeight },
+            );
+            showBar({
+                ...extracted,
+                left: pos.left,
+                top: pos.top,
+                isAgentMessage,
+            });
+        };
+
+        const scheduler = createQuoteBarScheduler({
+            onRead: readSelection,
+            onDismiss: () => dismissBar(),
+            isSelectionCollapsed,
+        });
+
+        const isInsideBar = (target: EventTarget | null) =>
+            Boolean(barRef.current && target instanceof Node && barRef.current.contains(target));
+
+        const onPointerDown = (e: PointerEvent) => {
+            scheduler.onPointerDown(e.pointerType || 'mouse', isInsideBar(e.target), e.button);
+        };
+        const onPointerUp = (e: PointerEvent) => {
+            scheduler.onPointerUp(e.pointerType || 'mouse', isInsideBar(e.target));
+        };
+        const onPointerCancel = () => {
+            scheduler.onPointerCancel();
+        };
+        const onSelectionChange = () => {
+            scheduler.onSelectionChange();
+        };
+        const onScroll = () => {
+            scheduler.onScroll();
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') scheduler.onEscape();
+        };
+        const onWindowBlur = () => {
+            scheduler.onPointerCancel();
+        };
+
+        document.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('pointerup', onPointerUp, true);
+        window.addEventListener('pointercancel', onPointerCancel, true);
+        window.addEventListener('blur', onWindowBlur);
+        document.addEventListener('selectionchange', onSelectionChange);
+        document.addEventListener('scroll', onScroll, true);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            scheduler.dispose();
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('pointerup', onPointerUp, true);
+            window.removeEventListener('pointercancel', onPointerCancel, true);
+            window.removeEventListener('blur', onWindowBlur);
+            document.removeEventListener('selectionchange', onSelectionChange);
+            document.removeEventListener('scroll', onScroll, true);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [props.sessionId, props.allowSideAsk, dismissBar, showBar]);
+
+    if (typeof document === 'undefined') return null;
+
+    const clearDomSelection = () => {
+        try { window.getSelection()?.removeAllRanges(); } catch {}
+        dismissBar();
+    };
+
+    const onCopyPlain = () => {
+        if (!selection) return;
+        const text = selection.plainText;
+        clearDomSelection();
+        void writePlainTextToClipboard(text).then((ok) => {
+            if (ok) showToast(t('lmc.workspace.selectionCopied'), 'info');
+            else Modal.alert(t('markdown.copyFailed'), t('textSelection.failedToCopy'));
+        });
+    };
+
+    const onCopyRichText = () => {
+        if (!selection) return;
+        const { richHtml, plainText } = selection;
+        clearDomSelection();
+        void writeRichTextToClipboard(richHtml, plainText).then((ok) => {
+            if (ok) showToast(t('lmc.workspace.richTextCopied'), 'info');
+            else Modal.alert(t('markdown.copyFailed'), t('textSelection.failedToCopy'));
+        });
+    };
+
+    const onCopyAsImage = () => {
+        if (!selection || imageBusyRef.current) return;
+        const markdown = selection.markdown;
+        imageBusyRef.current = true;
+        const imagePromise = new Promise<Blob>((resolve, reject) => {
+            setImageJob({ markdown, resolve, reject });
+        });
+        // Start clipboard write synchronously within user activation so Safari/Chrome allow PNG copy.
+        let write: Promise<void>;
+        try {
+            write = canCopyImage()
+                ? navigator.clipboard.write([new ClipboardItem({ 'image/png': imagePromise })])
+                : Promise.reject(new Error(t('lmc.messageImage.unsupportedBrowser')));
+        } catch (error) {
+            write = Promise.reject(error);
+        }
+        clearDomSelection();
+        void (async () => {
+            try {
+                await write;
+                showToast(t('lmc.messageImage.copied'), 'info');
+            } catch {
+                try {
+                    const blob = await imagePromise;
+                    Modal.alert(t('lmc.messageImage.generatedTitle'), t('lmc.messageImage.generatedBody'), [
+                        { text: t('common.cancel'), style: 'cancel' },
+                        {
+                            text: t('lmc.messageImage.saveImage'),
+                            onPress: () => {
+                                void import('@/utils/messageImage.web').then((mod) => mod.downloadMessageImage(blob));
+                            },
+                        },
+                    ]);
+                } catch (error) {
+                    Modal.alert(
+                        t('lmc.messageImage.failedTitle'),
+                        error instanceof Error ? error.message : t('lmc.messageImage.retryLater'),
+                    );
+                }
+            } finally {
+                imageBusyRef.current = false;
+                setImageJob(null);
+            }
+        })();
+        void imagePromise.catch(() => {});
+    };
+
+    const onQuoteReply = () => {
+        if (!selection) return;
+        const quoted = formatQuotedReply(selection.plainText);
+        if (quoted) {
+            useWorkspaceBus.getState().insertIntoComposer(props.sessionId, quoted);
+        }
+        clearDomSelection();
+    };
+
+    const onSideAsk = () => {
+        if (!selection) return;
+        const quoted = formatQuotedReply(selection.plainText);
+        if (quoted) {
+            useWorkspaceBus.getState().askInSideChat(props.sessionId, quoted);
+        }
+        clearDomSelection();
+    };
+
+    const btnStyle: React.CSSProperties = {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        padding: '6px 9px',
+        border: 'none',
+        borderRadius: 8,
+        background: 'transparent',
+        color: theme.colors.text,
+        fontSize: 12.5,
+        fontWeight: 500,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+        lineHeight: '16px',
+    };
+    const sepStyle: React.CSSProperties = {
+        width: 1,
+        height: 16,
+        backgroundColor: colors.border,
+        flexShrink: 0,
+    };
+
+    return (
+        <>
+            {selection && createPortal(
+                <div
+                    ref={barRef}
+                    data-testid="quote-reply-toolbar"
+                    data-lmc-quote-bar="true"
+                    data-state={barState}
+                    data-reposition={canReposition ? 'true' : 'false'}
+                    onMouseDown={(e) => e.preventDefault()}
+                    style={{
+                        position: 'fixed',
+                        left: selection.left,
+                        top: selection.top,
+                        zIndex: 4500,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        maxWidth: 'calc(100vw - 16px)',
+                        gap: 2,
+                        padding: 3,
+                        borderRadius: 11,
+                        backgroundColor: theme.colors.surface,
+                        border: `1px solid ${colors.border}`,
+                        boxShadow: theme.dark
+                            ? '0 8px 24px rgba(0, 0, 0, 0.55)'
+                            : '0 8px 24px rgba(15, 23, 42, 0.14)',
+                    }}
+                >
+                    <button
+                        type="button"
+                        data-testid="selection-copy-button"
+                        onClick={onCopyPlain}
+                        style={btnStyle}
+                    >
+                        <Ionicons name="copy-outline" size={14} color={theme.colors.text} />
+                        <span>{t('lmc.workspace.selectionCopy')}</span>
+                    </button>
+                    <button
+                        type="button"
+                        data-testid="selection-copy-richtext-button"
+                        onClick={onCopyRichText}
+                        style={btnStyle}
+                    >
+                        <Ionicons name="document-text-outline" size={14} color={theme.colors.text} />
+                        <span>{t('lmc.workspace.selectionCopyRichText')}</span>
+                    </button>
+                    <button
+                        type="button"
+                        data-testid="selection-copy-image-button"
+                        onClick={onCopyAsImage}
+                        disabled={Boolean(imageJob)}
+                        style={{ ...btnStyle, opacity: imageJob ? 0.55 : 1 }}
+                    >
+                        <Ionicons name="image-outline" size={14} color={theme.colors.text} />
+                        <span>{t('lmc.workspace.selectionCopyImage')}</span>
+                    </button>
+                    {selection.isAgentMessage && (
+                        <>
+                            <div style={sepStyle} />
+                            <button
+                                type="button"
+                                data-testid="quote-reply-button"
+                                onClick={onQuoteReply}
+                                style={btnStyle}
+                            >
+                                <Ionicons name="chatbubble-ellipses-outline" size={14} color={colors.brandInk} />
+                                <span>{t('lmc.workspace.quoteReply')}</span>
+                            </button>
+                            {props.allowSideAsk && (
+                                <button
+                                    type="button"
+                                    data-testid="quote-side-ask-button"
+                                    onClick={onSideAsk}
+                                    style={btnStyle}
+                                >
+                                    <Ionicons name="git-branch-outline" size={14} color={theme.colors.textSecondary} />
+                                    <span>{t('lmc.workspace.quoteSideAsk')}</span>
+                                </button>
+                            )}
+                        </>
+                    )}
+                </div>,
+                document.body,
+            )}
+            {imageJob && createPortal(
+                <div aria-hidden="true" style={{ position: 'fixed', top: 0, left: -100000, pointerEvents: 'none' }}>
+                    <div
+                        ref={imageNodeRef}
+                        data-message-image="true"
+                        data-testid="selection-image-render-host"
+                        style={{
+                            width: 760,
+                            boxSizing: 'border-box',
+                            padding: 24,
+                            backgroundColor: theme.colors.surface,
+                            color: theme.colors.text,
+                        }}
+                    >
+                        <MarkdownView markdown={imageJob.markdown} sessionId={props.sessionId} imageExport />
+                    </div>
+                </div>,
+                document.body,
+            )}
+        </>
+    );
+});

@@ -1,0 +1,214 @@
+import { en, type Translations, type TranslationStructure } from './_default';
+import { zhHans } from './translations/zh-Hans';
+import { zhSG } from './translations/zh-SG';
+import { zhTW } from './translations/zh-TW';
+import { zhHK } from './translations/zh-HK';
+import { zhMO } from './translations/zh-MO';
+import { ja } from './translations/ja';
+import { fr } from './translations/fr';
+import { de } from './translations/de';
+import { es } from './translations/es';
+import { ru } from './translations/ru';
+import { loadSettings } from '@/sync/persistence';
+import { type SupportedLanguage, SUPPORTED_LANGUAGES, SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE } from './_all';
+
+/**
+ * Extract all possible dot-notation keys from the nested translation object
+ * E.g., 'common.cancel', 'settings.title', 'time.minutesAgo'
+ */
+type NestedKeys<T, Path extends string = ''> = T extends object
+    ? {
+        [K in keyof T]: K extends string
+        ? T[K] extends string | ((...args: any[]) => string)
+        ? Path extends ''
+        ? K
+        : `${Path}.${K}`
+        : NestedKeys<T[K], Path extends '' ? K : `${Path}.${K}`>
+        : never
+    }[keyof T]
+    : never;
+
+/**
+ * Get the value type at a specific dot-notation path
+ */
+type GetValue<T, Path> = Path extends `${infer Key}.${infer Rest}`
+    ? Key extends keyof T
+    ? GetValue<T[Key], Rest>
+    : never
+    : Path extends keyof T
+    ? T[Path]
+    : never;
+
+/**
+ * Extract parameter type from a translation value
+ * - If it's a function: extract the first parameter type
+ * - If it's a string: return void (no parameters needed)
+ */
+type GetParams<V> =
+    V extends (params: infer P) => string
+    ? P
+    : V extends string
+    ? void
+    : never;
+
+/**
+ * All valid translation keys
+ */
+export type TranslationKey = NestedKeys<Translations>;
+
+/**
+ * Get the parameter type for a specific translation key
+ */
+export type TranslationParams<K extends TranslationKey> = GetParams<GetValue<Translations, K>>;
+
+/**
+ * Re-export language types and configuration
+ */
+export type { SupportedLanguage } from './_all';
+export { SUPPORTED_LANGUAGES, SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE, getLanguageNativeName, getLanguageEnglishName } from './_all';
+
+/**
+ * Translation objects for all supported languages
+ * Each language must match the exact structure of the English translations
+ * All languages defined in SUPPORTED_LANGUAGES must be imported and included here
+ */
+const translations: Record<SupportedLanguage, TranslationStructure> = {
+    en,
+    // TypeScript enforces that every locale matches TranslationStructure exactly.
+    'zh-Hans': zhHans,
+    'zh-SG': zhSG,
+    'zh-TW': zhTW,
+    'zh-HK': zhHK,
+    'zh-MO': zhMO,
+    ja,
+    fr,
+    de,
+    es,
+    ru,
+};
+
+// Compile-time check: ensure all supported languages have translations
+const _typeCheck: Record<SupportedLanguage, TranslationStructure> = translations;
+
+//
+// Resolve language (re-synced automatically when account persistence switches or settings save)
+//
+
+let currentLanguage: SupportedLanguage = DEFAULT_LANGUAGE;
+let syncedSettingsRevision = -1;
+
+function syncCurrentLanguage(logBoot = false): SupportedLanguage {
+    const rev = (loadSettings as { revision?: number }).revision ?? 0;
+    if (!logBoot && rev === syncedSettingsRevision) {
+        return currentLanguage;
+    }
+    syncedSettingsRevision = rev;
+    const settings = loadSettings();
+    const pref = settings?.settings?.preferredLanguage;
+    // Deliberately no device-locale detection: a freshly deployed center serves
+    // English until someone chooses otherwise, so an operator setting it up sees
+    // the same screens as the documentation.
+    const next: SupportedLanguage = pref && pref in translations
+        ? (pref as SupportedLanguage)
+        : DEFAULT_LANGUAGE;
+    const changed = next !== currentLanguage;
+    currentLanguage = next;
+    if (logBoot) {
+        if (pref && pref in translations) {
+            console.log(`[i18n] Using preferred language: ${currentLanguage}`);
+        } else {
+            console.log(`[i18n] No preference stored; using ${DEFAULT_LANGUAGE}`);
+        }
+        console.log(`[i18n] Final language: ${currentLanguage}`);
+    }
+    if ((logBoot || changed) && typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.lang = SUPPORTED_LANGUAGES[currentLanguage].htmlLang;
+    }
+    return currentLanguage;
+}
+
+syncCurrentLanguage(true);
+
+/**
+ * Main translation function with strict typing
+ * 
+ * @param key - Dot-notation key for the translation (e.g., 'common.cancel', 'time.minutesAgo')
+ * @param params - Object parameters required by the translation function (if any)
+ * @returns Translated string
+ * 
+ * @example
+ * // Simple constants (no parameters)
+ * t('common.cancel')                    // "Cancel" or "Отмена"
+ * t('settings.title')                   // "Settings" or "Настройки"
+ * 
+ * // Functions with required object parameters
+ * t('common.welcome', { name: 'Steve' })           // "Welcome, Steve!" or "Добро пожаловать, Steve!"
+ * t('errors.fieldError', { field: 'Email', reason: 'Invalid' })
+ * 
+ * // Complex parameters
+ * t('sessionInfo.agentState')           // "Agent State" or "Состояние агента"
+ */
+export function t<K extends TranslationKey>(
+    key: K,
+    ...args: GetParams<GetValue<Translations, K>> extends void
+        ? []
+        : [GetParams<GetValue<Translations, K>>]
+): string {
+    try {
+        // Get current language translations
+        const currentTranslations = translations[syncCurrentLanguage()];
+
+        // Navigate to the value using dot notation
+        const keys = key.split('.');
+        let value: any = currentTranslations;
+
+        for (const k of keys) {
+            value = value[k];
+            if (value === undefined) {
+                console.warn(`Translation missing: ${key}`);
+                return key;
+            }
+        }
+
+        // If it's a function, call it with the provided parameters
+        if (typeof value === 'function') {
+            const params = args[0];
+            return value(params);
+        }
+
+        // If it's a string constant, return it directly
+        if (typeof value === 'string') {
+            return value;
+        }
+
+        // Fallback for unexpected types
+        console.warn(`Invalid translation value type for key: ${key}`);
+        return key;
+    } catch (error) {
+        console.error(`Translation error for key: ${key}`, error);
+        return key;
+    }
+}
+
+/**
+ * Get the currently active language
+ * Useful for debugging and language-aware components
+ */
+export function getCurrentLanguage(): SupportedLanguage {
+    return syncCurrentLanguage();
+}
+
+/**
+ * BCP 47 locale tag matching the active UI language for Date/Intl formatting
+ */
+export function getDateLocale(): string {
+    return SUPPORTED_LANGUAGES[syncCurrentLanguage()].dateLocale;
+}
+
+/**
+ * True when the language code is Simplified or Traditional Chinese
+ * (`zh-Hans`, `zh-SG`, `zh-TW`, `zh-HK`, `zh-MO`, or any `zh-*` variant).
+ */
+export function isChineseLanguage(language: string | null | undefined = getCurrentLanguage()): boolean {
+    return typeof language === 'string' && /^zh(?:[-_]|$)/i.test(language.trim());
+}

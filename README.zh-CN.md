@@ -1,0 +1,378 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/i18n/yulor-hero-dark-zh-Hans.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="brand/i18n/yulor-hero-light-zh-Hans.svg" />
+  <img src="brand/i18n/yulor-hero-light-zh-Hans.svg" alt="Yulor · 悠络 — 面向 Claude Code、OpenAI Codex 与 Antigravity 的自托管工作台" width="100%" />
+</picture>
+
+<h3>一个自托管控制台，统管全部机器上的 Claude Code、Codex 与 Antigravity。</h3>
+
+<p><strong>零订阅抽成</strong> · <strong>代码 100% 留本地 + E2EE</strong> · <strong>跨 CLI 主控/节点编排</strong> · <strong>30 秒 Docker 一键部署</strong></p>
+
+<p>
+  <a href="https://github.com/MoeAisaka/yulor/stargazers"><img src="https://img.shields.io/github/stars/MoeAisaka/yulor?style=flat-square&logo=github&color=0f172a&label=Stars" alt="GitHub Star 数" /></a>
+  <a href="https://github.com/MoeAisaka/yulor/releases"><img src="https://img.shields.io/github/v/release/MoeAisaka/yulor?style=flat-square&color=2563eb&label=Release" alt="最新版本" /></a>
+  <a href="https://github.com/MoeAisaka/yulor/pkgs/container/yulor"><img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fmoeaisaka%2Fyulor-0d9488?style=flat-square&logo=docker&logoColor=white" alt="GHCR Docker 镜像" /></a>
+  <a href="https://github.com/MoeAisaka/yulor/actions"><img src="https://img.shields.io/github/actions/workflow/status/MoeAisaka/yulor/server.yml?branch=main&style=flat-square&label=CI" alt="CI 状态" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/MoeAisaka/yulor?style=flat-square&color=475569" alt="MIT 许可证" /></a>
+  <a href="#languages"><img src="https://img.shields.io/badge/界面语言-11_种语言-4f46e5?style=flat-square" alt="11 种界面语言" /></a>
+</p>
+
+<p>
+  <a href="#quick-start"><strong>🚀 30 秒速启</strong></a> ·
+  <a href="#who-is-it-for">👥 适用人群</a> ·
+  <a href="#highlights">✨ 核心亮点</a> ·
+  <a href="#comparison">⚖️ 选型对比</a> ·
+  <a href="#how-it-works">🏗️ 架构原理</a> ·
+  <a href="#sharing-and-privacy">🛡️ 安全与隐私</a> ·
+  <a href="#documentation">📚 文档</a>
+</p>
+
+<p id="languages">
+  <a href="README.md">English</a> ·
+  <strong>简体中文</strong> ·
+  <a href="README.zh-TW.md">繁體中文（台灣）</a> ·
+  <a href="README.zh-HK.md">繁體中文（香港）</a> ·
+  <a href="README.zh-MO.md">繁體中文（澳門）</a> ·
+  <a href="README.zh-SG.md">简体中文（新加坡）</a><br />
+  <a href="README.ja.md">日本語</a> ·
+  <a href="README.fr.md">Français</a> ·
+  <a href="README.de.md">Deutsch</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.ru.md">Русский</a>
+</p>
+
+<p>
+  <sub>原名 <strong>LMC / Link my Cli</strong>（<code>lmc-workspace</code>）—— 同一项目与完整历史，既有命令与配置保持兼容（<a href="docs/branding.md">更名说明</a>）。</sub>
+</p>
+
+</div>
+
+---
+
+代码、仓库与已有的 **Claude Code、OpenAI Codex、Antigravity** 订阅始终留在你自己的机器上；你可以在任意浏览器或手机上接续会话、编排多 Agent 团队，并运行 24/7 定时巡检。
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/i18n/yulor-ui-showcase-dark-zh-Hans.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/i18n/yulor-ui-showcase-light-zh-Hans.png" />
+    <img src="docs/images/i18n/yulor-ui-showcase-light-zh-Hans.png" alt="Yulor 真实 Web 工作台界面截图：侧栏展示三台在线设备与 Claude Code / Codex / Antigravity 会话，主视图呈现折叠工具执行摘要、语法高亮代码回复与统一模型/思考/权限输入框" width="100%" />
+  </picture>
+  <p><sub>Yulor 真实 Web 界面实拍（浅色与深色双主题）—— 多机在线侧栏、三引擎会话、折叠执行步骤与统一模型/思考/权限输入框（脱敏演示数据）。</sub></p>
+</div>
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/i18n/yulor-bento-dark-zh-Hans.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/i18n/yulor-bento-light-zh-Hans.png" />
+    <img src="docs/images/i18n/yulor-bento-light-zh-Hans.png" alt="Yulor 三大核心支柱全景：订阅/规则与团队隔离治理、跨 CLI 多 Agent 协作与 24/7 例程、多端接续与执行边界监控" width="100%" />
+  </picture>
+</div>
+
+---
+
+<a id="who-is-it-for"></a>
+## 👥 适合谁使用
+
+<table>
+  <tr>
+    <td width="33.3%" valign="top">
+      <h3>🖥️ 多机多引擎开发者</h3>
+      <p><em>一台工作台统管所有主力机</em></p>
+      <ul>
+        <li>统一驾驭 Mac / Linux / Windows 三引擎</li>
+        <li>总控派发并行 Worker 与 Worktree 隔离</li>
+        <li>各机独立配额视图，活会话原地跨机迁移</li>
+      </ul>
+    </td>
+    <td width="33.3%" valign="top">
+      <h3>📱 远程与移动操控者</h3>
+      <p><em>离开电脑也能顺手推进</em></p>
+      <ul>
+        <li>手机、平板与浏览器零安装无缝接续</li>
+        <li>看 Diff、行内批注方案、点选预览改 UI</li>
+        <li>一键接管共享 PTY 终端，24/7 定时值守</li>
+      </ul>
+    </td>
+    <td width="33.3%" valign="top">
+      <h3>🛠️ 多机极客与个人工具链</h3>
+      <p><em>自有设备、能力与上下文一手掌控</em></p>
+      <ul>
+        <li>统一纳管名下 Mac、Linux 与 Windows 执行机</li>
+        <li>个人能力市场：MCP、Skills、工作流与固定上下文</li>
+        <li>个人局域网免密 SSH、隔离浏览器与 QA 诊断开箱即用</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
+> **版本说明**：本仓库为 **Yulor 个人开源版（Community Edition · MIT）**，专注个人跨多台自有机器的高效 AI 研发与日常工作流。如需多成员账号与邀请、共享宿主机多用户硬隔离、团队能力市场策略治理、盲托管密钥库、提示词红线审查与各用户维度审计，请了解独立发行的私有化商业版 **Yulor Team / Enterprise**。
+
+<br />
+
+<a id="highlights"></a>
+## ✨ 核心亮点
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎛️ 多机订阅纳管与个人局域网免密 SSH</h3>
+      原生纳管名下多台 <strong>Claude Code</strong>、<strong>Codex</strong> 与 <strong>Antigravity</strong> 执行机（macOS / Linux / Windows），基于真实账本统计 5 小时/月历配额，并内置<strong>多台个人电脑免密 SSH</strong> 向导。
+    </td>
+    <td width="50%" valign="top">
+      <h3>📚 个人能力市场与固定上下文</h3>
+      一站管理个人 <strong>MCP、Skills、斜杠工作流与固定注入上下文</strong>——支持本机已装能力自动发现、内置一键开箱模板、粘贴 <code>mcpServers</code> JSON / CLI 命令自动识别，并实时展示预计 Token 占用。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🔀 跨 CLI 互通、主控/节点分工与会话协作</h3>
+      打通三大 CLI 引擎实现显式结构化上下文接力；总控会话可跨机派发并行执行节点（自动启用<strong>原生 Git Worktree 隔离</strong>），配合持久化内部邮件与关联会话查阅自主协同，并支持 <strong>24/7 守护进程定时例程</strong>。
+    </td>
+    <td width="50%" valign="top">
+      <h3>🎨 开箱易用 WebUI、隔离浏览器与深度审阅</h3>
+      告别 SSH/tmux，浏览器即享极速<strong>隔离浏览器分屏接管与 QA 诊断</strong>、点击预览视觉批注、结构化方案逐段批注、双向交互画布、<strong>双会话分屏</strong>、消息分叉、<strong>11 种语言</strong>与 4 套主题。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📲 多终端无缝接续与原地跨机迁移</h3>
+      电脑、平板与手机浏览器零安装随时切入同一会话，代码与进程始终留在执行机原地运行不断线；支持一键接管<strong>原生 PTY 终端</strong>（OAuth/2FA）与加密文件限时外链，并可将活跃会话与分支在名下机器间<strong>原地迁移</strong>。
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛡️ 执行边界监控与 30 秒一键自托管</h3>
+      实时监控权限级别、上下文占用、无进展看门狗、文件快照与按块回滚；本地 MCP 会话级随机 Bearer Token 鉴权、客户端 E2EE 与零入站端口；预构多架构 Docker + 可选 <strong>Caddy 自动 HTTPS</strong> + 单行 <code>yulor connect</code> 30 秒上线。
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>展开完整能力矩阵明细表（6 大能力域 · 18 项个人核心能力）</summary>
+
+<br />
+
+| 能力域 | 核心功能 | 关键细节与机制 | 覆盖范围 |
+|---|---|---|---|
+| **个人多机管理** | **AI 订阅与执行机统一纳管** | 原生接入 Claude Code、OpenAI Codex、Google Antigravity，自动发现各机可用模型、支持单机多订阅槽位与多台个人执行机集中管理 | `macOS · Linux · Win` |
+| **个人多机管理** | **多台个人电脑局域网免密 SSH** | 内置向导与 `manage_lan_ssh` MCP 工具，生成宿主机专属密钥与一键 PowerShell/Shell 脚本，批量连通办公电脑、笔记本、虚拟机与 Linux 服务器 | `macOS · Linux · Win` |
+| **个人多机管理** | **真实配额与用量分析** | 基于 CLI 本地真实账本聚合 5 小时官方窗口、月历热图、按模型/机器 Token 统计与缓存命中率（不做虚构费用估算） | `多机聚合 · 本地账本` |
+| **个人能力与上下文** | **个人能力市场（四类统一管理）** | 统一管理个人 MCP（HTTP/SSE 与 Stdio）、Skills、斜杠工作流与固定上下文，内置一键示例模板、`.md`/`.json` 导入、智能粘贴识别与 Token 估算 | `全引擎注入` |
+| **个人能力与上下文** | **本机自动发现与提示词助手** | 自动扫描本机已装 Skills / Workflows / MCP；发送键旁集成语境自适应提示词助手（空输入提供建议、有草稿一键三模式优化） | `全端 Web` |
+| **跨 CLI 与节点协作** | **跨 CLI 上下文互通接力** | 打破单一厂商限制，同一任务链可在 Claude Code、Codex、Antigravity 间流转（如规划 → 编码 → 复审），传递显式结构化交接上下文 | `Claude · Codex · Agy` |
+| **跨 CLI 与节点协作** | **主控 / 执行节点分工（Hub / Worker）** | 总控会话通过 `spawn_worker` / `assign_task` / `await_report` / `review_report` 跨机器派单，执行节点在隔离 Git worktree 并行开发并集中验收 | `跨机 · 多任务并行` |
+| **跨 CLI 与节点协作** | **会话间可靠通信与日志查阅** | 持久化跨会话/跨机内部邮件投递与自动唤醒，支持只读拉取关联会话记录（`list_sessions` / `send_to_session` / `read_session_transcript`） | `全引擎 · 持久化` |
+| **跨 CLI 与节点协作** | **24/7 守护进程例程（Routines）** | Cron 定时与事件例程在执行机守护进程持续运行（关掉浏览器照跑），CAS 原子防重跑，产出自动进入审查队列并推送通知 | `无人值守 · 24/7` |
+| **多端接续与终端** | **多终端零安装无缝接续** | 桌面、平板与手机浏览器随时打开同一会话，代码与进程始终留在执行机持续运行，切端不丢状态、不迁文件 | `桌面 / 移动 Web` |
+| **多端接续与终端** | **原地跨机迁移** | 将活跃会话与分支在名下在线执行机间无缝迁移接续，内置 5 级自动工作区同步（干净推送 / 本地提交 / 补丁中继） | `跨机器 · 跨 OS` |
+| **多端接续与终端** | **隔离浏览器极速接管与 QA 诊断** | 低延迟 WebP 分屏接管隔离浏览器完成登录/验证与页面测试，内置 `browser_inspect_diagnostics` 一键采集 Console Error、JS 异常、4xx/5xx 与慢请求 | `桌面 / 移动 Web` |
+| **多端接续与终端** | **原生 PTY 交互终端** | Web 端一键接管原生交互终端完成 OAuth、二次验证、SSH 或人工干预，完成后丝滑交还 Agent 继续执行 | `自有设备 · Web` |
+| **易用 WebUI 与审阅** | **方案批注、画布与审查队列** | 带版本号的结构化方案行内逐段批注、双向 HTML 交互画布（`window.lmc.submit`）以及跨会话统一的审查队列收件箱 | `全端 Web` |
+| **易用 WebUI 与审阅** | **双会话分屏与节点分叉** | `Alt + 点击` 任意双会话并排对照或并行处理；从任意历史节点分叉（Fork）新会话，支持划选引用与侧边追问 | `桌面 Web` |
+| **易用 WebUI 与审阅** | **富文本复制、分享图与复盘** | 一键复制带排版富文本（直贴飞书 / Notion / Word）、高清长图分享卡、`Cmd/Ctrl+F` 会话检索及工作复盘（Reflect） | `全端 Web` |
+| **易用 WebUI 与审阅** | **加密文件交付与限时外链** | Agent 通过 `publish_file` / `share_file` 交付持久化加密产物，支持站内浮窗直览与按需生成带有效期的匿名下载外链 | `E2EE · 全端 Web` |
+| **执行边界与安全** | **检查点回滚、看门狗与 E2EE 自托管** | 按会话细控权限档位、无进展看门狗、文件快照与按块回滚、本机 MCP 会话级随机 Bearer Token 鉴权、客户端 E2EE、零入站端口与 30 秒 Docker 部署 | `100% 自托管` |
+
+</details>
+
+---
+
+<a id="comparison"></a>
+<a id="why-yulor"></a>
+<a id="why-lmc"></a>
+## ⚖️ 选型对比
+
+| | 终端直跑 CLI | 桌面 AI IDE | 云端 SaaS | **Yulor 个人版（自托管）** |
+|---|---|---|---|---|
+| **订阅与多机管理** | 散落各机手动管 | 绑定单机 | 云端算力 + 抽成 | **名下多台机器与 AI 订阅统一纳管（零抽成）** |
+| **能力与上下文** | 本机各自折腾 | 单机工作区 | 厂商云托管 | **个人能力市场（MCP / Skills / 工作流 / 上下文）** |
+| **跨 CLI 与协作** | 单会话孤岛 | 单人单引擎 | 单一厂商 | **三引擎互通 · 主控/节点分工 · 会话间通信** |
+| **WebUI 与多端接续** | 仅 SSH / tmux | 绑定桌面 | 网页优先 | **易用全功能 Web · 隔离浏览器 · 多端无缝接续** |
+| **执行边界与安全** | 无统一围栏 | 本地人工盯屏 | 源码出境上云 | **检查点回滚 · 看门狗 · E2EE 源码留本地** |
+| **无人值守自动化** | 关终端即断 | 需保持前台 | 额外计费 | **24/7 守护进程例程 · CAS 防重跑 · 审查队列** |
+
+> [!NOTE]
+> 代码仓库、运行环境与 CLI 订阅均保留在执行机本地。切换浏览器不会搬移本地文件或进程；跨引擎交接传递的是显式结构化任务上下文。
+
+---
+
+<a id="quick-start"></a>
+## 🚀 快速开始
+
+仅需服务端 **Docker**、执行机 **Node.js 20+** 与任意现代浏览器。
+
+### 1. 启动中心
+
+```sh
+# 本地 30 秒试玩（http://localhost:4193）
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
+
+# 公网域名自动 HTTPS（内置 Caddy + Let's Encrypt）
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh -s -- --domain yulor.example.com
+```
+
+> [!TIP]
+> 自动拉取 `ghcr.io/moeaisaka/yulor:latest`、启动 MySQL 8.4 并完成迁移。打开输出地址即可在网页创建首个管理员账号（公网 HTTPS 需填写脚本输出或 `docker compose logs yulor` 中的一次性令牌）。
+
+<details>
+<summary>其他方式：独立 Compose 文件或源码构建</summary>
+
+复制 [`deploy/docker/docker-compose.yml`](deploy/docker/docker-compose.yml) 与 [`.env.example`](deploy/docker/.env.example)，或从源码构建：
+
+```sh
+git clone https://github.com/MoeAisaka/yulor.git
+cd yulor
+deploy/lmc/up.sh https://lmc.example.com
+```
+
+详见[部署指南](deploy/lmc/README.zh-CN.md)。
+
+</details>
+
+### 2. 接入执行机
+
+```sh
+# macOS / Linux（Node.js 20+）
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect https://yulor.example.com
+```
+
+```powershell
+# Windows（PowerShell）
+$env:YULOR_CONNECT="https://yulor.example.com"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
+```
+
+本地试玩时将 `https://yulor.example.com` 替换为 `http://localhost:4193`。
+
+> [!IMPORTANT]
+> 请先在执行机安装并登录所需 CLI 引擎——**Yulor 不替代模型厂商账号或订阅。**
+
+### 3. 开始使用
+
+打开浏览器即可发起会话，或从终端启动：
+
+```sh
+yulor                 # Claude Code
+yulor codex           # OpenAI Codex
+yulor agy             # Google Antigravity
+yulor doctor          # 检查 Agent、引擎与连接状态
+yulor connect <url>   # 重连或切换中心
+```
+
+<sub>提示：<code>npm i -g happy</code> 安装的是上游产品，而非 Yulor。</sub>
+
+<details>
+<summary>升级与可选 <code>.env</code> 配置</summary>
+
+Docker 部署运行 `docker compose pull && docker compose up -d`，源码部署重跑 `deploy/lmc/up.sh https://lmc.example.com`。
+
+| `.env` 变量 | 用途 |
+|---|---|
+| `LMC_PUBLIC_ORIGIN` / `PUBLIC_URL` | 浏览器访问的规范 HTTPS 地址（含非标准端口）。 |
+| `LMC_FILE_SHARE_ORIGIN` | 可选的独立外部下载链接域名。 |
+| `LMC_TRUSTED_PROXIES` | 允许传递转发头的反向代理 IP 或网段。 |
+
+请定期备份数据库、文件存储与 `LMC_MASTER_KEY`（并与数据库备份分开保管）。
+
+</details>
+
+---
+
+<a id="how-it-works"></a>
+## 🏗️ 架构原理
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/yulor-connected-workspace-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/yulor-connected-workspace.png" />
+    <img src="docs/images/yulor-connected-workspace.png" alt="概念示意图：多端浏览器经由自托管 Yulor 中心连接多台执行机" width="100%" />
+  </picture>
+  <p><sub>概念示意图（浅色与深色双版），下方矢量图为实际系统拓扑。</sub></p>
+</div>
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/i18n/yulor-architecture-dark-zh-Hans.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/i18n/yulor-architecture-light-zh-Hans.svg" />
+    <img src="docs/images/i18n/yulor-architecture-light-zh-Hans.svg" alt="Yulor 系统架构图：浏览器工作台通过 HTTPS 与 WebSocket 连接自托管中心，中心通过出站反向 RPC 调度执行机 Agent" width="100%" />
+  </picture>
+</div>
+
+- **执行机零入站端口**：设备 Agent 主动出站建立反向 RPC，仅需中心可访问。
+- **职责清晰分层**：会话记录与加密文件留在中心（源机离线仍可查看下载），项目源码始终留在本机。
+
+<details>
+<summary>文本 Mermaid 图与交互式架构图解</summary>
+
+```mermaid
+flowchart TB
+    users["用户 · 独立账号"] <--> browser["浏览器工作台 · 桌面 / 平板 / 手机"]
+    browser <-->|HTTPS + WebSocket| centre["自托管 Yulor 中心"]
+    centre <--> storage[("会话 / 任务记录与加密文件存储")]
+    agent["执行机 · Yulor 设备 Agent"] <-->|出站连接 + 反向 RPC| centre
+    agent <--> cli["Claude Code · Codex · Antigravity"]
+    cli <--> work["项目文件 · 工具 · 模型服务"]
+    cli -. "按需配置的工具" .-> memory[("外部记忆服务")]
+```
+
+可本地打开的交互图解：[整体架构](docs/diagrams/architecture.html)、[会话启动](docs/diagrams/spawn-session.html)、[加密流程](docs/diagrams/encryption.html)，以及[中心架构](docs/backend-architecture.md)与[CLI 架构](docs/cli-architecture.md)。
+
+</details>
+
+---
+
+<a id="sharing-and-privacy"></a>
+## 🛡️ 安全与隐私
+
+- **单人私有控制面与本地 MCP 鉴权**：专为个人自托管设计，本机 Happy MCP 服务强制要求会话级 32 字节随机 Bearer Token 鉴权，局域网免密 SSH 内置回环与本地地址防误连保护。
+- **客户端 E2EE**：会话内容与文件分片在客户端加密后上传，账号根密钥由 `LMC_MASTER_KEY` 保护（**中心运维者位于信任边界内**），详见[加密说明](docs/encryption.md)。
+- **100% 自托管控制面**：不依赖 Happy 中继、强制 App 或上游语音/推送/遥测；Yulor 权限不替代操作系统沙箱。
+
+<details>
+<summary>兼容性与边界说明</summary>
+
+- **浏览器优先**：Web 工作台是主客户端；原生 iOS / Android / Tauri 分发需替换为自有签名。
+- **执行机需在线**：关闭浏览器不影响 Agent 运行，主机休眠或关机时任务暂停。
+- **隔离外部服务**：共用数据库或记忆端点需在对应外部系统内独立控权。
+- **历史兼容**：部分内部字段保留 `happy` 命名；旧命令 `yulor gemini` 已弃用，请改用 `yulor agy`。
+
+</details>
+
+<a id="documentation"></a>
+## 📚 文档索引
+
+| 主题 | 文档 |
+|---|---|
+| **安装、部署与升级** | [简体中文](deploy/lmc/README.zh-CN.md) · [English](deploy/lmc/README.md) |
+| **协议与会话事件** | [线协议](docs/protocol.md) · [会话协议](docs/session-protocol.md) |
+| **加密与密钥管理** | [加密说明](docs/encryption.md) |
+| **架构与扩展** | [后端架构](docs/backend-architecture.md) · [CLI 架构](docs/cli-architecture.md) · [多进程模式](docs/multi-process.md) |
+| **模型、邮件与配额** | [模型发现](docs/model-discovery.md) · [可靠邮件](docs/reliable-agent-mail.md) · [无进展诊断](docs/engine-no-progress.md) · [配额采集](docs/account-quota.md) |
+| **参与贡献** | [贡献指南](docs/CONTRIBUTING.md) · [Issues](https://github.com/MoeAisaka/yulor/issues) |
+
+<details>
+<summary>仓库目录结构</summary>
+
+| 路径 | 职责 |
+|---|---|
+| `packages/lmc-app` | Expo / React Native Web 工作台与客户端加密。 |
+| `packages/lmc-server` | Fastify + Socket.IO 中心服务、Prisma/MySQL、权限与文件 API。 |
+| `packages/lmc-cli` | 设备守护进程、引擎封装、文件交付、编排与邮件工具。 |
+| `packages/lmc-wire` | 共用协议 Schema 与契约定义。 |
+| `deploy/docker` &amp; `deploy/lmc` | 独立 Docker Compose（含可选 Caddy HTTPS）与源码部署脚本。 |
+| `packages/codium` | 实验性桌面集成。 |
+
+</details>
+
+---
+
+<div align="center">
+  <p>
+    <strong>如果 Yulor 帮你顺畅统管了多台机器的个人 AI 工作流，欢迎点一颗 ⭐ Star 支持！</strong><br /><br />
+    <a href="https://github.com/MoeAisaka/yulor/stargazers"><img src="https://img.shields.io/github/stars/MoeAisaka/yulor?style=for-the-badge&logo=github&color=2563eb&label=Star%20Yulor" alt="GitHub Star 数" /></a>
+  </p>
+  <p>
+    Yulor 于 2026 年 9 月自 <a href="https://github.com/slopus/happy">Happy</a> 分支演进而来，作为独立的多引擎自托管协作工作台持续迭代。<br />
+    基于 <a href="LICENSE">MIT 许可证</a> 开源。
+  </p>
+</div>

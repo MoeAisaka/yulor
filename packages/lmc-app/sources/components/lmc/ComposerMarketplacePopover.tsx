@@ -1,0 +1,434 @@
+import * as React from 'react';
+import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Ionicons } from '@expo/vector-icons';
+import { useUnistyles } from 'react-native-unistyles';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { lmcColors } from './lmcColors';
+import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { openLmcSettings } from './settings/LmcSettingsDialog';
+import {
+    estimateContextTokens,
+    renderMarketplaceWorkflow,
+    useMarketplaceStore,
+    type MarketplaceItemView,
+} from '@/sync/apiMarketplace';
+import { WorkflowRunOverlay } from './settings/MarketplaceOverlay';
+
+export interface SessionMarketplaceSummaryProp {
+    revision: number;
+    mcpCount: number;
+    skillCount: number;
+    workflowCount: number;
+    contextCount?: number;
+    contextEstimatedTokens?: number;
+    activeMcps: Array<{ id: string; name: string; serverName: string }>;
+    activeSkills: Array<{ id: string; name: string; slug: string }>;
+    activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string }>;
+    activeContexts?: Array<{ id: string; name: string; slug: string; estimatedTokens?: number }>;
+}
+
+/**
+ * Compact composer toolbar pill & floating status popover (Scheme A Entry #3).
+ * Shows active MCPs / Skills / Workflows for this session, lets the user quick-run
+ * any enabled Workflow directly into the composer, and jumps straight to Marketplace.
+ */
+export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePill({
+    sessionSummary,
+    onInsertWorkflowPrompt,
+    chipStyle,
+}: {
+    sessionSummary?: SessionMarketplaceSummaryProp | null;
+    onInsertWorkflowPrompt?: (prompt: string) => void;
+    chipStyle?: any;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const { width, height } = useWindowDimensions();
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const { data, refresh } = useMarketplaceStore(true);
+    const [open, setOpen] = React.useState(false);
+    const [pendingWorkflow, setPendingWorkflow] = React.useState<MarketplaceItemView | null>(null);
+    const anchorRef = React.useRef<View>(null);
+    const [anchorRect, setAnchorRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null);
+
+    const activeMcps = React.useMemo(() => {
+        if (data?.items) {
+            return data.items.filter((i) => i.kind === 'mcp' && i.enabled);
+        }
+        return [];
+    }, [data]);
+    const activeSkills = React.useMemo(() => {
+        if (data?.items) {
+            return data.items.filter((i) => i.kind === 'skill' && i.enabled);
+        }
+        return [];
+    }, [data]);
+    const activeWorkflows = React.useMemo(() => {
+        if (data?.items) {
+            return data.items.filter((i) => i.kind === 'workflow' && i.enabled);
+        }
+        return [];
+    }, [data]);
+    const activeContexts = React.useMemo(() => {
+        if (data?.items) {
+            return data.items.filter((i) => i.kind === 'context' && i.enabled);
+        }
+        return [];
+    }, [data]);
+
+    const mcpCount = sessionSummary?.mcpCount ?? data?.summary.mcpActive ?? activeMcps.length;
+    const contextCount = sessionSummary?.contextCount ?? data?.summary.contextActive ?? activeContexts.length;
+    const activeContextTokens = data?.summary.contextEstimatedTokens
+        ?? activeContexts.reduce((sum, ctx) => sum + (ctx.estimatedTokens ?? estimateContextTokens(ctx.context?.content)), 0);
+    const totalActive = (sessionSummary
+        ? sessionSummary.mcpCount + sessionSummary.skillCount + sessionSummary.workflowCount + (sessionSummary.contextCount ?? 0)
+        : (data ? data.summary.mcpActive + data.summary.skillActive + data.summary.workflowActive + (data.summary.contextActive ?? 0) : 0));
+    const hasPendingRevision = Boolean(
+        sessionSummary && data && data.revision > sessionSummary.revision,
+    );
+
+    const toggleOpen = () => {
+        if (open) {
+            setOpen(false);
+            return;
+        }
+        void refresh(false);
+        if (anchorRef.current && typeof (anchorRef.current as any).measureInWindow === 'function') {
+            (anchorRef.current as any).measureInWindow((x: number, y: number, w: number, h: number) => {
+                setAnchorRect({ x, y, width: w, height: h });
+                setOpen(true);
+            });
+        } else {
+            setAnchorRect(null);
+            setOpen(true);
+        }
+    };
+
+    React.useEffect(() => {
+        if (!open || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+    }, [open]);
+
+    const handleQuickRunWorkflow = async (item: MarketplaceItemView) => {
+        setOpen(false);
+        if ((item.workflow?.inputs?.length ?? 0) > 0) {
+            setPendingWorkflow(item);
+            return;
+        }
+        try {
+            const res = await renderMarketplaceWorkflow(item.id, {});
+            onInsertWorkflowPrompt?.(res.prompt);
+        } catch {
+            if (item.workflow?.content) {
+                onInsertWorkflowPrompt?.(item.workflow.content);
+            }
+        }
+    };
+
+    const popoverWidth = Math.min(340, width - 24);
+    const left = anchorRect
+        ? Math.max(12, Math.min(anchorRect.x, width - popoverWidth - 12))
+        : Math.max(12, (width - popoverWidth) / 2);
+    const bottom = anchorRect
+        ? Math.max(12, height - anchorRect.y + 8)
+        : 84;
+
+    const renderPopover = () => {
+        if (!open) return null;
+        const panel = (
+            <View
+                testID="composer-marketplace-popover"
+                style={{
+                    position: 'absolute',
+                    left,
+                    bottom,
+                    width: popoverWidth,
+                    maxHeight: Math.min(440, height - 110),
+                    borderRadius: 16,
+                    overflow: 'hidden',
+                    backgroundColor: theme.colors.surface,
+                    ...lmcSurfaceBorder(theme),
+                    ...lmcElevation(theme, 3),
+                }}
+            >
+                {/* Header */}
+                <View
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.colors.divider,
+                    }}
+                >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Ionicons name="storefront-outline" size={15} color={colors.brand} />
+                        <Text style={{ fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            {t('lmc.settings.marketplace')}
+                        </Text>
+                    </View>
+                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                        {zh
+                            ? `MCP ${mcpCount} · 技能 ${activeSkills.length} · 流程 ${activeWorkflows.length} · 上下文 ${contextCount}`
+                            : `${mcpCount} MCP · ${activeSkills.length} Skills · ${activeWorkflows.length} WF · ${contextCount} Ctx`}
+                    </Text>
+                </View>
+
+                {hasPendingRevision ? (
+                    <View
+                        style={{
+                            paddingHorizontal: 12,
+                            paddingVertical: 7,
+                            backgroundColor: 'rgba(217,119,6,0.12)',
+                            borderBottomWidth: 1,
+                            borderBottomColor: theme.colors.divider,
+                        }}
+                    >
+                        <Text style={{ fontSize: 11.5, color: '#D97706' }}>
+                            {zh ? '能力市场配置已更新，新会话自动生效或安全刷新当前会话加载。' : 'Marketplace updated; start a new session or refresh to apply.'}
+                        </Text>
+                    </View>
+                ) : null}
+
+                <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
+                    {/* Active MCPs */}
+                    <View style={{ gap: 5 }}>
+                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            {zh ? '已启用 MCP' : 'Active MCPs'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {activeMcps.map((m) => (
+                                <View
+                                    key={m.id}
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        paddingHorizontal: 8,
+                                        paddingVertical: 4,
+                                        borderRadius: 8,
+                                        borderWidth: 1,
+                                        borderColor: theme.colors.divider,
+                                        backgroundColor: theme.dark ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.03)',
+                                    }}
+                                >
+                                    <Text style={{ fontSize: 12, color: theme.colors.text }}>
+                                        {zh ? m.name : m.nameEn}
+                                    </Text>
+                                </View>
+                            ))}
+                        </View>
+                    </View>
+
+                    {/* Quick-run Workflows */}
+                    {activeWorkflows.length > 0 ? (
+                        <View style={{ gap: 5 }}>
+                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh ? '快捷工作流（点击填入输入框）' : 'Quick Workflows'}
+                            </Text>
+                            {activeWorkflows.slice(0, 6).map((wf) => (
+                                <Pressable
+                                    key={wf.id}
+                                    onPress={() => void handleQuickRunWorkflow(wf)}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: 8,
+                                        paddingHorizontal: 9,
+                                        paddingVertical: 6.5,
+                                        borderRadius: 9,
+                                        borderWidth: 1,
+                                        borderColor: theme.colors.divider,
+                                        backgroundColor: pressed ? colors.rowSelected : theme.colors.surface,
+                                    })}
+                                >
+                                    <View style={{ flex: 1, minWidth: 0 }}>
+                                        <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                            {zh ? wf.name : wf.nameEn}
+                                        </Text>
+                                        <Text numberOfLines={1} style={{ fontSize: 11, color: colors.brand, ...Typography.mono() }}>
+                                            /{wf.workflow?.slashCommand}
+                                        </Text>
+                                    </View>
+                                    <Ionicons name="play-circle-outline" size={16} color={colors.brand} />
+                                </Pressable>
+                            ))}
+                        </View>
+                    ) : null}
+
+                    {/* Active Pinned Contexts */}
+                    {activeContexts.length > 0 ? (
+                        <View style={{ gap: 5 }}>
+                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh
+                                    ? `已开启固定上下文 (${activeContexts.length} · ~${activeContextTokens.toLocaleString()} tokens)`
+                                    : `Pinned Contexts (${activeContexts.length} · ~${activeContextTokens.toLocaleString()} tokens)`}
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                                {activeContexts.map((ctx) => {
+                                    const tok = ctx.estimatedTokens ?? estimateContextTokens(ctx.context?.content);
+                                    return (
+                                        <View
+                                            key={ctx.id}
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 4,
+                                                paddingHorizontal: 7,
+                                                paddingVertical: 3,
+                                                borderRadius: 7,
+                                                backgroundColor: `${colors.brand}14`,
+                                            }}
+                                        >
+                                            <Ionicons name="document-text-outline" size={11} color={colors.brand} />
+                                            <Text style={{ fontSize: 11.5, color: theme.colors.text }}>
+                                                {zh ? ctx.name : ctx.nameEn}
+                                            </Text>
+                                            {tok > 0 ? (
+                                                <Text style={{ fontSize: 10.5, color: colors.brand, ...Typography.mono() }}>
+                                                    {`~${tok}t`}
+                                                </Text>
+                                            ) : null}
+                                        </View>
+                                    );
+                                })}
+                            </View>
+                        </View>
+                    ) : null}
+
+                    {/* Active Skills */}
+                    {activeSkills.length > 0 ? (
+                        <View style={{ gap: 5 }}>
+                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh ? `已启用 Skills (${activeSkills.length})` : `Active Skills (${activeSkills.length})`}
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                                {activeSkills.map((sk) => (
+                                    <View
+                                        key={sk.id}
+                                        style={{
+                                            paddingHorizontal: 7,
+                                            paddingVertical: 3,
+                                            borderRadius: 7,
+                                            backgroundColor: theme.dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)',
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                            {zh ? sk.name : sk.nameEn}
+                                        </Text>
+                                    </View>
+                                ))}
+                            </View>
+                        </View>
+                    ) : null}
+                </ScrollView>
+
+                {/* Footer CTA */}
+                <Pressable
+                    testID="composer-marketplace-open-settings"
+                    onPress={() => {
+                        setOpen(false);
+                        openLmcSettings('marketplace');
+                    }}
+                    style={({ pressed }) => ({
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                        paddingVertical: 10,
+                        borderTopWidth: 1,
+                        borderTopColor: theme.colors.divider,
+                        backgroundColor: pressed ? colors.rowSelected : 'transparent',
+                    })}
+                >
+                    <Ionicons name="storefront-outline" size={14} color={colors.brand} />
+                    <Text style={{ fontSize: 12.5, color: colors.brand, ...Typography.default('semiBold') }}>
+                        {zh ? '打开能力市场管理与配置…' : 'Manage in Marketplace…'}
+                    </Text>
+                </Pressable>
+            </View>
+        );
+
+        if (Platform.OS === 'web') {
+            const reactDom = require('react-dom') as typeof import('react-dom');
+            if (typeof document === 'undefined') return null;
+            return reactDom.createPortal(
+                <View style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 9500 }}>
+                    <Pressable
+                        interaction="none"
+                        onPress={() => setOpen(false)}
+                        style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                    />
+                    {panel}
+                </View>,
+                document.body,
+            );
+        }
+        return null;
+    };
+
+    const pendingSuffix = hasPendingRevision
+        ? (zh ? ' · 配置有更新，新会话生效' : ' · update pending')
+        : '';
+    const buttonTitle = totalActive > 0
+        ? (zh ? `${t('lmc.settings.marketplace')}（已启用 ${totalActive} 项${pendingSuffix}）` : `${t('lmc.settings.marketplace')} (${totalActive} active${pendingSuffix})`)
+        : `${t('lmc.settings.marketplace')}${pendingSuffix}`;
+
+    return (
+        <>
+            <View ref={anchorRef} collapsable={false} style={{ flexShrink: 0 }}>
+                <Pressable
+                    testID="composer-marketplace-pill"
+                    accessibilityRole="button"
+                    accessibilityLabel={buttonTitle}
+                    {...(Platform.OS === 'web' ? ({ title: buttonTitle } as any) : {})}
+                    onPress={Platform.OS === 'web' ? toggleOpen : () => openLmcSettings('marketplace')}
+                    hitSlop={{ top: 5, bottom: 10, left: 2, right: 2 }}
+                    style={(p) => [
+                        chipStyle,
+                        { opacity: p.pressed ? 0.7 : 1, position: 'relative' },
+                    ]}
+                >
+                    <Ionicons
+                        name="extension-puzzle-outline"
+                        size={15}
+                        color={hasPendingRevision ? '#D97706' : theme.colors.text}
+                    />
+                    {hasPendingRevision && (
+                        <View
+                            testID="composer-marketplace-pending-dot"
+                            style={{
+                                position: 'absolute',
+                                top: 4,
+                                right: 4,
+                                width: 6,
+                                height: 6,
+                                borderRadius: 3,
+                                backgroundColor: '#D97706',
+                            }}
+                        />
+                    )}
+                </Pressable>
+            </View>
+            {renderPopover()}
+            <WorkflowRunOverlay
+                item={pendingWorkflow}
+                onClose={() => setPendingWorkflow(null)}
+                onInsertPrompt={(prompt) => onInsertWorkflowPrompt?.(prompt)}
+            />
+        </>
+    );
+});

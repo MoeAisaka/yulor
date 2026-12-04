@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="Yulor architecture diagram: Browser workspaces connect over HTTPS and WebSocket to a self-hosted Yulor centre, which relays outbound reverse RPC to device agents running Claude Code, Codex, and Antigravity.">
+  <defs>
+    <linearGradient id="canvas-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f1522"/>
+      <stop offset="100%" stop-color="#0d131d"/>
+    </linearGradient>
+    <linearGradient id="centre-accent-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5865f2"/>
+      <stop offset="100%" stop-color="#1d8cf8"/>
+    </linearGradient>
+    <pattern id="arch-dots-d" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1.2" cy="1.2" r="1" fill="#64748b" fill-opacity="0.22"/>
+    </pattern>
+    <marker id="arrow-r-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrow-l-d" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M9 1.5 L1.5 5 L9 8.5 Z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrow-teal-r-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#2dd4bf"/>
+    </marker>
+    <marker id="arrow-teal-l-d" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M9 1.5 L1.5 5 L9 8.5 Z" fill="#2dd4bf"/>
+    </marker>
+    <marker id="arrow-muted-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#94a3b8"/>
+    </marker>
+    <clipPath id="centre-clip-d">
+      <rect width="316" height="214" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <rect x="8" y="8" width="1184" height="404" rx="20" fill="url(#canvas-d)" stroke="#243045" stroke-width="1"/>
+  <rect x="8" y="8" width="1184" height="404" rx="20" fill="url(#arch-dots-d)"/>
+
+  <!-- Column 1: Browser Clients -->
+  <g transform="translate(36, 34)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <rect width="276" height="232" rx="16" fill="#151d2e" stroke="#29364f" stroke-width="1.2"/>
+    <rect x="18" y="18" width="76" height="22" rx="11" fill="#1e2d4d"/>
+    <text x="56" y="33" text-anchor="middle" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#7dd3fc">客户端</text>
+    <text x="18" y="68" font-size="19" font-weight="700" fill="#f8fafc">浏览器工作台</text>
+    <text x="18" y="90" font-size="12.5" fill="#94a3b8">桌面 · 平板 · 手机</text>
+
+    <rect x="18" y="108" width="240" height="30" rx="8" fill="#1c263b" stroke="#2c3b57"/>
+    <text x="30" y="127.5" font-size="12" font-weight="500" fill="#cbd5e1">浏览器端到端加密（E2EE）</text>
+
+    <rect x="18" y="144" width="240" height="30" rx="8" fill="#1c263b" stroke="#2c3b57"/>
+    <text x="30" y="163.5" font-size="12" font-weight="500" fill="#cbd5e1">实时预览 · PTY · Diff · 方案</text>
+
+    <rect x="18" y="180" width="240" height="30" rx="8" fill="#1c263b" stroke="#2c3b57"/>
+    <text x="30" y="199.5" font-size="12" font-weight="500" fill="#cbd5e1">11 种语言 · 独立成员账号</text>
+  </g>
+
+  <!-- Connector 1: Clients <-> Centre -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <line x1="322" y1="154" x2="432" y2="154" stroke="#60a5fa" stroke-width="2" marker-start="url(#arrow-l-d)" marker-end="url(#arrow-r-d)"/>
+    <rect x="327" y="118" width="100" height="24" rx="12" fill="#172554" stroke="#3b82f6"/>
+    <text x="377" y="134" text-anchor="middle" font-size="11" font-weight="600" fill="#93c5fd">HTTPS + WSS</text>
+    <text x="377" y="176" text-anchor="middle" font-size="11" fill="#94a3b8">端到端加密载荷</text>
+  </g>
+
+  <!-- Column 2: Yulor Centre -->
+  <g transform="translate(442, 34)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <rect width="316" height="214" rx="16" fill="#151e31" stroke="#3b82f6" stroke-width="1.5"/>
+    <g clip-path="url(#centre-clip-d)"><rect x="0" y="0" width="316" height="6" fill="url(#centre-accent-d)"/></g>
+
+    <g transform="translate(18, 22)">
+      <rect width="32" height="32" rx="9" fill="url(#centre-accent-d)"/>
+      <path d="M9 9 14.2 14.8Q16 16.8 17.8 14.8L23 9M16 16V23.5" fill="none" stroke="#fff" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="16" cy="23.5" r="1.9" fill="#8df3dc"/>
+    </g>
+    <text x="60" y="36" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#60a5fa">自托管控制中心</text>
+    <text x="60" y="55" font-size="18.5" font-weight="700" fill="#f8fafc">Yulor 中心服务</text>
+
+    <text x="18" y="80" font-size="12" fill="#94a3b8">Docker · Fastify · Socket.IO · Caddy 自动 HTTPS</text>
+
+    <rect x="18" y="96" width="280" height="30" rx="8" fill="#1b2844" stroke="#2c4170"/>
+    <text x="30" y="115.5" font-size="12" font-weight="500" fill="#dbeafe">身份权限、角色治理与细粒度共享 ACL</text>
+
+    <rect x="18" y="132" width="280" height="30" rx="8" fill="#1b2844" stroke="#2c4170"/>
+    <text x="30" y="151.5" font-size="12" font-weight="500" fill="#dbeafe">会话同步、Agent 邮箱与审阅队列</text>
+
+    <rect x="18" y="168" width="280" height="30" rx="8" fill="#1b2844" stroke="#2c4170"/>
+    <text x="30" y="187.5" font-size="12" font-weight="500" fill="#dbeafe">加密反向 RPC 与文件直达交付</text>
+  </g>
+
+  <!-- Vertical Connector: Centre <-> Storage -->
+  <line x1="600" y1="254" x2="600" y2="294" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow-muted-d)"/>
+
+  <!-- Storage Box -->
+  <g transform="translate(442, 300)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <rect width="316" height="86" rx="14" fill="#151d2e" stroke="#29364f" stroke-width="1.2"/>
+    <text x="18" y="29" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#94a3b8">持久化存储层</text>
+    <text x="18" y="51" font-size="15.5" font-weight="700" fill="#f8fafc">MySQL 8.4 + 加密文件存储</text>
+    <text x="18" y="71" font-size="12" fill="#94a3b8">会话记录 · 任务报告 · 持久化交付物</text>
+  </g>
+
+  <!-- Connector 2: Centre <-> Device Agents -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <line x1="768" y1="154" x2="878" y2="154" stroke="#2dd4bf" stroke-width="2" marker-start="url(#arrow-teal-l-d)" marker-end="url(#arrow-teal-r-d)"/>
+    <rect x="765" y="118" width="116" height="24" rx="12" fill="#0f2f30" stroke="#14b8a6"/>
+    <text x="823" y="134" text-anchor="middle" font-size="11" font-weight="600" fill="#5eead4">反向 RPC</text>
+    <text x="823" y="176" text-anchor="middle" font-size="11" fill="#94a3b8">仅主动出站</text>
+    <text x="823" y="191" text-anchor="middle" font-size="10.5" fill="#64748b">零入站端口</text>
+  </g>
+
+  <!-- Column 3: Execution Machines -->
+  <g transform="translate(888, 34)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <rect width="276" height="232" rx="16" fill="#151d2e" stroke="#1e514f" stroke-width="1.4"/>
+    <rect x="18" y="18" width="122" height="22" rx="11" fill="#0f2f30"/>
+    <text x="79" y="33" text-anchor="middle" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#5eead4">你的执行机器</text>
+    <text x="18" y="68" font-size="19" font-weight="700" fill="#f8fafc">Yulor 设备 Agent</text>
+    <text x="18" y="90" font-size="12.5" fill="#94a3b8">macOS · Linux · Windows</text>
+
+    <!-- 3 Engine chips -->
+    <g transform="translate(18, 108)" font-size="11.5" font-weight="600">
+      <rect width="74" height="28" rx="8" fill="#322018" stroke="#7c3d22"/>
+      <text x="37" y="18" text-anchor="middle" fill="#fdba74">Claude</text>
+      <rect x="82" width="70" height="28" rx="8" fill="#102b24" stroke="#1b6551"/>
+      <text x="117" y="18" text-anchor="middle" fill="#6ee7b7">Codex</text>
+      <rect x="160" width="80" height="28" rx="8" fill="#172544" stroke="#284c8f"/>
+      <text x="200" y="18" text-anchor="middle" fill="#93c5fd">Antigravity</text>
+    </g>
+
+    <rect x="18" y="146" width="240" height="30" rx="8" fill="#1c263b" stroke="#2c3b57"/>
+    <text x="30" y="165.5" font-size="12" font-weight="500" fill="#cbd5e1">本地代码仓 · Git Worktree · Diff</text>
+
+    <rect x="18" y="182" width="240" height="30" rx="8" fill="#1c263b" stroke="#2c3b57"/>
+    <text x="30" y="201.5" font-size="12" font-weight="500" fill="#cbd5e1">本地开发预览 · 原生 PTY 终端</text>
+  </g>
+
+  <!-- Dashed Connector: Execution Machines -.-> External Memory -->
+  <line x1="1026" y1="270" x2="1026" y2="306" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-muted-d)"/>
+
+  <!-- Optional External Memory Box -->
+  <g transform="translate(888, 312)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <rect width="276" height="74" rx="14" fill="#151d2e" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <text x="18" y="27" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#94a3b8">可选 MCP 扩展</text>
+    <text x="18" y="47" font-size="14.5" font-weight="600" fill="#f8fafc">外部记忆与工具服务</text>
+    <text x="18" y="64" font-size="11.5" fill="#94a3b8">独立权限边界与隔离访问控制</text>
+  </g>
+</svg>

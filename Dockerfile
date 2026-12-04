@@ -1,0 +1,91 @@
+# Self-contained all-in-one Yulor Centre image (Web workspace + Fastify/Socket.IO server).
+# Builds completely inside Docker — no host Node.js or pnpm required.
+
+# Stage 1: Export production Web workspace bundle (platform-independent static assets;
+# runs natively on $BUILDPLATFORM so multi-arch builds avoid emulating Metro/Expo)
+FROM --platform=$BUILDPLATFORM node:22 AS web-builder
+
+RUN corepack enable && corepack prepare pnpm@10.11.0 --activate
+
+WORKDIR /repo
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY scripts ./scripts
+COPY patches ./patches
+
+RUN mkdir -p packages/lmc-app packages/lmc-server packages/lmc-cli packages/lmc-wire
+
+COPY packages/lmc-app/package.json packages/lmc-app/
+COPY packages/lmc-server/package.json packages/lmc-server/
+COPY packages/lmc-cli/package.json packages/lmc-cli/
+COPY packages/lmc-wire/package.json packages/lmc-wire/
+
+COPY packages/lmc-app/patches packages/lmc-app/patches
+COPY packages/lmc-server/prisma packages/lmc-server/prisma
+COPY packages/lmc-cli/scripts packages/lmc-cli/scripts
+COPY packages/lmc-cli/tools packages/lmc-cli/tools
+
+RUN SKIP_LMC_WIRE_BUILD=1 pnpm install --frozen-lockfile --filter lmc-app... --filter lmc-wire...
+
+COPY packages/lmc-wire ./packages/lmc-wire
+COPY packages/lmc-app ./packages/lmc-app
+
+RUN pnpm --filter lmc-wire --fail-if-no-match build
+RUN APP_ENV=production EXPO_PUBLIC_DISABLE_ANALYTICS=1 \
+    pnpm --filter lmc-app exec expo export --platform web --output-dir /srv/web --clear --max-workers 2 \
+    && test -f /srv/web/index.html
+
+# Stage 2: Slim server runtime with isolated production dependencies
+FROM node:22-slim AS runner
+
+RUN corepack enable && corepack prepare pnpm@10.11.0 --activate
+
+WORKDIR /repo
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY scripts ./scripts
+COPY patches ./patches
+
+RUN mkdir -p packages/lmc-app packages/lmc-server packages/lmc-cli packages/lmc-wire
+
+COPY packages/lmc-app/package.json packages/lmc-app/
+COPY packages/lmc-server/package.json packages/lmc-server/
+COPY packages/lmc-cli/package.json packages/lmc-cli/
+COPY packages/lmc-wire/package.json packages/lmc-wire/
+
+COPY packages/lmc-app/patches packages/lmc-app/patches
+COPY packages/lmc-server/prisma packages/lmc-server/prisma
+COPY packages/lmc-cli/scripts packages/lmc-cli/scripts
+COPY packages/lmc-cli/tools packages/lmc-cli/tools
+
+# Install native build tools, install isolated server deps, then purge compilers in
+# the same layer so pnpm hardlinks stay intact without keeping gcc/make in the image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates openssl ffmpeg python3 make g++ \
+    && SKIP_LMC_WIRE_BUILD=1 pnpm install --frozen-lockfile \
+         --filter lmc-server... \
+         --config.node-linker=isolated \
+    && apt-get purge -y --auto-remove python3 make g++ \
+    && rm -rf /var/lib/apt/lists/* /root/.local/share/pnpm/store
+
+COPY packages/lmc-wire ./packages/lmc-wire
+COPY packages/lmc-server ./packages/lmc-server
+
+RUN pnpm --filter lmc-wire --fail-if-no-match build
+
+COPY --from=web-builder /srv/web /srv/web
+COPY deploy/lmc/docker-entrypoint.sh /usr/local/bin/yulor-entrypoint.sh
+RUN chmod +x /usr/local/bin/yulor-entrypoint.sh && mkdir -p /srv/data
+
+ENV NODE_ENV=production
+ENV LMC_BIND_HOST=0.0.0.0
+ENV LMC_WEB_DIR=/srv/web
+ENV DATA_DIR=/srv/data
+ENV PORT=4193
+
+VOLUME ["/srv/data"]
+EXPOSE 4193
+
+WORKDIR /repo/packages/lmc-server
+ENTRYPOINT ["/usr/local/bin/yulor-entrypoint.sh"]
+CMD ["pnpm", "run", "start"]

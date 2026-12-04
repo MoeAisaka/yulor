@@ -1,0 +1,225 @@
+import { Text } from '@/components/StyledText';
+import { dialogAppearance, dialogButtonTokens } from './dialogAppearance';
+import React, { useState, useRef, useEffect } from 'react';
+import { View, TextInput, StyleSheet, KeyboardTypeOptions, Platform } from 'react-native';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BaseModal } from './BaseModal';
+import { PromptModalConfig } from '../types';
+import { Typography } from '@/constants/Typography';
+import { useUnistyles } from 'react-native-unistyles';
+import { MobileGlassSurface } from '@/components/MobileGlass';
+import { t } from '@/text';
+
+interface WebPromptModalProps {
+    config: PromptModalConfig;
+    onClose: () => void;
+    onConfirm: (value: string | null) => void;
+}
+
+export function WebPromptModal({ config, onClose, onConfirm }: WebPromptModalProps) {
+    const { theme } = useUnistyles();
+    const [inputValue, setInputValue] = useState(config.defaultValue || '');
+    const inputRef = useRef<TextInput>(null);
+
+    useEffect(() => {
+        // Auto-focus the input when modal opens
+        const timer = setTimeout(() => {
+            inputRef.current?.focus();
+        }, 100);
+        return () => clearTimeout(timer);
+    }, []);
+
+    const handleCancel = () => {
+        onConfirm(null);
+        onClose();
+    };
+
+    const handleConfirm = () => {
+        onConfirm(inputValue);
+        onClose();
+    };
+
+    const getKeyboardType = (): KeyboardTypeOptions => {
+        switch (config.inputType) {
+            case 'email-address':
+                return 'email-address';
+            case 'numeric':
+                return 'numeric';
+            default:
+                return 'default';
+        }
+    };
+
+    const appearance = dialogAppearance(theme);
+    const buttonTokens = dialogButtonTokens(theme);
+    const styles = StyleSheet.create({
+        container: {
+            backgroundColor: Platform.select({
+                web: theme.colors.surface,
+                ios: theme.colors.glass.overlay,
+                android: theme.colors.glass.backgroundStrong,
+                default: theme.colors.surface,
+            }),
+            borderRadius: 14,
+            width: 270,
+            overflow: 'hidden',
+            borderWidth: Platform.OS === 'web' ? 0 : StyleSheet.hairlineWidth,
+            borderColor: theme.colors.glass.border,
+            shadowColor: theme.colors.shadow.color,
+            shadowOffset: {
+                width: 0,
+                height: 2
+            },
+            shadowOpacity: 0.25,
+            shadowRadius: 4,
+            elevation: 5,
+            ...appearance.container
+        },
+        content: {
+            paddingHorizontal: 16,
+            paddingTop: 20,
+            paddingBottom: 16,
+            alignItems: 'center',
+            ...appearance.content
+        },
+        title: {
+            fontSize: 17,
+            textAlign: 'center',
+            color: theme.colors.text,
+            marginBottom: 4,
+            ...appearance.title
+        },
+        message: {
+            fontSize: 13,
+            textAlign: 'center',
+            color: theme.colors.text,
+            marginTop: 4,
+            lineHeight: 19.5,
+            ...appearance.message
+        },
+        input: {
+            width: '100%',
+            height: 36,
+            borderWidth: 1,
+            borderColor: theme.colors.divider,
+            borderRadius: 8,
+            paddingHorizontal: 10,
+            marginTop: 16,
+            fontSize: 14,
+            color: theme.colors.text,
+            backgroundColor: theme.colors.input.background,
+            ...appearance.input
+        },
+        buttonContainer: {
+            flexDirection: 'row',
+            justifyContent: 'flex-end',
+            alignItems: 'center',
+            paddingHorizontal: 16,
+            paddingBottom: 16,
+            gap: 10,
+            ...appearance.buttonContainer
+        },
+        button: {
+            ...buttonTokens.baseButton,
+            ...appearance.button
+        },
+        cancelButton: {
+            ...buttonTokens.cancelButton,
+        },
+        primaryButton: {
+            ...buttonTokens.primaryButton,
+        },
+        buttonPressed: {
+            opacity: 0.84,
+        },
+        buttonSeparator: {
+            display: 'none',
+            ...appearance.buttonSeparator
+        },
+        buttonText: {
+            ...buttonTokens.text,
+            ...appearance.buttonText
+        },
+    });
+
+    return (
+        <BaseModal visible={true} onClose={handleCancel} closeOnBackdrop={false}>
+            <MobileGlassSurface
+                enabled={Platform.OS !== 'web'}
+                nativeEffect
+                glassEffectStyle="regular"
+                intensity={88}
+                tintColor={theme.colors.glass.overlayTint}
+                style={styles.container}
+            >
+                <View style={styles.content}>
+                    <Text style={[styles.title, Typography.default('semiBold')]}>
+                        {config.title}
+                    </Text>
+                    {config.message && (
+                        <Text style={[styles.message, Typography.default()]}>
+                            {config.message}
+                        </Text>
+                    )}
+                    <TextInput
+                        ref={inputRef}
+                        style={[styles.input, Typography.default()]}
+                        value={inputValue}
+                        onChangeText={setInputValue}
+                        placeholder={config.placeholder}
+                        placeholderTextColor={theme.colors.input.placeholder}
+                        keyboardType={getKeyboardType()}
+                        secureTextEntry={config.inputType === 'secure-text'}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        autoFocus={Platform.OS === 'web'}
+                        onSubmitEditing={handleConfirm}
+                        returnKeyType="done"
+                    />
+                </View>
+                
+                <View style={styles.buttonContainer}>
+                    <Pressable
+                        accessibilityRole="button"
+                        style={({ pressed }) => [
+                            styles.button,
+                            styles.cancelButton,
+                            pressed && styles.buttonPressed,
+                        ]}
+                        onPress={handleCancel}
+                    >
+                        <Text
+                            numberOfLines={1}
+                            style={[
+                                styles.buttonText,
+                                Typography.default('semiBold'),
+                            ]}
+                        >
+                            {config.cancelText || t('common.cancel')}
+                        </Text>
+                    </Pressable>
+                    <View style={styles.buttonSeparator} />
+                    <Pressable
+                        accessibilityRole="button"
+                        style={({ pressed }) => [
+                            styles.button,
+                            styles.primaryButton,
+                            pressed && styles.buttonPressed,
+                        ]}
+                        onPress={handleConfirm}
+                    >
+                        <Text
+                            numberOfLines={1}
+                            style={[
+                                styles.buttonText,
+                                Typography.default('semiBold'),
+                            ]}
+                        >
+                            {config.confirmText || t('common.ok')}
+                        </Text>
+                    </Pressable>
+                </View>
+            </MobileGlassSurface>
+        </BaseModal>
+    );
+}

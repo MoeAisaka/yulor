@@ -1,0 +1,195 @@
+import { APP_NAME, APP_LOGO } from '@/brand';
+import * as React from 'react';
+import { Platform, View } from 'react-native';
+import { InteractionPressable as Pressable } from './InteractionPressable';
+import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
+import { t } from '@/text';
+import { openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
+import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
+import { useReviewQueueStore } from '@/sync/reviewQueueKv';
+import { useSetting } from '@/sync/storage';
+import { openReflectDialog } from './lmc/ReflectDialog';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Text } from './StyledText';
+import { Typography } from '@/constants/Typography';
+import { VoiceAssistantStatusBar } from './VoiceAssistantStatusBar';
+import { useRealtimeStatus } from '@/sync/storage';
+import { DeviceEngineSessionList, SessionSearchRow } from './lmc/DeviceEngineSessionList';
+import { AccountSettingsRow } from './lmc/AccountSettingsRow';
+import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
+import { useSidebarMetrics } from './lmc/sidebarMetrics';
+
+const stylesheet = StyleSheet.create((theme) => ({
+    container: {
+        flex: 1,
+        gap: 8,
+        paddingHorizontal: 8,
+        paddingBottom: 8,
+    },
+    // Three cards rather than one panel: what the workspace is, what is running
+    // on it, and who is signed in — each reads as its own surface.
+    card: {
+        borderRadius: 16,
+        backgroundColor: theme.colors.surface,
+        overflow: 'hidden',
+    },
+    headerCard: {
+        // The search panel overlays this card's own row, so it must not clip.
+        overflow: 'visible',
+        zIndex: 5,
+        paddingHorizontal: 8,
+        paddingTop: 6,
+        paddingBottom: 8,
+        gap: 4,
+    },
+    brandRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingLeft: 4,
+        paddingRight: 2,
+        height: 40,
+    },
+    brandText: {
+        flex: 1,
+        minWidth: 0,
+        fontSize: 15,
+        color: theme.colors.text,
+        ...Typography.default('semiBold'),
+    },
+    listCard: {
+        flex: 1,
+        minHeight: 0,
+        paddingHorizontal: 8,
+        paddingTop: 4,
+        paddingBottom: 4,
+    },
+    accountCard: {
+        // Together with the 1px border, a uniform 4px inset: 16 - 4 = 12.
+        padding: 3,
+    },
+}));
+
+export const SidebarView = React.memo(() => {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const safeArea = useSafeAreaInsets();
+    const accountCardRef = React.useRef<View>(null);
+    const realtimeStatus = useRealtimeStatus();
+
+    const [query, setQuery] = React.useState('');
+    const setHeaderCardHeight = useSidebarMetrics((state) => state.setHeaderCardHeight);
+    const reviewItems = useReviewQueueStore((s) => s.items);
+    const refreshReviewQueue = useReviewQueueStore((s) => s.refresh);
+    const lockedSessionIds = useSetting('lockedSessionIds');
+    const openReviewCount = React.useMemo(() => {
+        const locked = new Set(lockedSessionIds);
+        return reviewItems.filter((i) => i.status === 'open' && (!i.sessionId || !locked.has(i.sessionId))).length;
+    }, [reviewItems, lockedSessionIds]);
+
+    React.useEffect(() => {
+        void refreshReviewQueue();
+    }, [refreshReviewQueue]);
+
+    return (
+        <View style={[styles.container, { paddingTop: safeArea.top + 8 }]}>
+            <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel'}} : {})}
+                onLayout={(event) => setHeaderCardHeight(event.nativeEvent.layout.height)}
+                style={[styles.card, styles.headerCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
+            >
+                <View style={styles.brandRow}>
+                    <Image source={APP_LOGO} style={{ width: 26, height: 26, borderRadius: 8 }} />
+                    <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
+                    <Pressable
+                        testID="sidebar-review-queue-button"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('lmc.workspace.reviewQueueTitle')}
+                        onPress={openReviewQueueDialog}
+                        style={({ pressed }) => ({
+                            width: 30,
+                            height: 30,
+                            borderRadius: 8,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            position: 'relative',
+                            opacity: pressed ? 0.6 : 0.85,
+                        })}
+                    >
+                        <Ionicons
+                            name={openReviewCount > 0 ? 'file-tray-full-outline' : 'file-tray-outline'}
+                            size={17}
+                            color={openReviewCount > 0 ? '#D97706' : theme.colors.textSecondary}
+                        />
+                        {openReviewCount > 0 ? (
+                            <View
+                                style={{
+                                    position: 'absolute',
+                                    top: 2,
+                                    right: 1,
+                                    minWidth: 14,
+                                    height: 14,
+                                    borderRadius: 7,
+                                    paddingHorizontal: 3,
+                                    backgroundColor: '#DC2626',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}
+                            >
+                                <Text style={{ ...Typography.mono('semiBold'), fontSize: 9, color: '#FFFFFF' }}>
+                                    {openReviewCount > 9 ? '9+' : openReviewCount}
+                                </Text>
+                            </View>
+                        ) : null}
+                    </Pressable>
+                    <Pressable
+                        testID="sidebar-routines-button"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('lmc.workspace.routinesTitle')}
+                        onPress={openScheduledRoutines}
+                        style={({ pressed }) => ({
+                            width: 30,
+                            height: 30,
+                            borderRadius: 8,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: pressed ? 0.6 : 0.85,
+                        })}
+                    >
+                        <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
+                    </Pressable>
+                    <Pressable
+                        testID="sidebar-reflect-button"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('lmc.workspace.reflectTitle')}
+                        onPress={openReflectDialog}
+                        style={({ pressed }) => ({
+                            width: 30,
+                            height: 30,
+                            borderRadius: 8,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: pressed ? 0.6 : 0.85,
+                        })}
+                    >
+                        <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
+                    </Pressable>
+                </View>
+                <SessionSearchRow query={query} onQueryChange={setQuery} />
+            </View>
+
+            {realtimeStatus !== 'disconnected' && (
+                <VoiceAssistantStatusBar variant="sidebar" />
+            )}
+
+            <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel'}} : {})} style={[styles.card, styles.listCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}>
+                <DeviceEngineSessionList hideSearch hideAccount query={query} />
+            </View>
+
+            <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcTourAnchor: 'account-settings'}} : {})} ref={accountCardRef} style={[styles.card, styles.accountCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}>
+                <AccountSettingsRow menuCardRef={accountCardRef} />
+            </View>
+        </View>
+    );
+});

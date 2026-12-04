@@ -1,0 +1,1148 @@
+import { iconActionFrame } from '@/components/interactionGeometry';
+/**
+ * File view/edit overlay panel.
+ * Hosted by a floating file dialog or the project-files dialog.
+ * Renders rich previews, CodeMirror 6 reading/editing with outline & symbol lookup,
+ * floating "Ask Agent" selection toolbar, and line-level Git Blame / File History.
+ */
+import * as React from 'react';
+import { View, ScrollView, ActivityIndicator, Platform } from 'react-native';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { DiffChunk } from '@/components/diff/DiffChunk';
+import { sessionReadFile, sessionWriteFile } from '@/sync/ops';
+import { Modal } from '@/modal';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { t } from '@/text';
+import { layout } from '@/components/layout';
+import { useSession } from '@/sync/storage';
+import { rigCanWriteFiles } from '@/sync/rig';
+import { decodeBase64ToBytes, fileName as nameFromPath, isBinaryExtension, looksBinary } from '@/utils/lmc/fileKinds';
+import { deliverResourceFile } from '@/utils/deliverResourceFile';
+import { showToast } from '@/components/lmc/Toast';
+import { RichFilePreview } from '@/components/RichFilePreview';
+import { getFilePreviewKind, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
+import { FILE_PREVIEW_LIMIT } from '@/sync/apiFileAssets';
+import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
+import { lmcColors } from '@/components/lmc/lmcColors';
+import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
+import type { CodeEditorHandle, CodeSelectionInfo } from '@/components/CodeEditor';
+import {
+    buildAskAgentPrompt,
+    buildCodeReference,
+    normalizeReaderPath,
+} from '@/components/codeReader/fileReaderStore';
+import {
+    extractFileSymbols,
+    searchCodeSymbol,
+    type SymbolDefinitionPreview,
+    type SymbolSearchResult,
+} from '@/components/codeReader/codeSymbols';
+import { CodeOutlinePanel } from '@/components/codeReader/CodeOutlinePanel';
+import { SymbolLookupPanel } from '@/components/codeReader/SymbolLookupPanel';
+import { GitBlameView } from '@/components/codeReader/GitBlameView';
+import { GitHistoryView } from '@/components/codeReader/GitHistoryView';
+import {
+    useFileDiagnostics,
+    type CodeDiagnostic,
+} from '@/components/codeReader/codeDiagnostics';
+
+export type FileDisplayMode = 'code' | 'edit' | 'preview' | 'blame' | 'history';
+
+interface FileViewPanelProps {
+    sessionId: string;
+    filePath: string;
+    /** Publishes edit/preview/save controls to the hosting dialog. */
+    onHeaderRightSlotChange?: (slot: React.ReactNode) => void;
+    /** Optional target line to scroll & highlight on load or jump. */
+    targetLine?: number | null;
+    /** Monotonic counter so jumping to the same line twice re-scrolls cleanly. */
+    targetLineSeq?: number;
+    /** Called when symbol lookup jumps to another file. */
+    onOpenFile?: (path: string, line?: number | null) => void;
+    /** Called when user opens a file or symbol definition in the side-by-side split pane. */
+    onOpenSplit?: (path: string, line?: number | null) => void;
+    /** Called after "Ask Agent" inserts selected snippet into the session composer. */
+    onAfterAskAgent?: () => void;
+    /** Reports unsaved edit state for tab indicators. */
+    onDirtyChange?: (dirty: boolean) => void;
+}
+
+type FileState =
+    | { kind: 'loading' }
+    | { kind: 'error'; message: string }
+    | { kind: 'binary'; message?: string }
+    | { kind: 'media'; preview: FilePreviewData }
+    | { kind: 'loaded'; content: string; originalHash: string | null };
+
+function getFileLanguage(path: string): string | null {
+    const ext = path.split('.').pop()?.toLowerCase();
+    const map: Record<string, string> = {
+        js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+        ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
+        py: 'python',
+        html: 'html', htm: 'html',
+        css: 'css',
+        json: 'json',
+        md: 'markdown', markdown: 'markdown',
+        xml: 'xml', svg: 'xml',
+        yaml: 'yaml', yml: 'yaml',
+        sh: 'bash', bash: 'bash', zsh: 'bash',
+        sql: 'sql',
+        go: 'go',
+        rs: 'rust', rust: 'rust',
+        java: 'java',
+        c: 'c', h: 'c',
+        cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
+        php: 'php',
+        rb: 'ruby',
+        swift: 'swift',
+        kt: 'kotlin',
+        prisma: 'graphql',
+        graphql: 'graphql',
+        gql: 'graphql',
+        toml: 'toml',
+        ini: 'ini',
+        env: 'bash',
+        dockerfile: 'docker',
+        tf: 'hcl',
+        scss: 'css',
+        less: 'css',
+        vue: 'html',
+        svelte: 'html',
+    };
+    return ext ? (map[ext] ?? null) : null;
+}
+
+function decodeUtf8Bytes(bytes: Uint8Array): string {
+    return new TextDecoder().decode(bytes);
+}
+
+function encodeStringToBase64(str: string): string {
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(str);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+}
+
+/** Read file and decode to string, returns null on failure */
+async function readFileContent(sessionId: string, filePath: string): Promise<string | null> {
+    const res = await sessionReadFile(sessionId, filePath);
+    if (!res.success || res.content === undefined) return null;
+    try {
+        return decodeUtf8Bytes(decodeBase64ToBytes(res.content));
+    } catch {
+        return null;
+    }
+}
+
+/** Compute SHA-256 hash of a UTF-8 string (matches server's crypto.createHash('sha256').update(str).digest('hex')) */
+async function computeSHA256(content: string): Promise<string> {
+    const data = new TextEncoder().encode(content);
+    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export const FileViewPanel = React.memo(function FileViewPanel({
+    sessionId,
+    filePath,
+    onHeaderRightSlotChange,
+    targetLine,
+    targetLineSeq,
+    onOpenFile,
+    onOpenSplit,
+    onAfterAskAgent,
+    onDirtyChange,
+}: FileViewPanelProps) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const session = useSession(sessionId);
+    const canWrite = rigCanWriteFiles(session?.metadata);
+    const fileDiagnostics = useFileDiagnostics(sessionId, filePath);
+    const [fileState, setFileState] = React.useState<FileState>({ kind: 'loading' });
+    const [editContent, setEditContent] = React.useState('');
+    const [isSaving, setIsSaving] = React.useState(false);
+
+    const fileName = nameFromPath(filePath.replace(/\\/g, '/'));
+    const language = getFileLanguage(filePath);
+    const isMarkdown = language === 'markdown';
+    const previewKind = Platform.OS === 'web' ? getFilePreviewKind(fileName) : null;
+    const hasRichPreview = isMarkdown || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv';
+
+    const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(
+        hasRichPreview && !targetLine ? 'preview' : 'code',
+    );
+    const [wordWrap, setWordWrap] = React.useState(false);
+    const [outlineOpen, setOutlineOpen] = React.useState(false);
+    const [selection, setSelection] = React.useState<CodeSelectionInfo | null>(null);
+    const [localJump, setLocalJump] = React.useState<{ line: number; seq: number } | null>(null);
+
+    // Lightweight symbol definition / reference lookup drawer
+    const [symbolLookup, setSymbolLookup] = React.useState<{
+        symbol: string;
+        loading: boolean;
+        result: SymbolSearchResult | null;
+    } | null>(null);
+    const symbolSeqRef = React.useRef(0);
+    const editorRef = React.useRef<CodeEditorHandle | null>(null);
+
+    // External change detection
+    const [externalChange, setExternalChange] = React.useState<string | null>(null);
+    const [showConflictDiff, setShowConflictDiff] = React.useState(false);
+
+    const download = React.useCallback(async () => {
+        try {
+            const response = await sessionReadFile(sessionId, filePath);
+            if (!response.success || response.content === undefined) throw new Error(response.error || t('files.failedToRead'));
+            await deliverResourceFile({ name: fileName, content: response.content }, 'download');
+            showToast(t('lmc.files.downloaded', { name: fileName }));
+        } catch {
+            showToast(t('lmc.files.downloadFailed', { name: fileName }), 'error');
+        }
+    }, [fileName, filePath, sessionId]);
+
+    const hasChanges = fileState.kind === 'loaded' && editContent !== fileState.content;
+
+    React.useEffect(() => {
+        onDirtyChange?.(hasChanges);
+    }, [hasChanges, onDirtyChange]);
+
+    // When targetLine arrives from search / Quick Open / symbol jump, switch to code view
+    React.useEffect(() => {
+        if (targetLine && targetLine > 0) {
+            setDisplayMode((prev) => (prev === 'edit' ? 'edit' : 'code'));
+        }
+    }, [targetLine, targetLineSeq]);
+
+    const jumpToLineLocal = React.useCallback((line: number) => {
+        setDisplayMode((prev) => (prev === 'edit' ? 'edit' : 'code'));
+        setLocalJump((prev) => ({ line, seq: (prev?.seq ?? 0) + 1 }));
+        editorRef.current?.scrollToLine(line);
+    }, []);
+
+    // Load file content
+    React.useEffect(() => {
+        let cancelled = false;
+        let objectUrl: string | undefined;
+        setFileState({ kind: 'loading' });
+        setDisplayMode(hasRichPreview && !targetLine ? 'preview' : 'code');
+        setExternalChange(null);
+        setShowConflictDiff(false);
+        setSelection(null);
+        setSymbolLookup(null);
+
+        const isMedia = previewKind === 'pdf' || previewKind === 'image';
+        if (!isMedia && isBinaryExtension(filePath)) {
+            setFileState({ kind: 'binary' });
+            return;
+        }
+
+        (async () => {
+            try {
+                const fileResponse = await sessionReadFile(sessionId, filePath);
+
+                if (cancelled) return;
+
+                if (!fileResponse.success || fileResponse.content === undefined) {
+                    setFileState({ kind: 'error', message: fileResponse.error || t('files.failedToRead') });
+                    return;
+                }
+
+                if (isMedia) {
+                    const paddedBytes = fileResponse.content.endsWith('==') ? 2 : fileResponse.content.endsWith('=') ? 1 : 0;
+                    if (fileResponse.content.length * 3 / 4 - paddedBytes > FILE_PREVIEW_LIMIT) {
+                        setFileState({ kind: 'binary', message: t('lmc.savedFiles.previewTooLarge') });
+                        return;
+                    }
+                    try {
+                        const bytes = decodeBase64ToBytes(fileResponse.content);
+                        const preview = await readFilePreview(new Blob([bytes.buffer as ArrayBuffer]), previewKind, fileName);
+                        if ('url' in preview) {
+                            if (cancelled) URL.revokeObjectURL(preview.url);
+                            else objectUrl = preview.url;
+                        }
+                        if (!cancelled) setFileState({ kind: 'media', preview });
+                    } catch {
+                        if (!cancelled) setFileState({ kind: 'binary', message: t('lmc.savedFiles.previewUnsupported') });
+                    }
+                    return;
+                }
+
+                let rawBytes: Uint8Array;
+                let decodedContent: string;
+                try {
+                    rawBytes = decodeBase64ToBytes(fileResponse.content);
+                    decodedContent = decodeUtf8Bytes(rawBytes);
+                } catch {
+                    setFileState({ kind: 'binary' });
+                    return;
+                }
+
+                if (looksBinary(rawBytes, decodedContent)) {
+                    setFileState({ kind: 'binary' });
+                    return;
+                }
+
+                const hash = await computeSHA256(decodedContent);
+                if (cancelled) return;
+                setFileState({ kind: 'loaded', content: decodedContent, originalHash: hash });
+                setEditContent(decodedContent);
+            } catch {
+                if (!cancelled) {
+                    setFileState({ kind: 'error', message: t('files.failedToRead') });
+                }
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [sessionId, filePath, fileName, previewKind, hasRichPreview]);
+
+    // Poll for external changes every 5s
+    React.useEffect(() => {
+        if (fileState.kind !== 'loaded' || !fileState.originalHash) return;
+        const originalHash = fileState.originalHash;
+
+        const interval = setInterval(async () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            const content = await readFileContent(sessionId, filePath);
+            if (!content) return;
+            const currentHash = await computeSHA256(content);
+            if (currentHash !== originalHash) {
+                setExternalChange(content);
+            }
+        }, 5000);
+
+        return () => clearInterval(interval);
+    }, [sessionId, filePath, fileState]);
+
+    // Cmd/Ctrl+Shift+O toggles Symbol Outline on Web
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined' || fileState.kind !== 'loaded') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
+                event.preventDefault();
+                setOutlineOpen((v) => !v);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [fileState.kind]);
+
+    const symbols = React.useMemo(
+        () => (fileState.kind === 'loaded' ? extractFileSymbols(editContent, language) : []),
+        [fileState.kind, editContent, language],
+    );
+
+    const handleReload = React.useCallback(() => {
+        if (!externalChange) return;
+        const reloaded = externalChange;
+        setExternalChange(null);
+        setShowConflictDiff(false);
+        (async () => {
+            const hash = await computeSHA256(reloaded);
+            setFileState({ kind: 'loaded', content: reloaded, originalHash: hash });
+            setEditContent(reloaded);
+        })();
+    }, [externalChange]);
+
+    const handleDismissWarning = React.useCallback(() => {
+        setExternalChange(null);
+    }, []);
+
+    const handleShowDiff = React.useCallback(() => {
+        setShowConflictDiff(true);
+    }, []);
+
+    const handleSave = React.useCallback(async () => {
+        if (!canWrite || fileState.kind !== 'loaded' || !hasChanges) return;
+        setIsSaving(true);
+
+        try {
+            const base64 = encodeStringToBase64(editContent);
+            const response = await sessionWriteFile(
+                sessionId,
+                filePath,
+                base64,
+                fileState.originalHash,
+            );
+
+            if (!response.success) {
+                if (response.error?.includes('hash') || response.error?.includes('mismatch')) {
+                    const serverContent = await readFileContent(sessionId, filePath);
+                    if (serverContent) {
+                        setExternalChange(serverContent);
+                        setShowConflictDiff(true);
+                    } else {
+                        Modal.alert(t('files.fileConflict'), t('files.fileConflictDescription'));
+                    }
+                } else {
+                    Modal.alert(t('common.error'), response.error || t('files.failedToSave'));
+                }
+                return;
+            }
+
+            setFileState({
+                kind: 'loaded',
+                content: editContent,
+                originalHash: response.hash ?? null,
+            });
+            setExternalChange(null);
+            setShowConflictDiff(false);
+            showToast(t('files.saveFile'));
+        } finally {
+            setIsSaving(false);
+        }
+    }, [sessionId, filePath, editContent, fileState, hasChanges, canWrite]);
+
+    const handleForceSave = React.useCallback(async () => {
+        if (!canWrite || fileState.kind !== 'loaded') return;
+        setIsSaving(true);
+
+        try {
+            const serverContent = await readFileContent(sessionId, filePath);
+            const currentHash = serverContent ? await computeSHA256(serverContent) : undefined;
+
+            const base64 = encodeStringToBase64(editContent);
+            const response = await sessionWriteFile(sessionId, filePath, base64, currentHash);
+
+            if (!response.success) {
+                Modal.alert(t('common.error'), response.error || t('files.failedToSave'));
+                return;
+            }
+
+            setFileState({
+                kind: 'loaded',
+                content: editContent,
+                originalHash: response.hash ?? null,
+            });
+            setExternalChange(null);
+            setShowConflictDiff(false);
+        } finally {
+            setIsSaving(false);
+        }
+    }, [sessionId, filePath, editContent, fileState, canWrite]);
+
+    const handleLookupSymbol = React.useCallback((symbol: string) => {
+        const clean = symbol.trim();
+        if (!clean) return;
+        const seq = ++symbolSeqRef.current;
+        setSymbolLookup({ symbol: clean, loading: true, result: null });
+        void searchCodeSymbol(sessionId, clean, filePath).then((res) => {
+            if (seq !== symbolSeqRef.current) return;
+            setSymbolLookup({ symbol: clean, loading: false, result: res });
+        });
+    }, [sessionId, filePath]);
+
+    const handleSymbolNavigate = React.useCallback((targetPath: string, line: number) => {
+        if (normalizeReaderPath(targetPath) === normalizeReaderPath(filePath)) {
+            jumpToLineLocal(line);
+            return;
+        }
+        onOpenFile?.(targetPath, line);
+    }, [filePath, jumpToLineLocal, onOpenFile]);
+
+    const handleAskSymbol = React.useCallback((symbol: string, preview: SymbolDefinitionPreview | null) => {
+        const ref = preview
+            ? buildCodeReference(preview.path, preview.startLine, preview.endLine)
+            : buildCodeReference(filePath, 1);
+        const snippetBlock = preview?.snippet
+            ? `\n\`\`\`\n${preview.snippet}\n\`\`\`\n`
+            : '\n';
+        const prompt = `${t('codeReader.askSymbolPrompt', { symbol })}\n${ref}${snippetBlock}`;
+        useWorkspaceBus.getState().insertIntoComposer(sessionId, prompt);
+        showToast(t('codeReader.sentToComposerExplain'));
+        onAfterAskAgent?.();
+    }, [filePath, onAfterAskAgent, sessionId]);
+
+    const handleSelectionQuote = React.useCallback((mode: 'quote' | 'explain') => {
+        if (!selection) return;
+        const prompt = buildAskAgentPrompt(
+            filePath,
+            selection.startLine,
+            selection.endLine,
+            selection.text,
+            mode,
+            language,
+            t('codeReader.explainPromptPrefix'),
+        );
+        useWorkspaceBus.getState().insertIntoComposer(sessionId, prompt);
+        showToast(mode === 'explain' ? t('codeReader.sentToComposerExplain') : t('codeReader.quotedToComposer'));
+        if (mode === 'explain') {
+            onAfterAskAgent?.();
+        }
+    }, [selection, filePath, language, sessionId, onAfterAskAgent]);
+
+    const handleCopySelectionRef = React.useCallback(() => {
+        if (!selection) return;
+        const ref = buildCodeReference(filePath, selection.startLine, selection.endLine);
+        void Clipboard.setStringAsync(ref);
+        showToast(t('codeReader.copiedRef', { ref }));
+    }, [selection, filePath]);
+
+    // Publish controls to hosting dialog
+    const isLoaded = fileState.kind === 'loaded';
+    const showDownload = fileState.kind === 'media' || (isLoaded && ['html', 'csv', 'tsv'].includes(previewKind ?? ''));
+    const isCodeView = displayMode === 'code' || displayMode === 'edit';
+
+    React.useEffect(() => {
+        if (!onHeaderRightSlotChange) return;
+        onHeaderRightSlotChange(
+            <FileHeaderRight
+                isLoaded={isLoaded}
+                displayMode={displayMode}
+                hasRichPreview={hasRichPreview}
+                onDisplayModeChange={setDisplayMode}
+                hasChanges={hasChanges}
+                isSaving={isSaving}
+                onSave={handleSave}
+                canWrite={canWrite}
+                onDownload={showDownload ? download : undefined}
+                outlineOpen={outlineOpen}
+                symbolCount={symbols.length}
+                onToggleOutline={() => setOutlineOpen((v) => !v)}
+                wordWrap={wordWrap}
+                onToggleWordWrap={() => setWordWrap((v) => !v)}
+                onOpenSearch={isCodeView && Platform.OS === 'web' ? () => editorRef.current?.openSearch() : undefined}
+                onOpenGotoLine={isCodeView && Platform.OS === 'web' ? () => editorRef.current?.openGotoLine() : undefined}
+            />,
+        );
+        return () => onHeaderRightSlotChange(null);
+    }, [
+        isLoaded,
+        displayMode,
+        hasRichPreview,
+        hasChanges,
+        isSaving,
+        handleSave,
+        onHeaderRightSlotChange,
+        canWrite,
+        showDownload,
+        download,
+        outlineOpen,
+        symbols.length,
+        wordWrap,
+        isCodeView,
+    ]);
+
+    const effectiveTargetLine = localJump ? localJump.line : targetLine;
+    const effectiveTargetSeq = localJump ? localJump.seq + 100000 : targetLineSeq;
+
+    return (
+        <View style={styles.outer}>
+            {/* External change warning bar */}
+            {externalChange && !showConflictDiff && (
+                <View style={[styles.warningBar, { backgroundColor: theme.colors.warning + '18', borderBottomColor: theme.colors.divider }]}>
+                    <Ionicons name="alert-circle" size={16} color={theme.colors.warning} />
+                    <Text style={[styles.warningText, { color: theme.colors.text }]}>
+                        {t('files.fileConflict')}
+                    </Text>
+                    <View style={{ flex: 1 }} />
+                    <Pressable onPress={handleShowDiff} style={[styles.warningAction, { borderColor: theme.colors.divider }]}>
+                        <Text style={[styles.warningActionText, { color: theme.colors.textLink }]}>Diff</Text>
+                    </Pressable>
+                    <Pressable onPress={handleReload} style={[styles.warningAction, { borderColor: theme.colors.divider }]}>
+                        <Text style={[styles.warningActionText, { color: theme.colors.textLink }]}>{t('files.reload')}</Text>
+                    </Pressable>
+                    <Pressable style={iconActionFrame} onPress={handleDismissWarning} hitSlop={8}>
+                        <Ionicons name="close" size={16} color={theme.colors.textSecondary} />
+                    </Pressable>
+                </View>
+            )}
+
+            {/* Conflict diff view */}
+            {showConflictDiff && externalChange && fileState.kind === 'loaded' ? (
+                <View style={{ flex: 1 }}>
+                    <View style={[styles.conflictHeader, { backgroundColor: theme.colors.surfaceHigh, borderBottomColor: theme.colors.divider }]}>
+                        <Text style={[styles.conflictTitle, { color: theme.colors.text }]}>
+                            {t('files.fileConflictDescription')}
+                        </Text>
+                        <View style={{ flex: 1 }} />
+                        {canWrite && (
+                            <Pressable
+                                onPress={handleForceSave}
+                                disabled={isSaving}
+                                style={({ pressed }) => [styles.actionButton, { backgroundColor: theme.colors.textDestructive, opacity: isSaving ? 0.6 : pressed ? 0.8 : 1 }]}
+                            >
+                                <Text style={styles.actionButtonText}>{isSaving ? '...' : t('files.overwrite')}</Text>
+                            </Pressable>
+                        )}
+                        <Pressable
+                            onPress={handleReload}
+                            style={({ pressed }) => [styles.actionButton, { backgroundColor: theme.colors.textLink, opacity: pressed ? 0.8 : 1 }]}
+                        >
+                            <Text style={styles.actionButtonText}>{t('files.reload')}</Text>
+                        </Pressable>
+                        <Pressable onPress={() => setShowConflictDiff(false)} hitSlop={8} style={{ ...iconActionFrame, padding: 4 }}>
+                            <Ionicons name="close" size={18} color={theme.colors.textSecondary} />
+                        </Pressable>
+                    </View>
+                    <ScrollView
+                        style={{ flex: 1 }}
+                        contentContainerStyle={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}
+                    >
+                        <DiffChunk
+                            fileName={filePath}
+                            oldText={editContent}
+                            newText={externalChange}
+                            collapseAfter={600}
+                        />
+                    </ScrollView>
+                </View>
+            ) : fileState.kind === 'loading' ? (
+                <View style={styles.centered}>
+                    <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                </View>
+            ) : fileState.kind === 'error' ? (
+                <View style={styles.centered}>
+                    <Ionicons name="alert-circle-outline" size={32} color={theme.colors.textDestructive} />
+                    <Text style={{ color: theme.colors.textSecondary, marginTop: 8, ...Typography.default() }}>
+                        {fileState.message}
+                    </Text>
+                </View>
+            ) : fileState.kind === 'media' ? (
+                <RichFilePreview key={filePath} file={fileState.preview} name={fileName} fill />
+            ) : fileState.kind === 'binary' ? (
+                <View style={styles.centered}>
+                    <Ionicons name="document-outline" size={32} color={theme.colors.textSecondary} />
+                    <Text style={{ color: theme.colors.textSecondary, marginTop: 8, ...Typography.default() }}>
+                        {fileState.message || t('files.cannotDisplayBinary')}
+                    </Text>
+                    <Pressable
+                        accessibilityRole="button"
+                        onPress={download}
+                        style={({ pressed }) => ({
+                            marginTop: 16,
+                            paddingVertical: 8,
+                            paddingHorizontal: 16,
+                            borderRadius: 999,
+                            backgroundColor: theme.colors.text,
+                            opacity: pressed ? 0.8 : 1,
+                        })}
+                    >
+                        <Text style={{ color: theme.colors.surface, fontSize: 13, ...Typography.default('semiBold') }}>
+                            {t('lmc.files.download')}
+                        </Text>
+                    </Pressable>
+                </View>
+            ) : displayMode === 'blame' ? (
+                <GitBlameView sessionId={sessionId} filePath={filePath} onJumpToLine={jumpToLineLocal} />
+            ) : displayMode === 'history' ? (
+                <GitHistoryView sessionId={sessionId} filePath={filePath} />
+            ) : isMarkdown && displayMode === 'preview' ? (
+                <View style={styles.bodySplit}>
+                    <ScrollView
+                        style={{ flex: 1 }}
+                        contentContainerStyle={{ padding: 16, maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}
+                    >
+                        <MarkdownView markdown={editContent} sessionId={sessionId} presentation="prose" inferOptions={false} />
+                    </ScrollView>
+                    {outlineOpen && (
+                        <CodeOutlinePanel
+                            symbols={symbols}
+                            onSelectLine={jumpToLineLocal}
+                            onClose={() => setOutlineOpen(false)}
+                        />
+                    )}
+                </View>
+            ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv') ? (
+                <SessionTextPreview kind={previewKind} text={editContent} name={fileName} />
+            ) : (
+                <View style={{ flex: 1, minHeight: 0 }}>
+                    <View style={styles.bodySplit}>
+                        <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
+                            <EditorView
+                                editorRef={editorRef}
+                                value={editContent}
+                                onChange={setEditContent}
+                                language={language}
+                                readOnly={!canWrite || displayMode !== 'edit'}
+                                wordWrap={wordWrap}
+                                targetLine={effectiveTargetLine}
+                                targetLineSeq={effectiveTargetSeq}
+                                diagnostics={fileDiagnostics}
+                                onSelectionChange={setSelection}
+                                onSymbolClick={handleLookupSymbol}
+                                onSave={handleSave}
+                            />
+
+                            {/* Floating selection toolbar: Ask Agent / Quote / Copy ref / Lookup symbol */}
+                            {selection && (
+                                <View
+                                    style={[
+                                        styles.selectionBar,
+                                        { backgroundColor: theme.colors.surface },
+                                        lmcSurfaceBorder(theme),
+                                        lmcElevation(theme, 2),
+                                    ]}
+                                >
+                                    <Text style={[styles.selectionRange, { color: theme.colors.textSecondary }]}>
+                                        {selection.endLine > selection.startLine
+                                            ? `L${selection.startLine}–${selection.endLine}`
+                                            : `L${selection.startLine}`}
+                                    </Text>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        onPress={() => handleSelectionQuote('explain')}
+                                        style={[styles.selBtn, { backgroundColor: `${colors.brand}1F` }]}
+                                    >
+                                        <Ionicons name="sparkles-outline" size={13} color={colors.brandInk} />
+                                        <Text style={[styles.selBtnText, { color: colors.brandInk }]}>
+                                            {t('codeReader.askAgent')}
+                                        </Text>
+                                    </Pressable>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        onPress={() => handleSelectionQuote('quote')}
+                                        style={[styles.selBtn, { backgroundColor: theme.colors.surfaceHigh }]}
+                                    >
+                                        <Ionicons name="chatbubble-ellipses-outline" size={13} color={theme.colors.text} />
+                                        <Text style={[styles.selBtnText, { color: theme.colors.text }]}>
+                                            {t('codeReader.quoteToComposer')}
+                                        </Text>
+                                    </Pressable>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        onPress={handleCopySelectionRef}
+                                        style={[styles.selBtn, { backgroundColor: theme.colors.surfaceHigh }]}
+                                    >
+                                        <Ionicons name="link-outline" size={13} color={theme.colors.text} />
+                                        <Text style={[styles.selBtnText, { color: theme.colors.text }]}>
+                                            {t('codeReader.copyRef')}
+                                        </Text>
+                                    </Pressable>
+                                    {selection.identifier && (
+                                        <Pressable
+                                            accessibilityRole="button"
+                                            onPress={() => handleLookupSymbol(selection.identifier!)}
+                                            style={[styles.selBtn, { backgroundColor: theme.colors.surfaceHigh }]}
+                                        >
+                                            <Ionicons name="git-branch-outline" size={13} color={theme.colors.text} />
+                                            <Text style={[styles.selBtnText, { color: theme.colors.text }]}>
+                                                {t('codeReader.findSymbol')}
+                                            </Text>
+                                        </Pressable>
+                                    )}
+                                </View>
+                            )}
+                        </View>
+
+                        {outlineOpen && (
+                            <CodeOutlinePanel
+                                symbols={symbols}
+                                onSelectLine={jumpToLineLocal}
+                                onClose={() => setOutlineOpen(false)}
+                            />
+                        )}
+                    </View>
+
+                    {symbolLookup && (
+                        <SymbolLookupPanel
+                            sessionId={sessionId}
+                            symbol={symbolLookup.symbol}
+                            loading={symbolLookup.loading}
+                            result={symbolLookup.result}
+                            onNavigate={handleSymbolNavigate}
+                            onOpenSplit={onOpenSplit ? (p, line) => onOpenSplit(p, line) : undefined}
+                            onAskAgent={handleAskSymbol}
+                            onClose={() => setSymbolLookup(null)}
+                        />
+                    )}
+                </View>
+            )}
+        </View>
+    );
+});
+
+function SessionTextPreview({ kind, text, name }: { kind: 'html' | 'csv' | 'tsv'; text: string; name: string }) {
+    const file = React.useMemo(() => ({ kind, text }), [kind, text]);
+    return <RichFilePreview file={file} name={name} fill />;
+}
+
+/** Right-side header controls for the file-view overlay. */
+const FileHeaderRight = React.memo(function FileHeaderRight({
+    isLoaded,
+    displayMode,
+    hasRichPreview,
+    onDisplayModeChange,
+    hasChanges,
+    isSaving,
+    onSave,
+    canWrite,
+    onDownload,
+    outlineOpen,
+    symbolCount,
+    onToggleOutline,
+    wordWrap,
+    onToggleWordWrap,
+    onOpenSearch,
+    onOpenGotoLine,
+}: {
+    isLoaded: boolean;
+    displayMode: FileDisplayMode;
+    hasRichPreview: boolean;
+    onDisplayModeChange: (mode: FileDisplayMode) => void;
+    hasChanges: boolean;
+    isSaving: boolean;
+    onSave: () => void;
+    canWrite: boolean;
+    onDownload?: () => void;
+    outlineOpen: boolean;
+    symbolCount: number;
+    onToggleOutline: () => void;
+    wordWrap: boolean;
+    onToggleWordWrap: () => void;
+    onOpenSearch?: () => void;
+    onOpenGotoLine?: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+
+    const modeTabs: Array<{ key: FileDisplayMode; label: string }> = [];
+    if (hasRichPreview) {
+        modeTabs.push({ key: 'preview', label: t('lmc.resources.preview') });
+    }
+    modeTabs.push({ key: 'code', label: t('codeReader.modeCode') });
+    if (canWrite) {
+        modeTabs.push({ key: 'edit', label: t('files.editFile') });
+    }
+    modeTabs.push({ key: 'blame', label: t('codeReader.modeBlame') });
+    modeTabs.push({ key: 'history', label: t('codeReader.modeHistory') });
+
+    return (
+        <>
+            {isLoaded && onOpenSearch && (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('codeReader.findInFile')}
+                    onPress={onOpenSearch}
+                    style={styles.toolIconBtn}
+                >
+                    <Ionicons name="search-outline" size={16} color={theme.colors.textSecondary} />
+                </Pressable>
+            )}
+            {isLoaded && onOpenGotoLine && (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('codeReader.goToLine')}
+                    onPress={onOpenGotoLine}
+                    style={styles.toolIconBtn}
+                >
+                    <Ionicons name="locate-outline" size={16} color={theme.colors.textSecondary} />
+                </Pressable>
+            )}
+            {isLoaded && (displayMode === 'code' || displayMode === 'edit' || displayMode === 'preview') && (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('codeReader.outline')}
+                    accessibilityState={{ selected: outlineOpen }}
+                    onPress={onToggleOutline}
+                    style={[
+                        styles.toolPillBtn,
+                        outlineOpen && { backgroundColor: `${colors.brand}1F` },
+                    ]}
+                >
+                    <Ionicons name="list-outline" size={15} color={outlineOpen ? colors.brandInk : theme.colors.textSecondary} />
+                    <Text style={[styles.toolPillText, { color: outlineOpen ? colors.brandInk : theme.colors.textSecondary }]}>
+                        {t('codeReader.outline')}{symbolCount > 0 ? ` ${symbolCount}` : ''}
+                    </Text>
+                </Pressable>
+            )}
+            {isLoaded && (displayMode === 'code' || displayMode === 'edit') && (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('codeReader.wordWrap')}
+                    accessibilityState={{ selected: wordWrap }}
+                    onPress={onToggleWordWrap}
+                    style={[
+                        styles.toolIconBtn,
+                        wordWrap && { backgroundColor: `${colors.brand}1F` },
+                    ]}
+                >
+                    <Ionicons name="return-down-back-outline" size={16} color={wordWrap ? colors.brandInk : theme.colors.textSecondary} />
+                </Pressable>
+            )}
+            {onDownload && (
+                <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.files.download')} onPress={onDownload} style={styles.toolIconBtn}>
+                    <Ionicons name="download-outline" size={16} color={theme.colors.textSecondary} />
+                </Pressable>
+            )}
+            {isLoaded && (
+                <View style={[styles.toggleRow, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
+                    {modeTabs.map((tab) => {
+                        const active = displayMode === tab.key;
+                        return (
+                            <Pressable
+                                key={tab.key}
+                                accessibilityRole="tab"
+                                accessibilityState={{ selected: active }}
+                                onPress={() => onDisplayModeChange(tab.key)}
+                                style={[
+                                    styles.toggleButton,
+                                    active && { backgroundColor: theme.colors.surface },
+                                ]}
+                            >
+                                <Text style={[
+                                    styles.toggleText,
+                                    { color: theme.colors.textSecondary },
+                                    active && styles.toggleTextActive,
+                                    active && { color: theme.colors.text },
+                                ]}>
+                                    {tab.label}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+            )}
+            {canWrite && isLoaded && (displayMode === 'edit' || hasChanges) && (
+                <Pressable
+                    accessibilityRole="button"
+                    onPress={onSave}
+                    disabled={!hasChanges || isSaving}
+                    style={({ pressed }) => [
+                        styles.actionButton,
+                        {
+                            backgroundColor: hasChanges ? theme.colors.textLink : theme.colors.input.background,
+                            opacity: !hasChanges ? 0.4 : isSaving ? 0.6 : pressed ? 0.8 : 1,
+                        },
+                    ]}
+                >
+                    {isSaving ? (
+                        <ActivityIndicator size="small" color="white" />
+                    ) : (
+                        <Text style={[
+                            hasChanges ? styles.actionButtonText : styles.actionButtonTextSecondary,
+                            !hasChanges && { color: theme.colors.textSecondary },
+                        ]}>
+                            {t('files.saveFile')}
+                        </Text>
+                    )}
+                </Pressable>
+            )}
+        </>
+    );
+});
+
+/**
+ * Lazy-loads the CodeEditor (web-only CodeMirror 6 wrapper).
+ * On native this renders the fallback stub.
+ */
+const EditorView = React.memo(function EditorView({
+    editorRef,
+    value,
+    onChange,
+    language,
+    readOnly,
+    wordWrap,
+    targetLine,
+    targetLineSeq,
+    diagnostics,
+    onSelectionChange,
+    onSymbolClick,
+    onSave,
+}: {
+    editorRef: React.RefObject<CodeEditorHandle | null>;
+    value: string;
+    onChange: (v: string) => void;
+    language: string | null;
+    readOnly: boolean;
+    wordWrap: boolean;
+    targetLine?: number | null;
+    targetLineSeq?: number;
+    diagnostics?: readonly CodeDiagnostic[];
+    onSelectionChange?: (selection: CodeSelectionInfo | null) => void;
+    onSymbolClick?: (symbol: string) => void;
+    onSave?: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const [EditorComponent, setEditorComponent] = React.useState<React.ComponentType<any> | null>(null);
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        import('@/components/CodeEditor').then((mod) => {
+            setEditorComponent(() => mod.CodeEditor);
+        });
+    }, []);
+
+    if (!EditorComponent) {
+        return (
+            <View style={styles.centered}>
+                <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+            </View>
+        );
+    }
+
+    return (
+        <View style={{ flex: 1, minHeight: 0 }}>
+            <EditorComponent
+                ref={editorRef}
+                value={value}
+                onChange={onChange}
+                language={language}
+                darkMode={theme.dark}
+                readOnly={readOnly}
+                wordWrap={wordWrap}
+                targetLine={targetLine}
+                targetLineSeq={targetLineSeq}
+                diagnostics={diagnostics}
+                onSelectionChange={onSelectionChange}
+                onSymbolClick={onSymbolClick}
+                onSave={onSave}
+            />
+        </View>
+    );
+});
+
+const styles = StyleSheet.create((theme) => ({
+    outer: {
+        flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', backgroundColor: theme.colors.surface,
+    },
+    bodySplit: {
+        flex: 1,
+        minHeight: 0,
+        flexDirection: 'row',
+    },
+    selectionBar: {
+        position: 'absolute',
+        right: 16,
+        bottom: 14,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 12,
+        zIndex: 20,
+    },
+    selectionRange: {
+        fontSize: 11.5,
+        paddingHorizontal: 4,
+        ...Typography.mono(),
+    },
+    selBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingHorizontal: 9,
+        paddingVertical: 5,
+        borderRadius: 8,
+    },
+    selBtnText: {
+        fontSize: 12,
+        ...Typography.default('semiBold'),
+    },
+    toolIconBtn: {
+        width: 28,
+        height: 28,
+        borderRadius: 7,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    toolPillBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        height: 28,
+        paddingHorizontal: 8,
+        borderRadius: 7,
+    },
+    toolPillText: {
+        fontSize: 11.5,
+        ...Typography.default('semiBold'),
+    },
+    actionButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 6,
+    },
+    actionButtonText: {
+        fontSize: 13,
+        fontWeight: '600',
+        color: 'white',
+        ...Typography.default('semiBold'),
+    },
+    actionButtonTextSecondary: {
+        fontSize: 13,
+        fontWeight: '600',
+        ...Typography.default('semiBold'),
+    },
+    toggleRow: {
+        flexDirection: 'row',
+        gap: 2,
+        padding: 2,
+        borderRadius: 8,
+        borderWidth: StyleSheet.hairlineWidth,
+        marginRight: 2,
+    },
+    toggleButton: {
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 6,
+    },
+    toggleText: {
+        fontSize: 12,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
+    },
+    toggleTextActive: {
+        fontWeight: '600',
+        color: theme.colors.text,
+        ...Typography.default('semiBold'),
+    },
+    warningBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderBottomWidth: 1,
+    },
+    warningText: {
+        fontSize: 13,
+        ...Typography.default('semiBold'),
+    },
+    warningAction: {
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 4,
+        borderWidth: 1,
+        marginLeft: 4,
+    },
+    warningActionText: {
+        fontSize: 12,
+        ...Typography.default('semiBold'),
+    },
+    conflictHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        borderBottomWidth: 1,
+    },
+    conflictTitle: {
+        fontSize: 13,
+        ...Typography.default(),
+        flexShrink: 1,
+    },
+    centered: {
+        flex: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 20,
+    },
+}));

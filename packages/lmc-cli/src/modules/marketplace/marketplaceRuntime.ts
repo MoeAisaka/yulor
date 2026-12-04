@@ -1,0 +1,670 @@
+import axios from 'axios';
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    unlinkSync,
+    writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
+import {
+    MARKETPLACE_CATALOG_BEGIN,
+    MARKETPLACE_CATALOG_END,
+    PINNED_CONTEXTS_BEGIN,
+    PINNED_CONTEXTS_END,
+} from './marketplaceMarkers';
+export {
+    MARKETPLACE_CATALOG_BEGIN,
+    MARKETPLACE_CATALOG_END,
+    PINNED_CONTEXTS_BEGIN,
+    PINNED_CONTEXTS_END,
+};
+
+const MANAGED_SKILL_MARKER = '.yulor-marketplace-managed';
+const MANAGED_WORKFLOW_MANIFEST = '.yulor-marketplace-workflows.json';
+const MANAGED_MCP_MANIFEST = '.yulor-marketplace-mcps.json';
+const MANAGED_SSH_MANIFEST = '.yulor-managed-ssh.json';
+const MANAGED_SSH_BEGIN = '# BEGIN YULOR MANAGED SSH HOSTS';
+const MANAGED_SSH_END = '# END YULOR MANAGED SSH HOSTS';
+const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const SAFE_SSH_TOKEN_RE = /^[A-Za-z0-9._@:-]{1,128}$/;
+
+export const PROTECTED_MANAGED_ENV_KEYS = new Set([
+    'HOME',
+    'USERPROFILE',
+    'PATH',
+    'SHELL',
+    'TERM',
+    'PWD',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'CLAUDE_CONFIG_DIR',
+    'CODEX_HOME',
+    'LMC_HOME_DIR',
+    'LMC_MASTER_KEY',
+    'LMC_ISOLATED_BROWSER_URL',
+    'LMC_ISOLATED_BROWSER_PROFILE_DIR',
+    'LMC_ISOLATED_BROWSER_DOWNLOADS_DIR',
+    'LMC_DESKTOP_LOCK_FILE',
+    'NMEM_API_URL',
+    'NMEM_API_KEY',
+    'NMEM_SPACE',
+    'NMEM_AGENT_ID',
+    'NMEM_HOST_AGENT_ID',
+    'NODE_OPTIONS',
+    'LD_PRELOAD',
+    'DYLD_INSERT_LIBRARIES',
+]);
+
+export interface RuntimeMcpServerSpec {
+    itemId: string;
+    name: string;
+    serverName: string;
+    transport: 'http' | 'sse' | 'stdio';
+    locked: boolean;
+    blindProxy: boolean;
+    url?: string;
+    headers?: Record<string, string>;
+    command?: string;
+    args?: string[];
+    env?: Record<string, string>;
+    cwd?: string;
+}
+
+export interface RuntimeSkillSpec {
+    itemId: string;
+    name: string;
+    slug: string;
+    description: string;
+    content: string;
+    locked: boolean;
+}
+
+export interface RuntimeWorkflowSpec {
+    itemId: string;
+    name: string;
+    slug: string;
+    slashCommand: string;
+    description: string;
+    content: string;
+    inputs: Array<{
+        key: string;
+        label: string;
+        labelEn?: string;
+        placeholder?: string;
+        required?: boolean;
+        defaultValue?: string;
+    }>;
+    requiredMcps: string[];
+    requiredSkills: string[];
+    locked: boolean;
+}
+
+export interface RuntimeContextSpec {
+    itemId: string;
+    name: string;
+    slug: string;
+    description: string;
+    content: string;
+    estimatedTokens?: number;
+    locked: boolean;
+}
+
+export interface MarketplaceSessionSummary {
+    revision: number;
+    mcpCount: number;
+    skillCount: number;
+    workflowCount: number;
+    contextCount?: number;
+    contextEstimatedTokens?: number;
+    activeMcps: Array<{ id: string; name: string; serverName: string; locked: boolean; managedByAdmin: boolean }>;
+    activeSkills: Array<{ id: string; name: string; slug: string; locked: boolean }>;
+    activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string; locked: boolean }>;
+    activeContexts?: Array<{ id: string; name: string; slug: string; estimatedTokens?: number; locked: boolean }>;
+    syncedAt?: number;
+}
+
+export interface RuntimeManagedSshHost {
+    key: string;
+    alias: string;
+    host: string;
+    port: number;
+    username: string;
+    authMethod: 'private_key' | 'password';
+    privateKey?: string;
+    passphrase?: string;
+}
+
+export interface MarketplaceCatalogDigestItem {
+    id: string;
+    kind: 'mcp' | 'skill' | 'workflow' | 'context';
+    name: string;
+    nameEn?: string;
+    description: string;
+    category: string;
+    enabled: boolean;
+    requiresConfig: boolean;
+    requiresAdminGrant?: boolean;
+    serverName?: string;
+    skillSlug?: string;
+    slashCommand?: string;
+    contextSlug?: string;
+    estimatedTokens?: number;
+}
+
+export interface MarketplaceRuntimeBundle {
+    revision: number;
+    accountId: string;
+    builtinRequiredMcps: string[];
+    mcpServers: RuntimeMcpServerSpec[];
+    skills: RuntimeSkillSpec[];
+    workflows: RuntimeWorkflowSpec[];
+    contexts?: RuntimeContextSpec[];
+    managedEnv: Record<string, string>;
+    managedSshHosts?: RuntimeManagedSshHost[];
+    catalogDigest?: MarketplaceCatalogDigestItem[];
+    summary: MarketplaceSessionSummary;
+}
+
+const MAX_PINNED_CONTEXTS_CHARS = 24_000;
+
+/**
+ * Escapes HTML comment openers and system-wrapper tags inside user-authored or catalog-provided
+ * text using a fixed-point loop so nested inputs (e.g. `<!<!----`) can never reassemble a
+ * managed Markdown fence (`<!-- YULOR-... -->`) or `<happy-system>` / `<yulor-system>` tag,
+ * while preserving normal Markdown/Mermaid arrows (`A --> B`).
+ */
+function sanitizePromptText(
+    raw: string | null | undefined,
+    opts: { singleLine?: boolean; stripBackticks?: boolean } = {},
+): string {
+    let text = String(raw ?? '');
+    let prev = '';
+    let guard = 0;
+    while (text !== prev && guard < 8) {
+        prev = text;
+        guard += 1;
+        text = text
+            .replace(/<!--/g, '&lt;!--')
+            .replace(/<(\/?(?:happy-system|yulor-system)\b)/gi, '&lt;$1');
+    }
+    if (opts.stripBackticks) {
+        text = text.replace(/`/g, '\'');
+    }
+    if (opts.singleLine) {
+        text = text.replace(/\s+/g, ' ');
+    }
+    return text.trim();
+}
+
+/**
+ * Renders all enabled Marketplace Pinned Contexts (technical standards / fixed rules)
+ * as a single bounded Markdown block injected into every session.
+ */
+export function renderPinnedContextsPromptBlock(
+    bundle: Pick<MarketplaceRuntimeBundle, 'contexts'> | null | undefined,
+): string {
+    const contexts = bundle?.contexts;
+    if (!Array.isArray(contexts) || contexts.length === 0) return '';
+
+    const sections: string[] = [
+        PINNED_CONTEXTS_BEGIN,
+        '## Yulor Pinned Contexts (Enabled Technical Standards & Guidelines)',
+        'Follow the enabled fixed contexts below consistently throughout this session:',
+    ];
+    let totalChars = sections.join('\n').length;
+    for (const ctx of contexts) {
+        const body = sanitizePromptText(ctx.content);
+        if (!body) continue;
+        const safeName = sanitizePromptText(ctx.name, { singleLine: true, stripBackticks: true });
+        const safeSlug = sanitizePromptText(ctx.slug, { singleLine: true, stripBackticks: true });
+        const header = `\n### ${safeName} (\`${safeSlug}\`)\n`;
+        const remaining = MAX_PINNED_CONTEXTS_CHARS - totalChars - header.length - PINNED_CONTEXTS_END.length - 4;
+        if (remaining <= 80) break;
+        const snippet = body.length > remaining ? `${body.slice(0, remaining - 20).trimEnd()}\n…(truncated)` : body;
+        sections.push(`${header}${snippet}`);
+        totalChars += header.length + snippet.length;
+    }
+    if (sections.length <= 3) return '';
+    sections.push('', PINNED_CONTEXTS_END);
+    return sections.join('\n');
+}
+
+/**
+ * Renders a concise, secret-free Markdown manifest of this user's Yulor Capability Marketplace
+ * (enabled vs available-to-enable MCPs, Workflows, Pinned Contexts, and Skills) so AI sessions
+ * proactively offer to enable/configure relevant capabilities on the user's behalf.
+ */
+export function renderMarketplaceCatalogPromptBlock(
+    bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'> | null | undefined,
+    opts: { maxAvailableItems?: number } = {},
+): string {
+    const digest = bundle?.catalogDigest;
+    if (!Array.isArray(digest) || digest.length === 0) return '';
+
+    const enabledItems = digest.filter((item) => item.enabled);
+    const availableItems = digest.filter((item) => !item.enabled);
+    if (enabledItems.length === 0 && availableItems.length === 0) return '';
+
+    const maxAvailable = Math.max(10, Math.min(80, opts.maxAvailableItems ?? 50));
+    const lines: string[] = [
+        MARKETPLACE_CATALOG_BEGIN,
+        '## Yulor Platform Features & Capability Marketplace (Agent-Assisted Setup)',
+        'Automatically make full use of Yulor\'s native platform features whenever they improve the user\'s workflow, and briefly explain what each Yulor feature does when introducing it so users naturally discover Yulor:',
+        '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). When a task matches an item under **Available to Enable**, or when the user wants a new tool/rule pinned into future sessions, **proactively ask first: "要不要我直接帮你开启/配置「XXX」？"** (mentioning estimated token cost for Pinned Contexts) rather than telling them to click through settings manually. Once confirmed, call `manage_extensions` directly (noting that MCP changes take effect on a new session or safe refresh).',
+        '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: For complex multi-module tasks, parallel investigation/implementation, or changes warranting independent cross-model code review, **proactively recommend setting up a Hub Session + Worker Units** (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar) and briefly explain how parallel workers and cross-model reviews improve speed and quality.',
+        '- **Personal Multi-PC Passwordless SSH (`manage_lan_ssh`)**: Whenever the user wants to connect to other LAN computers, servers, or VMs, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> user runs one command on Windows/macOS/Linux -> `test_and_save`) to bind one or **multiple** personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.).',
+        '- **Native Yulor Tools**: Deliver requested files via `publish_file` / `share_file` (never raw local paths), use `lmc-ui` interactive HTML blocks for charts/dashboards/checklists, use `yulor-browser` + `request_browser_handoff` for live split-pane website logins/QR/2FA, use `manage_routines` + `send_notification` for scheduled recurring tasks, use `memory_search` / `memory_add` for cross-session memory, keep titles clear with `change_title`, and check quotas/machines via `get_quota_status` / `list_machines`.',
+        '- **Credentials Hygiene**: For `[needs credentials]` items, offer to configure non-secret fields while letting the user enter API keys or tokens in Capability Marketplace (never echo secrets into chat logs).',
+    ];
+
+    if (enabledItems.length > 0) {
+        const enabledByKind = (kind: 'mcp' | 'workflow' | 'context' | 'skill') =>
+            enabledItems
+                .filter((i) => i.kind === kind)
+                .map((i) => {
+                    const safeName = sanitizePromptText(i.name, { singleLine: true, stripBackticks: true });
+                    const safeCmd = i.slashCommand ? sanitizePromptText(i.slashCommand, { singleLine: true, stripBackticks: true }) : '';
+                    return safeCmd ? `${safeName} (/${safeCmd})` : safeName;
+                })
+                .slice(0, 30);
+        const mcps = enabledByKind('mcp');
+        const wfs = enabledByKind('workflow');
+        const ctxs = enabledByKind('context');
+        const skills = enabledByKind('skill');
+        lines.push('', '### Currently Enabled');
+        if (mcps.length > 0) lines.push(`- **MCP**: ${mcps.join(', ')}`);
+        if (wfs.length > 0) lines.push(`- **Workflows**: ${wfs.join(', ')}`);
+        if (ctxs.length > 0) lines.push(`- **Pinned Contexts**: ${ctxs.join(', ')}`);
+        if (skills.length > 0) lines.push(`- **Skills**: ${skills.join(', ')}`);
+    }
+
+    if (availableItems.length > 0) {
+        const shown = availableItems.slice(0, maxAvailable);
+        lines.push('', '### Available to Enable (Offer to enable/configure on user confirmation)');
+        const sections: Array<{ kind: 'mcp' | 'workflow' | 'context' | 'skill'; title: string }> = [
+            { kind: 'mcp', title: 'MCP Tools' },
+            { kind: 'workflow', title: 'Workflows' },
+            { kind: 'context', title: 'Pinned Contexts' },
+            { kind: 'skill', title: 'Skills' },
+        ];
+        for (const sec of sections) {
+            const group = shown.filter((i) => i.kind === sec.kind);
+            if (group.length === 0) continue;
+            lines.push(`- **${sec.title}**:`);
+            for (const item of group) {
+                const safeName = sanitizePromptText(item.name, { singleLine: true, stripBackticks: true });
+                const safeId = sanitizePromptText(item.id, { singleLine: true, stripBackticks: true });
+                const desc = sanitizePromptText(item.description, { singleLine: true, stripBackticks: true }).slice(0, 96);
+                const safeCmd = item.slashCommand ? sanitizePromptText(item.slashCommand, { singleLine: true, stripBackticks: true }) : '';
+                const cmdHint = safeCmd ? `, /${safeCmd}` : '';
+                const tokenHint = item.kind === 'context' && typeof item.estimatedTokens === 'number' && item.estimatedTokens > 0
+                    ? ` [~${item.estimatedTokens} tokens]`
+                    : '';
+                const credHint = item.requiresConfig
+                    ? ' [needs credentials]'
+                    : '';
+                lines.push(`  - ${safeName} (\`${safeId}\`${cmdHint})${tokenHint}${credHint}: ${desc}`);
+            }
+        }
+        if (availableItems.length > shown.length) {
+            lines.push(`- _(${availableItems.length - shown.length} more items available via \`list_marketplace\`)_`);
+        }
+    }
+
+    lines.push(MARKETPLACE_CATALOG_END);
+    return lines.join('\n');
+}
+
+/**
+ * Combines enabled Pinned Contexts and the Marketplace Catalog digest into one
+ * session prompt block.
+ */
+export function renderMarketplaceSessionPromptBlocks(
+    bundle: Pick<MarketplaceRuntimeBundle, 'contexts' | 'catalogDigest'> | null | undefined,
+    opts: { maxAvailableItems?: number } = {},
+): string {
+    return [
+        renderPinnedContextsPromptBlock(bundle),
+        renderMarketplaceCatalogPromptBlock(bundle, opts),
+    ].filter(Boolean).join('\n\n');
+}
+
+export async function fetchMarketplaceRuntimeBundle(
+    authToken: string | null | undefined,
+    opts: { serverUrl?: string; timeoutMs?: number } = {},
+): Promise<MarketplaceRuntimeBundle | null> {
+    if (!authToken || typeof authToken !== 'string' || !authToken.trim()) return null;
+    if (process.env.VITEST === 'true' && !opts.serverUrl) return null;
+    const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
+    try {
+        const res = await axios.get<MarketplaceRuntimeBundle>(`${base}/v1/lmc/marketplace/runtime`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+            timeout: opts.timeoutMs ?? 4500,
+        });
+        const data = res.data;
+        if (!data || typeof data !== 'object' || !Array.isArray(data.mcpServers) || !Array.isArray(data.skills) || !Array.isArray(data.workflows)) {
+            return null;
+        }
+        return data;
+    } catch (error) {
+        logger.debug('[marketplaceRuntime] Unable to fetch marketplace runtime bundle (non-fatal):', error);
+        return null;
+    }
+}
+
+function readStringArrayManifest(filePath: string): string[] {
+    if (!existsSync(filePath)) return [];
+    try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+function formatWorkflowMarkdown(wf: RuntimeWorkflowSpec): string {
+    const trimmed = wf.content.trim();
+    if (trimmed.startsWith('---')) return `${trimmed}\n`;
+    const safeDesc = wf.description.replace(/\r?\n/g, ' ').replace(/"/g, '\\"').slice(0, 240);
+    return `---\ndescription: "${safeDesc || wf.name}"\n---\n\n${trimmed}\n`;
+}
+
+/**
+ * Materializes Marketplace Skills (`<slug>/SKILL.md`) and Workflows (`<slug>.md`) into engine directories.
+ * Never overwrites user-maintained skills/workflows that lack our `.yulor-marketplace-managed` marker,
+ * and cleanly prunes previously managed entries once disabled.
+ */
+export function materializeMarketplaceSkillsAndWorkflows(
+    bundle: Pick<MarketplaceRuntimeBundle, 'skills' | 'workflows'>,
+    opts: { skillDirs?: string[]; workflowDirs?: string[] },
+): { writtenSkills: string[]; writtenWorkflows: string[] } {
+    const writtenSkills: string[] = [];
+    const writtenWorkflows: string[] = [];
+
+    for (const rawSkillDir of opts.skillDirs ?? []) {
+        const skillDir = resolve(rawSkillDir);
+        try {
+            mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+            const activeSlugs = new Set<string>();
+            for (const skill of bundle.skills) {
+                if (!SAFE_SLUG_RE.test(skill.slug)) continue;
+                const targetDir = join(skillDir, skill.slug);
+                const markerPath = join(targetDir, MANAGED_SKILL_MARKER);
+                const skillFile = join(targetDir, 'SKILL.md');
+                // Skip if a user-managed skill already exists at this slug without our marker.
+                if (existsSync(targetDir) && !existsSync(markerPath)) {
+                    continue;
+                }
+                mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+                writeFileSync(skillFile, skill.content.endsWith('\n') ? skill.content : `${skill.content}\n`, { mode: 0o600 });
+                writeFileSync(markerPath, JSON.stringify({ itemId: skill.itemId, slug: skill.slug }), { mode: 0o600 });
+                activeSlugs.add(skill.slug);
+                writtenSkills.push(skillFile);
+            }
+
+            // Prune stale marketplace-managed skills only.
+            for (const entry of readdirSync(skillDir, { withFileTypes: true })) {
+                if (!entry.isDirectory() || activeSlugs.has(entry.name)) continue;
+                const candidateDir = join(skillDir, entry.name);
+                if (existsSync(join(candidateDir, MANAGED_SKILL_MARKER))) {
+                    rmSync(candidateDir, { recursive: true, force: true });
+                }
+            }
+        } catch (error) {
+            logger.debug(`[marketplaceRuntime] Failed syncing skills into ${skillDir}:`, error);
+        }
+    }
+
+    for (const rawWfDir of opts.workflowDirs ?? []) {
+        const wfDir = resolve(rawWfDir);
+        try {
+            mkdirSync(wfDir, { recursive: true, mode: 0o700 });
+            const manifestPath = join(wfDir, MANAGED_WORKFLOW_MANIFEST);
+            const previousFiles = new Set(readStringArrayManifest(manifestPath));
+            const nextFiles: string[] = [];
+
+            for (const wf of bundle.workflows) {
+                const slug = SAFE_SLUG_RE.test(wf.slashCommand) ? wf.slashCommand : wf.slug;
+                if (!SAFE_SLUG_RE.test(slug)) continue;
+                const fileName = `${slug}.md`;
+                const filePath = join(wfDir, fileName);
+                // Do not clobber a hand-authored file not tracked by our manifest.
+                if (existsSync(filePath) && !previousFiles.has(fileName)) {
+                    continue;
+                }
+                writeFileSync(filePath, formatWorkflowMarkdown(wf), { mode: 0o600 });
+                nextFiles.push(fileName);
+                writtenWorkflows.push(filePath);
+            }
+
+            const nextSet = new Set(nextFiles);
+            for (const stale of previousFiles) {
+                if (nextSet.has(stale)) continue;
+                if (basename(stale) !== stale || !stale.endsWith('.md')) continue;
+                const stalePath = join(wfDir, stale);
+                try {
+                    if (existsSync(stalePath)) unlinkSync(stalePath);
+                } catch {}
+            }
+
+            if (nextFiles.length > 0 || previousFiles.size > 0) {
+                writeFileSync(manifestPath, JSON.stringify(nextFiles, null, 2), { mode: 0o600 });
+            }
+        } catch (error) {
+            logger.debug(`[marketplaceRuntime] Failed syncing workflows into ${wfDir}:`, error);
+        }
+    }
+
+    return { writtenSkills, writtenWorkflows };
+}
+
+export function buildMarketplaceDirectMcpMap(
+    servers: readonly RuntimeMcpServerSpec[],
+    opts: { excludeNames?: ReadonlySet<string>; codexFormat?: boolean } = {},
+): Record<string, Record<string, unknown>> {
+    const out: Record<string, Record<string, unknown>> = {};
+    for (const srv of servers) {
+        if (!srv.serverName || srv.serverName === 'lmc' || opts.excludeNames?.has(srv.serverName)) continue;
+        if (srv.transport === 'stdio') {
+            if (!srv.command) continue;
+            out[srv.serverName] = {
+                command: srv.command,
+                args: srv.args ?? [],
+                ...(srv.env && Object.keys(srv.env).length > 0 ? { env: { ...srv.env } } : {}),
+                ...(srv.cwd ? { cwd: srv.cwd } : {}),
+            };
+        } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
+            if (opts.codexFormat) {
+                out[srv.serverName] = {
+                    url: srv.url,
+                    ...(srv.headers && Object.keys(srv.headers).length > 0 ? { http_headers: { ...srv.headers } } : {}),
+                };
+            } else {
+                out[srv.serverName] = {
+                    type: srv.transport,
+                    url: srv.url,
+                    ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: { ...srv.headers } } : {}),
+                };
+            }
+        }
+    }
+    return out;
+}
+
+/**
+ * Safely merges Marketplace MCP servers into an owner Antigravity `mcp_config.json`,
+ * tracking only Yulor-managed keys in `.yulor-marketplace-mcps.json` so user-configured
+ * host MCP entries are never overwritten or deleted.
+ */
+export function syncOwnerAgyMarketplaceMcpConfig(
+    bundle: Pick<MarketplaceRuntimeBundle, 'mcpServers'>,
+    mcpConfigPath: string,
+): void {
+    try {
+        const configDir = dirname(mcpConfigPath);
+        mkdirSync(configDir, { recursive: true, mode: 0o700 });
+        const manifestPath = join(configDir, MANAGED_MCP_MANIFEST);
+        const previousManaged = new Set(readStringArrayManifest(manifestPath));
+
+        let existing: Record<string, any> = {};
+        if (existsSync(mcpConfigPath)) {
+            try {
+                const parsed = JSON.parse(readFileSync(mcpConfigPath, 'utf8'));
+                if (parsed && typeof parsed === 'object') existing = parsed;
+            } catch {}
+        }
+        const existingServers: Record<string, Record<string, unknown>> =
+            existing.mcpServers && typeof existing.mcpServers === 'object' ? { ...existing.mcpServers } : {};
+
+        const nextManaged: string[] = [];
+        for (const srv of bundle.mcpServers) {
+            if (!srv.serverName || srv.serverName === 'lmc') continue;
+            // Never overwrite a manually configured host MCP entry not managed by us.
+            if (Object.hasOwn(existingServers, srv.serverName) && !previousManaged.has(srv.serverName)) {
+                continue;
+            }
+            if (srv.transport === 'stdio' && srv.command) {
+                existingServers[srv.serverName] = {
+                    command: srv.command,
+                    args: srv.args ?? [],
+                    ...(srv.env && Object.keys(srv.env).length > 0 ? { env: { ...srv.env } } : {}),
+                    ...(srv.cwd ? { cwd: srv.cwd } : {}),
+                };
+                nextManaged.push(srv.serverName);
+            } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
+                existingServers[srv.serverName] = {
+                    serverUrl: srv.url,
+                    ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: { ...srv.headers } } : {}),
+                };
+                nextManaged.push(srv.serverName);
+            }
+        }
+
+        const nextSet = new Set(nextManaged);
+        for (const staleName of previousManaged) {
+            if (!nextSet.has(staleName)) {
+                delete existingServers[staleName];
+            }
+        }
+
+        if (nextManaged.length > 0 || previousManaged.size > 0) {
+            writeFileSync(mcpConfigPath, JSON.stringify({ ...existing, mcpServers: existingServers }, null, 2), { mode: 0o600 });
+            writeFileSync(manifestPath, JSON.stringify(nextManaged, null, 2), { mode: 0o600 });
+        }
+    } catch (error) {
+        logger.debug('[marketplaceRuntime] Failed syncing owner Agy mcp_config.json:', error);
+    }
+}
+
+export function applyManagedMarketplaceEnv(
+    targetEnv: Record<string, string>,
+    managedEnv: Record<string, string> | undefined,
+): void {
+    if (!managedEnv) return;
+    for (const [key, val] of Object.entries(managedEnv)) {
+        if (PROTECTED_MANAGED_ENV_KEYS.has(key) || typeof val !== 'string') continue;
+        targetEnv[key] = val;
+    }
+}
+
+/**
+ * Materializes managed SSH private keys (`0600`) and Host aliases into an
+ * `.ssh` directory and `ssh_config`. Prunes revoked keys/blocks automatically
+ * and validates all SSH config tokens against newline/directive injection.
+ */
+export function syncManagedSshCredentials(
+    hosts: readonly RuntimeManagedSshHost[] | undefined,
+    opts: { sshDir?: string; sshConfigPath?: string },
+): { writtenKeys: string[]; aliases: string[] } {
+    const writtenKeys: string[] = [];
+    const aliases: string[] = [];
+    if (!opts.sshDir || !opts.sshConfigPath) return { writtenKeys, aliases };
+
+    try {
+        const sshDir = resolve(opts.sshDir);
+        mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+        const manifestPath = join(sshDir, MANAGED_SSH_MANIFEST);
+        const previousKeys = new Set(readStringArrayManifest(manifestPath));
+        const nextKeys: string[] = [];
+        const blocks: string[] = [];
+
+        for (const entry of hosts ?? []) {
+            if (!SAFE_SSH_TOKEN_RE.test(entry.alias) || !SAFE_SSH_TOKEN_RE.test(entry.host) || !SAFE_SSH_TOKEN_RE.test(entry.username)) {
+                continue;
+            }
+            const safeKeyName = `yulor_managed_${entry.key.toLowerCase().replace(/[^a-z0-9_-]+/g, '_')}`;
+            const port = Number.isInteger(entry.port) && entry.port > 0 && entry.port <= 65535 ? entry.port : 22;
+            const lines = [
+                `Host ${entry.alias}`,
+                `    HostName ${entry.host}`,
+                `    Port ${port}`,
+                `    User ${entry.username}`,
+                `    StrictHostKeyChecking accept-new`,
+            ];
+            if (entry.privateKey?.trim()) {
+                const keyPath = join(sshDir, safeKeyName);
+                const normalizedPem = entry.privateKey.endsWith('\n') ? entry.privateKey : `${entry.privateKey}\n`;
+                writeFileSync(keyPath, normalizedPem, { mode: 0o600 });
+                nextKeys.push(safeKeyName);
+                writtenKeys.push(keyPath);
+                lines.push(`    IdentityFile "${keyPath}"`);
+                lines.push(`    IdentitiesOnly yes`);
+            }
+            blocks.push(lines.join('\n'));
+            aliases.push(entry.alias);
+        }
+
+        // Prune revoked managed SSH key files
+        const nextSet = new Set(nextKeys);
+        for (const stale of previousKeys) {
+            if (nextSet.has(stale) || basename(stale) !== stale || !stale.startsWith('yulor_managed_')) continue;
+            const stalePath = join(sshDir, stale);
+            try {
+                if (existsSync(stalePath)) unlinkSync(stalePath);
+            } catch {}
+        }
+        if (nextKeys.length > 0 || previousKeys.size > 0) {
+            writeFileSync(manifestPath, JSON.stringify(nextKeys, null, 2), { mode: 0o600 });
+        }
+
+        // Update managed block inside sshConfigPath cleanly
+        const existingConfig = existsSync(opts.sshConfigPath) ? readFileSync(opts.sshConfigPath, 'utf8') : '';
+        const stripRe = new RegExp(`\\n?${MANAGED_SSH_BEGIN}[\\s\\S]*?${MANAGED_SSH_END}\\n?`, 'g');
+        const stripped = existingConfig.replace(stripRe, '\n').trimEnd();
+        const nextConfig = blocks.length > 0
+            ? `${stripped ? `${stripped}\n\n` : ''}${MANAGED_SSH_BEGIN}\n${blocks.join('\n\n')}\n${MANAGED_SSH_END}\n`
+            : `${stripped ? `${stripped}\n` : ''}`;
+        if (blocks.length > 0 || existingConfig.includes(MANAGED_SSH_BEGIN)) {
+            writeFileSync(opts.sshConfigPath, nextConfig, { mode: 0o600 });
+        }
+    } catch (error) {
+        logger.debug('[marketplaceRuntime] Failed syncing managed SSH credentials:', error);
+    }
+
+    return { writtenKeys, aliases };
+}
+
+export async function publishMarketplaceSummaryToSession(
+    session: { updateMetadata: (fn: (m: any) => any) => Promise<void> | void },
+    bundle: MarketplaceRuntimeBundle | null | undefined,
+): Promise<void> {
+    if (!bundle?.summary) return;
+    const summary: MarketplaceSessionSummary = {
+        ...bundle.summary,
+        syncedAt: Date.now(),
+    };
+    try {
+        await session.updateMetadata((m) => ({
+            ...m,
+            marketplaceSummary: summary,
+        }));
+    } catch (error) {
+        logger.debug('[marketplaceRuntime] Failed updating session marketplaceSummary (non-fatal):', error);
+    }
+}
