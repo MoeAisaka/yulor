@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.79 — Restore Smooth Native Progressive Blur Under Mobile Session Header",
+  "latestTitle": "Yulor 2.0.80 — Finer Living Desk Perimeter Marquee & Unified Circle-Square Stop Icon",
   "entries": [
+    {
+      "title": "Yulor 2.0.80 — Finer Living Desk Perimeter Marquee & Unified Circle-Square Stop Icon",
+      "summary": "2026-12-05 · Slimmed the Living Desk working perimeter rim to a refined 1.25px hairline and unified stop controls across worker cards, the session composer, and the home dock as a clean circle-with-square icon.",
+      "markdown": "- **Refined Hairline Marquee**: Slimmed the Living Desk working perimeter glow from `2px` to `1.25px` with a softer `10px` outer bloom for a sleeker profile.\n- **Unified Circle-Square Stop Icon**: Added `StopCircleSquareIcon` (circular outer ring with a centered solid rounded square) and applied it as a pure icon button across Living Desk cards, the session composer (desktop & mobile), and the home dock—replacing both the text stop pill and the octagon exclamation icon."
+    },
     {
       "title": "Yulor 2.0.79 — Restore Smooth Native Progressive Blur Under Mobile Session Header",
       "summary": "2026-12-05 · Removed the extra hard-edged gradient overlay in `SessionView` to restore `ChatHeaderView`'s smooth progressive feather blur on mobile Web.",

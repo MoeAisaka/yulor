@@ -24,6 +24,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { MobileGlassSurface } from './MobileGlass';
 import { StopSlider } from './lmc/StopSlider';
+import { StopCircleSquareIcon } from './lmc/StopCircleSquareIcon';
 import { isFullAutonomyPermissionKey, permissionScale, permissionScaleIndex } from '@/sync/permissionScale';
 import { hapticsLight } from './haptics';
 import { BubblePressable } from './BubblePressable';
@@ -1859,7 +1860,7 @@ export const HomeDock = React.memo(({
                                 {primaryAction === 'busy' ? (
                                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                                 ) : primaryAction === 'stop' ? (
-                                    <Octicons name="stop" size={16} color={primaryActionIconColor} />
+                                    <StopCircleSquareIcon size={17} color={primaryActionIconColor} ringWidth={1.6} />
                                 ) : (
                                     <Ionicons
                                         name="arrow-up"

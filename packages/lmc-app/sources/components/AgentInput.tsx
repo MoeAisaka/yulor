@@ -38,6 +38,7 @@ import { hackMode, hackModes } from '@/sync/modeHacks';
 import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils/permissionModeLabels';
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
+import { StopCircleSquareIcon } from '@/components/lmc/StopCircleSquareIcon';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { compactCount } from '@/utils/rigGitLineChanges';
 import { Theme } from '@/theme';
@@ -1769,7 +1770,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     {isAborting ? (
                                         <ActivityIndicator size="small" color={theme.colors.button.secondary.tint} />
                                     ) : (
-                                        <Octicons name="stop" size={16} color={theme.colors.button.secondary.tint} />
+                                        <StopCircleSquareIcon size={17} color={theme.colors.button.secondary.tint} ringWidth={1.55} />
                                     )}
                                 </Pressable>
                             </Shaker>
@@ -2245,10 +2246,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             color={shouldShowStopButton && theme.dark ? '#000000' : activeSendIconColor}
                                         />
                                     ) : shouldShowStopButton ? (
-                                        <Octicons
-                                            name="stop"
-                                            size={16}
+                                        <StopCircleSquareIcon
+                                            size={18}
                                             color={theme.dark ? '#000000' : '#FFFFFF'}
+                                            ringWidth={1.6}
                                         />
                                     ) : isSendBlocked ? (
                                         <Ionicons

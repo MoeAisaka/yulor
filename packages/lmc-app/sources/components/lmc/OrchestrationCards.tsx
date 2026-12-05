@@ -26,6 +26,7 @@ import {
 } from './inlineWorkerActivity';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { showToast } from './Toast';
+import { StopCircleSquareIcon } from './StopCircleSquareIcon';
 import { lmcColors } from './lmcColors';
 import { orchestrationTone } from './orchestrationTone';
 import { isChineseLanguage, t } from '@/text';
@@ -336,7 +337,7 @@ export function InlineWorkerRunCard({
                 Platform.OS === 'web' && ({ isolation: 'isolate' } as any),
             ]}
         >
-            {/* Act 1 (working): Composer-identical perimeter marquee (12px outer bloom + 2px crisp rim) strictly beneath opaque card */}
+            {/* Act 1 (working): Composer-identical hairline perimeter marquee (10px soft outer bloom + 1.25px crisp rim) strictly beneath opaque card */}
             {isWorking && Platform.OS === 'web' && (
                 <View
                     pointerEvents="none"
@@ -352,12 +353,12 @@ export function InlineWorkerRunCard({
                     <View
                         pointerEvents="none"
                         {...({ dataSet: { lmcBloom: 'true' } } as any)}
-                        style={{ position: 'absolute', left: -12, right: -12, top: -12, bottom: -12 }}
+                        style={{ position: 'absolute', left: -10, right: -10, top: -10, bottom: -10, opacity: 0.72 }}
                     />
                     <View
                         pointerEvents="none"
                         {...({ dataSet: { lmcGlow: 'true' } } as any)}
-                        style={{ position: 'absolute', left: -2, right: -2, top: -2, bottom: -2, borderRadius: 18, overflow: 'hidden' }}
+                        style={{ position: 'absolute', left: -1.25, right: -1.25, top: -1.25, bottom: -1.25, borderRadius: 17.25, overflow: 'hidden' }}
                     >
                         <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
                     </View>
@@ -478,20 +479,14 @@ export function InlineWorkerRunCard({
                                         accessibilityRole="button"
                                         accessibilityLabel={isZh ? '停止执行节点' : 'Stop worker'}
                                         disabled={stopping}
+                                        hitSlop={6}
                                         onPress={handleStop}
                                         style={({ pressed }) => [
                                             styles.stopBtn,
-                                            {
-                                                borderColor: theme.dark ? 'rgba(248,113,113,0.42)' : 'rgba(220,38,38,0.28)',
-                                                backgroundColor: theme.dark ? 'rgba(239,68,68,0.14)' : 'rgba(239,68,68,0.06)',
-                                                opacity: stopping ? 0.45 : pressed ? 0.7 : 1,
-                                            },
+                                            { opacity: stopping ? 0.45 : pressed ? 0.65 : 1 },
                                         ]}
                                     >
-                                        <Ionicons name="stop-circle-outline" size={12} color={theme.colors.textDestructive} />
-                                        <Text style={[styles.stopBtnText, { color: theme.colors.textDestructive }]}>
-                                            {isZh ? '停止' : 'Stop'}
-                                        </Text>
+                                        <StopCircleSquareIcon size={18} color={theme.colors.textDestructive} ringWidth={1.6} />
                                     </Pressable>
                                 )}
                                 <Ionicons
@@ -1013,18 +1008,11 @@ const styles = StyleSheet.create(() => ({
         paddingVertical: 4,
     },
     stopBtn: {
-        flexDirection: 'row',
+        width: 26,
+        height: 26,
+        borderRadius: 13,
         alignItems: 'center',
-        gap: 3,
-        paddingHorizontal: 7,
-        paddingVertical: 3,
-        borderRadius: 7,
-        borderWidth: 1,
-    },
-    stopBtnText: {
-        fontSize: 11.5,
-        lineHeight: 15,
-        ...Typography.default('semiBold'),
+        justifyContent: 'center',
     },
     compactCard: {
         marginHorizontal: 16,
