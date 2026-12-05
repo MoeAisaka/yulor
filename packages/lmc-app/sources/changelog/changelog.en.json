@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.88 — Fix Account Menu Open/Close Misalignment & Async Segmented Tab Pill Pop-In",
+  "latestTitle": "Yulor 2.0.89 — Tighter Drawer Top Spacing, Composer-Aligned Prompt & `+` Popovers, Tab-Switch Animations & Desktop PC Polish",
   "entries": [
+    {
+      "title": "Yulor 2.0.89 — Tighter Drawer Top Spacing, Composer-Aligned Prompt & `+` Popovers, Tab-Switch Animations & Desktop PC Polish",
+      "summary": "2026-12-06 · Tightened top spacing in both the phone session drawer and desktop sidebar list, anchored Prompt Assistant and `+` sheets cleanly above the composer card without clipping category pills, and added sliding active indicators and pane transitions across Prompt Assistant and desktop/mobile Settings.",
+      "markdown": "- **Tighter Session List Top Spacing**: Removed stacked top margins when the session search bar sits at the bottom or is hosted externally, eliminating excessive whitespace beneath the header in both the mobile floating drawer and desktop PC sidebar.\n- **Composer-Aligned Prompt Assistant & `+` Sheet**: Anchored both popovers to the outer composer card (`[data-yulor-focus-within=\"composer\"]`) so they align flush on mobile and sit cleanly `8px` above the composer on desktop PC without overlapping the input area; locked `flexShrink: 0` on header/category/footer bars to eliminate bottom clipping on category pills, and made `+` quick-attach cards evenly fill the row on mobile and desktop.\n- **Smooth Tab-Switch Motion in Prompt Assistant & Settings**: Added CSS sliding active pills and directional content transitions for Prompt Assistant (`Templates` ↔ `Polish` and the 3-mode polish bar) as well as both mobile horizontal tabs and desktop PC vertical sidebar navigation in Settings (respecting reduced-motion preferences)."
+    },
     {
       "title": "Yulor 2.0.88 — Fix Account Menu Open/Close Misalignment & Async Segmented Tab Pill Pop-In",
       "summary": "2026-12-06 · Eliminated horizontal drift and double-card misalignment when opening or closing the Account Menu over the phone drawer or desktop sidebar, and fixed Frame-0 segmented pill delay and scaled panel height jitter.",

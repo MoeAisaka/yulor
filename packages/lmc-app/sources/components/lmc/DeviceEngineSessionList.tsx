@@ -851,6 +851,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const anyWorking = React.useMemo(() => sessions.some((s) => s.thinking && s.presence === 'online'), [sessions]);
     const now = useTicker(anyWorking);
 
+    const compactTop = Boolean(hideSearch || searchPlacement === 'bottom');
     return (
         <View style={styles.root}>
             {!hideSearch && searchPlacement === 'top' && (
@@ -867,10 +868,11 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     // Centred in the card's gutter — flush left it grazed the
                     // border, flush right it grazed the member avatars — and held
                     // clear of the top and bottom so it follows the card's radius.
-                    Platform.OS === 'web' && ({ direction: 'rtl', marginLeft: -4, marginVertical: 6 } as any),
+                    Platform.OS === 'web' && ({ direction: 'rtl', marginLeft: -4, marginTop: compactTop ? 0 : 6, marginBottom: 6 } as any),
                 ]}
                 contentContainerStyle={[
                     { paddingBottom: contentPaddingBottom },
+                    compactTop && { marginTop: -8 },
                     Platform.OS === 'web' && ({ direction: 'ltr', paddingLeft: 4 } as any),
                 ]}
                 keyboardShouldPersistTaps="handled"

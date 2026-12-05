@@ -173,6 +173,8 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     const [result, setResult] = React.useState<PromptOptimizeResult | null>(null);
     const [editedOptimized, setEditedOptimized] = React.useState('');
     const [showNotes, setShowNotes] = React.useState(false);
+    const [tabSwitchDir, setTabSwitchDir] = React.useState<'left' | 'right' | null>(null);
+    const [tabMotionReady, setTabMotionReady] = React.useState(false);
     const [undoSnapshot, setUndoSnapshot] = React.useState<string | null>(null);
     const reqSeqRef = React.useRef(0);
 
@@ -230,6 +232,34 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
         }
     }, [enabledMcpNames, engine, zh]);
 
+    const measureComposerAnchor = React.useCallback((onDone?: () => void) => {
+        const el = anchorRef.current as any;
+        if (!el) {
+            onDone?.();
+            return;
+        }
+        const composerEl = typeof el.closest === 'function'
+            ? el.closest('[data-yulor-focus-within="composer"]')
+            : null;
+        const targetEl = composerEl ?? el;
+        if (typeof targetEl.getBoundingClientRect === 'function') {
+            const r = targetEl.getBoundingClientRect();
+            if (r.width > 0 || r.height > 0) {
+                setAnchorRect({ x: r.left, y: r.top, width: r.width, height: r.height });
+            }
+            onDone?.();
+        } else if (typeof el.measureInWindow === 'function') {
+            el.measureInWindow((x: number, y: number, w: number, h: number) => {
+                if (w > 0 || h > 0) {
+                    setAnchorRect({ x, y, width: w, height: h });
+                }
+                onDone?.();
+            });
+        } else {
+            onDone?.();
+        }
+    }, []);
+
     const handleTriggerPress = () => {
         if (open) {
             setOpen(false);
@@ -237,6 +267,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
         }
         const liveDraft = getDraftText().trim();
         const initialTab: AssistantTab = liveDraft.length > 0 ? 'optimize' : 'suggest';
+        setTabSwitchDir(null);
         setActiveTab(initialTab);
         setDraftInput(liveDraft);
         setOptimizeError(null);
@@ -250,11 +281,8 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
             setEditedOptimized('');
         }
 
-        if (Platform.OS === 'web' && anchorRef.current && typeof (anchorRef.current as any).measureInWindow === 'function') {
-            (anchorRef.current as any).measureInWindow((x: number, y: number, w: number, h: number) => {
-                setAnchorRect({ x, y, width: w, height: h });
-                setOpen(true);
-            });
+        if (Platform.OS === 'web') {
+            measureComposerAnchor(() => setOpen(true));
         } else {
             setAnchorRect(null);
             setOpen(true);
@@ -262,6 +290,9 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     };
 
     const handleSwitchTab = (nextTab: AssistantTab) => {
+        if (nextTab !== activeTab) {
+            setTabSwitchDir(nextTab === 'optimize' ? 'right' : 'left');
+        }
         setActiveTab(nextTab);
         if (nextTab === 'suggest') {
             void loadSuggestions();
@@ -311,41 +342,45 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     }, [open]);
 
     React.useEffect(() => {
-        if (!presence.mounted || Platform.OS !== 'web') return;
-        const el = anchorRef.current as any;
-        if (!el) return;
-        if (typeof el.getBoundingClientRect === 'function') {
-            const r = el.getBoundingClientRect();
-            if (r.width > 0 || r.height > 0) {
-                setAnchorRect({ x: r.left, y: r.top, width: r.width, height: r.height });
-            }
-        } else if (typeof el.measureInWindow === 'function') {
-            el.measureInWindow((x: number, y: number, w: number, h: number) => {
-                if (w > 0 || h > 0) {
-                    setAnchorRect({ x, y, width: w, height: h });
-                }
-            });
+        if (!presence.mounted || Platform.OS !== 'web') {
+            setTabMotionReady(false);
+            return;
         }
-    }, [presence.mounted, viewport]);
+        measureComposerAnchor();
+        if (typeof requestAnimationFrame !== 'function') {
+            setTabMotionReady(true);
+            return;
+        }
+        const id = requestAnimationFrame(() => setTabMotionReady(true));
+        return () => cancelAnimationFrame(id);
+    }, [presence.mounted, viewport, measureComposerAnchor]);
 
     const visibleSuggestions = React.useMemo(() => {
         if (category === 'all') return suggestions;
         return suggestions.filter((s) => s.category === category);
     }, [suggestions, category]);
 
+    const isCompactViewport = viewport.width < 640;
+    const preferredPopoverWidth = isCompactViewport && anchorRect
+        ? Math.min(400, Math.max(240, anchorRect.width))
+        : 420;
     const popoverBox = computeAnchoredPopoverBox(anchorRect, viewport, {
-        preferredWidth: 400,
-        preferredMaxHeight: 500,
+        preferredWidth: preferredPopoverWidth,
+        preferredMaxHeight: isCompactViewport ? 470 : 520,
         align: 'right',
         preferredDirection: 'up',
         margin: 12,
-        gap: 10,
+        gap: 8,
         fallbackBottom: 84,
     });
     const popoverOrigin = popoverBox.direction === 'down' ? 'top-right' : 'bottom-right';
     const subtleSurface = theme.dark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.045)';
     const hairlineColor = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.065)';
     const notesCount = (result?.improvements.length ?? 0) + (result?.tips.length ?? 0);
+    const activeTabIdx = activeTab === 'suggest' ? 0 : 1;
+    const activeModeIdx = Math.max(0, OPTIMIZE_MODES.findIndex((m) => m.mode === mode));
+    const pillSurface = theme.dark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF';
+    const pillShadow = theme.dark ? '0 1px 2px rgba(0, 0, 0, 0.35)' : '0 1px 3px rgba(15, 23, 42, 0.08)';
 
     const renderUnifiedPanel = () => (
         <View
@@ -373,7 +408,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                 ...lmcElevation(theme, 3),
             }}
         >
-            {/* Minimal Editorial Header: Compact Segmented Pill + Quiet Close */}
+            {/* Minimal Editorial Header: Sliding Segmented Pill + Quiet Close */}
             <View
                 style={{
                     flexDirection: 'row',
@@ -383,18 +418,43 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                     paddingHorizontal: 14,
                     paddingTop: 12,
                     paddingBottom: 10,
+                    flexShrink: 0,
                 }}
             >
                 <View
                     testID="prompt-assistant-tabs"
                     style={{
+                        position: 'relative',
                         flexDirection: 'row',
                         padding: 3,
                         borderRadius: 999,
                         backgroundColor: subtleSurface,
                         gap: 2,
+                        width: 214,
                     }}
                 >
+                    {Platform.OS === 'web' && (
+                        <div
+                            aria-hidden="true"
+                            data-testid="prompt-assistant-tabs-indicator"
+                            style={{
+                                position: 'absolute',
+                                left: 3,
+                                top: 3,
+                                bottom: 3,
+                                pointerEvents: 'none',
+                                width: 'calc((100% - 8px) / 2)',
+                                borderRadius: 999,
+                                backgroundColor: pillSurface,
+                                boxShadow: pillShadow,
+                                transform: `translateX(calc(${activeTabIdx * 100}% + ${activeTabIdx * 2}px))`,
+                                transition: tabMotionReady
+                                    ? 'transform 210ms cubic-bezier(.22, 1, .36, 1)'
+                                    : 'none',
+                                willChange: 'transform',
+                            }}
+                        />
+                    )}
                     {([
                         {
                             key: 'suggest' as const,
@@ -417,17 +477,19 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                 accessibilityState={{ selected: active }}
                                 onPress={() => handleSwitchTab(tab.key)}
                                 style={{
+                                    flex: 1,
+                                    minWidth: 0,
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     justifyContent: 'center',
                                     gap: 5,
-                                    paddingHorizontal: 13,
                                     height: 30,
                                     borderRadius: 999,
-                                    backgroundColor: active
-                                        ? (theme.dark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF')
-                                        : 'transparent',
-                                    ...(active && !theme.dark ? lmcElevation(theme, 1) : {}),
+                                    zIndex: 1,
+                                    backgroundColor: Platform.OS === 'web'
+                                        ? 'transparent'
+                                        : active ? pillSurface : 'transparent',
+                                    ...(Platform.OS !== 'web' && active && !theme.dark ? lmcElevation(theme, 1) : {}),
                                 }}
                             >
                                 <Ionicons
@@ -461,23 +523,33 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         backgroundColor: pressed ? colors.rowSelected : subtleSurface,
                         alignItems: 'center',
                         justifyContent: 'center',
+                        flexShrink: 0,
                     })}
                 >
                     <Ionicons name="close" size={15} color={theme.colors.textSecondary} />
                 </Pressable>
             </View>
 
+            <View
+                key={`prompt-assistant-pane-${activeTab}`}
+                {...(Platform.OS === 'web' && tabSwitchDir
+                    ? ({ dataSet: { yulorTabPanel: 'true', dir: tabSwitchDir } } as any)
+                    : {})}
+                style={{ flexShrink: 1, minHeight: 0 }}
+            >
             {activeTab === 'suggest' ? (
                 <>
-                    {/* Single-line Borderless Category Rail */}
+                    {/* Single-line Borderless Category Rail (flexShrink: 0 so pills never clip) */}
                     <ScrollView
                         horizontal
                         showsHorizontalScrollIndicator={false}
-                        style={{ flexGrow: 0 }}
+                        style={{ flexGrow: 0, flexShrink: 0 }}
                         contentContainerStyle={{
                             paddingHorizontal: 14,
+                            paddingTop: 2,
                             paddingBottom: 10,
                             gap: 6,
+                            alignItems: 'center',
                         }}
                     >
                         {CATEGORY_TABS.map((tab) => {
@@ -489,10 +561,16 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     testID={`prompt-suggest-cat-${tab.key}`}
                                     onPress={() => setCategory(tab.key)}
                                     style={{
+                                        height: 28,
                                         paddingHorizontal: 11,
-                                        paddingVertical: 5,
                                         borderRadius: 999,
+                                        flexShrink: 0,
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
                                         backgroundColor: active ? `${colors.brandInk}1D` : subtleSurface,
+                                        ...(Platform.OS === 'web'
+                                            ? ({ transition: 'background-color 160ms ease, color 160ms ease' } as any)
+                                            : {}),
                                     }}
                                 >
                                     <Text
@@ -510,10 +588,10 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         })}
                     </ScrollView>
 
-                    <View style={{ height: 1, backgroundColor: hairlineColor }} />
+                    <View style={{ height: 1, flexShrink: 0, backgroundColor: hairlineColor }} />
 
                     {/* Spacious Hairline-Divided Editorial Rows */}
-                    <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingVertical: 6, paddingHorizontal: 8 }}>
+                    <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ paddingVertical: 6, paddingHorizontal: 8 }}>
                         {suggestionsLoading && suggestions.length === 0 ? (
                             <View style={{ paddingVertical: 28, alignItems: 'center' }}>
                                 <ActivityIndicator size="small" color={colors.brandInk} />
@@ -590,10 +668,11 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                 </>
             ) : (
                 <>
-                    {/* Compact 3-Segment Tone Bar */}
-                    <View style={{ paddingHorizontal: 14, paddingBottom: 10 }}>
+                    {/* Compact 3-Segment Tone Bar with Smooth Sliding Indicator */}
+                    <View style={{ paddingHorizontal: 14, paddingBottom: 10, flexShrink: 0 }}>
                         <View
                             style={{
+                                position: 'relative',
                                 flexDirection: 'row',
                                 padding: 3,
                                 borderRadius: 11,
@@ -601,6 +680,28 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                 gap: 2,
                             }}
                         >
+                            {Platform.OS === 'web' && (
+                                <div
+                                    aria-hidden="true"
+                                    data-testid="prompt-optimizer-mode-indicator"
+                                    style={{
+                                        position: 'absolute',
+                                        left: 3,
+                                        top: 3,
+                                        bottom: 3,
+                                        pointerEvents: 'none',
+                                        width: 'calc((100% - 10px) / 3)',
+                                        borderRadius: 8,
+                                        backgroundColor: pillSurface,
+                                        boxShadow: pillShadow,
+                                        transform: `translateX(calc(${activeModeIdx * 100}% + ${activeModeIdx * 2}px))`,
+                                        transition: tabMotionReady
+                                            ? 'transform 200ms cubic-bezier(.22, 1, .36, 1)'
+                                            : 'none',
+                                        willChange: 'transform',
+                                    }}
+                                />
+                            )}
                             {OPTIMIZE_MODES.map((m) => {
                                 const active = mode === m.mode;
                                 return (
@@ -615,10 +716,11 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                             justifyContent: 'center',
                                             height: 28,
                                             borderRadius: 8,
-                                            backgroundColor: active
-                                                ? (theme.dark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF')
-                                                : 'transparent',
-                                            ...(active && !theme.dark ? lmcElevation(theme, 1) : {}),
+                                            zIndex: 1,
+                                            backgroundColor: Platform.OS === 'web'
+                                                ? 'transparent'
+                                                : active ? pillSurface : 'transparent',
+                                            ...(Platform.OS !== 'web' && active && !theme.dark ? lmcElevation(theme, 1) : {}),
                                         }}
                                     >
                                         <Text
@@ -637,10 +739,10 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         </View>
                     </View>
 
-                    <View style={{ height: 1, backgroundColor: hairlineColor }} />
+                    <View style={{ height: 1, flexShrink: 0, backgroundColor: hairlineColor }} />
 
                     {/* Single Calm Editorial Canvas (Zero Nested Boxes) */}
-                    <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 14, gap: 10 }}>
+                    <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ padding: 14, gap: 10 }}>
                         {!draftInput.trim() && !result ? (
                             <View style={{ gap: 10 }}>
                                 <TextInput
@@ -775,6 +877,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                             paddingVertical: 10,
                             borderTopWidth: 1,
                             borderTopColor: hairlineColor,
+                            flexShrink: 0,
                         }}
                     >
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -847,6 +950,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                     </View>
                 </>
             )}
+            </View>
         </View>
     );
 

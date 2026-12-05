@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -67,8 +67,12 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     const measureAnchor = React.useCallback(() => {
         const el = anchorRef.current as any;
         if (!el) return;
-        if (typeof el.getBoundingClientRect === 'function') {
-            const r = el.getBoundingClientRect();
+        const composerEl = typeof el.closest === 'function'
+            ? el.closest('[data-yulor-focus-within="composer"]')
+            : null;
+        const targetEl = composerEl ?? el;
+        if (typeof targetEl.getBoundingClientRect === 'function') {
+            const r = targetEl.getBoundingClientRect();
             if (r.width > 0 || r.height > 0) {
                 setAnchorRect({ x: r.left, y: r.top, width: r.width, height: r.height });
             }
@@ -160,13 +164,17 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
         onPress: () => runAction(() => openLmcSettings('marketplace')),
     });
 
+    const isCompactViewport = viewport.width < 640;
+    const preferredSheetWidth = isCompactViewport && anchorRect
+        ? Math.min(380, Math.max(240, anchorRect.width))
+        : 344;
     const popoverBox = computeAnchoredPopoverBox(anchorRect, viewport, {
-        preferredWidth: 332,
+        preferredWidth: preferredSheetWidth,
         preferredMaxHeight: 380,
         align: 'left',
         preferredDirection: 'up',
         margin: 12,
-        gap: 10,
+        gap: 8,
         fallbackBottom: 84,
     });
     const popoverOrigin = popoverBox.direction === 'down' ? 'top-left' : 'bottom-left';
@@ -211,16 +219,16 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                         ...lmcElevation(theme, 3),
                     }}
                 >
-                    {/* Tier 1: Horizontal quick-attach squircle cards */}
+                    {/* Tier 1: Quick-attach squircle cards (even full-width row on mobile & desktop PC) */}
                     {attachCards.length > 0 && (
-                        <ScrollView
-                            horizontal
-                            showsHorizontalScrollIndicator={false}
-                            contentContainerStyle={{
+                        <View
+                            style={{
+                                flexDirection: 'row',
                                 paddingHorizontal: 12,
                                 paddingTop: 12,
                                 paddingBottom: 10,
                                 gap: 8,
+                                flexShrink: 0,
                             }}
                         >
                             {attachCards.map((card) => (
@@ -231,9 +239,10 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                     accessibilityLabel={card.label}
                                     onPress={card.onPress}
                                     style={({ pressed }) => ({
-                                        width: attachCards.length <= 2 ? 148 : 96,
-                                        height: 74,
-                                        borderRadius: 16,
+                                        flex: 1,
+                                        minWidth: 0,
+                                        height: 72,
+                                        borderRadius: 15,
                                         backgroundColor: pressed ? cardBgPressed : cardBg,
                                         alignItems: 'center',
                                         justifyContent: 'center',
@@ -254,7 +263,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                     </Text>
                                 </Pressable>
                             ))}
-                        </ScrollView>
+                        </View>
                     )}
 
                     {/* Subtle divider between quick attach deck & capability rows */}

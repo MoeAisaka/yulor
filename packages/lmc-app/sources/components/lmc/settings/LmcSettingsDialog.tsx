@@ -53,7 +53,7 @@ const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = 
 ];
 
 const styles = StyleSheet.create((theme) => ({
-    dialog: { borderRadius: 16, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcElevation(theme, 3), ...lmcSurfaceBorder(theme) },
+    dialog: { borderRadius: 20, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcElevation(theme, 3), ...lmcSurfaceBorder(theme) },
     splitShell: { flex: 1, flexDirection: 'row', minHeight: 0 },
     sidebar: {
         width: 214,
@@ -167,13 +167,18 @@ export function LmcSettingsDialog({
     const { width, height } = useWindowDimensions();
     const insets = useSafeAreaInsets();
     const [section, setSection] = React.useState<LmcSettingsSection>(initial);
+    const [sectionSwitchDir, setSectionSwitchDir] = React.useState<'left' | 'right' | 'up' | null>(null);
     const [query, setQuery] = React.useState('');
     const [subpages, setSubpages] = React.useState<MountedSubpage[]>([]);
     const [paneScrolled, setPaneScrolled] = React.useState(false);
+    const [activeHorizontalTabRect, setActiveHorizontalTabRect] = React.useState<{ x: number; width: number } | null>(null);
+    const [activeSidebarRect, setActiveSidebarRect] = React.useState<{ y: number; height: number } | null>(null);
+    const [tabIndicatorReady, setTabIndicatorReady] = React.useState(false);
     const paneHostRef = React.useRef<View>(null);
     const nextSubpageId = React.useRef(1);
     const nav = React.useRef<ScrollView>(null);
-    const tabPositions = React.useRef<Partial<Record<LmcSettingsSection, number>>>({});
+    const tabPositions = React.useRef<Partial<Record<LmcSettingsSection, { x: number; width: number }>>>({});
+    const sidebarPositions = React.useRef<Partial<Record<LmcSettingsSection, { y: number; height: number }>>>({});
     const q = query.trim().toLowerCase();
     // Search the names people see in the panes, as well as category aliases.
     // Results navigate to existing controls instead of mounting every pane
@@ -304,18 +309,42 @@ export function LmcSettingsDialog({
             }),
     }), [close, popSubpage, popToIndex, pushSubpage, resetSubpages]);
 
+    const isWide = width >= 680;
     const select = React.useCallback((next: LmcSettingsSection) => {
         Keyboard.dismiss();
         setSubpages([]);
-        setSection(next);
+        setSection((prev) => {
+            if (prev !== next) {
+                const prevIdx = LMC_SETTINGS_SECTIONS.findIndex((s) => s.key === prev);
+                const nextIdx = LMC_SETTINGS_SECTIONS.findIndex((s) => s.key === next);
+                setSectionSwitchDir(isWide ? 'up' : (nextIdx >= prevIdx ? 'right' : 'left'));
+            }
+            return next;
+        });
         onSectionChange?.(next);
         setQuery('');
-    }, [onSectionChange]);
+    }, [isWide, onSectionChange]);
     React.useEffect(() => {
-        nav.current?.scrollTo({ x: Math.max(0, (tabPositions.current[section] ?? 0) - 12), animated: false });
-    }, [section, width]);
+        const rect = tabPositions.current[section];
+        if (rect) {
+            setActiveHorizontalTabRect((prev) => (prev && prev.x === rect.x && prev.width === rect.width ? prev : rect));
+            nav.current?.scrollTo({ x: Math.max(0, rect.x - 24), animated: tabIndicatorReady });
+        }
+        const sideRect = sidebarPositions.current[section];
+        if (sideRect) {
+            setActiveSidebarRect((prev) => (prev && prev.y === sideRect.y && prev.height === sideRect.height ? prev : sideRect));
+        }
+    }, [section, width, isWide, tabIndicatorReady]);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        if (typeof requestAnimationFrame !== 'function') {
+            setTabIndicatorReady(true);
+            return;
+        }
+        const id = requestAnimationFrame(() => setTabIndicatorReady(true));
+        return () => cancelAnimationFrame(id);
+    }, [isWide]);
     const availableHeight = Math.max(0, height - insets.top - insets.bottom);
-    const isWide = width >= 680;
     const tabLabel = (item: typeof current) => item.key === 'devices' ? t('settings.machines')
         : item.key === 'account' ? t('settings.account') : item.label;
     const activeSubpage = subpages[subpages.length - 1];
@@ -390,6 +419,9 @@ export function LmcSettingsDialog({
                 <View
                     key={section}
                     testID="settings-root-pane"
+                    {...(Platform.OS === 'web' && sectionSwitchDir
+                        ? ({ dataSet: { yulorTabPanel: 'true', dir: sectionSwitchDir } } as any)
+                        : {})}
                     pointerEvents={subpages.length === 0 ? 'auto' : 'none'}
                     style={[styles.pane, subpages.length > 0 && { display: 'none' }]}
                 >
@@ -401,6 +433,9 @@ export function LmcSettingsDialog({
                         <View
                             key={entry.id}
                             testID={isTop ? 'settings-active-subpage' : `settings-hidden-subpage-${idx}`}
+                            {...(Platform.OS === 'web' && isTop
+                                ? ({ dataSet: { yulorTabPanel: 'true', dir: 'right' } } as any)
+                                : {})}
                             pointerEvents={isTop ? 'auto' : 'none'}
                             style={[styles.pane, !isTop && { display: 'none' }]}
                         >
@@ -458,49 +493,81 @@ export function LmcSettingsDialog({
                             />
                         </View>
                         <ScrollView style={styles.sidebarNav} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-                            {SETTINGS_GROUPS.map((group, groupIdx) => (
-                                <React.Fragment key={group.key}>
-                                    {groupIdx > 0 && <View style={styles.sidebarGroupDivider} />}
-                                    {group.sections.map((sectionKey) => {
-                                        const item = LMC_SETTINGS_SECTIONS.find((s) => s.key === sectionKey)!;
-                                        const isSelected = !q && item.key === section;
-                                        return (
-                                            <Pressable
-                                                key={item.key}
-                                                testID={`settings-tab-${item.key}`}
-                                                {...(Platform.OS === 'web' && item.key === 'devices' ? { dataSet: { lmcTourAnchor: 'settings-tab-devices' } } : {})}
-                                                accessibilityRole="tab"
-                                                accessibilityState={{ selected: isSelected }}
-                                                onPress={() => select(item.key)}
-                                                style={({ pressed }) => [
-                                                    styles.sidebarItem,
-                                                    isSelected && { backgroundColor: colors.rowSelected },
-                                                    pressed && !isSelected && { opacity: 0.72 },
-                                                ]}
-                                            >
-                                                <Ionicons
-                                                    name={item.icon}
-                                                    size={17}
-                                                    color={isSelected ? theme.colors.text : theme.colors.textSecondary}
-                                                />
-                                                <Text
-                                                    numberOfLines={1}
-                                                    style={[
-                                                        styles.sidebarItemLabel,
-                                                        isSelected && styles.sidebarItemLabelActive,
+                            <View style={{ position: 'relative' }}>
+                                {Platform.OS === 'web' && !q && activeSidebarRect && (
+                                    <div
+                                        aria-hidden="true"
+                                        data-testid="settings-sidebar-active-indicator"
+                                        style={{
+                                            position: 'absolute',
+                                            left: 0,
+                                            right: 0,
+                                            top: 0,
+                                            height: activeSidebarRect.height,
+                                            borderRadius: 9,
+                                            backgroundColor: colors.rowSelected,
+                                            pointerEvents: 'none',
+                                            transform: `translate3d(0, ${activeSidebarRect.y}px, 0)`,
+                                            transition: tabIndicatorReady
+                                                ? 'transform 210ms cubic-bezier(.22, 1, .36, 1), height 180ms ease'
+                                                : 'none',
+                                            willChange: 'transform',
+                                        }}
+                                    />
+                                )}
+                                {SETTINGS_GROUPS.map((group, groupIdx) => (
+                                    <React.Fragment key={group.key}>
+                                        {groupIdx > 0 && <View style={styles.sidebarGroupDivider} />}
+                                        {group.sections.map((sectionKey) => {
+                                            const item = LMC_SETTINGS_SECTIONS.find((s) => s.key === sectionKey)!;
+                                            const isSelected = !q && item.key === section;
+                                            const useFloatingIndicator = Platform.OS === 'web' && !q && Boolean(activeSidebarRect);
+                                            return (
+                                                <Pressable
+                                                    key={item.key}
+                                                    testID={`settings-tab-${item.key}`}
+                                                    {...(Platform.OS === 'web' && item.key === 'devices' ? { dataSet: { lmcTourAnchor: 'settings-tab-devices' } } : {})}
+                                                    accessibilityRole="tab"
+                                                    accessibilityState={{ selected: isSelected }}
+                                                    onLayout={(event) => {
+                                                        const { y, height: h } = event.nativeEvent.layout;
+                                                        sidebarPositions.current[item.key] = { y, height: h };
+                                                        if (item.key === section) {
+                                                            setActiveSidebarRect((prev) => (prev && prev.y === y && prev.height === h ? prev : { y, height: h }));
+                                                        }
+                                                    }}
+                                                    onPress={() => select(item.key)}
+                                                    style={({ pressed }) => [
+                                                        styles.sidebarItem,
+                                                        { zIndex: 1 },
+                                                        isSelected && !useFloatingIndicator && { backgroundColor: colors.rowSelected },
+                                                        pressed && !isSelected && { opacity: 0.72 },
                                                     ]}
                                                 >
-                                                    {tabLabel(item)}
-                                                </Text>
-                                            </Pressable>
-                                        );
-                                    })}
-                                </React.Fragment>
-                            ))}
+                                                    <Ionicons
+                                                        name={item.icon}
+                                                        size={17}
+                                                        color={isSelected ? theme.colors.text : theme.colors.textSecondary}
+                                                    />
+                                                    <Text
+                                                        numberOfLines={1}
+                                                        style={[
+                                                            styles.sidebarItemLabel,
+                                                            isSelected && styles.sidebarItemLabelActive,
+                                                        ]}
+                                                    >
+                                                        {tabLabel(item)}
+                                                    </Text>
+                                                </Pressable>
+                                            );
+                                        })}
+                                    </React.Fragment>
+                                ))}
+                            </View>
                         </ScrollView>
                     </View>
                     <View style={styles.contentCol}>
-                        <View style={styles.contentHeader}>
+                        <View style={[styles.contentHeader, paneScrolled && { borderBottomColor: theme.colors.divider }]}>
                             {!q && activeSubpage ? (
                                 <View testID="settings-subpage-header" style={styles.subpageHeaderInline}>
                                     {subpageHeaderInner}
@@ -512,7 +579,7 @@ export function LmcSettingsDialog({
                             )}
                             {closeButtonNode}
                         </View>
-                        <View style={styles.pane} testID="settings-pane">
+                        <View ref={paneHostRef} style={styles.pane} testID="settings-pane">
                             {q ? searchResultsNode : mountedPaneNode}
                         </View>
                     </View>
@@ -535,26 +602,59 @@ export function LmcSettingsDialog({
                 <Ionicons name="search-outline" size={18} color={colors.tertiary} />
                 <TextInput accessibilityLabel={t('lmc.settings.search')} placeholder={t('lmc.settings.search')} placeholderTextColor={colors.tertiary} value={query} onChangeText={setQuery} autoCorrect={false} autoCapitalize="none" style={styles.searchInput} />
             </View>
-            <ScrollView ref={nav} horizontal showsHorizontalScrollIndicator={false} style={styles.nav} contentContainerStyle={styles.navContent} keyboardShouldPersistTaps="handled">
-                {LMC_SETTINGS_SECTIONS.map((item) => (
-                    <Pressable
-                        key={item.key}
-                        testID={`settings-tab-${item.key}`}
-                        {...(Platform.OS === 'web' && item.key === 'devices' ? { dataSet: { lmcTourAnchor: 'settings-tab-devices' } } : {})}
-                        accessibilityRole="tab"
-                        accessibilityState={{ selected: !q && item.key === section }}
-                        onLayout={(event) => {
-                            const x = event.nativeEvent.layout.x;
-                            tabPositions.current[item.key] = x;
-                            if (item.key === section) nav.current?.scrollTo({ x: Math.max(0, x - 12), animated: false });
+            <ScrollView ref={nav} horizontal showsHorizontalScrollIndicator={false} style={styles.nav} contentContainerStyle={[styles.navContent, { position: 'relative' }]} keyboardShouldPersistTaps="handled">
+                {Platform.OS === 'web' && !q && activeHorizontalTabRect && (
+                    <div
+                        aria-hidden="true"
+                        data-testid="settings-mobile-tab-indicator"
+                        style={{
+                            position: 'absolute',
+                            left: 0,
+                            top: 0,
+                            height: 34,
+                            width: activeHorizontalTabRect.width,
+                            borderRadius: 9,
+                            backgroundColor: colors.rowSelected,
+                            pointerEvents: 'none',
+                            transform: `translate3d(${activeHorizontalTabRect.x}px, 0, 0)`,
+                            transition: tabIndicatorReady
+                                ? 'transform 220ms cubic-bezier(.22, 1, .36, 1), width 220ms cubic-bezier(.22, 1, .36, 1)'
+                                : 'none',
+                            willChange: 'transform, width',
                         }}
-                        onPress={() => select(item.key)}
-                        style={({ pressed }) => [styles.navItem, !q && item.key === section && { backgroundColor: colors.rowSelected }, pressed && { opacity: 0.7 }]}
-                    >
-                        <Ionicons name={item.icon} size={17} color={theme.colors.text} />
-                        <Text numberOfLines={1} style={styles.navLabel}>{tabLabel(item)}</Text>
-                    </Pressable>
-                ))}
+                    />
+                )}
+                {LMC_SETTINGS_SECTIONS.map((item) => {
+                    const isSelected = !q && item.key === section;
+                    const useFloatingIndicator = Platform.OS === 'web' && !q && Boolean(activeHorizontalTabRect);
+                    return (
+                        <Pressable
+                            key={item.key}
+                            testID={`settings-tab-${item.key}`}
+                            {...(Platform.OS === 'web' && item.key === 'devices' ? { dataSet: { lmcTourAnchor: 'settings-tab-devices' } } : {})}
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected: isSelected }}
+                            onLayout={(event) => {
+                                const { x, width: tabWidth } = event.nativeEvent.layout;
+                                tabPositions.current[item.key] = { x, width: tabWidth };
+                                if (item.key === section) {
+                                    setActiveHorizontalTabRect((prev) => (prev && prev.x === x && prev.width === tabWidth ? prev : { x, width: tabWidth }));
+                                    nav.current?.scrollTo({ x: Math.max(0, x - 24), animated: false });
+                                }
+                            }}
+                            onPress={() => select(item.key)}
+                            style={({ pressed }) => [
+                                styles.navItem,
+                                { zIndex: 1 },
+                                isSelected && !useFloatingIndicator && { backgroundColor: colors.rowSelected },
+                                pressed && { opacity: 0.7 },
+                            ]}
+                        >
+                            <Ionicons name={item.icon} size={17} color={theme.colors.text} />
+                            <Text numberOfLines={1} style={styles.navLabel}>{tabLabel(item)}</Text>
+                        </Pressable>
+                    );
+                })}
             </ScrollView>
             <View ref={paneHostRef} style={styles.pane} testID="settings-pane">
                 {q ? searchResultsNode : <>

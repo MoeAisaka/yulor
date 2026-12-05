@@ -49,7 +49,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingLeft: 4,
         paddingRight: 2,
         height: 36,
-        marginBottom: 6,
+        marginBottom: 2,
     },
     brandText: {
         flex: 1,

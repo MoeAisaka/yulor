@@ -190,6 +190,41 @@ html[data-lmc-motion="off"] [data-yulor-surface="menu"] { animation: none; }
     transform: translate3d(0, var(--yulor-pop-close-y), 0);
 }
 
+/* Crisp directional/subtle content transition when switching tabs in Settings & Prompt Assistant. */
+[data-yulor-tab-panel="true"] {
+    animation: yulor-tab-panel-up 185ms cubic-bezier(.22, 1, .36, 1) both;
+}
+[data-yulor-tab-panel="true"][data-dir="right"] {
+    animation-name: yulor-tab-panel-right;
+}
+[data-yulor-tab-panel="true"][data-dir="left"] {
+    animation-name: yulor-tab-panel-left;
+}
+@keyframes yulor-tab-panel-up {
+    from { opacity: 0; transform: translate3d(0, 6px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes yulor-tab-panel-right {
+    from { opacity: 0; transform: translate3d(10px, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes yulor-tab-panel-left {
+    from { opacity: 0; transform: translate3d(-10px, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+html[data-lmc-motion="gentle"] [data-yulor-tab-panel="true"] {
+    animation-name: yulor-surface-fade;
+    animation-duration: 150ms;
+}
+html[data-lmc-motion="off"] [data-yulor-tab-panel="true"] {
+    animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+    [data-yulor-tab-panel="true"] {
+        animation: none;
+    }
+}
+
 html[data-lmc-motion="gentle"] [data-yulor-popover="true"][data-state="entering"],
 html[data-lmc-motion="gentle"] [data-yulor-popover="true"][data-state="closing"] {
     transform: none;
