@@ -1,5 +1,6 @@
 import { ToolCall } from '@/sync/typesMessage';
 import { t } from '@/text';
+import { unwrapMcpToolCall } from '@/utils/lmc/orchestrationTools';
 import { stringifyToolCommand } from './toolCommand';
 
 const TERMINAL_TOOL_NAMES = new Set([
@@ -219,6 +220,14 @@ export function getToolActivityLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
 
 /** Timeline titles deliberately exclude raw arguments, paths and output. */
 export function getTimelineToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'description'>): string {
+    if (tool.name === 'call_mcp_tool') {
+        const unwrapped = unwrapMcpToolCall(tool.name, tool.input);
+        if (unwrapped.wrapped && unwrapped.name) {
+            return unwrapped.serverName
+                ? `MCP: ${unwrapped.serverName} · ${unwrapped.name}`
+                : `MCP: ${unwrapped.name}`;
+        }
+    }
     const detail = getToolSummaryDetail({ ...tool, description: null });
     for (const description of [tool.input?.description, tool.description]) {
         if (typeof description !== 'string') continue;

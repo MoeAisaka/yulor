@@ -21,6 +21,7 @@ import { getToolActivityLabel, getToolSummaryCategory, isInteractiveQuestionTool
 import { useRouter } from 'expo-router';
 import { TurnTimeline } from './TurnTimeline';
 import { getTimelineStatus, isTimelineExpanded } from '@/utils/turnTimeline';
+import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { Typography } from '@/constants/Typography';
 
 interface ToolGroupViewProps {
@@ -136,7 +137,7 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
     useElapsedTime(expanded && !isCompleted ? group.startedAt : null);
     const handleAnchoredToggle = useAnchoredToggle(expanded, onToggle, onAnchorLayoutChange);
     const now = isCompleted ? group.completedAt! : Date.now();
-    const tools = group.messages.filter((m): m is ToolCallMessage => m.kind === 'tool-call');
+    const tools = group.messages.filter((m): m is ToolCallMessage => m.kind === 'tool-call' && !isStandaloneOrchestrationToolCall(m));
     const statuses = tools.map(m => getTimelineStatus(m.tool, !isCompleted));
     const status = statuses.includes('waiting') ? 'waiting' : statuses.includes('error') ? 'error'
         : !isCompleted ? 'running' : statuses.includes('unknown') ? 'unknown'

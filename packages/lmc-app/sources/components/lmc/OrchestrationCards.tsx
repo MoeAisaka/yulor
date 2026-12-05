@@ -48,11 +48,20 @@ export function WorkerPlumbingLine({
 }) {
     const { theme } = useUnistyles();
     const isZh = isChineseLanguage();
-    const rawResult = typeof result === 'string'
-        ? result
-        : result && typeof result === 'object' && typeof (result as any).text === 'string'
-            ? (result as any).text
-            : '';
+    const rawResult = (() => {
+        if (typeof result === 'string') return result;
+        if (!result || typeof result !== 'object') return '';
+        const obj = result as Record<string, unknown>;
+        if (typeof obj.text === 'string') return obj.text;
+        if (typeof obj.output === 'string') return obj.output;
+        if (Array.isArray(obj.content)) {
+            return obj.content
+                .map((part) => (part && typeof part === 'object' && typeof (part as any).text === 'string' ? (part as any).text : ''))
+                .filter(Boolean)
+                .join('\n');
+        }
+        return '';
+    })();
 
     if (kind === 'spawn_worker') {
         const duty = typeof input?.duty === 'string' ? input.duty.replace(/^【|】$/g, '').trim() : '';
@@ -234,7 +243,11 @@ export function InlineWorkerRunCard({
             const tone = orchestrationTone('rejected', theme);
             return { kind: 'rework', label: isZh ? '需返工' : 'Rework', bg: tone.bg, fg: tone.fg };
         }
-        if (isArchived && (boardEntry?.state === 'accepted' || boardEntry?.state === 'done')) {
+        if (boardEntry?.state === 'accepted') {
+            const tone = orchestrationTone('accepted', theme);
+            return { kind: 'accepted', label: isZh ? '已验收' : 'Accepted', bg: tone.bg, fg: tone.fg };
+        }
+        if (isArchived && boardEntry?.state === 'done') {
             return {
                 kind: 'archived',
                 label: isZh ? '已归档' : 'Archived',
@@ -242,13 +255,17 @@ export function InlineWorkerRunCard({
                 fg: theme.colors.textSecondary,
             };
         }
-        if (boardEntry?.state === 'accepted') {
-            const tone = orchestrationTone('accepted', theme);
-            return { kind: 'accepted', label: isZh ? '已验收' : 'Accepted', bg: tone.bg, fg: tone.fg };
-        }
         if (boardEntry?.state === 'done') {
             const tone = orchestrationTone('done', theme);
             return { kind: 'done', label: isZh ? '待验收' : 'Reported', bg: tone.bg, fg: tone.fg };
+        }
+        if (isArchived) {
+            return {
+                kind: 'archived',
+                label: isZh ? '已归档' : 'Archived',
+                bg: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)',
+                fg: theme.colors.textSecondary,
+            };
         }
         return {
             kind: 'dispatched',
@@ -311,7 +328,7 @@ export function InlineWorkerRunCard({
                     {
                         backgroundColor: theme.colors.surface,
                         borderColor: cardBorderColor,
-                        opacity: isArchived && !expanded ? 0.86 : 1,
+                        opacity: statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
                     },
                 ]}
             >
@@ -364,7 +381,7 @@ export function InlineWorkerRunCard({
                                     style={[
                                         styles.staticAvatarTint,
                                         {
-                                            backgroundColor: isArchived
+                                            backgroundColor: statusMeta.kind === 'archived'
                                                 ? (theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)')
                                                 : identity.accentSoft,
                                         },
@@ -373,7 +390,7 @@ export function InlineWorkerRunCard({
                                     <Text
                                         style={[
                                             styles.monogramText,
-                                            { color: isArchived ? theme.colors.textSecondary : identity.accent },
+                                            { color: statusMeta.kind === 'archived' ? theme.colors.textSecondary : identity.accent },
                                         ]}
                                     >
                                         {identity.monogram}

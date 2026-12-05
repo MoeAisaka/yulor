@@ -1,5 +1,6 @@
 import type { Message } from '@/sync/typesMessage';
 import { isMailDelivery } from '@/sync/orchestrationTasks';
+import { unwrapMcpToolCall } from '@/utils/lmc/orchestrationTools';
 
 export interface WorkerReasoningItem {
     id: string;
@@ -112,15 +113,18 @@ export function sliceWorkerMessagesForTask(
         if (msg.kind === 'tool-call' && msg.tool) {
             if (firstActivityAt === null) firstActivityAt = msg.createdAt;
             lastActivityAt = Math.max(lastActivityAt ?? 0, msg.tool.completedAt ?? msg.createdAt);
-            const cleanName = shortToolName(msg.tool.name);
-            if (INTERNAL_ORCHESTRATION_TOOL_RE.test(msg.tool.name)) continue;
+            const unwrapped = unwrapMcpToolCall(msg.tool.name, msg.tool.input);
+            const effectiveName = unwrapped.wrapped ? unwrapped.name : msg.tool.name;
+            const effectiveInput = unwrapped.wrapped ? unwrapped.input : msg.tool.input;
+            const cleanName = shortToolName(effectiveName);
+            if (INTERNAL_ORCHESTRATION_TOOL_RE.test(effectiveName)) continue;
             if (EDIT_TOOL_RE.test(cleanName)) editedFiles += 1;
             if (COMMAND_TOOL_RE.test(cleanName)) commandsRun += 1;
             tools.push({
                 id: msg.id,
                 name: cleanName,
                 state: msg.tool.state,
-                detail: summarizeToolInput(cleanName, msg.tool.input),
+                detail: summarizeToolInput(cleanName, effectiveInput),
             });
         }
     }

@@ -1,4 +1,5 @@
 import type { Message, ToolCall, ToolCallMessage } from '@/sync/typesMessage';
+import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 
 export type TimelineStatus = 'running' | 'waiting' | 'completed' | 'error' | 'stopped' | 'unknown';
 export type TimelineStep = {
@@ -65,7 +66,7 @@ export function buildTurnTimeline(messages: Message[], turnStart: number, active
         pending = [];
     };
     for (const message of [...messages].reverse()) {
-        if (message.kind !== 'tool-call') {
+        if (message.kind !== 'tool-call' || isStandaloneOrchestrationToolCall(message)) {
             flush();
             // Thinking/internal tools were already filtered by the message grouper.
             if (!(message.kind === 'agent-text' && message.isThinking)) items.push({ type: 'message', id: message.id, message });

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.73 — 新建会话顶部设备滑块动效、执行节点及时闲置归档与活跃定时任务常驻豁免（Agent 1.2.203）",
+  "latestTitle": "Yulor 2.0.74 — 修复 Antigravity 中枢内联执行节点「工位呼吸卡」被工具分组折叠与未解包问题",
   "entries": [
+    {
+      "title": "Yulor 2.0.74 — 修复 Antigravity 中枢内联执行节点「工位呼吸卡」被工具分组折叠与未解包问题",
+      "summary": "2026-12-05 · 修复 Antigravity 会话下 `call_mcp_tool` 包装的 `spawn_worker` / `assign_task` / `await_report` 未被识别为执行节点工位卡，以及默认工具分组将派单卡片吞入灰色过程时间线的问题；同时保留已验收任务在节点休眠归档后的翡翠验收章与角色徽标配色。",
+      "markdown": "- **统一解包 Antigravity `call_mcp_tool` 编排调用**：新增 `orchestrationTools` 解包工具，统一识别 Claude / Codex（`mcp__lmc__*` / 直出名）与 Antigravity（`call_mcp_tool` 包装的 `ServerName` / `ToolName` / `Arguments`）的 `spawn_worker`、`assign_task`、`await_report`、`report_task` 与 `send_to_session` 调用；时间线中的普通 `call_mcp_tool` 行也同步格式化为 `MCP: server · tool`。\n- **执行节点「工位呼吸卡」豁免脱离灰色折叠工具组**：在 `useGroupedMessages` 与 `TurnTimeline` 中将中枢派单卡与开位/回报提示作为正文一级块直接展示在对话流中（按原时间顺序穿插、折叠过程时间线时永不隐藏；仅含派单的轮次不再出现空白灰色过程框）。\n- **已验收卡片保留翡翠章与角色色彩**：执行节点验收后 15 秒自动归档休眠时，保留工位呼吸卡的「✓ 已验收」翡翠徽章与职责语义配色，避免完成后卡片迅速灰化；同步修复 Antigravity 执行节点内部调用 `report_task` 与 MCP 工具时的实时工位播报解析。"
+    },
     {
       "title": "Yulor 2.0.73 — 新建会话顶部设备滑块动效、执行节点及时闲置归档与活跃定时任务常驻豁免（Agent 1.2.203）",
       "summary": "2026-12-05 · 为新建会话页顶部设备切换胶囊补齐平滑滑动指示动效；进一步收紧无用执行节点的自动归档回收节奏以节省宿主机内存与并发名额，同时自动豁免挂着活跃定时任务的执行节点使其持续在线。",

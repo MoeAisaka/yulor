@@ -85,4 +85,19 @@ describe('D24 process visibility', () => {
         expect(folded.items.map(item => item.id)).toEqual(['err', 'wait', 'unknown', 'text']);
         expect(folded.items[1]).toMatchObject({ status: 'waiting' });
     });
+    it('keeps Hub worker dispatch cards outside timeline steps and visible even when folded', () => {
+        const assign = tool('assign-1', 2000, 2100, {
+            name: 'call_mcp_tool',
+            input: { ServerName: 'lmc', ToolName: 'assign_task', Arguments: { id: 't1', sessionId: 'w1', goal: 'Ship card' } },
+        });
+        const items = buildTurnTimeline([tool('after', 3000, 4000), assign, tool('before', 1000, 1500)], 1000, false, 4000);
+        expect(items.map(i => ({ type: i.type, id: i.id }))).toEqual([
+            { type: 'step', id: 'before' },
+            { type: 'message', id: 'assign-1' },
+            { type: 'step', id: 'after' },
+        ]);
+        const folded = selectTimelineItems(items, false, false, false);
+        expect(folded.items.map(i => i.id)).toEqual(['assign-1']);
+        expect(folded.hiddenCount).toBe(2);
+    });
 });

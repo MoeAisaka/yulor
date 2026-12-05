@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Message } from '@/sync/typesMessage';
 import { knownTools } from '@/components/tools/knownTools';
 import { getToolSummaryCategory, isInteractiveQuestionToolName } from '@/utils/toolDisplay';
+import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { t } from '@/text';
 
 // Display item types for the grouped message list
@@ -82,7 +83,7 @@ export function groupMessagesForDisplay(
         // into one AgentWorkGroupItem above the final response.
         if (!collapseCurrentTurn && turnOf[index] === 0) return false;
         if (hiddenWorkIndexes.has(index)) return false;
-        if (isInvisibleMessage(msg) || isUserAttachment(msg)) return false;
+        if (isInvisibleMessage(msg) || isUserAttachment(msg) || isStandaloneOrchestrationToolCall(msg)) return false;
         return msg.kind === 'tool-call' && !isInteractiveQuestionToolName(msg.tool.name);
     };
 
@@ -152,7 +153,7 @@ export function groupToolCallsForDisplay(
     const groupSingleToolCalls = options.groupSingleToolCalls ?? false;
     const toolRuns = collectToolRuns(messages, (msg) => {
         if (msg.kind !== 'tool-call' || isInteractiveQuestionToolName(msg.tool.name)) return false;
-        if (isInvisibleMessage(msg) || isUserAttachment(msg)) return false;
+        if (isInvisibleMessage(msg) || isUserAttachment(msg) || isStandaloneOrchestrationToolCall(msg)) return false;
         return true;
     });
 
@@ -289,6 +290,15 @@ function collectAgentWorkGroups(messages: Message[], turnOf: number[], collapseC
         const hiddenIndexes = active || finalTextIndex === undefined ? visibleAgentIndexes : visibleAgentIndexes.filter((index) =>
             timelineCurrentTurn ? index !== finalTextIndex : index > finalTextIndex);
         if (hiddenIndexes.length === 0) continue;
+        // Turns containing only Hub/Worker orchestration cards (and prose) render
+        // directly in the main stream without an empty grey process wrapper.
+        const hasOrdinaryWorkTool = hiddenIndexes.some((index) => {
+            const m = messages[index];
+            return m.kind === 'tool-call' && !isStandaloneOrchestrationToolCall(m);
+        });
+        if (!hasOrdinaryWorkTool && hiddenIndexes.some((index) => isStandaloneOrchestrationToolCall(messages[index]))) {
+            continue;
+        }
 
         const oldestIdx = Math.max(...hiddenIndexes);
         const hiddenMessages = hiddenIndexes.map((index) => messages[index]);

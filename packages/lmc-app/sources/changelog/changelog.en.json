@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.73 — Sliding Device Segmented Control, Timely Idle Worker Archiving & Active Schedule Keep-Alive (Agent 1.2.203)",
+  "latestTitle": "Yulor 2.0.74 — Fix Antigravity Hub Inline Living Desk Worker Cards Unwrapping & Tool-Group Spotlight",
   "entries": [
+    {
+      "title": "Yulor 2.0.74 — Fix Antigravity Hub Inline Living Desk Worker Cards Unwrapping & Tool-Group Spotlight",
+      "summary": "2026-12-05 · Fixed Antigravity `call_mcp_tool`-wrapped worker orchestration calls (`spawn_worker` / `assign_task` / `await_report`) not rendering as Living Desk cards and prevented default tool grouping from folding worker dispatches inside grey process timelines; preserved the emerald Accepted stamp and role-tinted monogram even after the 15s worker auto-archive.",
+      "markdown": "- **Unified Antigravity `call_mcp_tool` Unwrapping**: Added `orchestrationTools` to normalize `spawn_worker`, `assign_task`, `await_report`, `report_task`, and `send_to_session` identically across Claude Code, Codex (`mcp__lmc__*`), and Antigravity (`call_mcp_tool` `{ ServerName, ToolName, Arguments }`), and formatted ordinary `call_mcp_tool` timeline rows cleanly as `MCP: server · tool`.\n- **Spotlight Living Desk Cards Outside Collapsed Tool Groups**: Updated `useGroupedMessages` and `TurnTimeline` so worker Living Desk cards and spawn/report cues render directly in the main conversation stream in exact chronological order—never hidden when process steps collapse, and omitting empty grey process wrappers on dispatch-only turns.\n- **Preserve Accepted Stamp After Auto-Archive**: Kept the emerald `✓ Accepted` stamp and semantic role monogram palette visible on completed Living Desk cards even after the worker auto-archives 15 seconds later, and unwrapped `call_mcp_tool` inside worker live-activity slicing so Antigravity workers filter `report_task` and display clean MCP tool names."
+    },
     {
       "title": "Yulor 2.0.73 — Sliding Device Segmented Control, Timely Idle Worker Archiving & Active Schedule Keep-Alive (Agent 1.2.203)",
       "summary": "2026-12-05 · Added a smooth sliding active thumb transition to the New Session top device switcher; tightened idle worker auto-archiving to reclaim host RAM and concurrency slots faster while automatically keeping workers online whenever they host active scheduled tasks.",
