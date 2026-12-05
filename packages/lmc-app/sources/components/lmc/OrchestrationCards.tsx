@@ -307,7 +307,7 @@ export function InlineWorkerRunCard({
                 Platform.OS === 'web' && ({ isolation: 'isolate' } as any),
             ]}
         >
-            {/* Composer-identical rainbow aurora marquee strictly beneath the opaque card (zIndex 0, softened opacity) */}
+            {/* Outer atmospheric bloom strictly behind the card */}
             {isWorking && Platform.OS === 'web' && (
                 <View
                     pointerEvents="none"
@@ -318,7 +318,7 @@ export function InlineWorkerRunCard({
                         bottom: 0,
                         left: 0,
                         zIndex: 0,
-                        opacity: 0.62,
+                        opacity: 0.72,
                     }}
                 >
                     <View
@@ -326,17 +326,10 @@ export function InlineWorkerRunCard({
                         {...({ dataSet: { lmcBloom: 'true' } } as any)}
                         style={{ position: 'absolute', left: -12, right: -12, top: -12, bottom: -12 }}
                     />
-                    <View
-                        pointerEvents="none"
-                        {...({ dataSet: { lmcGlow: 'true' } } as any)}
-                        style={{ position: 'absolute', left: -1.5, right: -1.5, top: -1.5, bottom: -1.5, borderRadius: 17.5, overflow: 'hidden' }}
-                    >
-                        <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
-                    </View>
                 </View>
             )}
 
-            {/* Living Desk collapsible live worker card (explicitly promoted above the neon underlay on WebKit) */}
+            {/* Living Desk collapsible live worker card */}
             <View
                 style={[
                     styles.inlineCard,
@@ -346,19 +339,48 @@ export function InlineWorkerRunCard({
                         opacity: isWorking ? 1 : statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
                     },
                     isWorking && Platform.OS === 'web' && ({
-                        borderColor: theme.dark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.09)',
-                        backgroundClip: 'padding-box',
-                        transform: 'translateZ(0)',
+                        borderColor: theme.dark ? 'rgba(96,165,250,0.28)' : 'rgba(59,130,246,0.22)',
+                        isolation: 'isolate',
                     } as any),
                 ]}
             >
+                {/* Translucent drifting multicolor aurora orb strictly beneath card content */}
+                {isWorking && Platform.OS === 'web' && (
+                    <View
+                        pointerEvents="none"
+                        style={{
+                            position: 'absolute',
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                            left: 0,
+                            zIndex: 0,
+                            opacity: theme.dark ? 0.38 : 0.32,
+                            overflow: 'hidden',
+                            borderRadius: 15,
+                        }}
+                    >
+                        <View
+                            pointerEvents="none"
+                            {...({ dataSet: { lmcGlow: 'true' } } as any)}
+                            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                        >
+                            <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
+                        </View>
+                    </View>
+                )}
+
                 <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={isZh ? `${identity.dutyLabel}，${statusMeta.label}` : `${identity.dutyLabel}, ${statusMeta.label}`}
                     accessibilityState={{ expanded }}
                     aria-expanded={expanded}
                     onPress={() => setExpanded((v) => !v)}
-                    style={({ pressed }) => [styles.deskHead, pressed && { opacity: 0.82 }]}
+                    style={({ pressed }) => [
+                        styles.deskHead,
+                        Platform.OS === 'web' && ({ position: 'relative', zIndex: 2, transform: 'translateZ(0)' } as any),
+                        pressed && { opacity: 0.82 },
+                    ]}
                 >
                     {/* Left 34x34 semantic-tinted rounded squircle with centered CLI engine icon */}
                     <View
@@ -472,7 +494,13 @@ export function InlineWorkerRunCard({
 
                 {/* Expanded live read-only worker stream (no input box!) */}
                 {expanded && (
-                    <View style={[styles.expandedBody, { borderTopColor: theme.colors.divider }]}>
+                    <View
+                        style={[
+                            styles.expandedBody,
+                            { borderTopColor: theme.colors.divider },
+                            Platform.OS === 'web' && ({ position: 'relative', zIndex: 2, transform: 'translateZ(0)' } as any),
+                        ]}
+                    >
                         {/* Task brief toggle */}
                         {!!goalPreview && (
                             <View style={styles.subBlock}>

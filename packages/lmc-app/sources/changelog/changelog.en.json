@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.76 — Fix Living Desk Worker Card Neon Stacking Layer & Soften Perimeter Glow",
+  "latestTitle": "Yulor 2.0.77 — Translucent Drifting Aurora Orb Background Layer Inside Living Desk Cards",
   "entries": [
+    {
+      "title": "Yulor 2.0.77 — Translucent Drifting Aurora Orb Background Layer Inside Living Desk Cards",
+      "summary": "2026-12-05 · Placed the drifting multicolor aurora orb inside the Living Desk card as a soft translucent underlay while promoting all foreground icons, text, and controls strictly above it.",
+      "markdown": "- **Drifting Inner Aurora Underlay**: Rendered the drifting violet/cyan/sapphire aurora orb inside the working Living Desk card at `zIndex: 0` with soft translucency (`0.32` light / `0.38` dark), paired with a gentle outer `lmcBloom` halo.\n- **Crisp Unobstructed Foreground**: Promoted the card header and expandable stream to `zIndex: 2` with `translateZ(0)` so the orb glides strictly behind icons, text, and buttons without ever obscuring content."
+    },
     {
       "title": "Yulor 2.0.76 — Fix Living Desk Worker Card Neon Stacking Layer & Soften Perimeter Glow",
       "summary": "2026-12-05 · Prevented iOS Safari compositing layers from drawing the working neon halo over inline worker card text and softened the perimeter glow opacity for crisp legibility.",
