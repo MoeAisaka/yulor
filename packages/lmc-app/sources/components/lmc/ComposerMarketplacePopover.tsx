@@ -8,6 +8,13 @@ import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import {
+    computeAnchoredPopoverBox,
+    popoverBackdropDataSet,
+    popoverMotionDataSet,
+    usePopoverPresence,
+    useVisualViewportBounds,
+} from './PopoverPresence';
 import { openLmcSettings } from './settings/LmcSettingsDialog';
 import {
     estimateContextTokens,
@@ -50,6 +57,8 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     const zh = isChineseLanguage(getCurrentLanguage());
     const { data, refresh } = useMarketplaceStore(true);
     const [open, setOpen] = React.useState(false);
+    const presence = usePopoverPresence(open, 145);
+    const viewport = useVisualViewportBounds(presence.mounted);
     const [pendingWorkflow, setPendingWorkflow] = React.useState<MarketplaceItemView | null>(null);
     const anchorRef = React.useRef<View>(null);
     const [anchorRect, setAnchorRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null);
@@ -135,26 +144,47 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
         }
     };
 
-    const popoverWidth = Math.min(340, width - 24);
-    const left = anchorRect
-        ? Math.max(12, Math.min(anchorRect.x, width - popoverWidth - 12))
-        : Math.max(12, (width - popoverWidth) / 2);
-    const bottom = anchorRect
-        ? Math.max(12, height - anchorRect.y + 8)
-        : 84;
-    const maxHeight = Math.min(440, Math.max(160, height - bottom - 12));
+    React.useEffect(() => {
+        if (!presence.mounted || Platform.OS !== 'web') return;
+        const el = anchorRef.current as any;
+        if (!el) return;
+        if (typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 || r.height > 0) {
+                setAnchorRect({ x: r.left, y: r.top, width: r.width, height: r.height });
+            }
+        } else if (typeof el.measureInWindow === 'function') {
+            el.measureInWindow((x: number, y: number, w: number, h: number) => {
+                if (w > 0 || h > 0) {
+                    setAnchorRect({ x, y, width: w, height: h });
+                }
+            });
+        }
+    }, [presence.mounted, viewport]);
+
+    const popoverBox = computeAnchoredPopoverBox(anchorRect, viewport, {
+        preferredWidth: 340,
+        preferredMaxHeight: 440,
+        align: 'left',
+        preferredDirection: 'up',
+        margin: 12,
+        gap: 8,
+        fallbackBottom: 84,
+    });
+    const popoverOrigin = popoverBox.direction === 'down' ? 'top-left' : 'bottom-left';
 
     const renderPopover = () => {
-        if (!open) return null;
+        if (!presence.mounted) return null;
         const panel = (
             <View
                 testID="composer-marketplace-popover"
+                {...popoverMotionDataSet(presence.phase, popoverOrigin, popoverBox.direction)}
                 style={{
                     position: 'absolute',
-                    left,
-                    bottom,
-                    width: popoverWidth,
-                    maxHeight,
+                    left: popoverBox.left,
+                    ...(popoverBox.top !== undefined ? { top: popoverBox.top } : { bottom: popoverBox.bottom }),
+                    width: popoverBox.width,
+                    maxHeight: popoverBox.maxHeight,
                     borderRadius: 16,
                     overflow: 'hidden',
                     backgroundColor: theme.colors.surface,
@@ -369,12 +399,20 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
             const reactDom = require('react-dom') as typeof import('react-dom');
             if (typeof document === 'undefined') return null;
             return reactDom.createPortal(
-                <View style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 9500 }}>
-                    <Pressable
-                        interaction="none"
-                        onPress={() => setOpen(false)}
+                <View
+                    pointerEvents={presence.phase === 'closing' ? 'none' : 'auto'}
+                    style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 9500 }}
+                >
+                    <View
+                        {...popoverBackdropDataSet(presence.phase)}
                         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
-                    />
+                    >
+                        <Pressable
+                            interaction="none"
+                            onPress={() => setOpen(false)}
+                            style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                        />
+                    </View>
                     {panel}
                 </View>,
                 document.body,

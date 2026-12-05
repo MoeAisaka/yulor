@@ -183,6 +183,15 @@ describe('MobileHeaderToolbox', () => {
             'browser',
         ]);
 
+        expect(buildMobileToolboxItems(makeProps({ onOpenMarketplace: vi.fn() })).map((i) => i.id)).toEqual([
+            'search',
+            'preview',
+            'terminal',
+            'browser',
+            'files',
+            'marketplace',
+        ]);
+
         expect(buildMobileToolboxItems(makeProps({ canShowSidebar: true, zenMode: true })).map((i) => i.id)).toEqual([
             'search',
             'preview',
@@ -227,13 +236,16 @@ describe('MobileHeaderToolbox', () => {
         });
         expect(host.querySelector('[data-testid="mobile-toolbox-popover"]')).toBeTruthy();
 
-        // Click terminal item -> closes popover and invokes callback
+        // Click terminal item -> closes popover (with smooth exit animation) and invokes callback
         const terminalItem = host.querySelector('[data-testid="mobile-toolbox-item-terminal"]') as HTMLButtonElement;
         expect(terminalItem).toBeTruthy();
         await act(async () => {
             terminalItem.click();
         });
         expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 180));
+        });
         expect(host.querySelector('[data-testid="mobile-toolbox-popover"]')).toBeNull();
 
         // Re-open and close on Escape
@@ -243,6 +255,9 @@ describe('MobileHeaderToolbox', () => {
         expect(host.querySelector('[data-testid="mobile-toolbox-popover"]')).toBeTruthy();
         await act(async () => {
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        });
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 180));
         });
         expect(host.querySelector('[data-testid="mobile-toolbox-popover"]')).toBeNull();
     });

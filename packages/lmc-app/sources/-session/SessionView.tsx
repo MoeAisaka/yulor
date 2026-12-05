@@ -53,6 +53,7 @@ import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { HubWorkersHeaderPill } from '@/components/lmc/HubWorkersHeaderPill';
 import { MobileHeaderToolbox } from '@/components/lmc/MobileHeaderToolbox';
+import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
 import { ChatList } from '@/components/ChatList';
 import { SessionContentEnter, SessionContentSkeleton } from '@/components/lmc/SessionContentEnter';
 import { SESSION_PANE_DATASET, useSessionReveal } from '@/components/lmc/useSessionReveal';
@@ -915,6 +916,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                                         zenMode={zenMode}
                                         filesActive={showSidebar}
                                         onToggleFiles={handleToggleSidebar}
+                                        onOpenMarketplace={() => openLmcSettings('marketplace')}
                                     />
                                     {headerRight}
                                 </View>

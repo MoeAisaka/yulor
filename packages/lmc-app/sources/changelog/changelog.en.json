@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.82 — Refined Stop Button Styling: White Circle, Grey Border & Red Rounded Square",
+  "latestTitle": "Yulor 2.0.83 — Animated Secondary Menus, Liquid Send↔Stop & Prompt Morphs, Streamlined Marketplace & Active-First Workers",
   "entries": [
+    {
+      "title": "Yulor 2.0.83 — Animated Secondary Menus, Liquid Send↔Stop & Prompt Morphs, Streamlined Marketplace & Active-First Workers",
+      "summary": "2026-12-05 · Added smooth open/close transitions and visualViewport keyboard adaptation across all secondary menus; upgraded Send↔Stop and Prompt Assistant (bulb↔sparkles) buttons with elastic liquid morph animations; moved Marketplace out of the composer into `/` slash autocomplete and the header toolbox; collapsed archived workers by default.",
+      "markdown": "- **Liquid Send ↔ Stop & Prompt Assistant Morphs**: Primary Send/Stop button smoothly transitions between dark circle + white arrow and crimson circle (`#E5484D`) + white rounded square with elastic spring bounce, dual-glyph rotational cross-morph, and a subtle breathing pulse halo while running; Prompt Assistant (`bulb-outline` ↔ `sparkles`) gains matching elastic spring and tint morphing.\n- **Unified Open & Close Motion for All Secondary Menus**: Added `usePopoverPresence` and iOS `visualViewport` keyboard-aware bounds across the Prompt Assistant, Model/Permission panel, `/` `@` autocomplete, Mobile Header Toolbox, Session `...` Actions menu, New Session picker, and Account Menu.\n- **Streamlined Composer & Native `/` Workflow Discovery**: Removed the Marketplace toolbar button from the composer to free horizontal space on mobile, surfaced enabled Marketplace workflows directly in `/` slash autocomplete, and added Marketplace to the session header toolbox.\n- **Active-First Session Workers Dialog**: Displays only active workers by default while collapsing archived reusable workers behind an expandable disclosure section, and unifies the in-dialog Stop control as a crisp circular icon button."
+    },
     {
       "title": "Yulor 2.0.82 — Refined Stop Button Styling: White Circle, Grey Border & Red Rounded Square",
       "summary": "2026-12-05 · Updated all single-circle Stop buttons to a crisp white surface with a neutral grey outer ring and a red centered rounded square.",

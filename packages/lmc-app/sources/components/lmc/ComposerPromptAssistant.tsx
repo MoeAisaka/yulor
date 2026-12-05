@@ -17,6 +17,14 @@ import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import {
+    computeAnchoredPopoverBox,
+    popoverBackdropDataSet,
+    popoverMotionDataSet,
+    usePopoverPresence,
+    useVisualViewportBounds,
+} from './PopoverPresence';
+import { useMorphButtonTransition } from './StopCircleSquareIcon';
+import {
     fetchPromptSuggestions,
     optimizePromptApi,
     useMarketplaceStore,
@@ -147,9 +155,12 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     const colors = lmcColors(theme);
     const { width, height } = useWindowDimensions();
     const zh = isChineseLanguage(getCurrentLanguage());
-    const { data: marketplaceData } = useMarketplaceStore(false);
+    const { data: marketplaceData } = useMarketplaceStore(true);
 
     const [open, setOpen] = React.useState(false);
+    const presence = usePopoverPresence(open, 145);
+    const viewport = useVisualViewportBounds(presence.mounted);
+    const triggerMorph = useMorphButtonTransition(hasText ? 'sparkles' : 'bulb', 195);
     const [activeTab, setActiveTab] = React.useState<AssistantTab>('suggest');
     const anchorRef = React.useRef<View>(null);
     const [anchorRect, setAnchorRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null);
@@ -301,32 +312,52 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
         return () => window.removeEventListener('keydown', onKeyDown, true);
     }, [open]);
 
+    React.useEffect(() => {
+        if (!presence.mounted || Platform.OS !== 'web') return;
+        const el = anchorRef.current as any;
+        if (!el) return;
+        if (typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 || r.height > 0) {
+                setAnchorRect({ x: r.left, y: r.top, width: r.width, height: r.height });
+            }
+        } else if (typeof el.measureInWindow === 'function') {
+            el.measureInWindow((x: number, y: number, w: number, h: number) => {
+                if (w > 0 || h > 0) {
+                    setAnchorRect({ x, y, width: w, height: h });
+                }
+            });
+        }
+    }, [presence.mounted, viewport]);
+
     const visibleSuggestions = React.useMemo(() => {
         if (category === 'all') return suggestions;
         return suggestions.filter((s) => s.category === category);
     }, [suggestions, category]);
 
-    const panelWidth = Math.min(470, width - 24);
-    // Anchor right-aligned above the right-side button beside Send.
-    const panelLeft = anchorRect
-        ? Math.max(12, Math.min(anchorRect.x + anchorRect.width - panelWidth, width - panelWidth - 12))
-        : Math.max(12, (width - panelWidth) / 2);
-    const panelBottom = anchorRect
-        ? Math.max(12, height - anchorRect.y + 10)
-        : 84;
-    const panelMaxHeight = Math.min(580, Math.max(160, height - panelBottom - 12));
+    const popoverBox = computeAnchoredPopoverBox(anchorRect, viewport, {
+        preferredWidth: 470,
+        preferredMaxHeight: 580,
+        align: 'right',
+        preferredDirection: 'up',
+        margin: 12,
+        gap: 10,
+        fallbackBottom: 84,
+    });
+    const popoverOrigin = popoverBox.direction === 'down' ? 'top-right' : 'bottom-right';
 
     const renderUnifiedPanel = () => (
         <View
             testID="composer-prompt-assistant-popover"
+            {...popoverMotionDataSet(presence.phase, popoverOrigin, popoverBox.direction)}
             style={{
                 ...(Platform.OS === 'web'
                     ? {
                         position: 'absolute' as const,
-                        left: panelLeft,
-                        bottom: panelBottom,
-                        width: panelWidth,
-                        maxHeight: panelMaxHeight,
+                        left: popoverBox.left,
+                        ...(popoverBox.top !== undefined ? { top: popoverBox.top } : { bottom: popoverBox.bottom }),
+                        width: popoverBox.width,
+                        maxHeight: popoverBox.maxHeight,
                     }
                     : {
                         width: Math.min(470, width - 24),
@@ -756,24 +787,32 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     );
 
     const renderOverlay = () => {
-        if (!open) return null;
+        if (!presence.mounted) return null;
         if (Platform.OS === 'web') {
             const reactDom = require('react-dom') as typeof import('react-dom');
             if (typeof document === 'undefined') return null;
             return reactDom.createPortal(
-                <View style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 9600 }}>
-                    <Pressable
-                        interaction="none"
-                        onPress={() => setOpen(false)}
+                <View
+                    pointerEvents={presence.phase === 'closing' ? 'none' : 'auto'}
+                    style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 9600 }}
+                >
+                    <View
+                        {...popoverBackdropDataSet(presence.phase)}
                         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
-                    />
+                    >
+                        <Pressable
+                            interaction="none"
+                            onPress={() => setOpen(false)}
+                            style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                        />
+                    </View>
                     {renderUnifiedPanel()}
                 </View>,
                 document.body,
             );
         }
         return (
-            <RNModal visible transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+            <RNModal visible={presence.mounted} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
                 <View
                     style={{
                         flex: 1,
@@ -805,13 +844,22 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                     testID="composer-prompt-assistant-button"
                     accessibilityRole="button"
                     accessibilityLabel={hasText ? (zh ? '优化提示词' : 'Optimize Prompt') : (zh ? '提示词建议' : 'Prompt Suggestions')}
-                    {...(Platform.OS === 'web' ? ({ title: tooltip } as any) : {})}
+                    {...(Platform.OS === 'web'
+                        ? ({
+                            title: tooltip,
+                            dataSet: {
+                                yulorMorphBtn: 'true',
+                                ...(triggerMorph.popParity ? { morphPop: triggerMorph.popParity } : {}),
+                            },
+                        } as any)
+                        : {})}
                     onPress={handleTriggerPress}
                     hitSlop={{ top: 5, bottom: 10, left: 4, right: 4 }}
                     style={(p) => [
                         buttonStyle,
                         {
                             opacity: p.pressed ? 0.7 : 1,
+                            position: 'relative',
                             ...(hasText || open
                                 ? {
                                     borderColor: `${colors.brand}66`,
@@ -821,11 +869,31 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         },
                     ]}
                 >
-                    <Ionicons
-                        name={hasText ? 'sparkles' : 'bulb-outline'}
-                        size={hasText ? 15 : 16}
-                        color={hasText || open ? colors.brand : theme.colors.text}
-                    />
+                    {Platform.OS === 'web' && triggerMorph.exitingKey && (
+                        <View
+                            pointerEvents="none"
+                            {...({ dataSet: { yulorGlyphOut: 'true' } } as any)}
+                            style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}
+                        >
+                            <Ionicons
+                                name={triggerMorph.exitingKey === 'sparkles' ? 'sparkles' : 'bulb-outline'}
+                                size={triggerMorph.exitingKey === 'sparkles' ? 15 : 16}
+                                color={triggerMorph.exitingKey === 'sparkles' ? colors.brand : theme.colors.text}
+                            />
+                        </View>
+                    )}
+                    <View
+                        {...(Platform.OS === 'web' && triggerMorph.enteringKey
+                            ? ({ dataSet: { yulorGlyphIn: triggerMorph.enteringKey } } as any)
+                            : {})}
+                        style={{ alignItems: 'center', justifyContent: 'center' }}
+                    >
+                        <Ionicons
+                            name={hasText ? 'sparkles' : 'bulb-outline'}
+                            size={hasText ? 15 : 16}
+                            color={hasText || open ? colors.brand : theme.colors.text}
+                        />
+                    </View>
                 </Pressable>
             </View>
             {renderOverlay()}

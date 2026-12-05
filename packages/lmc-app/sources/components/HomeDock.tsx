@@ -25,12 +25,9 @@ import Animated, {
 import { MobileGlassSurface } from './MobileGlass';
 import { StopSlider } from './lmc/StopSlider';
 import {
-    STOP_BUTTON_BG,
-    STOP_BUTTON_BORDER_DARK,
-    STOP_BUTTON_BORDER_LIGHT,
-    STOP_BUTTON_BORDER_WIDTH,
     STOP_BUTTON_RED,
     StopSquareGlyph,
+    useMorphButtonTransition,
 } from './lmc/StopCircleSquareIcon';
 import { isFullAutonomyPermissionKey, permissionScale, permissionScaleIndex } from '@/sync/permissionScale';
 import { hapticsLight } from './haptics';
@@ -326,9 +323,7 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.dark ? '#F5F5F5' : theme.colors.button.primary.background,
     },
     sendButtonStop: {
-        backgroundColor: STOP_BUTTON_BG,
-        borderWidth: STOP_BUTTON_BORDER_WIDTH,
-        borderColor: theme.dark ? STOP_BUTTON_BORDER_DARK : STOP_BUTTON_BORDER_LIGHT,
+        backgroundColor: STOP_BUTTON_RED,
     },
     primaryActionFlash: {
         ...StyleSheet.absoluteFillObject,
@@ -973,6 +968,7 @@ export const HomeDock = React.memo(({
     });
     const primaryActionFilled = primaryAction === 'send' || primaryAction === 'stop';
     const primaryActionIconColor = theme.dark ? '#111111' : theme.colors.button.primary.tint;
+    const homePrimaryMorph = useMorphButtonTransition(primaryAction, 195);
     const composerShakerRef = React.useRef<ShakeInstance>(null);
     // Anything refused points at the way out: the hint and the Stop button both
     // flash, so the answer to "this is blocked" is "here is the thing that
@@ -1859,8 +1855,18 @@ export const HomeDock = React.memo(({
                             <BubblePressable
                                 onPress={primaryAction === 'stop' ? handleStopPress : submitFromFocusMode}
                                 disabled={primaryAction !== 'send' && primaryAction !== 'stop'}
+                                {...(Platform.OS === 'web'
+                                    ? ({
+                                        dataSet: {
+                                            yulorMorphBtn: 'true',
+                                            ...(homePrimaryMorph.popParity ? { morphPop: homePrimaryMorph.popParity } : {}),
+                                            ...(primaryAction === 'stop' ? { yulorStopPulse: 'true' } : {}),
+                                        },
+                                    } as any)
+                                    : {})}
                                 style={[
                                     styles.sendButton,
+                                    { position: 'relative' },
                                     primaryActionFilled && styles.sendButtonActive,
                                     primaryAction === 'stop' && styles.sendButtonStop,
                                 ]}
@@ -1873,18 +1879,45 @@ export const HomeDock = React.memo(({
                                         style={[styles.primaryActionFlash, primaryActionFlashOverlayStyle]}
                                     />
                                 )}
+                                {Platform.OS === 'web' && (homePrimaryMorph.exitingKey === 'stop' || homePrimaryMorph.exitingKey === 'send') && (
+                                    <View
+                                        pointerEvents="none"
+                                        {...({ dataSet: { yulorGlyphOut: 'true' } } as any)}
+                                        style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}
+                                    >
+                                        {homePrimaryMorph.exitingKey === 'stop' ? (
+                                            <StopSquareGlyph size={10} color="#FFFFFF" />
+                                        ) : (
+                                            <Ionicons name="arrow-up" size={16} color={primaryActionIconColor} />
+                                        )}
+                                    </View>
+                                )}
                                 {primaryAction === 'busy' ? (
                                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                                 ) : primaryAction === 'stop' ? (
-                                    <StopSquareGlyph size={10} color={STOP_BUTTON_RED} />
+                                    <View
+                                        {...(Platform.OS === 'web' && homePrimaryMorph.enteringKey === 'stop'
+                                            ? ({ dataSet: { yulorGlyphIn: 'stop' } } as any)
+                                            : {})}
+                                        style={{ alignItems: 'center', justifyContent: 'center' }}
+                                    >
+                                        <StopSquareGlyph size={10} color="#FFFFFF" />
+                                    </View>
                                 ) : (
-                                    <Ionicons
-                                        name="arrow-up"
-                                        size={16}
-                                        color={primaryAction === 'send'
-                                            ? primaryActionIconColor
-                                            : theme.colors.textSecondary}
-                                    />
+                                    <View
+                                        {...(Platform.OS === 'web' && homePrimaryMorph.enteringKey === 'send'
+                                            ? ({ dataSet: { yulorGlyphIn: 'send' } } as any)
+                                            : {})}
+                                        style={{ alignItems: 'center', justifyContent: 'center' }}
+                                    >
+                                        <Ionicons
+                                            name="arrow-up"
+                                            size={16}
+                                            color={primaryAction === 'send'
+                                                ? primaryActionIconColor
+                                                : theme.colors.textSecondary}
+                                        />
+                                    </View>
                                 )}
                             </BubblePressable>
                         </Animated.View>

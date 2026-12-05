@@ -7,9 +7,14 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import {
+    popoverBackdropDataSet,
+    popoverMotionDataSet,
+    usePopoverPresence,
+} from './PopoverPresence';
 
 export type MobileToolboxDotTone = 'none' | 'active' | 'handoff';
-export type MobileToolboxToolId = 'search' | 'preview' | 'terminal' | 'browser' | 'files';
+export type MobileToolboxToolId = 'search' | 'preview' | 'terminal' | 'browser' | 'files' | 'marketplace';
 export type MobileToolboxToolStatus = 'idle' | 'active' | 'handoff';
 
 export interface MobileToolboxStateInput {
@@ -31,6 +36,7 @@ export interface MobileHeaderToolboxProps extends MobileToolboxStateInput {
     onOpenTerminal: () => void;
     onOpenBrowser: () => void;
     onToggleFiles: () => void;
+    onOpenMarketplace?: () => void;
 }
 
 export interface MobileToolboxToolItem {
@@ -119,6 +125,17 @@ export function buildMobileToolboxItems(props: MobileHeaderToolboxProps): Mobile
         });
     }
 
+    if (props.onOpenMarketplace) {
+        items.push({
+            id: 'marketplace',
+            icon: 'storefront-outline',
+            label: t('lmc.settings.marketplace'),
+            status: 'idle',
+            testID: 'mobile-toolbox-item-marketplace',
+            onPress: props.onOpenMarketplace,
+        });
+    }
+
     return items;
 }
 
@@ -139,6 +156,12 @@ export const MobileHeaderToolbox = React.memo(function MobileHeaderToolbox(props
     const buttonRef = React.useRef<View>(null);
     const [anchor, setAnchor] = React.useState<AnchorRect | null>(null);
     const open = anchor !== null;
+    const presence = usePopoverPresence(open, 145);
+    const lastAnchorRef = React.useRef<AnchorRect | null>(null);
+    if (anchor) {
+        lastAnchorRef.current = anchor;
+    }
+    const effectiveAnchor = anchor ?? lastAnchorRef.current;
 
     const dotTone = resolveMobileToolboxDotTone(props);
     const items = buildMobileToolboxItems(props);
@@ -186,18 +209,18 @@ export const MobileHeaderToolbox = React.memo(function MobileHeaderToolbox(props
 
     const menuWidth = Math.min(MENU_MAX_WIDTH, Math.max(180, windowWidth - MENU_MARGIN * 2));
     const position = React.useMemo(() => {
-        if (!anchor) return null;
+        if (!effectiveAnchor) return null;
         const estimatedHeight = items.length * MENU_ITEM_HEIGHT + 12;
-        const leftBase = anchor.x + anchor.width - menuWidth;
-        let topBase = anchor.y + anchor.height + 8;
+        const leftBase = effectiveAnchor.x + effectiveAnchor.width - menuWidth;
+        let topBase = effectiveAnchor.y + effectiveAnchor.height + 8;
         if (topBase + estimatedHeight > windowHeight - MENU_MARGIN) {
-            topBase = anchor.y - estimatedHeight - 8;
+            topBase = effectiveAnchor.y - estimatedHeight - 8;
         }
         return {
             left: Math.max(MENU_MARGIN, Math.min(windowWidth - menuWidth - MENU_MARGIN, leftBase)),
             top: Math.max(MENU_MARGIN, Math.min(windowHeight - estimatedHeight - MENU_MARGIN, topBase)),
         };
-    }, [anchor, items.length, menuWidth, windowHeight, windowWidth]);
+    }, [effectiveAnchor, items.length, menuWidth, windowHeight, windowWidth]);
 
     const tooltip = t('lmc.workspace.toolboxButton');
     const iconColor = dotTone === 'handoff'
@@ -239,27 +262,36 @@ export const MobileHeaderToolbox = React.memo(function MobileHeaderToolbox(props
                 )}
             </Pressable>
 
-            {open && position && (
+            {presence.mounted && position && (
                 <RNModal
                     animationType={Platform.OS === 'web' ? 'none' : 'fade'}
                     onRequestClose={close}
                     transparent
-                    visible={open}
+                    visible={presence.mounted}
                 >
-                    <View style={styles.modalRoot}>
-                        <Pressable
-                            interaction="none"
-                            testID="mobile-toolbox-backdrop"
-                            accessibilityRole="button"
-                            accessibilityLabel={t('common.cancel')}
-                            onPress={close}
-                            style={[
-                                styles.backdrop,
-                                { backgroundColor: theme.dark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(0, 0, 0, 0.12)' },
-                            ]}
-                        />
+                    <View
+                        pointerEvents={presence.phase === 'closing' ? 'none' : 'auto'}
+                        style={styles.modalRoot}
+                    >
+                        <View
+                            {...popoverBackdropDataSet(presence.phase)}
+                            style={styles.backdrop}
+                        >
+                            <Pressable
+                                interaction="none"
+                                testID="mobile-toolbox-backdrop"
+                                accessibilityRole="button"
+                                accessibilityLabel={t('common.cancel')}
+                                onPress={close}
+                                style={[
+                                    styles.backdrop,
+                                    { backgroundColor: theme.dark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(0, 0, 0, 0.12)' },
+                                ]}
+                            />
+                        </View>
                         <View
                             testID="mobile-toolbox-popover"
+                            {...popoverMotionDataSet(presence.phase, 'top-right', 'down')}
                             style={[
                                 styles.menuContainer,
                                 {

@@ -112,7 +112,7 @@ vi.mock('./lmcColors', () => ({
     lmcColors: () => ({ brandInk: '#0060F0', tertiary: '#6B7280', border: '#E5E7EB' }),
 }));
 
-import { HubWorkersHeaderPill, isHubWorkerWorking } from './HubWorkersHeaderPill';
+import { HubWorkersDialog, HubWorkersHeaderPill, isHubWorkerWorking } from './HubWorkersHeaderPill';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -197,5 +197,51 @@ describe('HubWorkersHeaderPill & isHubWorkerWorking', () => {
         expect(host.querySelector('[data-testid="hub-workers-active-dot"]')).toBeNull();
         expect(host.querySelector('[data-testid="ionicon"]')!.getAttribute('data-color')).toBe('#374151');
         expect(button.getAttribute('title')).toBe('0 个执行节点工作中 · 共 2 个');
+    });
+
+    it('shows only active workers by default in HubWorkersDialog and collapses archived workers behind a toggle', async () => {
+        const now = Date.now();
+        state.hub = {
+            id: 'hub-2',
+            metadata: {
+                orchestration: {
+                    role: 'hub',
+                    workers: [
+                        { sessionId: 'w-live', title: 'Live Worker' },
+                        { sessionId: 'w-arch-1', title: 'Archived 1' },
+                        { sessionId: 'w-arch-2', title: 'Archived 2' },
+                    ],
+                    board: [
+                        { counterpart: 'w-live', state: 'dispatched', updatedAt: now - 30_000, title: 'Active task' },
+                    ],
+                },
+            },
+        };
+        state.sessions = [
+            { id: 'w-live', active: true, thinking: true, presence: 'online', metadata: {} },
+            { id: 'w-arch-1', active: false, thinking: false, presence: 1000, metadata: { archived: true } },
+            { id: 'w-arch-2', active: false, thinking: false, presence: 1000, metadata: { archived: true } },
+        ];
+
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+            root!.render(React.createElement(HubWorkersDialog, { hubSessionId: 'hub-2' }));
+        });
+
+        expect(host.querySelector('[data-testid="hub-worker-row-w-live"]')).toBeTruthy();
+        expect(host.querySelector('[data-testid="hub-workers-archived-list"]')).toBeNull();
+        expect(host.querySelector('[data-testid="hub-worker-row-w-arch-1"]')).toBeNull();
+
+        const toggle = host.querySelector('[data-testid="hub-workers-archived-toggle"]') as HTMLButtonElement;
+        expect(toggle).toBeTruthy();
+        await act(async () => {
+            toggle.click();
+        });
+
+        expect(host.querySelector('[data-testid="hub-workers-archived-list"]')).toBeTruthy();
+        expect(host.querySelector('[data-testid="hub-worker-row-w-arch-1"]')).toBeTruthy();
+        expect(host.querySelector('[data-testid="hub-worker-row-w-arch-2"]')).toBeTruthy();
     });
 });

@@ -5,6 +5,8 @@
 
 import Fuse from 'fuse.js';
 import { storage } from './storage';
+import { getMarketplaceStoreSnapshot } from './apiMarketplace';
+import { getCurrentLanguage, isChineseLanguage } from '@/text';
 
 export interface CommandItem {
     command: string;        // The command without slash (e.g., "compact")
@@ -80,15 +82,58 @@ const COMMAND_DESCRIPTIONS: Record<string, string> = {
     // Add more descriptions as needed
 };
 
-// Get commands from session metadata
+// Get commands from session metadata + enabled Marketplace workflows
 function getCommandsFromSession(sessionId: string): CommandItem[] {
     const state = storage.getState();
     const session = state.sessions[sessionId];
-    if (!session || !session.metadata) {
-        return DEFAULT_COMMANDS;
+    const commands: CommandItem[] = [...DEFAULT_COMMANDS];
+
+    const addCommand = (rawCmd: string | null | undefined, description?: string) => {
+        const cmd = (rawCmd ?? '').trim().replace(/^\/+/, '');
+        if (!cmd || IGNORED_COMMANDS.includes(cmd)) return;
+        const existing = commands.find((c) => c.command === cmd);
+        if (existing) {
+            if (!existing.description && description) {
+                existing.description = description;
+            }
+            return;
+        }
+        commands.push({
+            command: cmd,
+            description: description || COMMAND_DESCRIPTIONS[cmd],
+        });
+    };
+
+    const isZh = (() => {
+        try {
+            return isChineseLanguage(getCurrentLanguage());
+        } catch {
+            return true;
+        }
+    })();
+
+    // Surface enabled Marketplace workflows directly in `/` slash autocomplete
+    // so users can invoke them mid-typing without cluttering the composer bar.
+    const marketplaceItems = getMarketplaceStoreSnapshot()?.data?.items ?? [];
+    for (const item of marketplaceItems) {
+        if (item.kind !== 'workflow' || !item.enabled || item.policy === 'disabled') continue;
+        const slash = item.workflow?.slashCommand || item.workflow?.slug;
+        const title = isZh ? (item.name || item.nameEn) : (item.nameEn || item.name);
+        const desc = isZh ? (item.description || item.descriptionEn) : (item.descriptionEn || item.description);
+        const label = desc ? `${title} · ${desc}` : title;
+        addCommand(slash, label);
     }
 
-    const commands: CommandItem[] = [...DEFAULT_COMMANDS];
+    if (!session || !session.metadata) {
+        return commands;
+    }
+
+    const sessionWorkflows = (session.metadata as any)?.marketplace?.activeWorkflows;
+    if (Array.isArray(sessionWorkflows)) {
+        for (const wf of sessionWorkflows) {
+            addCommand(wf?.slashCommand || wf?.slug, wf?.name);
+        }
+    }
 
     const metadataCommands = [
         ...(session.metadata.slashCommands ?? []),
@@ -96,18 +141,9 @@ function getCommandsFromSession(sessionId: string): CommandItem[] {
     ];
 
     for (const cmd of metadataCommands) {
-        // Skip if in ignore list
-        if (IGNORED_COMMANDS.includes(cmd)) continue;
-
-        // Check if it's already in default commands or slash commands
-        if (!commands.find(c => c.command === cmd)) {
-            commands.push({
-                command: cmd,
-                description: COMMAND_DESCRIPTIONS[cmd]  // Optional description
-            });
-        }
+        addCommand(cmd);
     }
-    
+
     return commands;
 }
 

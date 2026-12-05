@@ -26,14 +26,7 @@ import {
 } from './inlineWorkerActivity';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { showToast } from './Toast';
-import {
-    STOP_BUTTON_BG,
-    STOP_BUTTON_BORDER_DARK,
-    STOP_BUTTON_BORDER_LIGHT,
-    STOP_BUTTON_BORDER_WIDTH,
-    STOP_BUTTON_RED,
-    StopSquareGlyph,
-} from './StopCircleSquareIcon';
+import { STOP_BUTTON_RED, StopSquareGlyph } from './StopCircleSquareIcon';
 import { lmcColors } from './lmcColors';
 import { orchestrationTone } from './orchestrationTone';
 import { isChineseLanguage, t } from '@/text';
@@ -493,7 +486,7 @@ export function InlineWorkerRunCard({
                                             { opacity: stopping ? 0.45 : pressed ? 0.72 : 1 },
                                         ]}
                                     >
-                                        <StopSquareGlyph size={8} color={STOP_BUTTON_RED} />
+                                        <StopSquareGlyph size={8} color="#FFFFFF" />
                                     </Pressable>
                                 )}
                                 <Ionicons
@@ -1018,9 +1011,7 @@ const styles = StyleSheet.create((theme) => ({
         width: 24,
         height: 24,
         borderRadius: 12,
-        backgroundColor: STOP_BUTTON_BG,
-        borderWidth: STOP_BUTTON_BORDER_WIDTH,
-        borderColor: theme.dark ? STOP_BUTTON_BORDER_DARK : STOP_BUTTON_BORDER_LIGHT,
+        backgroundColor: STOP_BUTTON_RED,
         alignItems: 'center',
         justifyContent: 'center',
     },

@@ -175,12 +175,18 @@ export function AccountMenuLayer() {
         if (anchor) {
             setShown(anchor);
             progress.value = 0;
-            progress.value = withTiming(1, { duration: 180, easing: Easing.out(Easing.cubic) });
+            progress.value = withTiming(1, { duration: 200, easing: Easing.out(Easing.cubic) });
         } else if (shown) {
             progress.value = withTiming(0, { duration: 140, easing: Easing.in(Easing.cubic) }, (done) => { if (done) runOnJS(setShown)(null); });
         }
     }, [anchor]);
-    const style = useAnimatedStyle(() => ({ opacity: progress.value, transform: [{ translateY: (1 - progress.value) * 12 }] }));
+    const style = useAnimatedStyle(() => ({
+        opacity: progress.value,
+        transform: [
+            { translateY: (1 - progress.value) * 10 },
+            { scale: 0.955 + progress.value * 0.045 },
+        ],
+    }));
     if (!shown) return null;
     return (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 3000 }}>

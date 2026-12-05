@@ -2629,8 +2629,9 @@ function NewSessionScreen() {
                             {concurrencyBannerNode}
                         </View>
                     </ScrollView>
-                    {Platform.OS === 'web' && activePicker === 'settings' && (
+                    {Platform.OS === 'web' && (
                         <CreationPicker
+                            open={activePicker === 'settings'}
                             anchor={pickerAnchors.current['settings']}
                             area={composerAreaRef}
                             align="left"

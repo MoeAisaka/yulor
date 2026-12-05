@@ -17,6 +17,7 @@ import { isChineseLanguage } from '@/text';
 import { UtilityDialog } from './UtilityDialog';
 import { showToast } from './Toast';
 import { lmcColors } from './lmcColors';
+import { STOP_BUTTON_RED, StopSquareGlyph } from './StopCircleSquareIcon';
 
 interface WorkerRowModel {
     sessionId: string;
@@ -88,7 +89,7 @@ function useHubWorkersSummary(hubSessionId: string): { workers: WorkerRowModel[]
     }, [allSessions, hub]);
 }
 
-const HubWorkersDialog = React.memo(function HubWorkersDialog({
+export const HubWorkersDialog = React.memo(function HubWorkersDialog({
     hubSessionId,
     onClose,
 }: {
@@ -100,6 +101,16 @@ const HubWorkersDialog = React.memo(function HubWorkersDialog({
     const isZh = isChineseLanguage();
     const { workers, workingCount } = useHubWorkersSummary(hubSessionId);
     const [stoppingIds, setStoppingIds] = React.useState<Record<string, boolean>>({});
+    const [showArchived, setShowArchived] = React.useState(false);
+
+    const activeWorkers = React.useMemo(
+        () => workers.filter((w) => w.state !== 'archived'),
+        [workers],
+    );
+    const archivedWorkers = React.useMemo(
+        () => workers.filter((w) => w.state === 'archived'),
+        [workers],
+    );
 
     const handleStop = async (workerId: string) => {
         if (stoppingIds[workerId]) return;
@@ -114,9 +125,79 @@ const HubWorkersDialog = React.memo(function HubWorkersDialog({
         }
     };
 
+    const renderWorkerRow = (worker: WorkerRowModel, idx: number) => {
+        const pillBg = worker.state === 'working'
+            ? (theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.10)')
+            : worker.state === 'idle'
+                ? (theme.dark ? 'rgba(34,197,94,0.16)' : 'rgba(22,163,74,0.09)')
+                : (theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)');
+        const pillFg = worker.state === 'working'
+            ? colors.brandInk
+            : worker.state === 'idle'
+                ? (theme.dark ? '#4ADE80' : '#15803D')
+                : theme.colors.textSecondary;
+        const statusText = worker.state === 'working'
+            ? (isZh ? '工作中' : 'Working')
+            : worker.state === 'idle'
+                ? (isZh ? '在线空闲' : 'Idle')
+                : (isZh ? '已归档 · 可唤醒' : 'Archived · Reusable');
+        return (
+            <View
+                key={worker.sessionId}
+                testID={`hub-worker-row-${worker.sessionId}`}
+                style={[styles.workerRow, idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.divider }]}
+            >
+                <View style={styles.workerIcon}>
+                    {worker.engine
+                        ? <ProviderIcon kind={worker.engine} size={16} />
+                        : <Ionicons name="hardware-chip-outline" size={16} color={theme.colors.textSecondary} />}
+                </View>
+                <View style={styles.workerInfo}>
+                    <Text numberOfLines={1} style={[styles.workerName, { color: theme.colors.text }]}>
+                        {worker.label}
+                    </Text>
+                    {!!worker.modelLabel && (
+                        <Text numberOfLines={1} style={[styles.workerSub, { color: theme.colors.textSecondary }]}>
+                            {worker.modelLabel}
+                        </Text>
+                    )}
+                    {!!worker.lastTaskTitle && (
+                        <Text numberOfLines={1} style={[styles.workerSub, { color: colors.tertiary }]}>
+                            {worker.lastTaskTitle}
+                        </Text>
+                    )}
+                </View>
+                <View style={styles.workerRight}>
+                    <View style={[styles.statusBadge, { backgroundColor: pillBg }]}>
+                        <Text style={[styles.statusBadgeText, { color: pillFg }]}>{statusText}</Text>
+                    </View>
+                    {worker.state === 'working' && (
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={isZh ? '停止执行节点' : 'Stop worker'}
+                            disabled={Boolean(stoppingIds[worker.sessionId])}
+                            hitSlop={6}
+                            onPress={() => { void handleStop(worker.sessionId); }}
+                            style={({ pressed }) => [
+                                styles.stopBtn,
+                                { opacity: stoppingIds[worker.sessionId] ? 0.45 : pressed ? 0.72 : 1 },
+                            ]}
+                        >
+                            <StopSquareGlyph size={8} color="#FFFFFF" />
+                        </Pressable>
+                    )}
+                </View>
+            </View>
+        );
+    };
+
+    const dialogTitle = isZh
+        ? (activeWorkers.length > 0 ? `本会话执行节点 (${activeWorkers.length})` : '本会话执行节点')
+        : (activeWorkers.length > 0 ? `Session Workers (${activeWorkers.length})` : 'Session Workers');
+
     return (
         <UtilityDialog
-            title={isZh ? `本会话执行节点 (${workers.length})` : `Session Workers (${workers.length})`}
+            title={dialogTitle}
             onClose={onClose}
             maxWidth={500}
             fitContent
@@ -126,82 +207,77 @@ const HubWorkersDialog = React.memo(function HubWorkersDialog({
                     {isZh
                         ? (workingCount > 0
                             ? `当前有 ${workingCount} 个执行节点正在工作；完成后将自动归档释放内存，下次同职责任务自动唤醒复用。`
-                            : '执行节点在任务完成后会自动归档释放内存，下次同职责任务将优先唤醒复用并保留上下文。')
+                            : '当前默认仅展示活跃执行节点；历史归档节点已自动释放内存，下次同职责任务将优先唤醒复用。')
                         : (workingCount > 0
                             ? `${workingCount} worker${workingCount === 1 ? '' : 's'} active now. Completed workers auto-archive to free RAM and wake on reuse.`
-                            : 'Workers auto-archive after completion to free host RAM and wake automatically when reused.')}
+                            : 'Only active workers are expanded by default. Archived workers wake automatically on reuse.')}
                 </Text>
-                <View style={[styles.workerList, { borderColor: theme.colors.divider }]}>
-                    {workers.map((worker, idx) => {
-                        const pillBg = worker.state === 'working'
-                            ? (theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.10)')
-                            : worker.state === 'idle'
-                                ? (theme.dark ? 'rgba(34,197,94,0.16)' : 'rgba(22,163,74,0.09)')
-                                : (theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)');
-                        const pillFg = worker.state === 'working'
-                            ? colors.brandInk
-                            : worker.state === 'idle'
-                                ? (theme.dark ? '#4ADE80' : '#15803D')
-                                : theme.colors.textSecondary;
-                        const statusText = worker.state === 'working'
-                            ? (isZh ? '工作中' : 'Working')
-                            : worker.state === 'idle'
-                                ? (isZh ? '在线空闲' : 'Idle')
-                                : (isZh ? '已归档 · 可唤醒' : 'Archived · Reusable');
-                        return (
-                            <View
-                                key={worker.sessionId}
-                                style={[styles.workerRow, idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.divider }]}
-                            >
-                                <View style={styles.workerIcon}>
-                                    {worker.engine
-                                        ? <ProviderIcon kind={worker.engine} size={16} />
-                                        : <Ionicons name="hardware-chip-outline" size={16} color={theme.colors.textSecondary} />}
+
+                {activeWorkers.length > 0 ? (
+                    <View testID="hub-workers-active-list" style={[styles.workerList, { borderColor: theme.colors.divider }]}>
+                        {activeWorkers.map(renderWorkerRow)}
+                    </View>
+                ) : (
+                    <View
+                        testID="hub-workers-empty-active"
+                        style={[
+                            styles.emptyActiveCard,
+                            {
+                                borderColor: theme.colors.divider,
+                                backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
+                            },
+                        ]}
+                    >
+                        <Text style={[styles.emptyActiveText, { color: theme.colors.textSecondary }]}>
+                            {isZh ? '当前暂无活跃执行节点' : 'No active workers right now'}
+                        </Text>
+                    </View>
+                )}
+
+                {archivedWorkers.length > 0 && (
+                    <View style={styles.archivedSection}>
+                        <Pressable
+                            testID="hub-workers-archived-toggle"
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: showArchived }}
+                            onPress={() => setShowArchived((prev) => !prev)}
+                            style={({ pressed }) => [
+                                styles.archivedToggle,
+                                {
+                                    borderColor: theme.colors.divider,
+                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
+                                    opacity: pressed ? 0.72 : 1,
+                                },
+                            ]}
+                        >
+                            <View style={styles.archivedToggleLeft}>
+                                <View
+                                    {...(Platform.OS === 'web' ? ({ dataSet: { yulorDisclosure: 'chevron' } } as any) : {})}
+                                    style={{ transform: [{ rotate: showArchived ? '90deg' : '0deg' }] }}
+                                >
+                                    <Ionicons name="chevron-forward" size={14} color={theme.colors.textSecondary} />
                                 </View>
-                                <View style={styles.workerInfo}>
-                                    <Text numberOfLines={1} style={[styles.workerName, { color: theme.colors.text }]}>
-                                        {worker.label}
-                                    </Text>
-                                    {!!worker.modelLabel && (
-                                        <Text numberOfLines={1} style={[styles.workerSub, { color: theme.colors.textSecondary }]}>
-                                            {worker.modelLabel}
-                                        </Text>
-                                    )}
-                                    {!!worker.lastTaskTitle && (
-                                        <Text numberOfLines={1} style={[styles.workerSub, { color: colors.tertiary }]}>
-                                            {worker.lastTaskTitle}
-                                        </Text>
-                                    )}
-                                </View>
-                                <View style={styles.workerRight}>
-                                    <View style={[styles.statusBadge, { backgroundColor: pillBg }]}>
-                                        <Text style={[styles.statusBadgeText, { color: pillFg }]}>{statusText}</Text>
-                                    </View>
-                                    {worker.state === 'working' && (
-                                        <Pressable
-                                            accessibilityRole="button"
-                                            disabled={Boolean(stoppingIds[worker.sessionId])}
-                                            onPress={() => { void handleStop(worker.sessionId); }}
-                                            style={({ pressed }) => [
-                                                styles.stopBtn,
-                                                {
-                                                    borderColor: theme.dark ? 'rgba(248,113,113,0.4)' : 'rgba(220,38,38,0.28)',
-                                                    backgroundColor: theme.dark ? 'rgba(239,68,68,0.14)' : 'rgba(239,68,68,0.06)',
-                                                    opacity: stoppingIds[worker.sessionId] ? 0.45 : pressed ? 0.72 : 1,
-                                                },
-                                            ]}
-                                        >
-                                            <Ionicons name="stop-circle-outline" size={13} color={theme.colors.textDestructive} />
-                                            <Text style={[styles.stopBtnText, { color: theme.colors.textDestructive }]}>
-                                                {isZh ? '停止' : 'Stop'}
-                                            </Text>
-                                        </Pressable>
-                                    )}
-                                </View>
+                                <Text style={[styles.archivedToggleText, { color: theme.colors.textSecondary }]}>
+                                    {isZh
+                                        ? `已归档 · 可唤醒 (${archivedWorkers.length})`
+                                        : `Archived · Reusable (${archivedWorkers.length})`}
+                                </Text>
                             </View>
-                        );
-                    })}
-                </View>
+                            <Text style={[styles.archivedToggleAction, { color: colors.tertiary }]}>
+                                {isZh ? (showArchived ? '收起' : '展开') : (showArchived ? 'Hide' : 'Show')}
+                            </Text>
+                        </Pressable>
+                        {showArchived && (
+                            <View
+                                testID="hub-workers-archived-list"
+                                {...(Platform.OS === 'web' ? ({ dataSet: { yulorDisclosure: 'content' } } as any) : {})}
+                                style={[styles.workerList, { borderColor: theme.colors.divider }]}
+                            >
+                                {archivedWorkers.map(renderWorkerRow)}
+                            </View>
+                        )}
+                    </View>
+                )}
             </ScrollView>
         </UtilityDialog>
     );
@@ -338,17 +414,51 @@ const styles = StyleSheet.create(() => ({
         ...Typography.default('semiBold'),
     },
     stopBtn: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: STOP_BUTTON_RED,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    emptyActiveCard: {
+        borderRadius: 12,
+        borderWidth: StyleSheet.hairlineWidth,
+        paddingHorizontal: 14,
+        paddingVertical: 14,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    emptyActiveText: {
+        fontSize: 12.5,
+        lineHeight: 18,
+        ...Typography.default(),
+    },
+    archivedSection: {
+        gap: 8,
+    },
+    archivedToggle: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 3,
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        borderRadius: 8,
-        borderWidth: 1,
+        justifyContent: 'space-between',
+        paddingHorizontal: 12,
+        paddingVertical: 9,
+        borderRadius: 10,
+        borderWidth: StyleSheet.hairlineWidth,
     },
-    stopBtnText: {
-        fontSize: 11.5,
-        lineHeight: 15,
+    archivedToggleLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    archivedToggleText: {
+        fontSize: 12.5,
+        lineHeight: 17,
         ...Typography.default('semiBold'),
+    },
+    archivedToggleAction: {
+        fontSize: 12,
+        lineHeight: 16,
+        ...Typography.default(),
     },
 }));

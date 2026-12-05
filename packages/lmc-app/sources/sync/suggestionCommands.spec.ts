@@ -9,6 +9,22 @@ vi.mock('./storage', () => ({
     },
 }));
 
+const mockMarketplaceItems = vi.hoisted(() => ({ items: [] as any[] }));
+
+vi.mock('./apiMarketplace', () => ({
+    getMarketplaceStoreSnapshot: () => ({
+        loaded: true,
+        loading: false,
+        error: null,
+        data: { items: mockMarketplaceItems.items },
+    }),
+}));
+
+vi.mock('@/text', () => ({
+    getCurrentLanguage: () => 'zh-Hans',
+    isChineseLanguage: () => true,
+}));
+
 import { getAllCommands } from './suggestionCommands';
 
 describe('suggestionCommands', () => {
@@ -38,5 +54,40 @@ describe('suggestionCommands', () => {
             expect.objectContaining({ command: 'plan-to-beads' }),
             expect.objectContaining({ command: 'superpowers:brainstorming' }),
         ]));
+    });
+
+    it('surfaces enabled Marketplace workflows in slash command suggestions', () => {
+        mockMarketplaceItems.items = [
+            {
+                id: 'wf-prd',
+                kind: 'workflow',
+                slug: 'prd-review',
+                name: 'PRD 评审',
+                nameEn: 'PRD Review',
+                description: '检查需求遗漏与验收口径',
+                enabled: true,
+                policy: 'optional',
+                workflow: { slashCommand: 'prd-review', content: 'Review PRD' },
+            },
+            {
+                id: 'wf-off',
+                kind: 'workflow',
+                slug: 'disabled-wf',
+                name: '禁用流程',
+                enabled: false,
+                policy: 'optional',
+                workflow: { slashCommand: 'disabled-wf', content: 'Off' },
+            },
+        ];
+
+        const commands = getAllCommands('codex-session');
+
+        expect(commands).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                command: 'prd-review',
+                description: 'PRD 评审 · 检查需求遗漏与验收口径',
+            }),
+        ]));
+        expect(commands.find((c) => c.command === 'disabled-wf')).toBeUndefined();
     });
 });

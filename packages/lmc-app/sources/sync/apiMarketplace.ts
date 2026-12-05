@@ -408,6 +408,10 @@ function getSnapshot(): MarketplaceStoreState {
     return storeState;
 }
 
+export function getMarketplaceStoreSnapshot(): MarketplaceStoreState {
+    return storeState;
+}
+
 export function resetMarketplaceStore(): void {
     storeState = EMPTY_MARKETPLACE;
     loadedToken = null;

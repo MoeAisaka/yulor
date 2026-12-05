@@ -19,6 +19,11 @@ import {
 } from '@/keyboard/shortcuts';
 import { MobileGlassSurface } from './MobileGlass';
 import { AnimatedPopup, LocalBlurHalo } from './AnimatedOverlay';
+import {
+    popoverBackdropDataSet,
+    popoverMotionDataSet,
+    usePopoverPresence,
+} from './lmc/PopoverPresence';
 import { isSecondaryPressEvent } from '@/utils/pointerEvents';
 import { t } from '@/text';
 
@@ -164,29 +169,41 @@ export function SessionActionsPopover({
         typeof navigator === 'undefined' ? undefined : navigator
     ), []);
 
+    const isOpen = Boolean(visible && anchor && session);
+    const presence = usePopoverPresence(isOpen, 145);
+    const lastAnchorRef = React.useRef<SessionActionsAnchor | null>(null);
+    if (anchor) {
+        lastAnchorRef.current = anchor;
+    }
+    const effectiveAnchor = anchor ?? lastAnchorRef.current;
+
     const position = React.useMemo(() => {
-        if (!anchor) {
+        if (!effectiveAnchor) {
             return null;
         }
 
         const estimatedHeight = (actions.length + (session?.shared ? 0 : 1) + (sharingAvailable ? 1 : 0)) * WEB_MENU_ITEM_HEIGHT;
-        const leftBase = anchor.type === 'point'
-            ? anchor.x
-            : anchor.x + anchor.width - WEB_MENU_WIDTH;
+        const leftBase = effectiveAnchor.type === 'point'
+            ? effectiveAnchor.x
+            : effectiveAnchor.x + effectiveAnchor.width - WEB_MENU_WIDTH;
 
-        let topBase = anchor.type === 'point'
-            ? anchor.y
-            : anchor.y + anchor.height + 8;
+        let topBase = effectiveAnchor.type === 'point'
+            ? effectiveAnchor.y
+            : effectiveAnchor.y + effectiveAnchor.height + 8;
 
-        if (anchor.type === 'rect' && topBase + estimatedHeight > windowHeight - WEB_MENU_MARGIN) {
-            topBase = anchor.y - estimatedHeight - 8;
+        let openedUp = false;
+        if (effectiveAnchor.type === 'rect' && topBase + estimatedHeight > windowHeight - WEB_MENU_MARGIN) {
+            topBase = effectiveAnchor.y - estimatedHeight - 8;
+            openedUp = true;
         }
 
         return {
             left: Math.max(WEB_MENU_MARGIN, Math.min(windowWidth - WEB_MENU_WIDTH - WEB_MENU_MARGIN, leftBase)),
             top: Math.max(WEB_MENU_MARGIN, Math.min(windowHeight - estimatedHeight - WEB_MENU_MARGIN, topBase)),
+            openedUp,
+            alignRight: effectiveAnchor.type === 'rect',
         };
-    }, [actions.length, sharingAvailable, session?.shared, anchor, windowHeight, windowWidth]);
+    }, [actions.length, sharingAvailable, session?.shared, effectiveAnchor, windowHeight, windowWidth]);
 
     const handleActionPress = React.useCallback((action: SessionActionItem) => {
         if (action.disabled) return;
@@ -265,7 +282,7 @@ export function SessionActionsPopover({
         return () => window.removeEventListener('keydown', handleKeyDown, true);
     }, [actions, anchor, handleActionPress, preferredModifier, session, visible]);
 
-    if (!visible || !anchor || !session) {
+    if (!presence.mounted || !effectiveAnchor || !session) {
         return null;
     }
 
@@ -334,14 +351,19 @@ export function SessionActionsPopover({
     );
 
     if (Platform.OS === 'web' && position) {
+        const origin = position.openedUp
+            ? (position.alignRight ? 'bottom-right' : 'bottom-left')
+            : (position.alignRight ? 'top-right' : 'top-left');
+        const dir = position.openedUp ? 'up' : 'down';
         return (
             <RNModal
                 animationType="none"
                 onRequestClose={onClose}
                 transparent
-                visible={visible}
+                visible={presence.mounted}
             >
                 <View
+                    pointerEvents={presence.phase === 'closing' ? 'none' : 'auto'}
                     style={styles.webContainer}
                     {...({
                         onContextMenu: (event: any) => {
@@ -359,8 +381,14 @@ export function SessionActionsPopover({
                         },
                     } as any)}
                 >
-                    <Pressable interaction="none" onPress={() => runWhenArmed(onClose)} style={[styles.backdrop, styles.webBackdrop]} />
                     <View
+                        {...popoverBackdropDataSet(presence.phase)}
+                        style={styles.backdrop}
+                    >
+                        <Pressable interaction="none" onPress={() => runWhenArmed(onClose)} style={[styles.backdrop, styles.webBackdrop]} />
+                    </View>
+                    <View
+                        {...popoverMotionDataSet(presence.phase, origin, dir)}
                         style={[
                             styles.webMenu,
                             {

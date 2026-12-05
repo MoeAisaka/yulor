@@ -39,13 +39,15 @@ import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
 import {
-    STOP_BUTTON_BG,
-    STOP_BUTTON_BORDER_DARK,
-    STOP_BUTTON_BORDER_LIGHT,
-    STOP_BUTTON_BORDER_WIDTH,
     STOP_BUTTON_RED,
     StopSquareGlyph,
+    useMorphButtonTransition,
 } from '@/components/lmc/StopCircleSquareIcon';
+import {
+    popoverBackdropDataSet,
+    popoverMotionDataSet,
+    usePopoverPresence,
+} from '@/components/lmc/PopoverPresence';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { compactCount } from '@/utils/rigGitLineChanges';
 import { Theme } from '@/theme';
@@ -69,7 +71,7 @@ import {
 } from './agentInputLayout';
 import { shouldUseExpoNativeSettingsMenu } from './glassInteractionPolicy';
 import { ComposerModelPanel } from './lmc/ComposerModelPanel';
-import { ComposerMarketplacePill, type SessionMarketplaceSummaryProp } from './lmc/ComposerMarketplacePopover';
+import type { SessionMarketplaceSummaryProp } from './lmc/ComposerMarketplacePopover';
 import { ComposerPromptAssistant } from './lmc/ComposerPromptAssistant';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { engineForModelKey, engineModelGroups } from '@/sync/engineModelCatalog';
@@ -568,9 +570,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         backgroundColor: theme.dark ? '#3A3A3C' : '#D1D1D6',
     },
     mobileStopButton: {
-        backgroundColor: STOP_BUTTON_BG,
-        borderWidth: STOP_BUTTON_BORDER_WIDTH,
-        borderColor: theme.dark ? STOP_BUTTON_BORDER_DARK : STOP_BUTTON_BORDER_LIGHT,
+        backgroundColor: STOP_BUTTON_RED,
     },
     sendButtonActive: {
         backgroundColor: theme.colors.button.primary.background,
@@ -1181,6 +1181,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         ? mobileCanPressSendButton
         : desktopCanPressSendButton;
 
+    const primaryMorphKey: 'stop' | 'send' | 'locked' | 'voice' = shouldShowStopButton
+        ? 'stop'
+        : isSendBlocked
+            ? 'locked'
+            : (!hasComposerContent && props.onMicPress && !props.isMicActive)
+                ? 'voice'
+                : 'send';
+    const primaryMorph = useMorphButtonTransition(primaryMorphKey, 195);
+
     // A local acknowledgement avoids leaving Stop visible forever when the
     // session-status update arrives after the abort RPC has completed. The next
     // agent turn, or the eventual idle update, makes Stop eligible again.
@@ -1762,13 +1771,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 {canOpenSettingsPanel && <Ionicons name="chevron-down" size={13} color={theme.colors.textSecondary} />}
                             </Pressable>
                         )}
-                        {!props.zenMode && (
-                            <ComposerMarketplacePill
-                                sessionSummary={props.marketplaceSummary}
-                                chipStyle={styles.lmcIconButton}
-                                onInsertWorkflowPrompt={replaceComposerText}
-                            />
-                        )}
 
                     </View>}
 
@@ -1784,9 +1786,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         )}
                         <Shaker ref={shakerRef} style={{ flexShrink: 0 }}>
                             <View
+                                {...(Platform.OS === 'web'
+                                    ? ({
+                                        dataSet: {
+                                            yulorMorphBtn: 'true',
+                                            ...(primaryMorph.popParity ? { morphPop: primaryMorph.popParity } : {}),
+                                            ...(shouldShowStopButton && !isAborting ? { yulorStopPulse: 'true' } : {}),
+                                        },
+                                    } as any)
+                                    : {})}
                                 style={[
                                     styles.sendButton,
-                                    { width: 30, height: 30, borderRadius: 15, marginLeft: 0 },
+                                    { width: 30, height: 30, borderRadius: 15, marginLeft: 0, position: 'relative' },
                                     shouldShowStopButton
                                         ? styles.mobileStopButton
                                         : isSendBlocked
@@ -1815,24 +1826,56 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             ? 'Voice'
                                             : 'Send'}
                                 >
+                                    {Platform.OS === 'web' && !isAborting && (primaryMorph.exitingKey === 'stop' || primaryMorph.exitingKey === 'send') && (
+                                        <View
+                                            pointerEvents="none"
+                                            {...({ dataSet: { yulorGlyphOut: 'true' } } as any)}
+                                            style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}
+                                        >
+                                            {primaryMorph.exitingKey === 'stop' ? (
+                                                <StopSquareGlyph size={10} color="#FFFFFF" />
+                                            ) : (
+                                                <Octicons
+                                                    name="arrow-up"
+                                                    size={16}
+                                                    color={theme.colors.button.primary.tint}
+                                                    style={styles.sendButtonIcon}
+                                                />
+                                            )}
+                                        </View>
+                                    )}
                                     {isAborting ? (
                                         <ActivityIndicator
                                             size="small"
-                                            color={shouldShowStopButton ? STOP_BUTTON_RED : theme.colors.button.primary.tint}
+                                            color={shouldShowStopButton ? '#FFFFFF' : theme.colors.button.primary.tint}
                                         />
                                     ) : shouldShowStopButton ? (
-                                        <StopSquareGlyph size={10} color={STOP_BUTTON_RED} />
+                                        <View
+                                            {...(Platform.OS === 'web' && primaryMorph.enteringKey === 'stop'
+                                                ? ({ dataSet: { yulorGlyphIn: 'stop' } } as any)
+                                                : {})}
+                                            style={{ alignItems: 'center', justifyContent: 'center' }}
+                                        >
+                                            <StopSquareGlyph size={10} color="#FFFFFF" />
+                                        </View>
                                     ) : props.isSending ? (
                                         <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
                                     ) : isSendBlocked ? (
                                         <Ionicons name="lock-closed" size={15} color={theme.colors.textSecondary} />
                                     ) : hasComposerContent ? (
-                                        <Octicons
-                                            name="arrow-up"
-                                            size={16}
-                                            color={theme.colors.button.primary.tint}
-                                            style={styles.sendButtonIcon}
-                                        />
+                                        <View
+                                            {...(Platform.OS === 'web' && primaryMorph.enteringKey === 'send'
+                                                ? ({ dataSet: { yulorGlyphIn: 'send' } } as any)
+                                                : {})}
+                                            style={{ alignItems: 'center', justifyContent: 'center' }}
+                                        >
+                                            <Octicons
+                                                name="arrow-up"
+                                                size={16}
+                                                color={theme.colors.button.primary.tint}
+                                                style={styles.sendButtonIcon}
+                                            />
+                                        </View>
                                     ) : props.onMicPress && !props.isMicActive ? (
                                         <Image
                                             source={require('@/assets/images/icon-voice-white.png')}
@@ -1840,12 +1883,19 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             tintColor={theme.colors.button.primary.tint}
                                         />
                                     ) : (
-                                        <Octicons
-                                            name="arrow-up"
-                                            size={16}
-                                            color={theme.colors.button.primary.tint}
-                                            style={styles.sendButtonIcon}
-                                        />
+                                        <View
+                                            {...(Platform.OS === 'web' && primaryMorph.enteringKey === 'send'
+                                                ? ({ dataSet: { yulorGlyphIn: 'send' } } as any)
+                                                : {})}
+                                            style={{ alignItems: 'center', justifyContent: 'center' }}
+                                        >
+                                            <Octicons
+                                                name="arrow-up"
+                                                size={16}
+                                                color={theme.colors.button.primary.tint}
+                                                style={styles.sendButtonIcon}
+                                            />
+                                        </View>
                                     )}
                                 </Pressable>
                             </View>
@@ -1882,7 +1932,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         />
     );
 
-    const desktopSettingsOverlay = !useNativeSettingsMenus && !compactMobileComposer && openPicker ? (
+    const pickerPresence = usePopoverPresence(Boolean(openPicker), 145);
+    const autocompletePresence = usePopoverPresence(suggestions.length > 0, 140);
+    const lastSuggestionsRef = React.useRef(suggestions);
+    if (suggestions.length > 0) {
+        lastSuggestionsRef.current = suggestions;
+    }
+    const visibleSuggestions = suggestions.length > 0 ? suggestions : lastSuggestionsRef.current;
+
+    const desktopSettingsOverlay = !useNativeSettingsMenus && !compactMobileComposer && pickerPresence.mounted ? (
         <>
             {Platform.OS !== 'web' && (
                 <TouchableWithoutFeedback onPress={closePicker}>
@@ -1896,7 +1954,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     { paddingHorizontal: screenWidth > 700 ? 16 : 8, alignItems: 'flex-start' },
                 ]}
             >
-                <View ref={pickerPanelRef} style={{ width: 332, maxWidth: '100%' }}>
+                <View
+                    ref={pickerPanelRef}
+                    {...popoverMotionDataSet(pickerPresence.phase, 'bottom-left', 'up')}
+                    style={{ width: 332, maxWidth: '100%' }}
+                >
                     <FloatingOverlay maxHeight={480} contentContainerStyle={Platform.OS === 'web' ? { paddingVertical: 6 } : undefined} keyboardShouldPersistTaps="always">
                         {settingsPanel}
                         {Platform.OS !== 'web' && <View style={{ height: 6 }} />}
@@ -1922,13 +1984,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 { maxWidth: chatMaxWidth }
             ]}>
                 {/* Autocomplete suggestions overlay */}
-                {suggestions.length > 0 && (
-                    <View style={[
-                        styles.autocompleteOverlay,
-                        styles.composerGutter,
-                    ]}>
+                {autocompletePresence.mounted && visibleSuggestions.length > 0 && (
+                    <View
+                        {...popoverMotionDataSet(autocompletePresence.phase, 'bottom-left', 'up')}
+                        style={[
+                            styles.autocompleteOverlay,
+                            styles.composerGutter,
+                        ]}
+                    >
                         <AgentInputAutocomplete
-                            suggestions={suggestions.map(s => {
+                            suggestions={visibleSuggestions.map(s => {
                                 const Component = s.component;
                                 return <Component key={s.key} />;
                             })}
@@ -1943,16 +2008,24 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
                 {/* Permission, model, and effort pickers open independently
                     from their matching controls in the compact composer action row. */}
-                {compactMobileComposer && !useNativeSettingsMenus && openPicker && (
+                {compactMobileComposer && !useNativeSettingsMenus && pickerPresence.mounted && (
                     <>
-                        <AnimatedClickAwayBackdrop
-                            onPress={closePicker}
+                        <View
+                            {...popoverBackdropDataSet(pickerPresence.phase)}
                             style={styles.overlayBackdrop}
-                        />
-                        <View style={[
-                            styles.settingsOverlay,
-                            { paddingHorizontal: screenWidth > 700 ? 0 : 16 }
-                        ]}>
+                        >
+                            <AnimatedClickAwayBackdrop
+                                onPress={closePicker}
+                                style={StyleSheet.absoluteFill}
+                            />
+                        </View>
+                        <View
+                            {...popoverMotionDataSet(pickerPresence.phase, 'bottom-center', 'up')}
+                            style={[
+                                styles.settingsOverlay,
+                                { paddingHorizontal: screenWidth > 700 ? 0 : 16 }
+                            ]}
+                        >
                             <FloatingOverlay maxHeight={400} contentContainerStyle={Platform.OS === 'web' ? { paddingVertical: 6 } : undefined} keyboardShouldPersistTaps="always">
                                 {settingsPanel}
                                 {Platform.OS !== 'web' && <View style={{ height: 6 }} />}
@@ -2138,14 +2211,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             )
                         )}
 
-                        {!props.zenMode && (
-                            <ComposerMarketplacePill
-                                sessionSummary={props.marketplaceSummary}
-                                chipStyle={styles.mobileIconButton}
-                                onInsertWorkflowPrompt={replaceComposerText}
-                            />
-                        )}
-
                         {!props.zenMode ? (
                             <>
                                 {/* Pushes model/effort right, so the effort chip
@@ -2252,10 +2317,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     {isAborting ? (
                                         <ActivityIndicator
                                             size="small"
-                                            color={shouldShowStopButton ? STOP_BUTTON_RED : activeSendIconColor}
+                                            color={shouldShowStopButton ? '#FFFFFF' : activeSendIconColor}
                                         />
                                     ) : shouldShowStopButton ? (
-                                        <StopSquareGlyph size={10} color={STOP_BUTTON_RED} />
+                                        <StopSquareGlyph size={10} color="#FFFFFF" />
                                     ) : isSendBlocked ? (
                                         <Ionicons
                                             name="lock-closed"

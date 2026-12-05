@@ -1,24 +1,16 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
-/** Refined crimson stop glyph color for the inner rounded square. */
+/** Refined crimson stop fill for the solid-circle Send <-> Stop morph button. */
 export const STOP_BUTTON_RED = '#E5484D';
 
-/** Clean white circular button surface so the red inner square stands out crisply. */
-export const STOP_BUTTON_BG = '#FFFFFF';
-
-/** Neutral grey outer ring border for the single-circle stop button. */
-export const STOP_BUTTON_BORDER_LIGHT = '#B8B8BE';
-export const STOP_BUTTON_BORDER_DARK = '#8E8E93';
-export const STOP_BUTTON_BORDER_WIDTH = 1.5;
-
 /**
- * Crisp solid rounded-square stop glyph placed directly inside a single white
- * circular stop button with a grey border (no nested double ring).
+ * Crisp solid rounded-square stop glyph placed directly inside a circular stop
+ * button (no nested double ring).
  */
 export const StopSquareGlyph = React.memo(function StopSquareGlyph({
     size = 10,
-    color = STOP_BUTTON_RED,
+    color = '#FFFFFF',
 }: {
     size?: number;
     color?: string;
@@ -35,3 +27,57 @@ export const StopSquareGlyph = React.memo(function StopSquareGlyph({
         />
     );
 });
+
+/**
+ * Tracks momentary state transitions on circular morph buttons (e.g. Send <-> Stop,
+ * Prompt Bulb <-> Sparkles) so Web renders a simultaneous outgoing ghost + spring
+ * incoming glyph + elastic container pop during the ~200ms flip, while staying at
+ * zero extra DOM nodes at rest.
+ */
+export function useMorphButtonTransition<T extends string>(
+    currentKey: T,
+    durationMs = 190,
+): {
+    exitingKey: T | null;
+    enteringKey: T | null;
+    popParity: 'a' | 'b' | null;
+} {
+    const prevKeyRef = React.useRef<T>(currentKey);
+    const [exitingKey, setExitingKey] = React.useState<T | null>(null);
+    const [enteringKey, setEnteringKey] = React.useState<T | null>(null);
+    const [popParity, setPopParity] = React.useState<'a' | 'b' | null>(null);
+    const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    React.useEffect(() => {
+        if (prevKeyRef.current === currentKey) {
+            return;
+        }
+        const outgoing = prevKeyRef.current;
+        prevKeyRef.current = currentKey;
+
+        if (Platform.OS !== 'web') {
+            return;
+        }
+
+        if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+        }
+        setExitingKey(outgoing);
+        setEnteringKey(currentKey);
+        setPopParity((prev) => (prev === 'a' ? 'b' : 'a'));
+
+        timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            setExitingKey(null);
+            setEnteringKey(null);
+        }, durationMs);
+    }, [currentKey, durationMs]);
+
+    React.useEffect(() => () => {
+        if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+        }
+    }, []);
+
+    return { exitingKey, enteringKey, popParity };
+}
