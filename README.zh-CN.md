@@ -136,11 +136,11 @@
   </tr>
   <tr>
     <td width="44%" valign="middle">
-      <h3>🔔 全局「待我处理」收件箱 &amp; <code>yulor.yaml</code></h3>
-      <p>跨所有机器自动聚合待审批、待扫码登录、待回复与已完成会话并置顶侧栏，告别满屏找会话；同时在创建隔离 Git Worktree 时自动读取仓库 <strong><code>yulor.yaml</code></strong>，安全复制本地 <code>.env</code>、软链缓存并自动执行 <code>scripts.setup</code> / <code>teardown</code>。</p>
+      <h3>⚙️ <code>yulor.yaml</code> Worktree 零手动自动初始化</h3>
+      <p>并行多 Agent 开发告别手工拷贝配置。创建隔离 Git Worktree 时自动读取仓库根 <strong><code>yulor.yaml</code></strong>，在严格路径围栏内安全复制本地 <code>.env</code>、软链缓存并自动执行 <code>scripts.setup</code> / <code>scripts.teardown</code>。</p>
     </td>
     <td width="56%" valign="middle">
-      <img src="docs/images/features/worktree-needs-you.webp" alt="Yulor 全局待我处理收件箱与 yulor.yaml Worktree 自动初始化演示" width="100%" />
+      <img src="docs/images/features/yulor-yaml-worktree.webp" alt="Yulor yulor.yaml Git Worktree 自动初始化演示" width="100%" />
     </td>
   </tr>
   <tr>

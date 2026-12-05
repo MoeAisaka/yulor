@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.67 — Browser Design Mode Element Picker, Inline Diff Line-Level Review, yulor.yaml Worktree Auto-Setup, Global Needs You Inbox & Custom CLI Engine Slots (Agent 1.2.199)",
+  "latestTitle": "Yulor 2.0.68 — Declutter Sidebar by Removing Redundant \"Needs You\" Card",
   "entries": [
+    {
+      "title": "Yulor 2.0.68 — Declutter Sidebar by Removing Redundant \"Needs You\" Card",
+      "summary": "2026-12-05 · Removed the top-of-sidebar \"Needs You\" summary card that duplicated existing session list status rings, reclaiming vertical space on both desktop sidebars and mobile drawers.",
+      "markdown": "- **Cleaner Sidebar & Mobile Drawer**: Removed the redundant \"Needs You\" card above the session list so status rings and session rows remain compact without duplicating top hubs or consuming mobile drawer height."
+    },
     {
       "title": "Yulor 2.0.67 — Browser Design Mode Element Picker, Inline Diff Line-Level Review, yulor.yaml Worktree Auto-Setup, Global Needs You Inbox & Custom CLI Engine Slots (Agent 1.2.199)",
       "summary": "2026-12-05 · Shipped Browser Design Mode element picker (click any page element to highlight and send selector/styles straight to the Agent), clickable line-level annotations on both inline chat diffs and full Git diffs with 1-click direct send, repo-root yulor.yaml worktree auto-setup/teardown, global cross-machine Needs You attention inbox, and pluggable Custom CLI Agent engine slots.",

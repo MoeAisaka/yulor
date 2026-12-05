@@ -136,11 +136,11 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
   </tr>
   <tr>
     <td width="44%" valign="middle">
-      <h3>🔔 Needs You Inbox &amp; <code>yulor.yaml</code> Worktrees</h3>
-      <p>Stop tab-hunting across machines. The global <strong>Needs You</strong> inbox pins every pending tool approval, browser sign-in handoff, question, and finished run at the top of your sidebar—while repo-root <strong><code>yulor.yaml</code></strong> auto-copies local <code>.env</code> files, symlinks caches, and runs <code>scripts.setup</code> / <code>scripts.teardown</code> on every Git worktree.</p>
+      <h3>⚙️ Zero-Touch <code>yulor.yaml</code> Worktrees</h3>
+      <p>Keep parallel Agents cleanly isolated without manual environment setup. Repo-root <strong><code>yulor.yaml</code></strong> auto-copies local <code>.env</code> files (strictly confined inside the repo root), symlinks build caches, and executes <code>scripts.setup</code> / <code>scripts.teardown</code> whenever Yulor spawns or cleans up a Git worktree.</p>
     </td>
     <td width="56%" valign="middle">
-      <img src="docs/images/features/worktree-needs-you.webp" alt="Yulor Global Needs You Inbox and yulor.yaml automatic Worktree setup demo" width="100%" />
+      <img src="docs/images/features/yulor-yaml-worktree.webp" alt="Yulor yulor.yaml automatic Git Worktree setup demo" width="100%" />
     </td>
   </tr>
   <tr>
