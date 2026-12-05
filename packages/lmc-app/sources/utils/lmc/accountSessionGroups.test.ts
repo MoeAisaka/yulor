@@ -157,7 +157,7 @@ describe('partitionSessionsByAccount', () => {
         expect(result.shareLabelBySessionId['bob-manual-share']).toEqual({ kind: 'inbound-collab' });
     });
 
-    it('falls back to original flat layout with explicit directional labels when groupByAccount is false or non-admin', () => {
+    it('falls back to original flat layout with explicit directional labels when groupByAccount is false', () => {
         const ownShared = makeSession({ id: 'own-shared', ownerAccountId: 'admin' });
         const incoming = makeSession({
             id: 'incoming-1',
@@ -192,6 +192,70 @@ describe('partitionSessionsByAccount', () => {
             ownerName: 'alice',
             collaborative: false,
         });
+
+        const flatMember = partitionSessionsByAccount({
+            sessions: [incoming],
+            isAdmin: false,
+            groupByAccount: false,
+            currentAccountId: 'm2',
+            outboundGrantsBySessionId: {},
+            memberNameById,
+            unknownAccountLabel: 'Other account',
+            isArchived: () => false,
+        });
+        expect(flatMember.accountGroups).toHaveLength(0);
+        expect(flatMember.ownRest.map((s) => s.id)).toEqual(['incoming-1']);
+        expect(flatMember.shareLabelBySessionId['incoming-1']).toEqual({
+            kind: 'inbound-from',
+            ownerName: 'alice',
+            collaborative: false,
+        });
+    });
+
+    it('applies unified member partitioning for non-admin members when groupByAccount is true', () => {
+        const memberOwnActive = makeSession({ id: 'm1-own-act', ownerAccountId: 'm1', createdAt: 100 });
+        const memberOwnArchived = makeSession({ id: 'm1-own-arch', ownerAccountId: 'm1', createdAt: 110 });
+        const sharedFromAdmin = makeSession({
+            id: 'from-admin',
+            ownerAccountId: 'admin',
+            shared: true,
+            accessActions: ['read', 'send'],
+            createdAt: 200,
+        });
+        const sharedFromBobArchived = makeSession({
+            id: 'from-bob-arch',
+            ownerAccountId: 'm2',
+            shared: true,
+            accessActions: ['read'],
+            createdAt: 300,
+        });
+
+        const archivedIds = new Set(['m1-own-arch', 'from-bob-arch']);
+        const res = partitionSessionsByAccount({
+            sessions: [memberOwnActive, memberOwnArchived, sharedFromAdmin, sharedFromBobArchived],
+            isAdmin: false,
+            groupByAccount: true,
+            currentAccountId: 'm1',
+            outboundGrantsBySessionId: {},
+            memberNameById,
+            unknownAccountLabel: 'Other account',
+            isArchived: (s) => archivedIds.has(s.id),
+        });
+
+        expect(res.ownRest.map((s) => s.id)).toEqual(['m1-own-act']);
+        expect(res.ownArchived.map((s) => s.id)).toEqual(['m1-own-arch']);
+        expect(res.multiShared).toBeNull();
+        expect(res.accountGroups.map((g) => g.accountName)).toEqual(['bob', 'owner']);
+
+        const bobGroup = res.accountGroups[0];
+        expect(bobGroup.sessions).toEqual([]);
+        expect(bobGroup.archived.map((s) => s.id)).toEqual(['from-bob-arch']);
+        expect(res.shareLabelBySessionId['from-bob-arch']).toEqual({ kind: 'inbound-readonly' });
+
+        const ownerGroup = res.accountGroups[1];
+        expect(ownerGroup.sessions.map((s) => s.id)).toEqual(['from-admin']);
+        expect(ownerGroup.archived).toEqual([]);
+        expect(res.shareLabelBySessionId['from-admin']).toEqual({ kind: 'inbound-collab' });
     });
 
     it('routes archived sessions into each owning member account group instead of mixing them into the admin bottom Archived section', () => {

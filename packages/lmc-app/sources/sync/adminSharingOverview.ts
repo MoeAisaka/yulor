@@ -3,8 +3,8 @@ import {
     accountDirectory,
     accountMe,
     listManagedResources,
+    type AccountDirectoryItem,
     type EffectiveMemberPolicy,
-    type LmcAccount,
 } from './apiAccounts';
 import { sync } from './sync';
 import type { SessionShareGrant } from '@/utils/lmc/accountSessionGroups';
@@ -18,6 +18,7 @@ export interface AdminSharingOverviewState {
     effectivePolicy: EffectiveMemberPolicy | null;
     hasOtherAccounts: boolean;
     memberNameById: Record<string, string>;
+    memberAvatarById: Record<string, string>;
     outboundGrantsBySessionId: Record<string, SessionShareGrant[]>;
 }
 
@@ -30,6 +31,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     effectivePolicy: null,
     hasOtherAccounts: false,
     memberNameById: {},
+    memberAvatarById: {},
     outboundGrantsBySessionId: {},
 };
 
@@ -68,20 +70,28 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
     try {
         const [meRes, dirRes] = await Promise.all([
             accountMe(),
-            accountDirectory().catch(() => ({ accounts: [] as Array<Pick<LmcAccount, 'id' | 'username'>> })),
+            accountDirectory().catch(() => ({ accounts: [] as AccountDirectoryItem[] })),
         ]);
         if (expectedGen !== generation || sync.getCredentials()?.token !== token) return;
 
         const me = meRes.account;
         const memberNameById: Record<string, string> = {};
+        const memberAvatarById: Record<string, string> = {};
         let hasOtherAccounts = false;
         for (const acct of dirRes.accounts) {
-            if (acct.username?.trim()) {
-                memberNameById[acct.id] = acct.username.trim();
+            const displayName = acct.displayName?.trim() || acct.username?.trim();
+            if (displayName) {
+                memberNameById[acct.id] = displayName;
+            }
+            const avatarUrl = acct.avatarUrl?.trim();
+            if (avatarUrl) {
+                memberAvatarById[acct.id] = avatarUrl;
             }
             if (acct.id !== me.id) hasOtherAccounts = true;
         }
-        if (me.username?.trim()) memberNameById[me.id] = me.username.trim();
+        if (!memberNameById[me.id] && me.username?.trim()) {
+            memberNameById[me.id] = me.username.trim();
+        }
 
         let outboundGrantsBySessionId: Record<string, SessionShareGrant[]> = {};
         let fetchedResources = me.role !== 'admin';
@@ -116,6 +126,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             effectivePolicy: me.effectivePolicy ?? null,
             hasOtherAccounts,
             memberNameById,
+            memberAvatarById,
             outboundGrantsBySessionId,
         };
         emit();

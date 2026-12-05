@@ -4,7 +4,7 @@ import { Text } from '@/components/StyledText';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,7 +16,13 @@ import { isSessionArchived } from '@/sync/sessionArchive';
 import { sessionAbort } from '@/sync/ops';
 import { getSessionName } from '@/utils/sessionUtils';
 import { engineKeyForSession } from '@/utils/lmc/deviceEngineGroups';
-import { formatWorkerElapsed, formatWorkerToolSummary, sliceWorkerMessagesForTask } from './inlineWorkerActivity';
+import {
+    formatWorkerElapsed,
+    formatWorkerLiveVoice,
+    formatWorkerToolSummary,
+    resolveWorkerDeskIdentity,
+    sliceWorkerMessagesForTask,
+} from './inlineWorkerActivity';
 import { showToast } from './Toast';
 import { lmcColors } from './lmcColors';
 import { orchestrationTone } from './orchestrationTone';
@@ -55,14 +61,14 @@ export function WorkerPlumbingLine({
         const actionText = state === 'error'
             ? (isZh ? `未能准备 ${label}` : `Failed to prepare ${label}`)
             : rawResult.includes('Woke and reused archived')
-                ? (isZh ? `已唤醒复用 ${label}` : `Woke & reused ${label}`)
+                ? (isZh ? `⚡ 热唤醒复用 ${label}` : `⚡ Warm-resumed ${label}`)
                 : rawResult.includes('Reusing live')
-                    ? (isZh ? `已复用在线 ${label}` : `Reusing live ${label}`)
+                    ? (isZh ? `⚡ 复用在线工位 ${label}` : `⚡ Reusing active desk ${label}`)
                     : rawResult.includes('wake-and-reuse')
-                        ? (isZh ? `正在跨机唤醒 ${label}` : `Waking remote ${label}`)
+                        ? (isZh ? `⚡ 正在跨机唤醒 ${label}` : `⚡ Waking remote desk ${label}`)
                         : state === 'running'
-                            ? (isZh ? `正在准备 ${label}…` : `Preparing ${label}…`)
-                            : (isZh ? `已就绪 ${label}` : `Ready ${label}`);
+                            ? (isZh ? `✨ 正在准备工位 ${label}…` : `✨ Preparing desk ${label}…`)
+                            : (isZh ? `✨ 新开工位 ${label}` : `✨ Opened desk ${label}`);
         return (
             <View style={styles.plumbingRow}>
                 <Ionicons
@@ -79,13 +85,13 @@ export function WorkerPlumbingLine({
 
     const taskId = typeof input?.id === 'string' ? input.id.trim() : '';
     const text = state === 'running'
-        ? (isZh ? `等待执行节点回报${taskId ? ` · ${taskId}` : ''}…` : `Waiting for worker report${taskId ? ` · ${taskId}` : ''}…`)
-        : (isZh ? `已收到执行节点回报${taskId ? ` · ${taskId}` : ''}` : `Worker report received${taskId ? ` · ${taskId}` : ''}`);
+        ? (isZh ? `等待工位回报${taskId ? ` · ${taskId}` : ''}…` : `Waiting for desk report${taskId ? ` · ${taskId}` : ''}…`)
+        : (isZh ? `✓ 收到回报${taskId ? ` · ${taskId}` : ''}` : `✓ Report received${taskId ? ` · ${taskId}` : ''}`);
     return (
         <View style={styles.plumbingRow}>
             {state === 'running'
                 ? <ActivityIndicator size={11} color={theme.colors.textSecondary} />
-                : <Ionicons name="checkmark-outline" size={13} color={theme.colors.textSecondary} />}
+                : <Ionicons name="mail-open-outline" size={13} color={theme.colors.textSecondary} />}
             <Text numberOfLines={1} style={[styles.plumbingText, { color: theme.colors.textSecondary }]}>
                 {text}
             </Text>
@@ -187,44 +193,84 @@ export function InlineWorkerRunCard({
         ? (isZh ? `工作中 ${formatWorkerElapsed(elapsedMs, true)}` : `Working ${formatWorkerElapsed(elapsedMs, false)}`)
         : (isZh ? `工作了 ${formatWorkerElapsed(elapsedMs, true)}` : `Worked ${formatWorkerElapsed(elapsedMs, false)}`);
 
+    const goalPreview = (envelope.fields.goal ?? '').trim().split('\n')[0] ?? '';
+    const identity = React.useMemo(
+        () => resolveWorkerDeskIdentity(workerLabel, binding?.duty, theme.dark),
+        [binding?.duty, theme.dark, workerLabel],
+    );
+    const liveVoice = React.useMemo(
+        () => formatWorkerLiveVoice({
+            activity,
+            isWorking,
+            isArchived,
+            boardState: boardEntry?.state,
+            goalPreview,
+            isZh,
+        }),
+        [activity, boardEntry?.state, goalPreview, isArchived, isWorking, isZh],
+    );
+
     const toolSummaryText = formatWorkerToolSummary(activity.toolCounts, isZh);
 
-    const statusMeta = (() => {
+    type DeskStatusKind = 'working' | 'accepted' | 'archived' | 'done' | 'rework' | 'blocked' | 'failed' | 'dispatched';
+    const statusMeta: { kind: DeskStatusKind; label: string; bg: string; fg: string } = (() => {
         if (isWorking) {
             return {
+                kind: 'working',
                 label: isZh ? '工作中' : 'Working',
-                bg: theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.10)',
-                fg: colors.brandInk,
+                bg: identity.accentSoft,
+                fg: identity.accent,
             };
         }
-        if (boardEntry?.state === 'blocked' || boardEntry?.state === 'failed') {
-            const tone = orchestrationTone(boardEntry.state, theme);
-            return { label: tk(`lmc.orchestration.state.${boardEntry.state}`), bg: tone.bg, fg: tone.fg };
+        if (boardEntry?.state === 'blocked') {
+            const tone = orchestrationTone('blocked', theme);
+            return { kind: 'blocked', label: tk('lmc.orchestration.state.blocked'), bg: tone.bg, fg: tone.fg };
+        }
+        if (boardEntry?.state === 'failed') {
+            const tone = orchestrationTone('failed', theme);
+            return { kind: 'failed', label: tk('lmc.orchestration.state.failed'), bg: tone.bg, fg: tone.fg };
         }
         if (boardEntry?.state === 'rejected') {
             const tone = orchestrationTone('rejected', theme);
-            return { label: isZh ? '需返工' : 'Rework', bg: tone.bg, fg: tone.fg };
+            return { kind: 'rework', label: isZh ? '需返工' : 'Rework', bg: tone.bg, fg: tone.fg };
         }
         if (isArchived && (boardEntry?.state === 'accepted' || boardEntry?.state === 'done')) {
             return {
-                label: isZh ? '已完成 · 已归档' : 'Done · Archived',
+                kind: 'archived',
+                label: isZh ? '已归档' : 'Archived',
                 bg: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)',
                 fg: theme.colors.textSecondary,
             };
         }
         if (boardEntry?.state === 'accepted') {
             const tone = orchestrationTone('accepted', theme);
-            return { label: isZh ? '已验收' : 'Accepted', bg: tone.bg, fg: tone.fg };
+            return { kind: 'accepted', label: isZh ? '已验收' : 'Accepted', bg: tone.bg, fg: tone.fg };
         }
         if (boardEntry?.state === 'done') {
             const tone = orchestrationTone('done', theme);
-            return { label: isZh ? '待验收' : 'Reported', bg: tone.bg, fg: tone.fg };
+            return { kind: 'done', label: isZh ? '待验收' : 'Reported', bg: tone.bg, fg: tone.fg };
         }
         return {
+            kind: 'dispatched',
             label: isZh ? '已派发' : 'Dispatched',
             bg: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)',
             fg: theme.colors.textSecondary,
         };
+    })();
+
+    const staticAvatarBorder = (() => {
+        if (statusMeta.kind === 'accepted') return theme.dark ? '#34D399' : '#1D8A4D';
+        if (statusMeta.kind === 'failed' || statusMeta.kind === 'rework') return theme.colors.status.error;
+        if (statusMeta.kind === 'blocked') return colors.attention;
+        if (statusMeta.kind === 'archived') return theme.colors.divider;
+        return identity.accentBorder;
+    })();
+
+    const cardBorderColor = (() => {
+        if (isWorking) return identity.accentBorder;
+        if (statusMeta.kind === 'blocked') return theme.dark ? 'rgba(232,89,12,0.38)' : 'rgba(232,89,12,0.28)';
+        if (statusMeta.kind === 'failed' || statusMeta.kind === 'rework') return theme.dark ? 'rgba(248,113,113,0.38)' : 'rgba(220,38,38,0.26)';
+        return theme.colors.divider;
     })();
 
     const handleStop = async (e: any) => {
@@ -241,14 +287,14 @@ export function InlineWorkerRunCard({
         }
     };
 
-    const goalPreview = (envelope.fields.goal ?? '').trim().split('\n')[0] ?? '';
+    const showFootGoal = !toolSummaryText && !!goalPreview && goalPreview !== liveVoice;
 
     return (
         <View
             {...{ dataSet: { lmcMail: 'task', lmcInlineWorker: workerId ?? 'unknown' } }}
             style={styles.inlineWrap}
         >
-            {/* Line 1: compact handoff cue (matching "↳ 氪猫猫 向 Sol 提问") */}
+            {/* Line 1: compact handoff cue */}
             <View style={styles.handoffCue}>
                 <Ionicons name="return-down-forward-outline" size={13} color={theme.colors.textSecondary} />
                 <Text numberOfLines={1} style={[styles.handoffText, { color: theme.colors.textSecondary }]}>
@@ -258,78 +304,210 @@ export function InlineWorkerRunCard({
                 </Text>
             </View>
 
-            {/* Line 2: compact collapsible live worker header */}
-            <View style={[styles.inlineCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
+            {/* Line 2: Living Desk collapsible live worker card */}
+            <View
+                style={[
+                    styles.inlineCard,
+                    {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: cardBorderColor,
+                        opacity: isArchived && !expanded ? 0.86 : 1,
+                    },
+                ]}
+            >
                 <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel={isZh ? `${workerLabel}，${statusMeta.label}` : `${workerLabel}, ${statusMeta.label}`}
                     accessibilityState={{ expanded }}
                     aria-expanded={expanded}
                     onPress={() => setExpanded((v) => !v)}
-                    style={({ pressed }) => [styles.inlineHead, pressed && { opacity: 0.78 }]}
+                    style={({ pressed }) => [styles.deskHead, pressed && { opacity: 0.82 }]}
                 >
-                    <View style={styles.inlineHeadLeft}>
-                        <View style={[styles.engineBadge, { backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)' }]}>
-                            {engine
-                                ? <ProviderIcon kind={engine} size={14} />
-                                : <Ionicons name="hardware-chip-outline" size={14} color={theme.colors.textSecondary} />}
-                        </View>
-                        <Text numberOfLines={1} style={[styles.workerNameText, { color: theme.colors.text }]}>
-                            {workerLabel}
-                        </Text>
-                        <Text numberOfLines={1} style={[styles.elapsedText, { color: theme.colors.textSecondary }]}>
-                            {elapsedText}
-                        </Text>
-                        <Ionicons
-                            name={expanded ? 'chevron-down' : 'chevron-forward'}
-                            size={14}
-                            color={theme.colors.textSecondary}
-                        />
-                    </View>
-                    <View style={styles.inlineHeadRight}>
-                        <View style={[styles.pill, { backgroundColor: statusMeta.bg }]}>
-                            <Text style={[styles.pillText, { color: statusMeta.fg }]}>{statusMeta.label}</Text>
-                        </View>
-                        {isWorking && workerId && (
-                            <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={isZh ? '停止执行节点' : 'Stop worker'}
-                                disabled={stopping}
-                                onPress={handleStop}
-                                style={({ pressed }) => [
-                                    styles.stopBtn,
+                    {/* Left 38x38 avatar cluster (stationary orbital frame + solid inner plate + corner engine badge) */}
+                    <View style={styles.avatarCluster}>
+                        {isWorking ? (
+                            <View
+                                {...(Platform.OS === 'web' ? ({ dataSet: { lmcWorkerOrbitFrame: 'true' } } as any) : {})}
+                                style={[styles.orbitFrame, { backgroundColor: identity.accentBorder }]}
+                            >
+                                {Platform.OS === 'web' && (
+                                    <View
+                                        pointerEvents="none"
+                                        {...({ dataSet: { lmcWorkerOrbitBeam: 'true' } } as any)}
+                                        style={[
+                                            styles.orbitBeam,
+                                            {
+                                                backgroundImage: `conic-gradient(from 0deg, transparent 0deg, transparent 210deg, ${identity.accentBorder} 275deg, ${identity.accent} 336deg, #38BDF8 354deg, transparent 360deg)`,
+                                            } as any,
+                                        ]}
+                                    />
+                                )}
+                                <View style={[styles.orbitInnerPlate, { backgroundColor: theme.colors.surface }]}>
+                                    <View style={[styles.orbitInnerTint, { backgroundColor: identity.accentSoft }]}>
+                                        <Text style={[styles.monogramText, { color: identity.accent }]}>
+                                            {identity.monogram}
+                                        </Text>
+                                    </View>
+                                </View>
+                            </View>
+                        ) : (
+                            <View
+                                style={[
+                                    styles.staticAvatarFrame,
                                     {
-                                        borderColor: theme.dark ? 'rgba(248,113,113,0.42)' : 'rgba(220,38,38,0.28)',
-                                        backgroundColor: theme.dark ? 'rgba(239,68,68,0.14)' : 'rgba(239,68,68,0.06)',
-                                        opacity: stopping ? 0.45 : pressed ? 0.7 : 1,
+                                        backgroundColor: theme.colors.surface,
+                                        borderColor: staticAvatarBorder,
                                     },
                                 ]}
                             >
-                                <Ionicons name="stop-circle-outline" size={13} color={theme.colors.textDestructive} />
-                                <Text style={[styles.stopBtnText, { color: theme.colors.textDestructive }]}>
-                                    {isZh ? '停止' : 'Stop'}
-                                </Text>
-                            </Pressable>
+                                <View
+                                    style={[
+                                        styles.staticAvatarTint,
+                                        {
+                                            backgroundColor: isArchived
+                                                ? (theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)')
+                                                : identity.accentSoft,
+                                        },
+                                    ]}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.monogramText,
+                                            { color: isArchived ? theme.colors.textSecondary : identity.accent },
+                                        ]}
+                                    >
+                                        {identity.monogram}
+                                    </Text>
+                                </View>
+                            </View>
                         )}
-                    </View>
-                </Pressable>
 
-                {/* Compact preview subtitle when collapsed */}
-                {!expanded && (toolSummaryText || goalPreview) && (
-                    <Pressable onPress={() => setExpanded(true)} style={styles.collapsedPreview}>
-                        {toolSummaryText ? (
-                            <View style={styles.summaryRow}>
-                                <Ionicons name="construct-outline" size={12} color={theme.colors.textSecondary} />
-                                <Text numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
-                                    {toolSummaryText}
+                        <View
+                            style={[
+                                styles.engineCornerBadge,
+                                {
+                                    backgroundColor: theme.colors.surface,
+                                    borderColor: theme.colors.divider,
+                                },
+                            ]}
+                        >
+                            {engine
+                                ? <ProviderIcon kind={engine} size={10} />
+                                : <Ionicons name="hardware-chip-outline" size={10} color={theme.colors.textSecondary} />}
+                        </View>
+                    </View>
+
+                    {/* Right content column */}
+                    <View style={styles.deskContent}>
+                        {/* Row 1: worker name + compact model + status pill + stop + chevron */}
+                        <View style={styles.deskTopRow}>
+                            <View style={styles.deskTitleGroup}>
+                                <Text numberOfLines={1} style={[styles.workerNameText, { color: theme.colors.text }]}>
+                                    {workerLabel}
+                                </Text>
+                                {!!modelLabel && (
+                                    <Text numberOfLines={1} style={[styles.modelTagText, { color: theme.colors.textSecondary }]}>
+                                        {modelLabel}
+                                    </Text>
+                                )}
+                            </View>
+                            <View style={styles.inlineHeadRight}>
+                                <View
+                                    {...(Platform.OS === 'web' && statusMeta.kind === 'accepted'
+                                        ? ({ dataSet: { lmcWorkerStamp: 'true' } } as any)
+                                        : {})}
+                                    style={[styles.statusPill, { backgroundColor: statusMeta.bg }]}
+                                >
+                                    {statusMeta.kind === 'working' && (
+                                        <View
+                                            {...(Platform.OS === 'web' ? ({ dataSet: { lmcDotPulse: 'true' } } as any) : {})}
+                                            style={[styles.workingDot, { backgroundColor: statusMeta.fg }]}
+                                        />
+                                    )}
+                                    {statusMeta.kind === 'accepted' && (
+                                        <Ionicons name="checkmark-circle" size={12} color={statusMeta.fg} />
+                                    )}
+                                    {statusMeta.kind === 'archived' && (
+                                        <Ionicons name="moon-outline" size={11} color={statusMeta.fg} />
+                                    )}
+                                    {statusMeta.kind === 'rework' && (
+                                        <Ionicons name="refresh-outline" size={11} color={statusMeta.fg} />
+                                    )}
+                                    {(statusMeta.kind === 'blocked' || statusMeta.kind === 'failed') && (
+                                        <Ionicons name="alert-circle-outline" size={12} color={statusMeta.fg} />
+                                    )}
+                                    <Text style={[styles.pillText, { color: statusMeta.fg }]}>{statusMeta.label}</Text>
+                                </View>
+                                {isWorking && workerId && (
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel={isZh ? '停止执行节点' : 'Stop worker'}
+                                        disabled={stopping}
+                                        onPress={handleStop}
+                                        style={({ pressed }) => [
+                                            styles.stopBtn,
+                                            {
+                                                borderColor: theme.dark ? 'rgba(248,113,113,0.42)' : 'rgba(220,38,38,0.28)',
+                                                backgroundColor: theme.dark ? 'rgba(239,68,68,0.14)' : 'rgba(239,68,68,0.06)',
+                                                opacity: stopping ? 0.45 : pressed ? 0.7 : 1,
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons name="stop-circle-outline" size={12} color={theme.colors.textDestructive} />
+                                        <Text style={[styles.stopBtnText, { color: theme.colors.textDestructive }]}>
+                                            {isZh ? '停止' : 'Stop'}
+                                        </Text>
+                                    </Pressable>
+                                )}
+                                <Ionicons
+                                    name={expanded ? 'chevron-down' : 'chevron-forward'}
+                                    size={14}
+                                    color={theme.colors.textSecondary}
+                                />
+                            </View>
+                        </View>
+
+                        {/* Row 2: always-visible live status voice */}
+                        <Text
+                            numberOfLines={expanded ? 1 : 2}
+                            {...(Platform.OS === 'web' && isWorking ? ({ dataSet: { lmcWorkerShimmer: 'true' } } as any) : {})}
+                            style={[
+                                styles.liveVoiceText,
+                                { color: isWorking ? theme.colors.text : theme.colors.textSecondary },
+                            ]}
+                        >
+                            {liveVoice}
+                        </Text>
+
+                        {/* Row 3: compact foot row (elapsed duration + tool summary or goal preview) */}
+                        <View style={styles.deskFootRow}>
+                            <View style={styles.footItem}>
+                                <Ionicons name="time-outline" size={11} color={theme.colors.textSecondary} />
+                                <Text numberOfLines={1} style={[styles.elapsedText, { color: theme.colors.textSecondary }]}>
+                                    {elapsedText}
                                 </Text>
                             </View>
-                        ) : (
-                            <Text numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
-                                {goalPreview}
-                            </Text>
-                        )}
-                    </Pressable>
-                )}
+                            {toolSummaryText ? (
+                                <>
+                                    <Text style={[styles.footSep, { color: theme.colors.textSecondary }]}>·</Text>
+                                    <View style={styles.footSummaryItem}>
+                                        <Ionicons name="construct-outline" size={11} color={theme.colors.textSecondary} />
+                                        <Text numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
+                                            {toolSummaryText}
+                                        </Text>
+                                    </View>
+                                </>
+                            ) : showFootGoal ? (
+                                <>
+                                    <Text style={[styles.footSep, { color: theme.colors.textSecondary }]}>·</Text>
+                                    <Text numberOfLines={1} style={[styles.footGoalText, { color: theme.colors.textSecondary }]}>
+                                        {goalPreview}
+                                    </Text>
+                                </>
+                            ) : null}
+                        </View>
+                    </View>
+                </Pressable>
 
                 {/* Expanded live read-only worker stream (no input box!) */}
                 {expanded && (
@@ -657,18 +835,100 @@ const styles = StyleSheet.create(() => ({
         overflow: 'hidden',
         minWidth: 0,
     },
-    inlineHead: {
+    deskHead: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 11,
+        paddingHorizontal: 12,
+        paddingVertical: 11,
+    },
+    avatarCluster: {
+        width: 38,
+        height: 38,
+        position: 'relative',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+        marginTop: 1,
+    },
+    orbitFrame: {
+        width: 38,
+        height: 38,
+        borderRadius: 13,
+        padding: 2,
+        overflow: 'hidden',
+        position: 'relative',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    orbitBeam: {
+        position: 'absolute',
+        top: '50%',
+        left: '50%',
+        width: 76,
+        height: 76,
+        borderRadius: 38,
+    },
+    orbitInnerPlate: {
+        width: 34,
+        height: 34,
+        borderRadius: 11,
+        overflow: 'hidden',
+        zIndex: 1,
+    },
+    orbitInnerTint: {
+        width: 34,
+        height: 34,
+        borderRadius: 11,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    staticAvatarFrame: {
+        width: 36,
+        height: 36,
+        borderRadius: 11,
+        borderWidth: 1.5,
+        overflow: 'hidden',
+    },
+    staticAvatarTint: {
+        flex: 1,
+        width: '100%',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    monogramText: {
+        fontSize: 15,
+        lineHeight: 19,
+        ...Typography.default('semiBold'),
+    },
+    engineCornerBadge: {
+        position: 'absolute',
+        right: -3,
+        bottom: -3,
+        width: 16,
+        height: 16,
+        borderRadius: 8,
+        borderWidth: 1.5,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 3,
+    },
+    deskContent: {
+        flex: 1,
+        minWidth: 0,
+        gap: 4,
+    },
+    deskTopRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
+        minWidth: 0,
     },
-    inlineHeadLeft: {
+    deskTitleGroup: {
         flexDirection: 'row',
-        alignItems: 'center',
-        gap: 7,
+        alignItems: 'baseline',
+        gap: 6,
         flex: 1,
         minWidth: 0,
     },
@@ -678,22 +938,73 @@ const styles = StyleSheet.create(() => ({
         gap: 6,
         flexShrink: 0,
     },
-    engineBadge: {
-        width: 24,
-        height: 24,
-        borderRadius: 7,
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0,
-    },
     workerNameText: {
         fontSize: 13.5,
         lineHeight: 18,
         flexShrink: 1,
         ...Typography.default('semiBold'),
     },
+    modelTagText: {
+        fontSize: 11.5,
+        lineHeight: 16,
+        flexShrink: 2,
+        maxWidth: 120,
+        opacity: 0.78,
+        ...Typography.default(),
+    },
+    statusPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
+    },
+    workingDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+    },
+    liveVoiceText: {
+        fontSize: 12.5,
+        lineHeight: 17.5,
+        ...Typography.default(),
+    },
+    deskFootRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minWidth: 0,
+        marginTop: 1,
+    },
+    footItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        flexShrink: 0,
+    },
+    footSummaryItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        flex: 1,
+        minWidth: 0,
+    },
+    footSep: {
+        fontSize: 11,
+        lineHeight: 15,
+        opacity: 0.6,
+        flexShrink: 0,
+    },
+    footGoalText: {
+        fontSize: 11.5,
+        lineHeight: 16,
+        flex: 1,
+        minWidth: 0,
+        ...Typography.default(),
+    },
     elapsedText: {
-        fontSize: 12,
+        fontSize: 11.5,
         lineHeight: 16,
         flexShrink: 0,
         ...Typography.default(),
@@ -703,14 +1014,9 @@ const styles = StyleSheet.create(() => ({
         paddingBottom: 9,
         paddingTop: 0,
     },
-    summaryRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 5,
-    },
     summaryText: {
-        fontSize: 12,
-        lineHeight: 17,
+        fontSize: 11.5,
+        lineHeight: 16,
         flexShrink: 1,
         ...Typography.default(),
     },

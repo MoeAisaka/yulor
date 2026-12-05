@@ -95,9 +95,15 @@ export async function accountRequest<T>(path: string, options?: RequestInit): Pr
     );
     return body as T;
 }
+export type AccountDirectoryItem = {
+    id: string;
+    username: string | null;
+    displayName?: string | null;
+    avatarUrl?: string | null;
+};
 export const accountMe = () => accountRequest<AccountCapabilities>('/v1/lmc/accounts/me');
 export const accountList = () => accountRequest<{ accounts: LmcAccount[] }>('/v1/lmc/accounts');
-export const accountDirectory = () => accountRequest<{ accounts: Array<Pick<LmcAccount, 'id' | 'username'>> }>('/v1/lmc/accounts/directory');
+export const accountDirectory = () => accountRequest<{ accounts: AccountDirectoryItem[] }>('/v1/lmc/accounts/directory');
 export const accountUpdate = (account: LmcAccount, patch: Pick<LmcAccount, 'role' | 'enabled'>) => accountRequest('/v1/lmc/accounts/' + encodeURIComponent(account.id), { method: 'PATCH', body: JSON.stringify({ ...patch, version: account.accessVersion }) });
 export const getMemberPolicy = (accountId: string) =>
     accountRequest<MemberPolicyResponse>('/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/policy');

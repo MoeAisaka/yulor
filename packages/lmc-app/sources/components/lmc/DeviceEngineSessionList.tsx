@@ -1,4 +1,3 @@
-import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { conversationRowPadding } from '@/constants/PersonalizationStyles';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
@@ -10,11 +9,11 @@ import { usePathname, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Text } from '@/components/StyledText';
-import { HorizontalScrollView } from '@/components/HorizontalScrollView';
 import { Typography } from '@/constants/Typography';
-import { storage, useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useSessionUnread, useSetting } from '@/sync/storage';
+import { useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useProfile, useSessionUnread, useSetting } from '@/sync/storage';
+import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
-import { partitionSessionsByAccount, type LmcAccountSessionGroup, type LmcMultiSharedGroup, type SessionShareLabel } from '@/utils/lmc/accountSessionGroups';
+import { partitionSessionsByAccount, type SessionShareLabel } from '@/utils/lmc/accountSessionGroups';
 import { openSessionInSplitView } from '@/utils/lmc/splitPane';
 import { useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import { openLockedChatsPinModal } from './LockedChatsPinModal';
@@ -23,16 +22,33 @@ import { getSessionName } from '@/utils/sessionUtils';
 import { Image } from 'expo-image';
 import { ProjectAvatarButton } from '@/components/ProjectAvatarButton';
 import { SortableSessionRows } from '@/components/SortableSessionRows';
-import { buildDeviceEngineGroups, engineKeyForSession, flattenDeviceSessions, isHiddenWorkerSession, machineDisplayName, type LmcDeviceGroup, type LmcEngineGroup } from '@/utils/lmc/deviceEngineGroups';
+import { engineKeyForSession, groupSessionsByEngine, isHiddenWorkerSession, machineDisplayName, sessionNeedsReply, type LmcEngineGroup } from '@/utils/lmc/deviceEngineGroups';
 import { listArchiveRule } from '@/sync/sessionArchive';
 import type { Machine } from '@/sync/storageTypes';
 import { resolveSessionRowTone } from './sessionRowTone';
 import { ProviderIcon } from '@/components/ProviderIcon';
-import { useMachine } from '@/sync/storage';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 
-const deviceCollapsedById = new Map<string, boolean>();
 const accountCollapsedById = new Map<string, boolean>();
+
+const MEMBER_AVATAR_PALETTE = [
+    { lightBg: 'rgba(0, 96, 240, 0.12)', lightFg: '#0050CC', darkBg: 'rgba(59, 130, 246, 0.24)', darkFg: '#93C5FD' },
+    { lightBg: 'rgba(16, 185, 129, 0.13)', lightFg: '#047857', darkBg: 'rgba(16, 185, 129, 0.24)', darkFg: '#6EE7B7' },
+    { lightBg: 'rgba(139, 92, 246, 0.13)', lightFg: '#6D28D9', darkBg: 'rgba(139, 92, 246, 0.24)', darkFg: '#C4B5FD' },
+    { lightBg: 'rgba(245, 158, 11, 0.15)', lightFg: '#B45309', darkBg: 'rgba(245, 158, 11, 0.24)', darkFg: '#FCD34D' },
+    { lightBg: 'rgba(236, 72, 153, 0.12)', lightFg: '#BE185D', darkBg: 'rgba(236, 72, 153, 0.24)', darkFg: '#F9A8D4' },
+    { lightBg: 'rgba(14, 165, 233, 0.13)', lightFg: '#0369A1', darkBg: 'rgba(14, 165, 233, 0.24)', darkFg: '#7DD3FC' },
+    { lightBg: 'rgba(249, 115, 22, 0.13)', lightFg: '#C2410C', darkBg: 'rgba(249, 115, 22, 0.24)', darkFg: '#FDBA74' },
+    { lightBg: 'rgba(20, 184, 166, 0.13)', lightFg: '#0F766E', darkBg: 'rgba(20, 184, 166, 0.24)', darkFg: '#5EEAD4' },
+] as const;
+
+function resolveMemberAvatarPalette(seed: string) {
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) {
+        hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
+    }
+    return MEMBER_AVATAR_PALETTE[Math.abs(hash) % MEMBER_AVATAR_PALETTE.length];
+}
 
 function formatSessionShareTag(label: SessionShareLabel | undefined): string | null {
     if (!label) return null;
@@ -107,6 +123,9 @@ const styles = StyleSheet.create((theme) => ({
     searchInput: { flex: 1, minWidth: 0, height: 32, fontSize: 15, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
     newButton: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
     deviceHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 8, paddingRight: 8, paddingTop: 14, paddingBottom: 6, borderRadius: 10 },
+    memberAvatar: { width: 22, height: 22, borderRadius: 11, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    memberAvatarText: { fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
+    memberAvatarIcon: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     groupChevron: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
     hubChevron: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
     deviceName: { fontSize: 15, color: theme.colors.text, ...Typography.default('semiBold') },
@@ -405,20 +424,18 @@ const EngineBadge = React.memo(({ session }: { session: Session }) => {
 });
 
 /**
- * The "MacMini → Claude" level carries the project avatar: the engine icon by
- * default, or whatever the user picked through the same customize menu the
- * old project cards had. Stored under `projectAvatarOverrides` keyed by
- * device + engine.
+ * Compact engine subheader under a member group when `sessionListGroupByEngine`
+ * is enabled, reusing engine icons and customizable project avatars.
  */
-const EngineHeader = React.memo(({ group, engine }: { group: LmcDeviceGroup; engine: LmcEngineGroup }) => {
+const MemberEngineHeader = React.memo(({ sectionId, memberName, engine }: { sectionId: string; memberName: string; engine: LmcEngineGroup }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const avatarKey = `lmc:${group.machineId ?? 'unknown'}:${engine.key}`;
+    const avatarKey = `lmc:member:${sectionId}:${engine.key}`;
     const override = useSetting('projectAvatarOverrides')[avatarKey];
     const source = override?.uri ? { uri: override.uri } : ENGINE_ICONS[engine.key] ?? null;
     return (
         <View style={styles.engineHeader}>
-            <ProjectAvatarButton projectId={avatarKey} ordinary projectName={`${group.name} · ${engine.label}`} hasCustomAvatar={!!override}>
+            <ProjectAvatarButton projectId={avatarKey} ordinary projectName={`${memberName} · ${engine.label}`} hasCustomAvatar={!!override}>
                 <View style={[styles.engineAvatar, { backgroundColor: colors.subtle }]}>
                     {source
                         ? <Image source={source} placeholder={override?.thumbhash ? { thumbhash: override.thumbhash } : undefined} style={{ width: 22, height: 22 }} contentFit="cover" />
@@ -431,157 +448,48 @@ const EngineHeader = React.memo(({ group, engine }: { group: LmcDeviceGroup; eng
     );
 });
 
-const DeviceSection = React.memo(({ group, selectedSessionId, now, onNavigate, onDropOn, shareLabelBySessionId, forceExpanded = false }: { group: LmcDeviceGroup; selectedSessionId?: string; now: number; onNavigate?: () => void; onDropOn?: (sessionId: string, target: string) => void; shareLabelBySessionId?: Record<string, SessionShareLabel>; forceExpanded?: boolean }) => {
+const MemberHeaderAvatar = React.memo(({ sectionId, title, icon, avatarUrl }: {
+    sectionId: string;
+    title: string;
+    icon: 'person-outline' | 'people-outline';
+    avatarUrl?: string | null;
+}) => {
     const { theme } = useUnistyles();
-    const agentDefaultOverrides = useSetting('agentDefaultOverrides');
-    const catalogMachine = useMachine(group.machineId ?? '');
-    const modelDisplayOf = (session: Session) => resolveSessionModelDisplay(session, agentDefaultOverrides, t as any, catalogMachine?.metadata);
-    const groupByEngine = useSetting('sessionListGroupByEngine');
     const colors = lmcColors(theme);
-    const router = useRouter();
-    const deviceKey = group.machineId ?? group.name;
-    const [collapsedState, setCollapsedState] = React.useState(() => deviceCollapsedById.get(deviceKey) ?? true);
-    const collapsed = forceExpanded ? false : collapsedState;
-    // Collapse animates rather than cutting: the device's rows slide up behind
-    // its header, and the chevron turns with them.
-    const [bodyHeight, setBodyHeight] = React.useState(0);
-    const [expandedSettled, setExpandedSettled] = React.useState(!collapsed);
-    const motion = usePersonalizationMotion();
-    const progress = useSharedValue(collapsed ? 0 : 1);
+    const [imageError, setImageError] = React.useState(false);
+
     React.useEffect(() => {
-        if (collapsed) setExpandedSettled(false);
-        progress.value = withTiming(
-            collapsed ? 0 : 1,
-            { duration: motionDuration(motion, collapsed ? 200 : 260), easing: Easing.out(Easing.cubic) },
-            (done) => { if (done && !collapsed) runOnJS(setExpandedSettled)(true); },
+        setImageError(false);
+    }, [avatarUrl]);
+
+    if (icon === 'people-outline') {
+        return (
+            <View style={styles.memberAvatarIcon}>
+                <Ionicons name="people-outline" size={17} color={colors.brandInk} />
+            </View>
         );
-    }, [collapsed, progress, motion]);
-    // Once open, the wrapper hands height back to the content so a dragged row
-    // can lift out of it without being clipped.
-    const bodyStyle = useAnimatedStyle(() => (expandedSettled
-        // 'auto', not an omitted key: Reanimated keeps the last height it
-        // wrote, so a group whose rows were archived kept its old height as
-        // a blank gap until reload.
-        ? { height: 'auto' as const, opacity: 1 }
-        : { height: bodyHeight ? progress.value * bodyHeight : collapsed ? 0 : undefined, opacity: progress.value }));
-    const chevronStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${-90 + progress.value * 90}deg` }] }));
-    const toggleCollapsed = React.useCallback(() => {
-        if (forceExpanded) return;
-        setCollapsedState((prev) => {
-            const next = !prev;
-            deviceCollapsedById.set(deviceKey, next);
-            return next;
-        });
-    }, [deviceKey, forceExpanded]);
+    }
 
-    const buildRowMeta = (session: Session, includeEngine: boolean): RowMeta => {
-        const { modelName: model, fastMode } = modelDisplayOf(session);
-        const rawEngine = engineKeyForSession(session);
-        const engine = includeEngine ? (rawEngine === 'other' ? null : rawEngine) : undefined;
-        const shareTag = formatSessionShareTag(shareLabelBySessionId?.[session.id]);
-        if (!group.shared) {
-            return {
-                ...(includeEngine ? { engine } : {}),
-                extras: [shareTag ?? '', model ?? ''].filter(Boolean),
-                fastMode,
-            };
-        }
-        const accessBadge = shareTag ?? (session.accessActions?.includes('send')
-            ? t('lmc.sharing.badgeCollaborative')
-            : t('lmc.sharing.badgeReadOnly'));
-        const rawPath = session.metadata?.path?.trim() ?? '';
-        const folderSegment = rawPath
-            ? rawPath.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() ?? ''
-            : '';
-        const sessionTitle = getSessionName(session);
-        const showFolder = Boolean(folderSegment && !sessionTitle.includes(folderSegment));
-        return {
-            device: session.metadata?.host?.trim() || null,
-            ...(includeEngine ? { engine } : {}),
-            extras: [accessBadge, model ?? '', showFolder ? folderSegment : ''].filter(Boolean),
-            fastMode,
-        };
-    };
+    if (avatarUrl && !imageError) {
+        return (
+            <View style={[styles.memberAvatar, { backgroundColor: colors.subtle }]}>
+                <Image
+                    source={{ uri: avatarUrl }}
+                    style={{ width: 22, height: 22 }}
+                    contentFit="cover"
+                    onError={() => setImageError(true)}
+                />
+            </View>
+        );
+    }
 
-    const meta = group.shared ? t('lmc.sharing.perSessionGrant') : [group.sharedDevice ? t('lmc.sharing.sharedDevice') : null, group.agentVersion ? `Agent ${group.agentVersion}` : null, group.online ? null : t('lmc.list.offline')].filter(Boolean).join(' · ');
+    const palette = resolveMemberAvatarPalette(sectionId);
+    const initial = title.trim().charAt(0).toUpperCase() || '?';
     return (
-        <View>
-            <View style={styles.deviceHeader}>
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={group.shared ? t('lmc.sharing.sharedSessionsA11y') : group.sharedDevice ? t('lmc.sharing.sharedDeviceA11y', { name: group.name }) : t('lmc.list.deviceDetail', { name: group.name })}
-                    disabled={!group.machineId || group.shared || group.sharedDevice}
-                    onPress={() => { onNavigate?.(); group.machineId && openMachineDetails(group.machineId); }}
-                    style={({ pressed }) => ({ borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, marginLeft: -8, flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, opacity: Platform.OS !== 'web' && pressed ? 0.6 : 1 })}
-                >
-                    <Ionicons name={group.shared ? "people-outline" : "laptop-outline"} size={18} color={group.online ? theme.colors.text : colors.placeholder} />
-                    <Text style={[styles.deviceName, !group.online && { color: colors.placeholder }]}>{group.name}</Text>
-                    <Text numberOfLines={1} style={styles.deviceMeta}>{meta}</Text>
-                </Pressable>
-                {group.attentionCount > 0 && (
-                    <View style={[styles.badge, { backgroundColor: colors.attention }]}><Text style={styles.badgeText}>{group.attentionCount}</Text></View>
-                )}
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={collapsed ? t('lmc.list.expand') : t('lmc.list.collapse')}
-                    accessibilityState={{ expanded: !collapsed }}
-                    onPress={toggleCollapsed}
-                    hitSlop={8}
-                    style={({ pressed }) => [styles.groupChevron, { borderRadius: 8, opacity: pressed ? 0.6 : 1 }]}
-                >
-                    <Animated.View style={chevronStyle}>
-                        <Ionicons name="chevron-down" size={16} color={theme.colors.textSecondary} />
-                    </Animated.View>
-                </Pressable>
-            </View>
-            <Animated.View pointerEvents={collapsed ? 'none' : 'auto'} aria-hidden={collapsed} importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'} style={[{ overflow: expandedSettled ? 'visible' : 'hidden' }, bodyStyle]}>
-            <View onLayout={(event) => {
-                const next = Math.round(event.nativeEvent.layout.height);
-                setBodyHeight((current) => (Math.abs(current - next) < 1 ? current : next));
-            }}>
-            {groupByEngine ? group.engines.map((engine) => (
-                <View key={engine.key}>
-                    <EngineHeader group={group} engine={engine} />
-                    <View style={styles.engineGroup}>
-                        <SortableSessionRows
-                            groupId={`lmc:${group.machineId ?? 'unknown'}:${engine.key}`}
-                            sessions={engine.sessions}
-                            highlightInset={24}
-                            ownDropTarget="ungroup"
-                            onDropOn={onDropOn}
-                            renderRow={(session) => (
-                                <SessionRow key={session.id} session={session} selected={session.id === selectedSessionId} now={now} onNavigate={onNavigate} meta={buildRowMeta(session, false)} />
-                            )}
-                        />
-                        {/* Drawn after the rows so a selected or hovered row never
-                            paints over the line that shows what it belongs to. */}
-                        <View pointerEvents="none" style={[styles.engineGuide, { backgroundColor: theme.colors.divider }]} />
-                    </View>
-                </View>
-            )) : group.engines.length > 0 && (
-                // One list per device, engines interleaved by when work started
-                // and named by a badge on the row. Its drag order is kept under
-                // the device alone, separate from the per-engine orders above,
-                // so switching layouts never reshuffles either.
-                <View style={styles.engineGroup}>
-                    <SortableSessionRows
-                        groupId={`lmc:${group.machineId ?? 'unknown'}`}
-                        sessions={flattenDeviceSessions(group)}
-                        highlightInset={24}
-                        ownDropTarget="ungroup"
-                        onDropOn={onDropOn}
-                        renderRow={(session) => (
-                            <SessionRow key={session.id} session={session} selected={session.id === selectedSessionId} now={now} onNavigate={onNavigate} meta={buildRowMeta(session, true)} />
-                        )}
-                    />
-                    <View pointerEvents="none" style={[styles.engineGuide, { backgroundColor: theme.colors.divider }]} />
-                </View>
-            )}
-            {group.engines.length === 0 && (
-                <Text style={[styles.status, { color: colors.placeholder, paddingLeft: 14, paddingBottom: 6 }]}>{t('lmc.list.noSessionsOnDevice')}</Text>
-            )}
-            </View>
-            </Animated.View>
+        <View style={[styles.memberAvatar, { backgroundColor: theme.dark ? palette.darkBg : palette.lightBg }]}>
+            <Text style={[styles.memberAvatarText, { color: theme.dark ? palette.darkFg : palette.lightFg }]}>
+                {initial}
+            </Text>
         </View>
     );
 });
@@ -677,6 +585,8 @@ const AccountSessionsSection = React.memo(({
     sectionId,
     title,
     icon,
+    avatarUrl,
+    isSelf = false,
     sessions,
     archived,
     totalCount,
@@ -691,6 +601,8 @@ const AccountSessionsSection = React.memo(({
     sectionId: string;
     title: string;
     icon: 'person-outline' | 'people-outline';
+    avatarUrl?: string | null;
+    isSelf?: boolean;
     sessions: Session[];
     archived: Session[];
     totalCount: number;
@@ -705,7 +617,9 @@ const AccountSessionsSection = React.memo(({
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
-    const [collapsedState, setCollapsedState] = React.useState(() => accountCollapsedById.get(sectionId) ?? true);
+    const groupByEngine = useSetting('sessionListGroupByEngine');
+    const collapseStorageKey = isSelf ? 'self' : sectionId;
+    const [collapsedState, setCollapsedState] = React.useState(() => accountCollapsedById.get(collapseStorageKey) ?? !isSelf);
     const collapsed = forceExpanded ? false : collapsedState;
     const [archivedOpen, setArchivedOpen] = React.useState(false);
     const [bodyHeight, setBodyHeight] = React.useState(0);
@@ -726,10 +640,10 @@ const AccountSessionsSection = React.memo(({
         if (forceExpanded) return;
         setCollapsedState((prev) => {
             const next = !prev;
-            accountCollapsedById.set(sectionId, next);
+            accountCollapsedById.set(collapseStorageKey, next);
             return next;
         });
-    }, [sectionId, forceExpanded]);
+    }, [collapseStorageKey, forceExpanded]);
 
     const bodyStyle = useAnimatedStyle(() => (expandedSettled
         ? { height: 'auto' as const, opacity: 1 }
@@ -737,22 +651,28 @@ const AccountSessionsSection = React.memo(({
     const chevronStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${-90 + progress.value * 90}deg` }] }));
 
     const machineById = React.useMemo(() => new Map(machines.map((m) => [m.id, m])), [machines]);
+    const engineGroups = React.useMemo(
+        () => (groupByEngine ? groupSessionsByEngine(sessions) : []),
+        [groupByEngine, sessions],
+    );
 
-    const buildRowMeta = (session: Session): RowMeta => {
+    const buildRowMeta = (session: Session, includeEngine: boolean): RowMeta => {
         const machine = session.metadata?.machineId ? machineById.get(session.metadata.machineId) : undefined;
         const device = machine ? machineDisplayName(machine, session.metadata?.host ?? '') : (session.metadata?.host?.trim() || null);
         const rawEngine = engineKeyForSession(session);
-        const engine = rawEngine === 'other' ? null : rawEngine;
+        const engine = includeEngine ? (rawEngine === 'other' ? null : rawEngine) : undefined;
         const { modelName, effortName, fastMode } = resolveSessionModelDisplay(session, agentDefaultOverrides, t as any, machine?.metadata);
         const modelSummary = [modelName, effortName].filter(Boolean).join(' · ');
         const shareTag = formatSessionShareTag(shareLabelBySessionId[session.id]);
         return {
             device,
-            engine,
+            ...(includeEngine ? { engine } : {}),
             extras: [shareTag ?? '', modelSummary].filter(Boolean),
             fastMode,
         };
     };
+
+    const effectiveArchivedOpen = archivedOpen || (forceExpanded && sessions.length === 0);
 
     return (
         <View style={{ marginTop: 4 }} testID={`account-group-${sectionId}`}>
@@ -762,7 +682,7 @@ const AccountSessionsSection = React.memo(({
                 onPress={toggle}
                 style={({ pressed }) => [styles.deviceHeader, Platform.OS !== 'web' && pressed && styles.rowPressed]}
             >
-                <Ionicons name={icon} size={17} color={colors.brandInk} />
+                <MemberHeaderAvatar sectionId={sectionId} title={title} icon={icon} avatarUrl={avatarUrl} />
                 <Text numberOfLines={1} style={[styles.deviceName, { flexShrink: 1 }]}>{title}</Text>
                 <Text numberOfLines={1} style={styles.deviceMeta}>{totalCount}</Text>
                 {attentionCount > 0 && (
@@ -777,27 +697,90 @@ const AccountSessionsSection = React.memo(({
                     const next = Math.round(event.nativeEvent.layout.height);
                     setBodyHeight((current) => (Math.abs(current - next) < 1 ? current : next));
                 }}>
-                    {sessions.map((session) => (
-                        <SessionRow
-                            key={session.id}
-                            session={session}
-                            selected={session.id === selectedSessionId}
-                            now={now}
-                            onNavigate={onNavigate}
-                            indent={16}
-                            meta={buildRowMeta(session)}
-                        />
-                    ))}
+                    {groupByEngine ? engineGroups.map((engine) => (
+                        <View key={engine.key}>
+                            <MemberEngineHeader sectionId={sectionId} memberName={title} engine={engine} />
+                            <View style={styles.engineGroup}>
+                                {isSelf ? (
+                                    <SortableSessionRows
+                                        groupId={`lmc:member:${sectionId}:${engine.key}`}
+                                        sessions={engine.sessions}
+                                        highlightInset={24}
+                                        ownDropTarget="ungroup"
+                                        renderRow={(session) => (
+                                            <SessionRow
+                                                key={session.id}
+                                                session={session}
+                                                selected={session.id === selectedSessionId}
+                                                now={now}
+                                                onNavigate={onNavigate}
+                                                indent={24}
+                                                meta={buildRowMeta(session, false)}
+                                            />
+                                        )}
+                                    />
+                                ) : (
+                                    engine.sessions.map((session) => (
+                                        <SessionRow
+                                            key={session.id}
+                                            session={session}
+                                            selected={session.id === selectedSessionId}
+                                            now={now}
+                                            onNavigate={onNavigate}
+                                            indent={24}
+                                            meta={buildRowMeta(session, false)}
+                                        />
+                                    ))
+                                )}
+                                <View pointerEvents="none" style={[styles.engineGuide, { backgroundColor: theme.colors.divider }]} />
+                            </View>
+                        </View>
+                    )) : sessions.length > 0 && (
+                        <View style={styles.engineGroup}>
+                            {isSelf ? (
+                                <SortableSessionRows
+                                    groupId={`lmc:member:${sectionId}`}
+                                    sessions={sessions}
+                                    highlightInset={24}
+                                    ownDropTarget="ungroup"
+                                    renderRow={(session) => (
+                                        <SessionRow
+                                            key={session.id}
+                                            session={session}
+                                            selected={session.id === selectedSessionId}
+                                            now={now}
+                                            onNavigate={onNavigate}
+                                            indent={24}
+                                            meta={buildRowMeta(session, true)}
+                                        />
+                                    )}
+                                />
+                            ) : (
+                                sessions.map((session) => (
+                                    <SessionRow
+                                        key={session.id}
+                                        session={session}
+                                        selected={session.id === selectedSessionId}
+                                        now={now}
+                                        onNavigate={onNavigate}
+                                        indent={24}
+                                        meta={buildRowMeta(session, true)}
+                                    />
+                                ))
+                            )}
+                            <View pointerEvents="none" style={[styles.engineGuide, { backgroundColor: theme.colors.divider }]} />
+                        </View>
+                    )}
                     {archived.length > 0 && (
                         <ArchivedSection
                             sessions={archived}
-                            open={archivedOpen}
+                            open={effectiveArchivedOpen}
                             onToggle={() => setArchivedOpen((v) => !v)}
                             selectedSessionId={selectedSessionId}
                             now={now}
                             onNavigate={onNavigate}
                             nested
-                            buildRowMeta={buildRowMeta}
+                            buildRowMeta={(session) => buildRowMeta(session, true)}
                         />
                     )}
                 </View>
@@ -807,16 +790,16 @@ const AccountSessionsSection = React.memo(({
 });
 
 /**
- * The approved LMC session list: device → Claude / Codex → session, with the
- * status ring and one line of "what the agent is doing" per row. Shared by
- * the desktop sidebar and the phone floating drawer.
+ * Unified member-grouped LMC session list: member → (optional engine) → session,
+ * with per-session device badges, status ring, and nested archived sections.
+ * Shared by the desktop sidebar and the phone floating drawer.
  */
 export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPanelRef, hideSearch, hideAccount, query: controlledQuery, contentPaddingBottom = 8 }: DeviceEngineSessionListProps) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const router = useRouter();
     const sessions = useAllSessions();
     const machines = useAllMachines({ includeOffline: true });
+    const profile = useProfile();
     const isDataReady = useIsDataReady();
     const selectedSessionId = useSelectedSessionId();
     const [ownQuery, setQuery] = React.useState('');
@@ -826,11 +809,10 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const lockedSessionIds = useSetting('lockedSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const lockedUnlocked = useLockedChatsStore((state) => state.unlocked);
-    const [archivedOpen, setArchivedOpen] = React.useState(false);
-    const { groups, multiShared, accountGroups, shareLabelBySessionId, archived, lockedSessions } = React.useMemo(() => {
+    const { ownSessions, ownArchived, ownAttentionCount, multiShared, accountGroups, shareLabelBySessionId, lockedSessions } = React.useMemo(() => {
         const isArchived = listArchiveRule(machines);
         const lockedSet = new Set(lockedSessionIds);
-        const visibleSessions = sessions.filter((s) => !isHiddenWorkerSession(s));
+        const visibleSessions = sessions.filter((s) => !isHiddenWorkerSession(s) && !(s.metadata?.isSideChat && !s.shared));
         const lockedList = visibleSessions.filter((s) => lockedSet.has(s.id));
         const unlockedList = visibleSessions.filter((s) => !lockedSet.has(s.id));
         const q = query.trim().toLowerCase();
@@ -846,16 +828,23 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             isArchived,
             splitHubs: false,
         });
-        const built = buildDeviceEngineGroups(partitioned.ownRest, machines, { includeArchived: false, isArchived });
         return {
-            groups: q ? built.filter((g) => g.engines.length > 0) : built,
+            ownSessions: partitioned.ownRest,
+            ownArchived: partitioned.ownArchived,
+            ownAttentionCount: partitioned.ownRest.filter(sessionNeedsReply).length,
             multiShared: partitioned.multiShared,
             accountGroups: partitioned.accountGroups,
             shareLabelBySessionId: partitioned.shareLabelBySessionId,
-            archived: partitioned.ownArchived,
             lockedSessions: lockedList,
         };
     }, [sessions, machines, query, lockedSessionIds, sharingOverview]);
+
+    const selfSectionId = sharingOverview.accountId || 'self';
+    const selfTitle = getDisplayName(profile) || sharingOverview.accountUsername || 'Yulor';
+    const selfAvatarUrl = getAvatarUrl(profile)
+        || (sharingOverview.accountId ? sharingOverview.memberAvatarById[sharingOverview.accountId] : null)
+        || null;
+    const showSelfSection = ownSessions.length > 0 || ownArchived.length > 0;
 
     const anyWorking = React.useMemo(() => sessions.some((s) => s.thinking && s.presence === 'online'), [sessions]);
     const now = useTicker(anyWorking);
@@ -871,10 +860,10 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                 style={[
                     styles.scroll,
                     // The scroller reaches past its card's padding so the bar
-                    // rides the card's inner edge instead of grazing the device
-                    // icons; the content is padded back to where it was.
+                    // rides the card's inner edge instead of grazing the member
+                    // avatars; the content is padded back to where it was.
                     // Centred in the card's gutter — flush left it grazed the
-                    // border, flush right it grazed the device icons — and held
+                    // border, flush right it grazed the member avatars — and held
                     // clear of the top and bottom so it follows the card's radius.
                     Platform.OS === 'web' && ({ direction: 'rtl', marginLeft: -4, marginVertical: 6 } as any),
                 ]}
@@ -894,14 +883,29 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         ))}
                     </View>
                 )}
-                {isDataReady && groups.length === 0 && !multiShared && accountGroups.length === 0 && (
+                {isDataReady && !showSelfSection && !multiShared && accountGroups.length === 0 && (
                     <Text style={styles.empty}>{query ? t('lmc.list.noMatches') : t('lmc.list.noDevices')}</Text>
                 )}
-                <View>
-                {isDataReady && groups.map((group) => (
-                    <DeviceSection key={group.machineId ?? 'unknown'} group={group} selectedSessionId={selectedSessionId} now={now} onNavigate={onNavigate} shareLabelBySessionId={shareLabelBySessionId} forceExpanded={Boolean(query.trim())} />
-                ))}
-                </View>
+                {isDataReady && showSelfSection && (
+                    <AccountSessionsSection
+                        key="self"
+                        sectionId={selfSectionId}
+                        title={selfTitle}
+                        icon="person-outline"
+                        avatarUrl={selfAvatarUrl}
+                        isSelf
+                        sessions={ownSessions}
+                        archived={ownArchived}
+                        totalCount={ownSessions.length}
+                        attentionCount={ownAttentionCount}
+                        machines={machines}
+                        selectedSessionId={selectedSessionId}
+                        now={now}
+                        onNavigate={onNavigate}
+                        shareLabelBySessionId={shareLabelBySessionId}
+                        forceExpanded={Boolean(query.trim())}
+                    />
+                )}
                 {isDataReady && multiShared && (
                     <AccountSessionsSection
                         sectionId="multi-shared"
@@ -925,6 +929,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         sectionId={acctGroup.accountId}
                         title={acctGroup.accountName}
                         icon="person-outline"
+                        avatarUrl={sharingOverview.memberAvatarById[acctGroup.accountId] || null}
                         sessions={acctGroup.sessions}
                         archived={acctGroup.archived}
                         totalCount={acctGroup.totalCount}
@@ -937,16 +942,6 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         forceExpanded={Boolean(query.trim())}
                     />
                 ))}
-                {archived.length > 0 && (
-                    <ArchivedSection
-                        sessions={archived}
-                        open={archivedOpen}
-                        onToggle={() => setArchivedOpen((v) => !v)}
-                        selectedSessionId={selectedSessionId}
-                        now={now}
-                        onNavigate={onNavigate}
-                    />
-                )}
                 {lockedSessions.length > 0 && !query.trim() && (
                     <View style={{ marginTop: 4 }} testID="locked-chats-section">
                         <View style={styles.deviceHeader}>

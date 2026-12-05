@@ -52,6 +52,7 @@ import {
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { HubWorkersHeaderPill } from '@/components/lmc/HubWorkersHeaderPill';
+import { MobileHeaderToolbox } from '@/components/lmc/MobileHeaderToolbox';
 import { ChatList } from '@/components/ChatList';
 import { SessionContentEnter, SessionContentSkeleton } from '@/components/lmc/SessionContentEnter';
 import { SESSION_PANE_DATASET, useSessionReveal } from '@/components/lmc/useSessionReveal';
@@ -684,6 +685,14 @@ export const SessionView = React.memo((props: { id: string }) => {
         ? resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth)
         : 0;
     const inChatSearchOpen = useWorkspaceBus((state) => state.inChatSearchSessionId === sessionId);
+    const handleToggleInChatSearch = React.useCallback(() => {
+        if (inChatSearchOpen) useWorkspaceBus.getState().closeInChatSearch();
+        else useWorkspaceBus.getState().openInChatSearch(sessionId);
+    }, [inChatSearchOpen, sessionId]);
+    const handleToggleSidebar = React.useCallback(() => {
+        setSidebarExpanded((value) => !value);
+    }, []);
+    const useMobileHeaderToolbox = Boolean(session && showsSessionHeader && (!isTablet || windowWidth < 680));
     const paneActions = (
         <>
             {session && (
@@ -692,10 +701,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.workspace.searchInChat')}
                     accessibilityState={{ expanded: inChatSearchOpen }}
-                    onPress={() => {
-                        if (inChatSearchOpen) useWorkspaceBus.getState().closeInChatSearch();
-                        else useWorkspaceBus.getState().openInChatSearch(sessionId);
-                    }}
+                    onPress={handleToggleInChatSearch}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
                     <SidebarIcon name="search-outline" size={19} color={inChatSearchOpen ? theme.colors.radio.active : theme.colors.header.tint} />
@@ -890,11 +896,35 @@ export const SessionView = React.memo((props: { id: string }) => {
                         isConnected={headerProps.isConnected}
                         backdropVisible={headerBackdropVisible}
                         rightSlot={
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-                                <HubWorkersHeaderPill sessionId={sessionId} />
-                                {headerRight}
-                                {(!isTablet || Platform.OS === 'web') && paneActions}
-                            </View>
+                            useMobileHeaderToolbox ? (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                                    <HubWorkersHeaderPill sessionId={sessionId} />
+                                    <MobileHeaderToolbox
+                                        inChatSearchOpen={inChatSearchOpen}
+                                        onToggleInChatSearch={handleToggleInChatSearch}
+                                        isSharedRestricted={isSharedRestricted}
+                                        previewActive={showPreviewInSplit || livePreview?.status === 'running'}
+                                        onOpenPreview={handleOpenPreview}
+                                        terminalActive={showTerminalInSplit}
+                                        terminalAwaitingHandoff={liveTerminal?.status === 'awaiting_handoff'}
+                                        onOpenTerminal={handleOpenTerminal}
+                                        browserActive={showBrowserInSplit}
+                                        browserAwaitingHandoff={liveBrowserHandoff?.status === 'awaiting_handoff'}
+                                        onOpenBrowser={handleOpenBrowser}
+                                        canShowSidebar={canShowSidebar}
+                                        zenMode={zenMode}
+                                        filesActive={showSidebar}
+                                        onToggleFiles={handleToggleSidebar}
+                                    />
+                                    {headerRight}
+                                </View>
+                            ) : (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                                    <HubWorkersHeaderPill sessionId={sessionId} />
+                                    {headerRight}
+                                    {(!isTablet || Platform.OS === 'web') && paneActions}
+                                </View>
+                            )
                         }
                         onTitlePress={session ? () => openSessionInfo(sessionId) : undefined}
                         onBackPress={() => router.back()}

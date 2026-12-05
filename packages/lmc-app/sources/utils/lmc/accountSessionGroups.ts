@@ -82,7 +82,7 @@ function classifySession(
     session: Session,
     input: PartitionSessionsByAccountInput,
 ): { target: BucketTarget; label?: SessionShareLabel } {
-    const groupedAdmin = input.isAdmin && input.groupByAccount;
+    const grouped = input.groupByAccount;
 
     if (session.shared) {
         const collaborative = Boolean(session.accessActions?.includes('send'));
@@ -90,7 +90,7 @@ function classifySession(
         const ownerName = resolveMemberName(ownerId, input.memberNameById, input.unknownAccountLabel);
         const isSharedDeviceRun = Boolean(session.metadata?.sharedDevice);
 
-        if (groupedAdmin) {
+        if (grouped) {
             return {
                 target: { kind: 'account', accountId: ownerId },
                 label: isSharedDeviceRun
@@ -115,7 +115,7 @@ function classifySession(
     if (recipientGrants.length === 1) {
         const single = recipientGrants[0];
         const collaborative = single.actions.includes('send');
-        if (groupedAdmin) {
+        if (grouped) {
             return {
                 target: { kind: 'account', accountId: single.accountId },
                 label: collaborative ? { kind: 'outbound-collab' } : { kind: 'outbound-readonly' },
@@ -131,7 +131,7 @@ function classifySession(
         };
     }
 
-    if (groupedAdmin) {
+    if (grouped) {
         return {
             target: { kind: 'multi' },
             label: { kind: 'outbound-multi', count: recipientGrants.length, grouped: true },
@@ -180,7 +180,7 @@ export function partitionSessionsByAccount(
         ? { hubs: [] as LmcHubGroup[], rest: input.sessions.filter((s) => s.metadata?.orchestration?.role !== 'worker') }
         : splitHubGroups(input.sessions, input.hubOrder, isArchived);
 
-    if (!input.isAdmin || !input.groupByAccount) {
+    if (!input.groupByAccount) {
         return {
             ownHubs: hubs,
             ownRest: rest,
@@ -246,6 +246,7 @@ export function partitionSessionsByAccount(
         }
     }
 
+    ownRest.sort(compareSessionCreation);
     const ownArchived = collectArchivedSessions(ownArchivedRaw, isArchived);
     const multiArchived = collectArchivedSessions(multiArchivedRaw, isArchived);
     multiSessions.sort(compareSessionCreation);

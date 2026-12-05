@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { db } from '@/storage/db';
+import { getPublicUrl } from '@/storage/files';
 import { Prisma } from '@/generated/client';
 import { authRevocations, prepareLmcAccount } from '../auth';
 import { accessTransaction } from './transaction';
@@ -261,8 +262,33 @@ export const accountsService = {
     },
     async directory(id: string) {
         await loadActor(id);
-        // Shared directory deliberately excludes provider identity, email and activity.
-        return db.account.findMany({ where: { enabled: true }, select: { id: true, username: true }, orderBy: { username: 'asc' }, take: 1000 });
+        // Shared directory deliberately excludes provider identity, email and activity;
+        // it exposes only safe profile display fields (username, displayName, avatarUrl)
+        // for member-grouped session lists and sharing pickers.
+        const rows = await db.account.findMany({
+            where: { enabled: true },
+            select: { id: true, username: true, firstName: true, lastName: true, avatar: true },
+            orderBy: { username: 'asc' },
+            take: 1000,
+        });
+        return rows.map((row) => {
+            const displayName = [row.firstName, row.lastName]
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .join(' ')
+                .trim() || null;
+            const avatarObj = row.avatar && typeof row.avatar === 'object'
+                ? (row.avatar as { path?: unknown; url?: unknown })
+                : null;
+            const avatarUrl = typeof avatarObj?.path === 'string' && avatarObj.path.trim()
+                ? getPublicUrl(avatarObj.path.trim())
+                : (typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null);
+            return {
+                id: row.id,
+                username: row.username,
+                displayName,
+                avatarUrl,
+            };
+        });
     },
     async getOnboardingDefaults(actorId: string) {
         const actor = await loadActor(actorId);

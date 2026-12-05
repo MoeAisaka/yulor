@@ -128,4 +128,35 @@ describe('adminSharingOverview', () => {
         await flushMicrotasks();
         expect(accountMeMock).toHaveBeenCalledTimes(1);
     });
+
+    it('populates memberAvatarById and prefers displayName over username while keeping accountUsername intact', async () => {
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'admin-1', username: 'owner', role: 'admin', enabled: true, accessVersion: 1 },
+        });
+        accountDirectoryMock.mockResolvedValueOnce({
+            accounts: [
+                { id: 'admin-1', username: 'owner', displayName: 'Owner Display', avatarUrl: 'https://cdn.example/owner.png' },
+                { id: 'member-1', username: 'alice', displayName: 'Alice Lin', avatarUrl: 'https://cdn.example/alice.png' },
+                { id: 'member-2', username: 'bob', displayName: '   ', avatarUrl: null },
+                { id: 'member-3', username: 'carol' },
+            ],
+        });
+        listManagedResourcesMock.mockResolvedValueOnce({ resources: [] });
+
+        refreshAdminSharingOverview(false);
+        await flushMicrotasks();
+
+        const snap = getAdminSharingOverviewSnapshot();
+        expect(snap.accountUsername).toBe('owner');
+        expect(snap.memberNameById).toEqual({
+            'admin-1': 'Owner Display',
+            'member-1': 'Alice Lin',
+            'member-2': 'bob',
+            'member-3': 'carol',
+        });
+        expect(snap.memberAvatarById).toEqual({
+            'admin-1': 'https://cdn.example/owner.png',
+            'member-1': 'https://cdn.example/alice.png',
+        });
+    });
 });

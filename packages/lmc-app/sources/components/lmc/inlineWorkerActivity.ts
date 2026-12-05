@@ -34,7 +34,9 @@ export interface WorkerTaskActivitySlice {
 }
 
 const EDIT_TOOL_RE = /(?:^|[_:/.-])(edit|multiedit|write|write_file|edit_file|replace_file_content|multi_replace_file_content|apply_patch|patch|codexpatch|geminiedit)$/i;
+const READ_TOOL_RE = /(?:^|[_:/.-])(read|read_file|view|view_file|view_file_outline|view_code_item|cat|open|inspect|list_dir|ls)$/i;
 const COMMAND_TOOL_RE = /(?:^|[_:/.-])(bash|shell|run_command|execute|terminal|exec_command|cmd)$/i;
+const SEARCH_TOOL_RE = /(?:^|[_:/.-])(search|grep|grep_search|find|find_by_name|glob|rg|ripgrep|search_web|web_search)$/i;
 const INTERNAL_ORCHESTRATION_TOOL_RE = /(?:^|__)report_task$/i;
 
 function shortToolName(raw: string): string {
@@ -169,4 +171,268 @@ export function formatWorkerElapsed(ms: number, isZh: boolean): string {
     const hours = Math.floor(mins / 60);
     const remMins = mins % 60;
     return isZh ? `${hours} 小时 ${remMins} 分` : `${hours}h ${remMins}m`;
+}
+
+export interface WorkerDeskIdentity {
+    dutyLabel: string;
+    monogram: string;
+    accent: string;
+    accentSoft: string;
+    accentBorder: string;
+}
+
+interface RolePalette {
+    light: { accent: string; accentSoft: string; accentBorder: string };
+    dark: { accent: string; accentSoft: string; accentBorder: string };
+}
+
+const ROLE_PALETTES = {
+    blue: {
+        light: { accent: '#2563EB', accentSoft: 'rgba(37, 99, 235, 0.11)', accentBorder: 'rgba(37, 99, 235, 0.28)' },
+        dark: { accent: '#60A5FA', accentSoft: 'rgba(96, 165, 250, 0.16)', accentBorder: 'rgba(96, 165, 250, 0.34)' },
+    },
+    emerald: {
+        light: { accent: '#059669', accentSoft: 'rgba(5, 150, 105, 0.11)', accentBorder: 'rgba(5, 150, 105, 0.28)' },
+        dark: { accent: '#34D399', accentSoft: 'rgba(52, 211, 153, 0.16)', accentBorder: 'rgba(52, 211, 153, 0.34)' },
+    },
+    violet: {
+        light: { accent: '#7C3AED', accentSoft: 'rgba(124, 58, 237, 0.11)', accentBorder: 'rgba(124, 58, 237, 0.28)' },
+        dark: { accent: '#A78BFA', accentSoft: 'rgba(167, 139, 250, 0.16)', accentBorder: 'rgba(167, 139, 250, 0.34)' },
+    },
+    teal: {
+        light: { accent: '#0D9488', accentSoft: 'rgba(13, 148, 136, 0.11)', accentBorder: 'rgba(13, 148, 136, 0.28)' },
+        dark: { accent: '#2DD4BF', accentSoft: 'rgba(45, 212, 191, 0.16)', accentBorder: 'rgba(45, 212, 191, 0.34)' },
+    },
+    indigo: {
+        light: { accent: '#4F46E5', accentSoft: 'rgba(79, 70, 229, 0.11)', accentBorder: 'rgba(79, 70, 229, 0.28)' },
+        dark: { accent: '#818CF8', accentSoft: 'rgba(129, 140, 248, 0.16)', accentBorder: 'rgba(129, 140, 248, 0.34)' },
+    },
+    sky: {
+        light: { accent: '#0284C7', accentSoft: 'rgba(2, 132, 199, 0.11)', accentBorder: 'rgba(2, 132, 199, 0.28)' },
+        dark: { accent: '#38BDF8', accentSoft: 'rgba(56, 189, 248, 0.16)', accentBorder: 'rgba(56, 189, 248, 0.34)' },
+    },
+} as const satisfies Record<string, RolePalette>;
+
+const FALLBACK_PALETTES: readonly RolePalette[] = [
+    ROLE_PALETTES.blue,
+    ROLE_PALETTES.indigo,
+    ROLE_PALETTES.teal,
+    ROLE_PALETTES.emerald,
+    ROLE_PALETTES.violet,
+    ROLE_PALETTES.sky,
+];
+
+const REVIEW_ROLE_RE = /评审|复核|审计|审查|质检|验收|(?:^|[^a-z])(review|audit|qa|verify)(?:$|[^a-z])/i;
+const RELEASE_VISUAL_ROLE_RE = /开源|发布|部署|视觉|同步|运维|(?:^|[^a-z])(release|deploy|sync|visual|ops|open[- ]?source)(?:$|[^a-z])/i;
+const BACKEND_ROLE_RE = /后端|服务|接口|数据库|sql|(?:^|[^a-z])(cli|backend|server|api|daemon|infra)(?:$|[^a-z])/i;
+const FRONTEND_ROLE_RE = /前端|界面|样式|组件|页面|交互|(?:^|[^a-z])(ui|frontend|react|css|web|design)(?:$|[^a-z])/i;
+
+function matchSemanticPalette(text: string): RolePalette | null {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    if (REVIEW_ROLE_RE.test(trimmed)) return ROLE_PALETTES.violet;
+    if (RELEASE_VISUAL_ROLE_RE.test(trimmed)) return ROLE_PALETTES.teal;
+    if (BACKEND_ROLE_RE.test(trimmed)) return ROLE_PALETTES.emerald;
+    if (FRONTEND_ROLE_RE.test(trimmed)) return ROLE_PALETTES.blue;
+    return null;
+}
+
+function stripOuterBrackets(raw: string): string {
+    return raw.trim().replace(/^[【\[\(（]+/, '').replace(/[】\]\)）]+$/, '').trim();
+}
+
+function extractDutyLabel(workerLabel: string, bindingDuty?: string | null): string {
+    if (typeof bindingDuty === 'string') {
+        const cleanDuty = stripOuterBrackets(bindingDuty);
+        if (cleanDuty) return cleanDuty;
+    }
+    const trimmedLabel = workerLabel.trim();
+    const bracketMatch = trimmedLabel.match(/^[【\[]([^】\]]+)[】\]]/);
+    if (bracketMatch?.[1]?.trim()) {
+        return bracketMatch[1].trim();
+    }
+    const cleanedLabel = stripOuterBrackets(trimmedLabel);
+    return cleanedLabel || 'Worker';
+}
+
+function extractMonogram(dutyLabel: string, workerLabel: string): string {
+    const candidates = [dutyLabel, stripOuterBrackets(workerLabel)];
+    for (const candidate of candidates) {
+        const chars = Array.from(candidate);
+        const letterOrDigit = chars.find((ch) => /[\p{L}\p{N}]/u.test(ch));
+        if (letterOrDigit) {
+            return /^[a-z]$/.test(letterOrDigit) ? letterOrDigit.toUpperCase() : letterOrDigit;
+        }
+        const visible = chars.find((ch) => !/[\s【】\[\]\(\)（）]/.test(ch));
+        if (visible) return visible;
+    }
+    return 'W';
+}
+
+function hashSeed(input: string): number {
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i += 1) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    return hash;
+}
+
+export function resolveWorkerDeskIdentity(
+    workerLabel: string,
+    bindingDuty?: string | null,
+    dark = false,
+): WorkerDeskIdentity {
+    const dutyLabel = extractDutyLabel(workerLabel, bindingDuty);
+    const monogram = extractMonogram(dutyLabel, workerLabel);
+    const matched = matchSemanticPalette(dutyLabel)
+        ?? matchSemanticPalette(workerLabel)
+        ?? FALLBACK_PALETTES[hashSeed(dutyLabel || workerLabel || 'worker') % FALLBACK_PALETTES.length];
+    const tone = dark ? matched.dark : matched.light;
+    return {
+        dutyLabel,
+        monogram,
+        accent: tone.accent,
+        accentSoft: tone.accentSoft,
+        accentBorder: tone.accentBorder,
+    };
+}
+
+export interface WorkerLiveVoiceInput {
+    activity: WorkerTaskActivitySlice;
+    isWorking: boolean;
+    isArchived: boolean;
+    boardState?: string | null;
+    goalPreview?: string | null;
+    isZh: boolean;
+}
+
+function truncateLine(text: string, maxLen: number): string {
+    if (text.length <= maxLen) return text;
+    return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+function extractCleanFirstLine(raw: string | null | undefined, maxLen = 76): string | null {
+    if (!raw) return null;
+    const lines = raw.split(/\r?\n/);
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('```')) continue;
+        const cleaned = trimmed
+            .replace(/^#{1,6}\s+/, '')
+            .replace(/^>\s+/, '')
+            .replace(/^[-*+]\s+/, '')
+            .replace(/^\d+\.\s+/, '')
+            .replace(/[`*_~]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (cleaned) return truncateLine(cleaned, maxLen);
+    }
+    return null;
+}
+
+function formatRunningToolVoice(tool: WorkerToolSummaryItem, isZh: boolean): string {
+    const detail = tool.detail ? truncateLine(tool.detail.trim(), 42) : '';
+    if (EDIT_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `正在修改 ${detail}…` : '正在修改文件…';
+        return detail ? `Editing ${detail}…` : 'Editing files…';
+    }
+    if (READ_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `正在查阅 ${detail}…` : '正在查阅文件…';
+        return detail ? `Reading ${detail}…` : 'Reading files…';
+    }
+    if (COMMAND_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `正在运行 ${detail}…` : '正在运行命令…';
+        return detail ? `Running ${detail}…` : 'Running command…';
+    }
+    if (SEARCH_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `正在检索 ${detail}…` : '正在检索代码…';
+        return detail ? `Searching ${detail}…` : 'Searching codebase…';
+    }
+    if (isZh) return `正在调用 ${tool.name}${detail ? ` · ${detail}` : ''}…`;
+    return `Running ${tool.name}${detail ? ` · ${detail}` : ''}…`;
+}
+
+function formatCompletedToolVerb(tool: WorkerToolSummaryItem, isZh: boolean): string {
+    const detail = tool.detail ? truncateLine(tool.detail.trim(), 38) : '';
+    if (EDIT_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `修改 ${detail}` : '文件修改';
+        return detail ? `editing ${detail}` : 'file edits';
+    }
+    if (READ_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `查阅 ${detail}` : '文件查阅';
+        return detail ? `reading ${detail}` : 'reading files';
+    }
+    if (COMMAND_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `运行 ${detail}` : '命令运行';
+        return detail ? `running ${detail}` : 'a command';
+    }
+    if (SEARCH_TOOL_RE.test(tool.name)) {
+        if (isZh) return detail ? `检索 ${detail}` : '代码检索';
+        return detail ? `searching ${detail}` : 'searching';
+    }
+    return `${tool.name}${detail ? ` · ${detail}` : ''}`;
+}
+
+function latestCleanReply(activity: WorkerTaskActivitySlice): string | null {
+    for (let i = activity.replies.length - 1; i >= 0; i -= 1) {
+        const line = extractCleanFirstLine(activity.replies[i]?.text, 76);
+        if (line) return line;
+    }
+    return null;
+}
+
+export function formatWorkerLiveVoice({
+    activity,
+    isWorking,
+    isArchived,
+    boardState,
+    goalPreview,
+    isZh,
+}: WorkerLiveVoiceInput): string {
+    if (isWorking) {
+        for (let i = activity.tools.length - 1; i >= 0; i -= 1) {
+            const tool = activity.tools[i];
+            if (tool?.state === 'running') {
+                return formatRunningToolVoice(tool, isZh);
+            }
+        }
+        const reply = latestCleanReply(activity);
+        if (reply) return reply;
+        for (let i = activity.tools.length - 1; i >= 0; i -= 1) {
+            const tool = activity.tools[i];
+            if (tool?.state === 'completed') {
+                const verb = formatCompletedToolVerb(tool, isZh);
+                return isZh ? `刚完成 ${verb}，正在推进下一步…` : `Finished ${verb}, moving to the next step…`;
+            }
+        }
+        return isZh ? '工位已就绪，正在理解任务并着手处理…' : 'At the desk — analyzing the task…';
+    }
+
+    if (boardState === 'rejected') {
+        return isZh ? '中枢退回，需要按意见调整' : 'Returned for adjustments';
+    }
+    if (boardState === 'blocked') {
+        return isZh ? '执行遇到阻塞，等待处理' : 'Blocked — needs attention';
+    }
+    if (boardState === 'failed') {
+        return isZh ? '任务执行失败，请查看详情' : 'Run failed — inspect details';
+    }
+    if (boardState === 'accepted' || (isArchived && boardState === 'done')) {
+        const reply = latestCleanReply(activity);
+        if (reply) return reply;
+        if (isArchived) {
+            return isZh ? '任务已完成并验收归档' : 'Completed, accepted, and archived';
+        }
+        return isZh ? '任务已完成并通过验收' : 'Completed and accepted';
+    }
+    if (boardState === 'done') {
+        const reply = latestCleanReply(activity);
+        if (reply) return reply;
+        return isZh ? '已完成交付，等待中枢验收' : 'Ready for Hub review';
+    }
+
+    const cleanGoal = extractCleanFirstLine(goalPreview, 76);
+    if (cleanGoal) return cleanGoal;
+    return isZh ? '已接收任务，准备开工…' : 'Task received — getting started…';
 }
