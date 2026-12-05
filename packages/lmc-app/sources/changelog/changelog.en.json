@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.90 — Complete Mobile Header Capsule During Loading & Centered Drawer Bottom Divider",
+  "latestTitle": "Yulor 2.0.91 — Align New Session `+` Action Sheet & Prompt Assistant with In-Session Composer",
   "entries": [
+    {
+      "title": "Yulor 2.0.91 — Align New Session `+` Action Sheet & Prompt Assistant with In-Session Composer",
+      "summary": "2026-12-06 · Brought the unified dual-tier `+` action sheet (Photos, Files, Paste, inline Quick Workflows, Marketplace) and Prompt Assistant to the New Session composer for full feature parity with in-session chat.",
+      "markdown": "- **Full `+` Action Sheet Parity in New Session**: Replaced the legacy file-only `+` button and separate paste icon in `/new` with the unified `ComposerPlusSheet`—offering equal-width Photos / Files / Paste quick-attach cards above an expandable Quick Workflows picker and Marketplace shortcut.\n- **Prompt Assistant in New Session**: Added an isolated `ComposerPromptAssistant` next to the Send button in `/new` (zero keystroke re-renders on the screen) so prompt templates and polishing are immediately available when starting a conversation."
+    },
     {
       "title": "Yulor 2.0.90 — Complete Mobile Header Capsule During Loading & Centered Drawer Bottom Divider",
       "summary": "2026-12-06 · Replaced the collapsed 6px empty capsule sliver in the mobile session header while loading with a balanced muted placeholder capsule, and vertically centered the hairline divider between New Session and the account footer.",

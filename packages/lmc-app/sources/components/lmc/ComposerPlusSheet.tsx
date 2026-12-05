@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -9,6 +9,7 @@ import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { openLmcSettings } from './settings/LmcSettingsDialog';
+import { refreshMarketplaceStore, useMarketplaceStore } from '@/sync/apiMarketplace';
 import {
     computeAnchoredPopoverBox,
     popoverBackdropDataSet,
@@ -34,8 +35,8 @@ interface ActionRowItem {
 }
 
 /**
- * Dual-tier Liquid Glass "+" action sheet anchored above the composer "+" trigger:
- * - Top row: horizontally scrollable quick-attach squircle cards (Photos, Files, Clipboard)
+ * Dual-tier "+" action sheet anchored cleanly above the composer card:
+ * - Top row: even-width quick-attach squircle cards (Photos, Files, Clipboard)
  * - Bottom list: clean capability rows (Quick Workflows, Marketplace) with subtle subtitles
  */
 export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
@@ -45,6 +46,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     clipboardAvailable = false,
     onPasteImage,
     onTriggerSlashWorkflow,
+    onInsertWorkflowCommand,
     buttonStyle,
 }: {
     hasSelectedImages?: boolean;
@@ -53,16 +55,34 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     clipboardAvailable?: boolean;
     onPasteImage?: () => void;
     onTriggerSlashWorkflow?: () => void;
+    onInsertWorkflowCommand?: (commandText: string) => void;
     buttonStyle?: any;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isChineseLanguage(getCurrentLanguage());
     const [open, setOpen] = React.useState(false);
+    const [workflowsExpanded, setWorkflowsExpanded] = React.useState(false);
+    const marketplaceState = useMarketplaceStore();
     const presence = usePopoverPresence(open, 155);
     const viewport = useVisualViewportBounds(presence.mounted);
     const anchorRef = React.useRef<View>(null);
     const [anchorRect, setAnchorRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null);
+
+    const enabledWorkflows = React.useMemo(
+        () => (marketplaceState.data?.items ?? []).filter((item) => item.kind === 'workflow' && item.enabled),
+        [marketplaceState.data],
+    );
+
+    React.useEffect(() => {
+        if (!open) {
+            setWorkflowsExpanded(false);
+            return;
+        }
+        if (onInsertWorkflowCommand && !marketplaceState.loaded) {
+            void refreshMarketplaceStore();
+        }
+    }, [open, onInsertWorkflowCommand, marketplaceState.loaded]);
 
     const measureAnchor = React.useCallback(() => {
         const el = anchorRef.current as any;
@@ -154,6 +174,16 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
             title: zh ? '快捷工作流' : 'Quick Workflows',
             subtitle: zh ? '插入 / 快速检索已启用工作流与命令' : 'Insert / to run enabled workflows & commands',
             onPress: () => runAction(onTriggerSlashWorkflow),
+        });
+    } else if (onInsertWorkflowCommand) {
+        capabilityRows.push({
+            id: 'workflows',
+            icon: 'flash-outline',
+            title: zh ? '快捷工作流' : 'Quick Workflows',
+            subtitle: enabledWorkflows.length > 0
+                ? (zh ? `已启用 ${enabledWorkflows.length} 个工作流，点选直接插入` : `${enabledWorkflows.length} enabled — tap to insert`)
+                : (zh ? '查看已启用工作流或前往能力市场开启' : 'Browse enabled workflows or enable in Marketplace'),
+            onPress: () => setWorkflowsExpanded((v) => !v),
         });
     }
     capabilityRows.push({
@@ -280,61 +310,116 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                     {/* Tier 2: Editorial capability rows */}
                     <View style={{ padding: 8, gap: 2 }}>
                         {capabilityRows.map((row) => (
-                            <Pressable
-                                key={row.id}
-                                testID={`composer-plus-action-${row.id}`}
-                                accessibilityRole="button"
-                                accessibilityLabel={row.title}
-                                onPress={row.onPress}
-                                style={({ pressed }) => ({
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 11,
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 9,
-                                    borderRadius: 12,
-                                    backgroundColor: pressed ? colors.rowSelected : 'transparent',
-                                })}
-                            >
-                                <View
-                                    style={{
-                                        width: 32,
-                                        height: 32,
-                                        borderRadius: 10,
-                                        backgroundColor: cardBg,
+                            <React.Fragment key={row.id}>
+                                <Pressable
+                                    testID={`composer-plus-action-${row.id}`}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={row.title}
+                                    onPress={row.onPress}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
                                         alignItems: 'center',
-                                        justifyContent: 'center',
-                                        flexShrink: 0,
-                                    }}
+                                        gap: 11,
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 9,
+                                        borderRadius: 12,
+                                        backgroundColor: pressed ? colors.rowSelected : 'transparent',
+                                    })}
                                 >
-                                    <Ionicons name={row.icon} size={17} color={row.accent ? colors.brandInk : theme.colors.text} />
-                                </View>
-                                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                                    <Text
-                                        numberOfLines={1}
+                                    <View
                                         style={{
-                                            fontSize: 13.5,
-                                            lineHeight: 18,
-                                            color: theme.colors.text,
-                                            ...Typography.default('semiBold'),
+                                            width: 32,
+                                            height: 32,
+                                            borderRadius: 10,
+                                            backgroundColor: cardBg,
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            flexShrink: 0,
                                         }}
                                     >
-                                        {row.title}
-                                    </Text>
-                                    <Text
-                                        numberOfLines={1}
-                                        style={{
-                                            fontSize: 11.5,
-                                            lineHeight: 15,
-                                            color: theme.colors.textSecondary,
-                                            ...Typography.default(),
-                                        }}
-                                    >
-                                        {row.subtitle}
-                                    </Text>
-                                </View>
-                                <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
-                            </Pressable>
+                                        <Ionicons name={row.icon} size={17} color={row.accent ? colors.brandInk : theme.colors.text} />
+                                    </View>
+                                    <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{
+                                                fontSize: 13.5,
+                                                lineHeight: 18,
+                                                color: theme.colors.text,
+                                                ...Typography.default('semiBold'),
+                                            }}
+                                        >
+                                            {row.title}
+                                        </Text>
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{
+                                                fontSize: 11.5,
+                                                lineHeight: 15,
+                                                color: theme.colors.textSecondary,
+                                                ...Typography.default(),
+                                            }}
+                                        >
+                                            {row.subtitle}
+                                        </Text>
+                                    </View>
+                                    <Ionicons
+                                        name={row.id === 'workflows' && onInsertWorkflowCommand
+                                            ? (workflowsExpanded ? 'chevron-down' : 'chevron-forward')
+                                            : 'chevron-forward'}
+                                        size={14}
+                                        color={colors.tertiary}
+                                    />
+                                </Pressable>
+                                {row.id === 'workflows' && onInsertWorkflowCommand && workflowsExpanded && (
+                                    <View style={{ paddingLeft: 12, paddingRight: 6, paddingTop: 2, paddingBottom: 6 }}>
+                                        {enabledWorkflows.length === 0 ? (
+                                            <Pressable
+                                                onPress={() => runAction(() => openLmcSettings('marketplace'))}
+                                                style={({ pressed }) => ({
+                                                    paddingHorizontal: 10,
+                                                    paddingVertical: 8,
+                                                    borderRadius: 10,
+                                                    backgroundColor: pressed ? colors.rowSelected : cardBg,
+                                                })}
+                                            >
+                                                <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                                    {zh ? '暂未启用工作流，点此去能力市场开启 →' : 'No workflows enabled yet — open Marketplace →'}
+                                                </Text>
+                                            </Pressable>
+                                        ) : (
+                                            <ScrollView style={{ maxHeight: 164 }} contentContainerStyle={{ gap: 2 }}>
+                                                {enabledWorkflows.map((wf) => {
+                                                    const slug = (wf.workflow?.slashCommand || wf.workflow?.slug || wf.id).replace(/^\/+/, '');
+                                                    return (
+                                                        <Pressable
+                                                            key={wf.id}
+                                                            testID={`composer-plus-workflow-${wf.id}`}
+                                                            onPress={() => runAction(() => onInsertWorkflowCommand(`/${slug} `))}
+                                                            style={({ pressed }) => ({
+                                                                flexDirection: 'row',
+                                                                alignItems: 'center',
+                                                                gap: 8,
+                                                                paddingHorizontal: 10,
+                                                                paddingVertical: 7,
+                                                                borderRadius: 10,
+                                                                backgroundColor: pressed ? colors.rowSelected : 'transparent',
+                                                            })}
+                                                        >
+                                                            <Text style={{ fontSize: 12, color: colors.brandInk, ...Typography.mono('semiBold') }}>
+                                                                /{slug}
+                                                            </Text>
+                                                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: theme.colors.text }}>
+                                                                {wf.name}
+                                                            </Text>
+                                                        </Pressable>
+                                                    );
+                                                })}
+                                            </ScrollView>
+                                        )}
+                                    </View>
+                                )}
+                            </React.Fragment>
                         ))}
                     </View>
                 </View>

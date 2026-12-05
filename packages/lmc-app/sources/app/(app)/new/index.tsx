@@ -1,6 +1,8 @@
 import { CreationPicker } from '@/components/lmc/CreationPicker';
 import { SlidingDeviceSegmentedControl } from '@/components/lmc/SlidingDeviceSegmentedControl';
 import { ComposerModelPanel } from '@/components/lmc/ComposerModelPanel';
+import { ComposerPlusSheet } from '@/components/lmc/ComposerPlusSheet';
+import { ComposerPromptAssistant } from '@/components/lmc/ComposerPromptAssistant';
 import { FloatingOverlay } from '@/components/FloatingOverlay';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { StopSlider } from '@/components/lmc/StopSlider';
@@ -559,6 +561,28 @@ const NewSessionHeroGreeting = React.memo(function NewSessionHeroGreeting({ styl
     );
 });
 
+const NewSessionPromptAssistant = React.memo(function NewSessionPromptAssistant({
+    buttonStyle,
+    engine,
+    onApplyPrompt,
+}: {
+    buttonStyle: any;
+    engine?: string;
+    onApplyPrompt: (nextText: string) => void;
+}) {
+    const hasText = useNewSessionDraft((s) => s.input.trim().length > 0);
+    const getDraftText = React.useCallback(() => useNewSessionDraft.getState().input, []);
+    return (
+        <ComposerPromptAssistant
+            hasText={hasText}
+            getDraftText={getDraftText}
+            onApplyPrompt={onApplyPrompt}
+            buttonStyle={buttonStyle}
+            engine={engine}
+        />
+    );
+});
+
 function NewSessionScreen() {
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
@@ -632,7 +656,7 @@ function NewSessionScreen() {
     }, [ownMachines, sharedMachines]);
     // The draft and the send path have always carried attachments; only the
     // composer never offered a way to add any.
-    const { selectedImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker();
+    const { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker();
     // Paste and drop, the same as the in-session composer.
     const transferScopeRef = React.useRef<View>(null);
     useComposerFileTransfer(addImages, selectedImages.length, transferScopeRef);
@@ -2460,36 +2484,20 @@ function NewSessionScreen() {
             ]}>
                 {!isNativeMobile && (
                     <View style={styles.actionButtonsLeft}>
-                        <Pressable
-                            onPress={() => { void pickFiles(); }}
-                            hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                            style={(pressedState) => [
-                                styles.lmcIconButton,
-                                { opacity: pressedState.pressed ? 0.7 : 1 },
-                            ]}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.common.addFileOrImage')}
-                        >
-                            <Ionicons
-                                name="add"
-                                size={20}
-                                color={selectedImages.length > 0 ? theme.colors.radio.active : theme.colors.text}
-                            />
-                        </Pressable>
-                        {clipboardImage.available && (
-                            <Pressable
-                                onPress={() => { void clipboardImage.paste(); }}
-                                hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                                style={(pressedState) => [
-                                    styles.lmcIconButton,
-                                    { opacity: pressedState.pressed ? 0.7 : 1 },
-                                ]}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('lmc.common.pasteImage')}
-                            >
-                                <Ionicons name="clipboard-outline" size={18} color={theme.colors.text} />
-                            </Pressable>
-                        )}
+                        <ComposerPlusSheet
+                            hasSelectedImages={selectedImages.length > 0}
+                            onPickImages={() => { void pickImages(); }}
+                            onPickFiles={() => { void pickFiles(); }}
+                            clipboardAvailable={clipboardImage.available}
+                            onPasteImage={() => { void clipboardImage.paste(); }}
+                            onInsertWorkflowCommand={(cmd) => {
+                                const current = useNewSessionDraft.getState().input;
+                                const next = current.trim().length === 0 ? cmd : `${current.trimEnd()} ${cmd}`;
+                                useNewSessionDraft.getState().setInput(next);
+                                composerInputRef.current?.focus();
+                            }}
+                            buttonStyle={styles.lmcIconButton}
+                        />
                         <View ref={(node) => { pickerAnchors.current['settings'] = node; }} style={{ flexShrink: 1, minWidth: 0 }}>
                             <Pressable
                                 testID="new-session-model-chip"
@@ -2582,7 +2590,19 @@ function NewSessionScreen() {
                         </BubblePressable>
                     </View>
                 )}
-                {sendButtonNode}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    {!isNativeMobile && (
+                        <NewSessionPromptAssistant
+                            buttonStyle={styles.lmcIconButton}
+                            engine={selectedAgent}
+                            onApplyPrompt={(nextText) => {
+                                useNewSessionDraft.getState().setInput(nextText);
+                                composerInputRef.current?.focus();
+                            }}
+                        />
+                    )}
+                    {sendButtonNode}
+                </View>
             </View>
         </MobileGlassSurface>
     );
