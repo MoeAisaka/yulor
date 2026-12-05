@@ -24,7 +24,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { MobileGlassSurface } from './MobileGlass';
 import { StopSlider } from './lmc/StopSlider';
-import { StopCircleSquareIcon } from './lmc/StopCircleSquareIcon';
+import { STOP_BUTTON_RED, StopSquareGlyph } from './lmc/StopCircleSquareIcon';
 import { isFullAutonomyPermissionKey, permissionScale, permissionScaleIndex } from '@/sync/permissionScale';
 import { hapticsLight } from './haptics';
 import { BubblePressable } from './BubblePressable';
@@ -1847,7 +1847,11 @@ export const HomeDock = React.memo(({
                             <BubblePressable
                                 onPress={primaryAction === 'stop' ? handleStopPress : submitFromFocusMode}
                                 disabled={primaryAction !== 'send' && primaryAction !== 'stop'}
-                                style={[styles.sendButton, primaryActionFilled && styles.sendButtonActive]}
+                                style={[
+                                    styles.sendButton,
+                                    primaryActionFilled && styles.sendButtonActive,
+                                    primaryAction === 'stop' && { backgroundColor: STOP_BUTTON_RED },
+                                ]}
                                 accessibilityRole="button"
                                 accessibilityLabel={primaryAction === 'stop' ? 'Stop' : 'Send'}
                             >
@@ -1860,7 +1864,7 @@ export const HomeDock = React.memo(({
                                 {primaryAction === 'busy' ? (
                                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                                 ) : primaryAction === 'stop' ? (
-                                    <StopCircleSquareIcon size={17} color={primaryActionIconColor} ringWidth={1.6} />
+                                    <StopSquareGlyph size={10} color="#FFFFFF" />
                                 ) : (
                                     <Ionicons
                                         name="arrow-up"

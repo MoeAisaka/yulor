@@ -38,7 +38,7 @@ import { hackMode, hackModes } from '@/sync/modeHacks';
 import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils/permissionModeLabels';
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
-import { StopCircleSquareIcon } from '@/components/lmc/StopCircleSquareIcon';
+import { STOP_BUTTON_RED, StopSquareGlyph } from '@/components/lmc/StopCircleSquareIcon';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { compactCount } from '@/utils/rigGitLineChanges';
 import { Theme } from '@/theme';
@@ -561,7 +561,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         backgroundColor: theme.dark ? '#3A3A3C' : '#D1D1D6',
     },
     mobileStopButton: {
-        backgroundColor: theme.dark ? '#F5F5F5' : theme.colors.button.primary.background,
+        backgroundColor: STOP_BUTTON_RED,
     },
     sendButtonActive: {
         backgroundColor: theme.colors.button.primary.background,
@@ -1161,11 +1161,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const shouldShowVoiceButton = primaryAction === 'voice';
     const canSendMessage = primaryAction === 'send';
     const mobileCanPressSendButton = !isAborting && primaryAction !== 'idle';
-    const desktopCanPressSendButton = !props.isSending
-        && !props.isSendDisabled
-        && (isSendBlocked
-            ? hasComposerContent
-            : hasComposerContent || !!props.onMicPress);
+    const desktopCanPressSendButton = shouldShowStopButton
+        ? !isAborting
+        : !props.isSending
+            && !props.isSendDisabled
+            && (isSendBlocked
+                ? hasComposerContent
+                : hasComposerContent || !!props.onMicPress);
     const canPressSendButton = compactMobileComposer
         ? mobileCanPressSendButton
         : desktopCanPressSendButton;
@@ -1759,23 +1761,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             />
                         )}
 
-                        {props.onAbort && (
-                            <Shaker ref={shakerRef} style={{ flexShrink: 0 }}>
-                                <Pressable
-                                    style={(p) => [styles.lmcIconButton, { opacity: p.pressed ? 0.7 : 1 }]}
-                                    hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                                    onPress={handleAbortPress}
-                                    disabled={isAborting}
-                                >
-                                    {isAborting ? (
-                                        <ActivityIndicator size="small" color={theme.colors.button.secondary.tint} />
-                                    ) : (
-                                        <StopCircleSquareIcon size={17} color={theme.colors.button.secondary.tint} ringWidth={1.55} />
-                                    )}
-                                </Pressable>
-                            </Shaker>
-                        )}
-
                     </View>}
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -1788,59 +1773,74 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 engine={props.metadata?.flavor ?? props.agentType}
                             />
                         )}
-                        <View
-                            style={[
-                                styles.sendButton,
-                                { width: 30, height: 30, borderRadius: 15, marginLeft: 0 },
-                                isSendBlocked
-                                    ? styles.sendButtonLocked
-                                    : (hasComposerContent || props.isSending || (props.onMicPress && !props.isMicActive))
-                                        ? styles.sendButtonActive
-                                        : styles.sendButtonInactive,
-                            ]}
-                        >
-                            <Pressable
-                                style={(p) => ({ borderRadius: Platform.OS === 'web' ? '50%' : 999,
-                                    width: '100%',
-                                    height: '100%',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    opacity: p.pressed ? 0.7 : 1,
-                                })}
-                                hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                                onPress={handleSendPress}
-                                {...webSendFocusProps}
-                                disabled={!desktopCanPressSendButton}
-                                accessibilityRole="button"
-                                accessibilityLabel={!hasComposerContent && props.onMicPress && !props.isMicActive ? 'Voice' : 'Send'}
+                        <Shaker ref={shakerRef} style={{ flexShrink: 0 }}>
+                            <View
+                                style={[
+                                    styles.sendButton,
+                                    { width: 30, height: 30, borderRadius: 15, marginLeft: 0 },
+                                    shouldShowStopButton
+                                        ? styles.mobileStopButton
+                                        : isSendBlocked
+                                            ? styles.sendButtonLocked
+                                            : (hasComposerContent || props.isSending || (props.onMicPress && !props.isMicActive))
+                                                ? styles.sendButtonActive
+                                                : styles.sendButtonInactive,
+                                ]}
                             >
-                                {props.isSending ? (
-                                    <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
-                                ) : isSendBlocked ? (
-                                    <Ionicons name="lock-closed" size={15} color={theme.colors.textSecondary} />
-                                ) : hasComposerContent ? (
-                                    <Octicons
-                                        name="arrow-up"
-                                        size={16}
-                                        color={theme.colors.button.primary.tint}
-                                        style={styles.sendButtonIcon}
-                                    />
-                                ) : props.onMicPress && !props.isMicActive ? (
-                                    <Image
-                                        source={require('@/assets/images/icon-voice-white.png')}
-                                        style={{ width: 22, height: 22 }}
-                                        tintColor={theme.colors.button.primary.tint}
-                                    />
-                                ) : (
-                                    <Octicons
-                                        name="arrow-up"
-                                        size={16}
-                                        color={theme.colors.button.primary.tint}
-                                        style={styles.sendButtonIcon}
-                                    />
-                                )}
-                            </Pressable>
-                        </View>
+                                <Pressable
+                                    style={(p) => ({ borderRadius: Platform.OS === 'web' ? '50%' : 999,
+                                        width: '100%',
+                                        height: '100%',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        opacity: p.pressed ? 0.7 : 1,
+                                    })}
+                                    hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
+                                    onPress={handleMobilePrimaryPress}
+                                    {...webSendFocusProps}
+                                    disabled={!desktopCanPressSendButton}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={shouldShowStopButton
+                                        ? 'Stop'
+                                        : !hasComposerContent && props.onMicPress && !props.isMicActive
+                                            ? 'Voice'
+                                            : 'Send'}
+                                >
+                                    {isAborting ? (
+                                        <ActivityIndicator
+                                            size="small"
+                                            color={shouldShowStopButton ? '#FFFFFF' : theme.colors.button.primary.tint}
+                                        />
+                                    ) : shouldShowStopButton ? (
+                                        <StopSquareGlyph size={10} color="#FFFFFF" />
+                                    ) : props.isSending ? (
+                                        <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
+                                    ) : isSendBlocked ? (
+                                        <Ionicons name="lock-closed" size={15} color={theme.colors.textSecondary} />
+                                    ) : hasComposerContent ? (
+                                        <Octicons
+                                            name="arrow-up"
+                                            size={16}
+                                            color={theme.colors.button.primary.tint}
+                                            style={styles.sendButtonIcon}
+                                        />
+                                    ) : props.onMicPress && !props.isMicActive ? (
+                                        <Image
+                                            source={require('@/assets/images/icon-voice-white.png')}
+                                            style={{ width: 22, height: 22 }}
+                                            tintColor={theme.colors.button.primary.tint}
+                                        />
+                                    ) : (
+                                        <Octicons
+                                            name="arrow-up"
+                                            size={16}
+                                            color={theme.colors.button.primary.tint}
+                                            style={styles.sendButtonIcon}
+                                        />
+                                    )}
+                                </Pressable>
+                            </View>
+                        </Shaker>
                     </View>
                 </View>
             </View>
@@ -2243,14 +2243,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     {isAborting ? (
                                         <ActivityIndicator
                                             size="small"
-                                            color={shouldShowStopButton && theme.dark ? '#000000' : activeSendIconColor}
+                                            color={shouldShowStopButton ? '#FFFFFF' : activeSendIconColor}
                                         />
                                     ) : shouldShowStopButton ? (
-                                        <StopCircleSquareIcon
-                                            size={18}
-                                            color={theme.dark ? '#000000' : '#FFFFFF'}
-                                            ringWidth={1.6}
-                                        />
+                                        <StopSquareGlyph size={10} color="#FFFFFF" />
                                     ) : isSendBlocked ? (
                                         <Ionicons
                                             name="lock-closed"

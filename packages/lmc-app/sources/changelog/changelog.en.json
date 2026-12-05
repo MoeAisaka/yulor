@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.80 — Finer Living Desk Perimeter Marquee & Unified Circle-Square Stop Icon",
+  "latestTitle": "Yulor 2.0.81 — Unified Composer Primary Send/Stop Button & Single Red Circle Stop Button",
   "entries": [
+    {
+      "title": "Yulor 2.0.81 — Unified Composer Primary Send/Stop Button & Single Red Circle Stop Button",
+      "summary": "2026-12-05 · Merged the Web composer's standalone Stop button into the single primary Send/Stop button (matching native mobile) and unified all Stop controls as a single red circle with a centered white rounded square (no nested rings).",
+      "markdown": "- **Unified Primary Send/Stop Action on Web**: Removed the always-visible Stop button from the Web composer toolbar; the right-hand primary button now matches native mobile—turning into the red circular Stop button only while the session is running with an empty draft, switching immediately to Send whenever content is entered, and staying Send when idle.\n- **Single Red Circle Stop Button (No Double Ring)**: Styled Stop buttons across Living Desk cards, the session composer, and the home dock to mirror the filled circular Send button—a single `#E5484D` circle with a crisp centered white rounded square."
+    },
     {
       "title": "Yulor 2.0.80 — Finer Living Desk Perimeter Marquee & Unified Circle-Square Stop Icon",
       "summary": "2026-12-05 · Slimmed the Living Desk working perimeter rim to a refined 1.25px hairline and unified stop controls across worker cards, the session composer, and the home dock as a clean circle-with-square icon.",
