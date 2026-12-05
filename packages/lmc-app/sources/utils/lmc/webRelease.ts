@@ -74,10 +74,7 @@ export function startWebReleaseWatch(): void {
     if (!loaded) return;
     watching = true;
     useWebRelease.setState({ loaded });
-    const check = () => {
-        if (document.hidden) return;
-        void checkWebRelease((url, init) => fetch(url, init));
-    };
+    const check = () => { void checkWebRelease((url, init) => fetch(url, init)); };
     setInterval(check, RELEASE_CHECK_INTERVAL_MS);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

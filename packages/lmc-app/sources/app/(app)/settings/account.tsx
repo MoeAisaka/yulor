@@ -8,8 +8,11 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { ProfileSection } from '@/components/lmc/settings/ProfileSection';
+import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
+import { openMembers } from '@/components/lmc/MembersDialog';
+import { openResourceSharingList } from '@/components/lmc/ResourceSharingDialog';
 import { Modal } from '@/modal';
-import { fetchCurrentLmcAccount, type LmcAccount } from '@/sync/apiAccounts';
+import { accountMe, type AccountCapabilities } from '@/sync/apiAccounts';
 import { getServerUrl } from '@/sync/serverConfig';
 import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { t } from '@/text';
@@ -18,16 +21,17 @@ type Device = { id: string; createdAt: string; expiresAt: string };
 export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigate?: () => void } = {}) {
     const { theme } = useUnistyles();
     const auth = useAuth();
+    const settingsNav = useSettingsNavigation();
     const { connectTerminal, isLoading: pairing } = useConnectTerminal();
-    const [account, setAccount] = useState<LmcAccount | null>(null);
+    const [membership, setMembership] = useState<AccountCapabilities | null>(null);
     const [devices, setDevices] = useState<Device[]>([]);
     const [devicesExpanded, setDevicesExpanded] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     useEffect(() => {
         let active = true;
-        setAccount(null);
-        void fetchCurrentLmcAccount().then((value) => { if (active) setAccount(value.account); }).catch(() => {});
+        setMembership(null);
+        void accountMe().then((value) => { if (active) setMembership(value); }).catch(() => {});
         return () => { active = false; };
     }, [auth.credentials?.token]);
     const request = useCallback(async (path: string, method = 'GET') => {
@@ -53,9 +57,26 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
     };
     return <ItemList>
         <ProfileSection
-            username={account?.username ?? undefined}
+            username={membership?.account.username ?? undefined}
+            role={membership?.account.role}
             serverUrl={getServerUrl()}
         />
+        {membership && (
+            <ItemGroup title={t('lmc.account.sharingSection')}>
+                <Item
+                    title={t('lmc.account.mySharing')}
+                    subtitle={t('lmc.account.mySharingSubtitle')}
+                    onPress={() => (settingsNav ? settingsNav.openResourceSharingList() : openResourceSharingList())}
+                />
+                {membership.account.role === 'admin' && (
+                    <Item
+                        title={t('lmc.account.members')}
+                        subtitle={t('lmc.account.membersSubtitle')}
+                        onPress={() => (settingsNav ? settingsNav.openMembers() : openMembers())}
+                    />
+                )}
+            </ItemGroup>
+        )}
         <ItemGroup title={t('lmc.account.selfHosted')} footer={error || t('lmc.account.selfHostedFooter')}>
             <Item title={t('lmc.account.connectDevice')} subtitle={t('lmc.account.connectDeviceHint')} onPress={connectTerminal} loading={pairing} />
             <Item

@@ -1,13 +1,31 @@
 import axios from 'axios';
 import os from 'node:os';
+import {
+    mergeMachineQuotaSnapshots,
+    type AccountQuotaProvider,
+    type AccountQuotaWindow,
+    type MachineQuotaSourceEntry,
+    type PoeBalance,
+} from 'lmc-wire';
 import { configuration } from '@/configuration';
 import { hasAccountQuotaSource, readDashboardQuota } from '@/daemon/accountQuota';
+import { readConcurrencyLimits } from '@/daemon/concurrencyLimits';
+import {
+    buildLocalMachineCapabilities,
+    buildMachineConcurrencySnapshot,
+    parseMachineCapabilitiesEnvelope,
+    sanitizeMachineCapabilityEntry,
+    type CompactModelCatalogs,
+    type MachineCapabilityEntry,
+    type MachineConcurrencySnapshot,
+} from '@/daemon/machineCapabilities';
 import { createPoeBalanceReader } from '@/daemon/poeBalance';
 import type { AgentMailClient, DirectoryEntry } from '@/modules/agentMail/agentMail';
 import { readPersistedSessions } from '@/persistence';
 import {
     createHttpKvClient,
     dispatchPromptToLocalSession,
+    MACHINE_CAPABILITIES_KV_KEY,
     mutateRoutinesWithCas,
     QUOTA_KV_KEY,
     readRoutinesFromKv,
@@ -39,13 +57,18 @@ export interface YulorToolPort {
     sessionId: string;
     sessionTitle(): string;
     machineId(): string | null;
+    actorRole?: 'admin' | 'member';
+    isSharedRuntime?: boolean;
     webappUrl: string;
     kv: KvClient;
     listDirectorySessions(): Promise<DirectoryEntry[]>;
     sendMail(toSessionId: string, text: string): Promise<{ ok: boolean; error?: string }>;
     readLocalQuota(force?: boolean): Promise<unknown | null>;
+    readLocalCapabilities?: () => Promise<MachineCapabilityEntry | null> | MachineCapabilityEntry | null;
+    readLocalConcurrencyLimits?: () => { maxOwner: number; maxSharedAccount: number; maxMachineTotal: number } | null;
+    hubWorkerSessionIds?: () => string[];
     readPoeBalance(): Promise<unknown | null>;
-    fetchMachines(): Promise<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number; name?: string; platform?: string; agentVersion?: string }>>;
+    fetchMachines(): Promise<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number; name?: string; platform?: string; canExecute?: boolean; allowedEngines?: string[]; agentVersion?: string; concurrencyLimits?: { accountLimit: number; machineTotalLimit: number } }>>;
     queryUsage(params: { startTime: number; endTime: number; groupBy: 'hour' | 'day' }): Promise<unknown>;
     sendPushEvent(sessionId: string, payload: { kind: 'done' | 'permission' | 'question'; title: string; body: string; data?: Record<string, unknown> }): Promise<unknown>;
     listFiles(limit: number): Promise<unknown>;
@@ -61,13 +84,18 @@ export function createHttpYulorPort(opts: {
     sessionId: string;
     sessionTitle: () => string;
     machineId: () => string | null;
+    hubWorkerSessionIds?: () => string[];
     mail: AgentMailClient | null;
     deliverSelf?: (prompt: string, title: string) => Promise<boolean> | boolean;
+    actorRole?: 'admin' | 'member';
+    isSharedRuntime?: boolean;
     serverUrl?: string;
     webappUrl?: string;
 }): YulorToolPort {
     const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
     const webappUrl = (opts.webappUrl ?? configuration.webappUrl).replace(/\/$/, '');
+    const actorRole: 'admin' | 'member' = opts.actorRole ?? (opts.isSharedRuntime ? 'member' : 'admin');
+    const isSharedRuntime = Boolean(opts.isSharedRuntime);
     const authHeaders = { Authorization: `Bearer ${opts.token}`, 'Content-Type': 'application/json' };
     const kv = createHttpKvClient(opts.token, base);
 
@@ -75,6 +103,8 @@ export function createHttpYulorPort(opts: {
         sessionId: opts.sessionId,
         sessionTitle: opts.sessionTitle,
         machineId: opts.machineId,
+        actorRole,
+        isSharedRuntime,
         webappUrl,
         kv,
         async listDirectorySessions() {
@@ -86,14 +116,40 @@ export function createHttpYulorPort(opts: {
             return opts.mail.send(toSessionId, text, 1);
         },
         async readLocalQuota(force = false) {
-            if (!hasAccountQuotaSource()) return null;
+            if (actorRole !== 'admin' || !hasAccountQuotaSource()) return null;
             try {
                 return await readDashboardQuota(force);
             } catch {
                 return null;
             }
         },
+        async readLocalCapabilities() {
+            try {
+                const machineId = opts.machineId() || os.hostname();
+                return buildLocalMachineCapabilities({
+                    machineId,
+                    includeAccountSlots: actorRole === 'admin' && !isSharedRuntime,
+                });
+            } catch {
+                return null;
+            }
+        },
+        readLocalConcurrencyLimits() {
+            if (actorRole !== 'admin' || isSharedRuntime) return null;
+            try {
+                const limits = readConcurrencyLimits(null, configuration.lmcHomeDir);
+                return {
+                    maxOwner: limits.maxOwner,
+                    maxSharedAccount: limits.maxSharedAccount,
+                    maxMachineTotal: limits.maxMachineTotal,
+                };
+            } catch {
+                return null;
+            }
+        },
+        ...(opts.hubWorkerSessionIds ? { hubWorkerSessionIds: opts.hubWorkerSessionIds } : {}),
         async readPoeBalance() {
+            if (actorRole !== 'admin') return null;
             try {
                 return await poeReader();
             } catch {
@@ -101,6 +157,37 @@ export function createHttpYulorPort(opts: {
             }
         },
         async fetchMachines() {
+            if (isSharedRuntime) {
+                const res = await axios.get<{
+                    machines?: Array<{
+                        id: string;
+                        name?: string;
+                        platform?: string;
+                        active?: boolean;
+                        lastActiveAt?: number;
+                        canExecute?: boolean;
+                        allowedEngines?: string[];
+                        agentVersion?: string;
+                        concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+                    }>;
+                }>(
+                    `${base}/v1/lmc/shared-machines`,
+                    { headers: authHeaders, timeout: 15_000 },
+                );
+                const list = Array.isArray(res.data?.machines) ? res.data.machines : [];
+                return list.map((m) => ({
+                    id: m.id,
+                    name: m.name,
+                    platform: m.platform,
+                    active: Boolean(m.active),
+                    activeAt: typeof m.lastActiveAt === 'number' ? m.lastActiveAt : 0,
+                    updatedAt: typeof m.lastActiveAt === 'number' ? m.lastActiveAt : 0,
+                    canExecute: m.canExecute,
+                    allowedEngines: m.allowedEngines,
+                    agentVersion: m.agentVersion,
+                    concurrencyLimits: m.concurrencyLimits,
+                }));
+            }
             const res = await axios.get<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number }>>(
                 `${base}/v1/machines`,
                 { headers: authHeaders, timeout: 15_000 },
@@ -124,6 +211,13 @@ export function createHttpYulorPort(opts: {
             return res.data;
         },
         async listFiles(limit: number) {
+            if (isSharedRuntime) {
+                const res = await axios.get(
+                    `${base}/v1/lmc/runtime/${encodeURIComponent(opts.sessionId)}/published-files`,
+                    { params: { limit }, headers: authHeaders, timeout: 15_000 },
+                );
+                return res.data;
+            }
             const res = await axios.get(
                 `${base}/v1/files`,
                 { params: { limit }, headers: authHeaders, timeout: 15_000 },
@@ -132,13 +226,15 @@ export function createHttpYulorPort(opts: {
         },
         async dispatchRoutinePrompt(routine: ScheduledRoutine) {
             if (routine.sessionId === opts.sessionId && opts.deliverSelf) {
-                const ok = await opts.deliverSelf(`[Scheduled Routine · ${routine.title}]\n${routine.prompt}`, routine.title);
+                const ok = await opts.deliverSelf(`[定时巡检 · ${routine.title}]\n${routine.prompt}`, routine.title);
                 if (ok) return { delivered: true, channel: 'current-session' };
             }
-            const local = await dispatchPromptToLocalSession(opts.token, routine.sessionId, routine.prompt, routine.title, base);
-            if (local.delivered) return local;
+            if (!isSharedRuntime) {
+                const local = await dispatchPromptToLocalSession(opts.token, routine.sessionId, routine.prompt, routine.title, base);
+                if (local.delivered) return local;
+            }
             if (opts.mail && routine.sessionId !== opts.sessionId) {
-                const sent = await opts.mail.send(routine.sessionId, `[Scheduled Routine · ${routine.title}]\n${routine.prompt}`, 1);
+                const sent = await opts.mail.send(routine.sessionId, `[定时巡检 · ${routine.title}]\n${routine.prompt}`, 1);
                 if (sent.ok) return { delivered: true, channel: 'agent-mail' };
                 return { delivered: false, error: sent.error };
             }
@@ -174,6 +270,488 @@ export function createHttpYulorPort(opts: {
     };
 }
 
+function assertAdminGovernance(port: YulorToolPort, toolLabel: string): YulorToolResponse | null {
+    if (port.actorRole === 'member' || port.isSharedRuntime) {
+        return {
+            isError: true,
+            text: `Refused: ${toolLabel} requires host administrator privileges.`,
+        };
+    }
+    return null;
+}
+
+type QuotaSourceKind = 'local-daemon-source' | 'kv-snapshot' | 'merged-local-and-kv' | 'none';
+
+interface KvMachineQuotaRecord {
+    host: string;
+    publishedAt: number;
+    providers: AccountQuotaProvider[];
+}
+
+function parseQuotaSnapshotProviders(raw: unknown): AccountQuotaProvider[] | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const providers = (raw as { providers?: unknown }).providers;
+    if (!Array.isArray(providers)) return null;
+    return providers as AccountQuotaProvider[];
+}
+
+function extractKvQuotaMachines(raw: unknown): Record<string, KvMachineQuotaRecord> | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    if (!obj.machines || typeof obj.machines !== 'object' || Array.isArray(obj.machines)) return null;
+    const out: Record<string, KvMachineQuotaRecord> = {};
+    for (const [mId, val] of Object.entries(obj.machines as Record<string, unknown>)) {
+        if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+        const entry = val as Record<string, unknown>;
+        if (!Array.isArray(entry.providers)) continue;
+        out[mId] = {
+            host: typeof entry.host === 'string' && entry.host ? entry.host : mId,
+            publishedAt: typeof entry.publishedAt === 'number' && Number.isFinite(entry.publishedAt) ? entry.publishedAt : 0,
+            providers: entry.providers as AccountQuotaProvider[],
+        };
+    }
+    return Object.keys(out).length > 0 ? out : null;
+}
+
+async function resolveMergedQuotaSnapshot(
+    port: YulorToolPort,
+    forceRefresh: boolean,
+    isNonAdmin: boolean,
+): Promise<{ providerQuota: unknown; quotaSource: QuotaSourceKind }> {
+    if (isNonAdmin) {
+        return { providerQuota: null, quotaSource: 'none' };
+    }
+    const [localQuota, cachedKv] = await Promise.all([
+        port.readLocalQuota(forceRefresh).catch(() => null),
+        port.kv.get(QUOTA_KV_KEY).catch(() => null),
+    ]);
+    let kvQuota: unknown = null;
+    if (cachedKv?.value) {
+        try {
+            kvQuota = JSON.parse(cachedKv.value);
+        } catch {
+            kvQuota = null;
+        }
+    }
+
+    const localProviders = parseQuotaSnapshotProviders(localQuota);
+    const kvMachines = extractKvQuotaMachines(kvQuota);
+    const kvProviders = parseQuotaSnapshotProviders(kvQuota);
+
+    if (localProviders && (kvMachines || kvProviders)) {
+        const selfId = port.machineId() || 'local';
+        const selfHost = os.hostname();
+        const entries: MachineQuotaSourceEntry[] = [];
+        if (kvMachines) {
+            for (const [mId, entry] of Object.entries(kvMachines)) {
+                entries.push({
+                    machineId: mId,
+                    machineName: entry.host,
+                    snapshot: { providers: entry.providers },
+                });
+            }
+        } else if (kvProviders) {
+            const kvObj = kvQuota as Record<string, unknown>;
+            const sourceMachineId = typeof kvObj.sourceMachineId === 'string' && kvObj.sourceMachineId
+                ? kvObj.sourceMachineId
+                : 'kv-snapshot';
+            const sourceHost = typeof kvObj.sourceHost === 'string' && kvObj.sourceHost
+                ? kvObj.sourceHost
+                : undefined;
+            entries.push({
+                machineId: sourceMachineId,
+                machineName: sourceHost,
+                snapshot: { providers: kvProviders },
+            });
+        }
+        entries.push({
+            machineId: selfId,
+            machineName: selfHost,
+            snapshot: {
+                providers: localProviders,
+                refreshing: Boolean((localQuota as { refreshing?: unknown } | null)?.refreshing),
+            },
+        });
+        const merged = mergeMachineQuotaSnapshots(entries);
+        const machinesBreakdown = kvMachines
+            ? {
+                ...kvMachines,
+                [selfId]: {
+                    host: selfHost,
+                    publishedAt: Date.now(),
+                    providers: localProviders,
+                },
+            }
+            : undefined;
+        return {
+            providerQuota: {
+                ...merged,
+                ...(machinesBreakdown ? { machines: machinesBreakdown } : {}),
+            },
+            quotaSource: 'merged-local-and-kv',
+        };
+    }
+
+    if (localQuota) {
+        return { providerQuota: localQuota, quotaSource: 'local-daemon-source' };
+    }
+    if (kvQuota) {
+        return { providerQuota: kvQuota, quotaSource: 'kv-snapshot' };
+    }
+    return { providerQuota: null, quotaSource: 'none' };
+}
+
+async function resolveMachineCapabilities(
+    port: YulorToolPort,
+    isNonAdmin: boolean,
+): Promise<Record<string, MachineCapabilityEntry>> {
+    const [kvEntry, localRaw] = await Promise.all([
+        isNonAdmin ? Promise.resolve(null) : port.kv.get(MACHINE_CAPABILITIES_KV_KEY).catch(() => null),
+        port.readLocalCapabilities
+            ? Promise.resolve(port.readLocalCapabilities()).catch(() => null)
+            : Promise.resolve(null),
+    ]);
+    const machines = parseMachineCapabilitiesEnvelope(kvEntry?.value);
+    const selfMachineId = port.machineId();
+    const local = sanitizeMachineCapabilityEntry(localRaw, selfMachineId ?? undefined);
+    if (local) {
+        const existing = machines[local.machineId];
+        if (existing) {
+            const mergedCatalogs: CompactModelCatalogs = {
+                ...(existing.modelCatalogs.claude ? { claude: existing.modelCatalogs.claude } : {}),
+                ...(existing.modelCatalogs.codex ? { codex: existing.modelCatalogs.codex } : {}),
+                ...(existing.modelCatalogs.agy ? { agy: existing.modelCatalogs.agy } : {}),
+                ...(local.modelCatalogs.claude ? { claude: local.modelCatalogs.claude } : {}),
+                ...(local.modelCatalogs.codex ? { codex: local.modelCatalogs.codex } : {}),
+                ...(local.modelCatalogs.agy ? { agy: local.modelCatalogs.agy } : {}),
+            };
+            machines[local.machineId] = {
+                ...existing,
+                ...local,
+                modelCatalogs: mergedCatalogs,
+                ...(local.concurrency ?? existing.concurrency ? { concurrency: local.concurrency ?? existing.concurrency } : {}),
+            };
+        } else {
+            machines[local.machineId] = local;
+        }
+    }
+    return machines;
+}
+
+interface MachineConcurrencyView {
+    currentAccountActive: number;
+    activeTotal?: number;
+    activeOwner?: number;
+    activeShared?: number;
+    maxOwner?: number;
+    maxSharedAccount?: number;
+    maxMachineTotal?: number;
+    ownerRemaining?: number | null;
+    machineRemaining?: number | null;
+    accountLimit?: number;
+    accountRemaining?: number | null;
+    machineTotalLimit?: number;
+    unlimited: boolean;
+}
+
+interface CurrentAccountConcurrencySummary {
+    totalActiveSessions: number;
+    activeByMachine: Record<string, number>;
+    activeHubWorkers?: {
+        liveCount: number;
+        totalBound: number;
+        liveSessionIds: string[];
+    };
+}
+
+function buildAccountAndMachineConcurrency(params: {
+    port: YulorToolPort;
+    isNonAdmin: boolean;
+    visibleSessions: DirectoryEntry[];
+    capabilitiesByMachine: Record<string, MachineCapabilityEntry>;
+    machines?: Array<{
+        id: string;
+        name?: string;
+        concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+    }>;
+}): {
+    perMachine: Record<string, MachineConcurrencyView>;
+    currentAccountConcurrency: CurrentAccountConcurrencySummary;
+} {
+    const { port, isNonAdmin, visibleSessions, capabilitiesByMachine, machines = [] } = params;
+    const selfMachineId = port.machineId();
+    const selfHost = os.hostname();
+    const localLimits = !isNonAdmin && port.readLocalConcurrencyLimits
+        ? (() => {
+            try { return port.readLocalConcurrencyLimits(); } catch { return null; }
+        })()
+        : null;
+
+    const allMachineIds = new Set<string>([
+        ...machines.map((m) => m.id),
+        ...Object.keys(capabilitiesByMachine),
+        ...(selfMachineId ? [selfMachineId] : []),
+    ]);
+    const machineInfoById = new Map(machines.map((m) => [m.id, m]));
+
+    // Map machine aliases -> machineId so directory entries (which carry machine hostname) match accurately.
+    const aliasToMachineId = new Map<string, string>();
+    for (const mId of allMachineIds) {
+        const info = machineInfoById.get(mId);
+        const cap = capabilitiesByMachine[mId];
+        const aliases = [
+            mId,
+            info?.name,
+            cap?.hostname,
+            mId === selfMachineId ? selfHost : undefined,
+        ];
+        for (const alias of aliases) {
+            if (alias && alias.trim()) {
+                aliasToMachineId.set(alias.trim().toLowerCase(), mId);
+            }
+        }
+    }
+
+    const accountCountByMachineId = new Map<string, number>();
+    const unmatchedMachineCounts = new Map<string, number>();
+    let selfSeenInDirectory = false;
+    for (const entry of visibleSessions) {
+        if (entry.sessionId === port.sessionId) selfSeenInDirectory = true;
+        const machineName = (entry.descriptor.machine || '').trim();
+        const matchedId = machineName ? aliasToMachineId.get(machineName.toLowerCase()) : undefined;
+        if (matchedId) {
+            accountCountByMachineId.set(matchedId, (accountCountByMachineId.get(matchedId) ?? 0) + 1);
+        } else {
+            const key = machineName || 'unknown';
+            unmatchedMachineCounts.set(key, (unmatchedMachineCounts.get(key) ?? 0) + 1);
+        }
+    }
+    if (!selfSeenInDirectory) {
+        if (selfMachineId) {
+            accountCountByMachineId.set(selfMachineId, (accountCountByMachineId.get(selfMachineId) ?? 0) + 1);
+        } else {
+            unmatchedMachineCounts.set(selfHost, (unmatchedMachineCounts.get(selfHost) ?? 0) + 1);
+        }
+    }
+
+    const perMachine: Record<string, MachineConcurrencyView> = {};
+    const activeByMachine: CurrentAccountConcurrencySummary['activeByMachine'] = {};
+
+    for (const mId of allMachineIds) {
+        const info = machineInfoById.get(mId);
+        const cap = capabilitiesByMachine[mId];
+        const hostname = cap?.hostname ?? info?.name ?? (mId === selfMachineId ? selfHost : mId);
+        const currentAccountActive = accountCountByMachineId.get(mId) ?? 0;
+
+        let hostSnapshot: MachineConcurrencySnapshot | undefined = !isNonAdmin ? cap?.concurrency : undefined;
+        if (!hostSnapshot && !isNonAdmin && mId === selfMachineId && localLimits) {
+            hostSnapshot = buildMachineConcurrencySnapshot({
+                activeTotal: currentAccountActive,
+                activeOwner: currentAccountActive,
+                activeShared: 0,
+                maxOwner: localLimits.maxOwner,
+                maxSharedAccount: localLimits.maxSharedAccount,
+                maxMachineTotal: localLimits.maxMachineTotal,
+            });
+        }
+
+        if (hostSnapshot) {
+            const view: MachineConcurrencyView = {
+                ...hostSnapshot,
+                currentAccountActive,
+            };
+            perMachine[mId] = view;
+            if (currentAccountActive > 0) {
+                activeByMachine[hostname] = (activeByMachine[hostname] ?? 0) + currentAccountActive;
+            }
+        } else if (info?.concurrencyLimits) {
+            const accountLimit = info.concurrencyLimits.accountLimit;
+            const machineTotalLimit = info.concurrencyLimits.machineTotalLimit;
+            const accountRemaining = accountLimit === 0 ? null : Math.max(0, accountLimit - currentAccountActive);
+            const unlimited = accountLimit === 0 && machineTotalLimit === 0;
+            perMachine[mId] = {
+                currentAccountActive,
+                accountLimit,
+                accountRemaining,
+                machineTotalLimit,
+                unlimited,
+            };
+            if (currentAccountActive > 0) {
+                activeByMachine[hostname] = (activeByMachine[hostname] ?? 0) + currentAccountActive;
+            }
+        } else if (currentAccountActive > 0) {
+            activeByMachine[hostname] = (activeByMachine[hostname] ?? 0) + currentAccountActive;
+        }
+    }
+
+    for (const [name, count] of unmatchedMachineCounts.entries()) {
+        if (count > 0) {
+            activeByMachine[name] = (activeByMachine[name] ?? 0) + count;
+        }
+    }
+
+    let activeHubWorkers: CurrentAccountConcurrencySummary['activeHubWorkers'];
+    if (typeof port.hubWorkerSessionIds === 'function') {
+        try {
+            const boundIds = [...new Set(port.hubWorkerSessionIds().filter((id) => typeof id === 'string' && id.length > 0))];
+            const livePeerIds = new Set(visibleSessions.map((s) => s.sessionId));
+            const liveSessionIds = boundIds.filter((id) => livePeerIds.has(id));
+            activeHubWorkers = {
+                liveCount: liveSessionIds.length,
+                totalBound: boundIds.length,
+                liveSessionIds,
+            };
+        } catch {
+            activeHubWorkers = undefined;
+        }
+    }
+
+    const totalActiveSessions = visibleSessions.length + (selfSeenInDirectory ? 0 : 1);
+    return {
+        perMachine,
+        currentAccountConcurrency: {
+            totalActiveSessions,
+            activeByMachine,
+            ...(activeHubWorkers ? { activeHubWorkers } : {}),
+        },
+    };
+}
+
+function buildCompactCliCapabilitiesByMachine(
+    capsMap: Record<string, MachineCapabilityEntry>,
+    concurrencyByMachine: Record<string, MachineConcurrencyView> = {},
+) {
+    const out: Record<string, {
+        hostname: string;
+        platform: string;
+        agentVersion: string;
+        cliAvailability: MachineCapabilityEntry['cliAvailability'];
+        claudeProvider: 'poe' | 'native';
+        cliAccounts?: MachineCapabilityEntry['cliAccounts'];
+        concurrency?: MachineConcurrencyView;
+        updatedAt: string;
+        modelsByCli: Partial<Record<'claude' | 'codex' | 'agy', {
+            source?: 'native' | 'poe';
+            stale?: boolean;
+            defaultModel: string | null;
+            modelIds: string[];
+            effortsByModel: Record<string, string[]>;
+        }>>;
+    }> = {};
+
+    for (const [mId, cap] of Object.entries(capsMap)) {
+        const modelsByCli: Partial<Record<'claude' | 'codex' | 'agy', {
+            source?: 'native' | 'poe';
+            stale?: boolean;
+            defaultModel: string | null;
+            modelIds: string[];
+            effortsByModel: Record<string, string[]>;
+        }>> = {};
+        for (const engine of ['claude', 'codex', 'agy'] as const) {
+            const cat = cap.modelCatalogs[engine];
+            if (!cat) continue;
+            const defaultModel = cat.models.find((m) => m.isDefault)?.id ?? cat.models[0]?.id ?? null;
+            const effortsByModel: Record<string, string[]> = {};
+            for (const m of cat.models) {
+                if (Array.isArray(m.efforts)) {
+                    effortsByModel[m.id] = m.efforts;
+                }
+            }
+            modelsByCli[engine] = {
+                ...(cat.source ? { source: cat.source } : {}),
+                ...(typeof cat.stale === 'boolean' ? { stale: cat.stale } : {}),
+                defaultModel,
+                modelIds: cat.models.map((m) => m.id),
+                effortsByModel,
+            };
+        }
+        const concurrency = concurrencyByMachine[mId];
+        out[mId] = {
+            hostname: cap.hostname,
+            platform: cap.platform,
+            agentVersion: cap.agentVersion,
+            cliAvailability: cap.cliAvailability,
+            claudeProvider: cap.claudeProvider,
+            ...(cap.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
+            ...(concurrency ? { concurrency } : {}),
+            updatedAt: new Date(cap.updatedAt).toISOString(),
+            modelsByCli,
+        };
+    }
+    return out;
+}
+
+function summarizeQuotaWindow(win: AccountQuotaWindow | undefined) {
+    if (!win) return null;
+    return {
+        remaining: win.remaining ?? null,
+        resetsAt: typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt)
+            ? new Date(win.resetsAt).toISOString()
+            : null,
+        ...(win.pending ? { pending: true } : {}),
+    };
+}
+
+function buildConciseQuotaSummary(
+    quotaSource: QuotaSourceKind,
+    providerQuota: unknown,
+    poeBalance: unknown,
+) {
+    const providers = parseQuotaSnapshotProviders(providerQuota) ?? [];
+    const summarizedProviders = providers.map((p) => {
+        const windows = Array.isArray(p.windows) ? p.windows : [];
+        const fiveHour = summarizeQuotaWindow(windows.find((w) => w.id === 'five_hour'));
+        const sevenDay = summarizeQuotaWindow(windows.find((w) => w.id === 'seven_day'));
+        const fableWeek = summarizeQuotaWindow(windows.find((w) => w.id === 'fable_week'));
+        const groups = Array.isArray(p.groups) && p.groups.length > 0
+            ? p.groups.map((g) => ({
+                id: g.id,
+                fiveHour: summarizeQuotaWindow(g.windows?.find((w) => w.id === 'five_hour')),
+                sevenDay: summarizeQuotaWindow(g.windows?.find((w) => w.id === 'seven_day')),
+            }))
+            : undefined;
+        const usageCredits = p.usageCredits && typeof p.usageCredits === 'object'
+            ? {
+                balance: p.usageCredits.balance ?? null,
+                unlimited: Boolean(p.usageCredits.unlimited),
+                stale: Boolean(p.usageCredits.stale),
+            }
+            : undefined;
+        return {
+            engine: p.engine,
+            ...(p.poolId ? { poolId: p.poolId } : {}),
+            ...(p.accountLabel ? { accountLabel: p.accountLabel } : {}),
+            ...(p.machineNames?.length ? { machineNames: p.machineNames } : {}),
+            ...(p.status ? { status: p.status } : {}),
+            stale: Boolean(p.stale),
+            refreshFailed: Boolean(p.refreshFailed),
+            capturedAt: typeof p.capturedAt === 'number' && Number.isFinite(p.capturedAt)
+                ? new Date(p.capturedAt).toISOString()
+                : null,
+            fiveHour,
+            sevenDay,
+            ...(fableWeek ? { fableWeek } : {}),
+            ...(groups ? { groups } : {}),
+            ...(usageCredits ? { usageCredits } : {}),
+        };
+    });
+
+    const poeObj = poeBalance && typeof poeBalance === 'object' ? (poeBalance as Partial<PoeBalance>) : null;
+    const poeSummary = poeObj && (typeof poeObj.points === 'number' || (poeObj.status && poeObj.status !== 'unconfigured'))
+        ? {
+            points: typeof poeObj.points === 'number' ? poeObj.points : null,
+            ...(poeObj.status ? { status: poeObj.status } : {}),
+            ...(typeof poeObj.stale === 'boolean' ? { stale: poeObj.stale } : {}),
+        }
+        : null;
+
+    return {
+        source: quotaSource,
+        providers: summarizedProviders,
+        ...(poeSummary ? { poe: poeSummary } : {}),
+    };
+}
+
 export async function runGetQuotaStatus(
     port: YulorToolPort,
     args: { include_usage_hours?: number; force_refresh?: boolean },
@@ -181,21 +759,13 @@ export async function runGetQuotaStatus(
     try {
         const hours = args.include_usage_hours ?? 24;
         const now = Date.now();
+        const isNonAdmin = Boolean(port.actorRole === 'member' || port.isSharedRuntime);
 
-        let providerQuota: unknown = await port.readLocalQuota(args.force_refresh === true);
-        let quotaSource = providerQuota ? 'local-daemon-source' : 'none';
-        if (!providerQuota) {
-            const cached = await port.kv.get(QUOTA_KV_KEY).catch(() => null);
-            if (cached?.value) {
-                try {
-                    providerQuota = JSON.parse(cached.value);
-                    quotaSource = 'kv-snapshot';
-                } catch { /* ignore malformed */ }
-            }
-        }
-
-        const [poeBalance, usage] = await Promise.all([
-            port.readPoeBalance(),
+        const [quotaResult, capabilitiesByMachine, directory, poeBalance, usage] = await Promise.all([
+            resolveMergedQuotaSnapshot(port, args.force_refresh === true, isNonAdmin),
+            resolveMachineCapabilities(port, isNonAdmin),
+            port.listDirectorySessions().catch(() => [] as DirectoryEntry[]),
+            isNonAdmin ? Promise.resolve(null) : port.readPoeBalance().catch(() => null),
             port.queryUsage({
                 startTime: Math.floor((now - hours * 3600_000) / 1000),
                 endTime: Math.floor(now / 1000),
@@ -203,13 +773,22 @@ export async function runGetQuotaStatus(
             }).catch((error) => ({ error: extractHttpError(error, 'usage query failed') })),
         ]);
 
+        const concurrency = buildAccountAndMachineConcurrency({
+            port,
+            isNonAdmin,
+            visibleSessions: directory,
+            capabilitiesByMachine,
+        });
+
         return {
             isError: false,
             text: compactJson({
                 capturedAt: new Date(now).toISOString(),
-                quotaSource,
-                providerQuota,
+                quotaSource: quotaResult.quotaSource,
+                providerQuota: quotaResult.providerQuota,
                 poeBalance,
+                currentAccountConcurrency: concurrency.currentAccountConcurrency,
+                cliCapabilitiesByMachine: buildCompactCliCapabilitiesByMachine(capabilitiesByMachine, concurrency.perMachine),
                 usageSummary: { hours, data: usage },
             }),
         };
@@ -224,11 +803,22 @@ export async function runListMachines(
 ): Promise<YulorToolResponse> {
     try {
         const includeOffline = args.include_offline !== false;
-        const [machines, directory] = await Promise.all([
+        const isNonAdmin = Boolean(port.actorRole === 'member' || port.isSharedRuntime);
+        const [machines, directory, capabilitiesByMachine, quotaResult, poeBalance] = await Promise.all([
             port.fetchMachines(),
             port.listDirectorySessions(),
+            resolveMachineCapabilities(port, isNonAdmin),
+            resolveMergedQuotaSnapshot(port, false, isNonAdmin),
+            isNonAdmin ? Promise.resolve(null) : port.readPoeBalance().catch(() => null),
         ]);
 
+        const concurrency = buildAccountAndMachineConcurrency({
+            port,
+            isNonAdmin,
+            visibleSessions: directory,
+            capabilitiesByMachine,
+            machines,
+        });
         const sessionsByMachine = new Map<string, Array<{ sessionId: string; engine: string; title: string; path?: string }>>();
         for (const entry of directory) {
             const key = entry.descriptor.machine || 'unknown';
@@ -250,16 +840,36 @@ export async function runListMachines(
             isError: false,
             text: compactJson({
                 currentMachine: { id: selfMachineId, hostname: selfHost },
-                machines: filtered.map(m => ({
-                    id: m.id,
-                    ...(m.name ? { name: m.name } : {}),
-                    ...(m.platform ? { platform: m.platform } : {}),
-                    isCurrentMachine: m.id === selfMachineId,
-                    ...(m.id === selfMachineId ? { hostname: selfHost } : {}),
-                    active: m.active,
-                    lastActiveAt: m.activeAt ? new Date(m.activeAt).toISOString() : null,
-                    ...(m.agentVersion ? { agentVersion: m.agentVersion } : {}),
-                })),
+                machines: filtered.map(m => {
+                    const cap = capabilitiesByMachine[m.id];
+                    const machineConcurrency = concurrency.perMachine[m.id];
+                    const hostname = cap?.hostname ?? (m.id === selfMachineId ? selfHost : undefined);
+                    const platform = m.platform ?? cap?.platform;
+                    const agentVersion = m.agentVersion ?? cap?.agentVersion;
+                    return {
+                        id: m.id,
+                        ...(m.name ? { name: m.name } : {}),
+                        ...(hostname ? { hostname } : {}),
+                        ...(platform ? { platform } : {}),
+                        isCurrentMachine: m.id === selfMachineId,
+                        active: m.active,
+                        lastActiveAt: m.activeAt ? new Date(m.activeAt).toISOString() : null,
+                        ...(typeof m.canExecute === 'boolean' ? { canExecute: m.canExecute } : {}),
+                        ...(Array.isArray(m.allowedEngines) ? { allowedEngines: m.allowedEngines } : {}),
+                        ...(agentVersion ? { agentVersion } : {}),
+                        ...(m.concurrencyLimits ? { concurrencyLimits: m.concurrencyLimits } : {}),
+                        ...(machineConcurrency ? { concurrency: machineConcurrency } : {}),
+                        ...(cap ? {
+                            cliAvailability: cap.cliAvailability,
+                            ...(cap.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
+                            claudeProvider: cap.claudeProvider,
+                            modelCatalogs: cap.modelCatalogs,
+                            capabilitiesUpdatedAt: new Date(cap.updatedAt).toISOString(),
+                        } : {}),
+                    };
+                }),
+                currentAccountConcurrency: concurrency.currentAccountConcurrency,
+                quotaSummary: buildConciseQuotaSummary(quotaResult.quotaSource, quotaResult.providerQuota, poeBalance),
                 liveSessionsByMachineName: Object.fromEntries(sessionsByMachine.entries()),
             }),
         };
@@ -303,7 +913,8 @@ export async function runGetWorkspaceRecap(
             readRoutinesFromKv(port.kv).catch(() => ({ routines: [] as ScheduledRoutine[], version: -1 })),
         ]);
 
-        const persistedCount = Object.keys(readPersistedSessions()).length;
+        const isNonAdmin = port.actorRole === 'member' || port.isSharedRuntime;
+        const persistedCount = isNonAdmin ? directory.length : Object.keys(readPersistedSessions()).length;
 
         return {
             isError: false,
@@ -501,7 +1112,8 @@ export async function runGetReflectRecap(
             port.listDirectorySessions().catch(() => [] as DirectoryEntry[]),
             port.fetchMachines().catch(() => []),
         ]);
-        const persisted = readPersistedSessions();
+        const isNonAdmin = port.actorRole === 'member' || port.isSharedRuntime;
+        const persisted = isNonAdmin ? {} : readPersistedSessions();
         const items = rawEntries
             .map((entry) => {
                 const local = persisted && typeof persisted === 'object' ? (persisted as Record<string, any>)[entry.sessionId] : undefined;
@@ -520,9 +1132,9 @@ export async function runGetReflectRecap(
             .sort((a, b) => b.updatedAt - a.updatedAt);
 
         const markdownLines = [
-            `# Work Reflection Summary (${range === 'all' ? 'All' : `Last ${range}d`})`,
-            `- Online machines: ${machines.filter((m) => m.active).length} / ${machines.length}`,
-            `- Sessions included: ${items.length}`,
+            `# 工作复盘摘要 (${range === 'all' ? '全部' : `近 ${range} 天`})`,
+            `- 活跃设备：${machines.filter((m) => m.active).length} / ${machines.length}`,
+            `- 纳入会话：${items.length}`,
             '',
             ...items.slice(0, 40).map((s) => `- **${s.title}** (\`${s.sessionId}\`${s.engine ? ` · ${s.engine}` : ''})`),
         ];
@@ -884,9 +1496,11 @@ export async function runManageLanSsh(
                     username: args.username,
                     ...(args.os ? { os: args.os } : {}),
                 }) as Record<string, any>;
-                const sshHint = typeof result?.sshConfigPath === 'string' && result.sshConfigPath
-                    ? `Passwordless SSH verified and saved to your Yulor LAN SSH profile. Connect via \`ssh -F "${result.sshConfigPath}" ${args.alias}\`.`
-                    : `Passwordless SSH verified and saved to your Yulor LAN SSH profile (alias \`${args.alias}\`).`;
+                const sshHint = port.isSharedRuntime
+                    ? `Passwordless SSH verified and saved. You can now run commands via \`ssh ${args.alias}\`.`
+                    : (typeof result?.sshConfigPath === 'string' && result.sshConfigPath
+                        ? `Passwordless SSH verified and saved to your isolated Yulor SSH profile. Connect via \`ssh -F "${result.sshConfigPath}" ${args.alias}\`.`
+                        : `Passwordless SSH verified and saved to your isolated Yulor SSH profile (alias \`${args.alias}\`).`);
                 return {
                     isError: result?.ok !== true,
                     text: compactJson({
@@ -912,5 +1526,157 @@ export async function runManageLanSsh(
         }
     } catch (error) {
         return { isError: true, text: `manage_lan_ssh failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}
+
+export async function runAdminManageMarketplace(
+    port: YulorToolPort,
+    args: {
+        action: 'set_policy' | 'create_team_item' | 'update_team_item' | 'delete_team_item';
+        item_id?: string;
+        policy?: 'required' | 'optional' | 'disabled';
+        payload?: Record<string, unknown>;
+    },
+): Promise<YulorToolResponse> {
+    const blocked = assertAdminGovernance(port, 'admin_manage_marketplace');
+    if (blocked) return blocked;
+    try {
+        switch (args.action) {
+            case 'set_policy': {
+                if (!args.item_id || !args.policy) {
+                    return { isError: true, text: 'set_policy requires item_id and policy (required|optional|disabled).' };
+                }
+                const res = await port.marketplaceRequest(
+                    'PUT',
+                    `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}/policy`,
+                    { policy: args.policy },
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'create_team_item': {
+                if (!args.payload) {
+                    return { isError: true, text: 'create_team_item requires payload.' };
+                }
+                const res = await port.marketplaceRequest('POST', '/v1/lmc/marketplace/admin/items', args.payload);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'update_team_item': {
+                if (!args.item_id || !args.payload) {
+                    return { isError: true, text: 'update_team_item requires item_id and payload.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'PATCH',
+                    `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}`,
+                    args.payload,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'delete_team_item': {
+                if (!args.item_id) {
+                    return { isError: true, text: 'delete_team_item requires item_id.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'DELETE',
+                    `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            default:
+                return { isError: true, text: `Unsupported admin_manage_marketplace action: ${String(args.action)}` };
+        }
+    } catch (error) {
+        return { isError: true, text: `admin_manage_marketplace failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}
+
+export async function runAdminManageMembers(
+    port: YulorToolPort,
+    args: {
+        action:
+            | 'list_members'
+            | 'get_member_marketplace'
+            | 'grant_member_item'
+            | 'revoke_member_item'
+            | 'set_member_secret'
+            | 'revoke_member_secret';
+        member_id?: string;
+        item_id?: string;
+        enabled?: boolean;
+        locked?: boolean;
+        config?: Record<string, string>;
+        secrets?: Record<string, string>;
+        secret_key?: string;
+        secret_payload?: Record<string, unknown>;
+    },
+): Promise<YulorToolResponse> {
+    const blocked = assertAdminGovernance(port, 'admin_manage_members');
+    if (blocked) return blocked;
+    try {
+        switch (args.action) {
+            case 'list_members': {
+                const res = await port.marketplaceRequest('GET', '/v1/lmc/marketplace/admin/members');
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'get_member_marketplace': {
+                if (!args.member_id) return { isError: true, text: 'get_member_marketplace requires member_id.' };
+                const res = await port.marketplaceRequest(
+                    'GET',
+                    `/v1/lmc/accounts/${encodeURIComponent(args.member_id)}/marketplace-managed`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'grant_member_item': {
+                if (!args.member_id || !args.item_id) {
+                    return { isError: true, text: 'grant_member_item requires member_id and item_id.' };
+                }
+                const body: Record<string, unknown> = {
+                    enabled: args.enabled !== false,
+                    ...(typeof args.locked === 'boolean' ? { locked: args.locked } : {}),
+                    ...(args.config ? { config: args.config } : {}),
+                    ...(args.secrets ? { secrets: args.secrets } : {}),
+                };
+                const res = await port.marketplaceRequest(
+                    'PUT',
+                    `/v1/lmc/accounts/${encodeURIComponent(args.member_id)}/marketplace-managed/items/${encodeURIComponent(args.item_id)}`,
+                    body,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'revoke_member_item': {
+                if (!args.member_id || !args.item_id) {
+                    return { isError: true, text: 'revoke_member_item requires member_id and item_id.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'DELETE',
+                    `/v1/lmc/accounts/${encodeURIComponent(args.member_id)}/marketplace-managed/items/${encodeURIComponent(args.item_id)}`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'set_member_secret': {
+                if (!args.member_id || !args.secret_key || !args.secret_payload) {
+                    return { isError: true, text: 'set_member_secret requires member_id, secret_key, and secret_payload.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'PUT',
+                    `/v1/lmc/accounts/${encodeURIComponent(args.member_id)}/marketplace-managed/secrets/${encodeURIComponent(args.secret_key)}`,
+                    args.secret_payload,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'revoke_member_secret': {
+                if (!args.member_id || !args.secret_key) {
+                    return { isError: true, text: 'revoke_member_secret requires member_id and secret_key.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'DELETE',
+                    `/v1/lmc/accounts/${encodeURIComponent(args.member_id)}/marketplace-managed/secrets/${encodeURIComponent(args.secret_key)}`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            default:
+                return { isError: true, text: `Unsupported admin_manage_members action: ${String(args.action)}` };
+        }
+    } catch (error) {
+        return { isError: true, text: `admin_manage_members failed: ${extractHttpError(error, 'Unknown error')}` };
     }
 }

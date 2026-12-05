@@ -532,7 +532,14 @@ export async function runAcp(opts: {
   const mcpServers = {
     happy: {
       command: join(projectPath(), 'bin', 'happy-mcp.mjs'),
-      args: ['--url', happyServer.url],
+      args: [
+        '--url',
+        happyServer.url,
+        '--role',
+        happyServer.actorRole,
+        ...(happyServer.includeAdminTools ? [] : ['--no-admin']),
+        ...(happyServer.excludeAccountTools ? ['--no-account-tools'] : []),
+      ],
       env: {
         HAPPY_HTTP_MCP_TOKEN: happyServer.authToken,
       },

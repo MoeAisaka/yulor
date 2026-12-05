@@ -4,6 +4,7 @@ import { kvGet } from "@/app/kv/kvGet";
 import { kvList } from "@/app/kv/kvList";
 import { kvBulkGet } from "@/app/kv/kvBulkGet";
 import { kvMutate } from "@/app/kv/kvMutate";
+import { SESSION_READABLE_KV_KEYS, SESSION_WRITABLE_KV_KEYS } from "@/lmc/access/runtimeScope";
 import { log } from "@/utils/log";
 
 export function kvRoutes(app: Fastify) {
@@ -34,6 +35,9 @@ export function kvRoutes(app: Fastify) {
     }, async (request, reply) => {
         const userId = request.userId;
         const { key } = request.params;
+        if ((request as any).runtimeScope && !SESSION_READABLE_KV_KEYS.has(key)) {
+            return reply.code(403).send({ error: 'Session credential cannot read this KV key' });
+        }
 
         try {
             const result = await kvGet({ uid: userId }, key);
@@ -155,6 +159,9 @@ export function kvRoutes(app: Fastify) {
     }, async (request, reply) => {
         const userId = request.userId;
         const { mutations } = request.body;
+        if ((request as any).runtimeScope && !mutations.every((m) => SESSION_WRITABLE_KV_KEYS.has(m.key))) {
+            return reply.code(403).send({ error: 'Session credential cannot modify this KV key' });
+        }
 
         try {
             const result = await kvMutate({ uid: userId }, mutations);

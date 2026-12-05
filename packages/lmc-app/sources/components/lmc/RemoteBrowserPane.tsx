@@ -170,10 +170,6 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
 
         const tick = async () => {
             if (!active || sessionEpochRef.current !== myEpoch) return;
-            if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) {
-                scheduleNext(1000);
-                return;
-            }
             const changed = await refreshFrame(true);
             if (!active || sessionEpochRef.current !== myEpoch) return;
             if (changed) {

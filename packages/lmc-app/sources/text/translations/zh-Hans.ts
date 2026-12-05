@@ -1828,7 +1828,7 @@ export const zhHans: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `按每个活跃会话常驻约 0.5 GB 内存估算，满载（${total} 个）约占 ${gb} GB 内存。`,
             settingsRamUnlimitedNote: '单机总上限已设为不限制，高并发时请注意宿主机内存余量。',
             settingsTotalOrderWarning: '提示：单账号上限高于单机总上限，实际会优先触发单机总上限。',
-            settingsResetDefault: '恢复默认 (6/12/30)',
+            settingsResetDefault: '恢复默认 (不限)',
             settingsSaved: '并发上限已保存并立即生效',
             settingsUpgradeRequired: '请先升级该设备的 Agent 后再远程调节并发上限',
         },

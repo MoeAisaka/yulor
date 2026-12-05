@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const mockGetSharedRuntime = vi.fn(() => null as any);
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }));
+vi.mock('@/daemon/sharedRuntime', () => ({ getSharedRuntime: () => mockGetSharedRuntime() }));
 vi.mock('./agentMail', () => ({
     AgentMailClient: class { supportsReceipts = vi.fn(async () => false); acknowledge = vi.fn(async () => true); publish = vi.fn(); list = vi.fn(async () => [{ sessionId: 'H' }]); receive = vi.fn(async () => []); send = vi.fn(async () => ({ ok: true })); },
     formatIncomingMail: (mail: any) => mail.text,
@@ -23,6 +25,7 @@ function sessionWith(metadata: any) {
 }
 
 afterEach(() => {
+    mockGetSharedRuntime.mockReset().mockReturnValue(null);
     vi.useRealTimers();
 });
 
@@ -227,5 +230,17 @@ describe('v3 mail handover in the common Claude/Codex loop', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(session.sendUserTextMessage).not.toHaveBeenCalled();
         expect((loop.mail as any).acknowledge).not.toHaveBeenCalled();
+    });
+    it('skips polling entirely under shared-device runtime', async () => {
+        vi.useFakeTimers();
+        mockGetSharedRuntime.mockReturnValue({ sessionId: 's1', accountId: 'member-1' });
+        const session = sessionWith({});
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'agy', title: 't' }));
+        await loop.pollNow();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect((loop.mail as any).receive).not.toHaveBeenCalled();
+        expect((loop.mail as any).publish).not.toHaveBeenCalled();
+        expect((loop.mail as any).supportsReceipts).not.toHaveBeenCalled();
+        loop.stop();
     });
 });

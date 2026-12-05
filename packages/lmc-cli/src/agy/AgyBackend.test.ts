@@ -42,6 +42,7 @@ describe('AgyBackend lifecycle', () => {
   it('scrubs ambient HAPPY_HTTP_MCP_* env while preserving explicit per-session MCP env vars', async () => {
     vi.stubEnv('HAPPY_HTTP_MCP_URL', 'http://127.0.0.1:99999');
     vi.stubEnv('HAPPY_HTTP_MCP_TOKEN', 'ambient-leaked-token');
+    vi.stubEnv('LMC_MCP_INCLUDE_ADMIN', '1');
     try {
       const stdout = Object.assign(new EventEmitter(), { setEncoding: () => {} });
       const stderr = Object.assign(new EventEmitter(), { setEncoding: () => {} });
@@ -56,6 +57,7 @@ describe('AgyBackend lifecycle', () => {
         env: {
           HAPPY_HTTP_MCP_URL: 'http://127.0.0.1:41111',
           HAPPY_HTTP_MCP_TOKEN: 'explicit-session-token',
+          LMC_MCP_INCLUDE_ADMIN: '0',
         },
       });
       const turn = backend.sendPrompt('/work', 'hello');
@@ -65,6 +67,7 @@ describe('AgyBackend lifecycle', () => {
       await turn;
       expect(env.HAPPY_HTTP_MCP_URL).toBe('http://127.0.0.1:41111');
       expect(env.HAPPY_HTTP_MCP_TOKEN).toBe('explicit-session-token');
+      expect(env.LMC_MCP_INCLUDE_ADMIN).toBe('0');
 
       const clean = setup();
       const cleanTurn = clean.backend.sendPrompt('/work', 'hello');
@@ -74,6 +77,7 @@ describe('AgyBackend lifecycle', () => {
       await cleanTurn;
       expect(cleanEnv.HAPPY_HTTP_MCP_URL).toBeUndefined();
       expect(cleanEnv.HAPPY_HTTP_MCP_TOKEN).toBeUndefined();
+      expect(cleanEnv.LMC_MCP_INCLUDE_ADMIN).toBeUndefined();
     } finally { vi.unstubAllEnvs(); }
   });
 

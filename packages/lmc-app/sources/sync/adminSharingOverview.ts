@@ -1,0 +1,236 @@
+import * as React from 'react';
+import {
+    accountDirectory,
+    accountMe,
+    listManagedResources,
+    type EffectiveMemberPolicy,
+    type LmcAccount,
+} from './apiAccounts';
+import { sync } from './sync';
+import type { SessionShareGrant } from '@/utils/lmc/accountSessionGroups';
+
+export interface AdminSharingOverviewState {
+    loaded: boolean;
+    accountId: string | null;
+    accountUsername: string | null;
+    accountRole: 'admin' | 'member' | null;
+    isAdmin: boolean;
+    effectivePolicy: EffectiveMemberPolicy | null;
+    hasOtherAccounts: boolean;
+    memberNameById: Record<string, string>;
+    outboundGrantsBySessionId: Record<string, SessionShareGrant[]>;
+}
+
+const EMPTY_STATE: AdminSharingOverviewState = {
+    loaded: false,
+    accountId: null,
+    accountUsername: null,
+    accountRole: null,
+    isAdmin: false,
+    effectivePolicy: null,
+    hasOtherAccounts: false,
+    memberNameById: {},
+    outboundGrantsBySessionId: {},
+};
+
+const DEFAULT_STALE_MS = 15_000;
+
+let state: AdminSharingOverviewState = EMPTY_STATE;
+let loadedToken: string | null = null;
+let resourcesLoaded = false;
+let lastFetchedAt = 0;
+let generation = 0;
+let inFlight: Promise<void> | null = null;
+const listeners = new Set<() => void>();
+
+function emit() {
+    for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+function getSnapshot(): AdminSharingOverviewState {
+    return state;
+}
+
+function errorStatus(error: unknown): number | null {
+    if (!error || typeof error !== 'object') return null;
+    const status = (error as { status?: unknown }).status;
+    return typeof status === 'number' ? status : null;
+}
+
+async function fetchOverview(token: string, expectedGen: number): Promise<void> {
+    try {
+        const [meRes, dirRes] = await Promise.all([
+            accountMe(),
+            accountDirectory().catch(() => ({ accounts: [] as Array<Pick<LmcAccount, 'id' | 'username'>> })),
+        ]);
+        if (expectedGen !== generation || sync.getCredentials()?.token !== token) return;
+
+        const me = meRes.account;
+        const memberNameById: Record<string, string> = {};
+        let hasOtherAccounts = false;
+        for (const acct of dirRes.accounts) {
+            if (acct.username?.trim()) {
+                memberNameById[acct.id] = acct.username.trim();
+            }
+            if (acct.id !== me.id) hasOtherAccounts = true;
+        }
+        if (me.username?.trim()) memberNameById[me.id] = me.username.trim();
+
+        let outboundGrantsBySessionId: Record<string, SessionShareGrant[]> = {};
+        let fetchedResources = me.role !== 'admin';
+        if (me.role === 'admin') {
+            try {
+                const res = await listManagedResources(me.id);
+                if (expectedGen !== generation || sync.getCredentials()?.token !== token) return;
+                for (const item of res.resources) {
+                    if (item.kind !== 'session' || !item.grants?.length) continue;
+                    outboundGrantsBySessionId[item.id] = item.grants;
+                }
+                fetchedResources = true;
+            } catch {
+                // Preserve any previously known grants for the same admin account and allow retry on next focus/drawer open.
+                if (state.accountId === me.id) {
+                    outboundGrantsBySessionId = state.outboundGrantsBySessionId;
+                }
+                fetchedResources = false;
+            }
+        }
+
+        if (expectedGen !== generation || sync.getCredentials()?.token !== token) return;
+        resourcesLoaded = fetchedResources;
+        loadedToken = fetchedResources ? token : null;
+        if (fetchedResources) lastFetchedAt = Date.now();
+        state = {
+            loaded: true,
+            accountId: me.id,
+            accountUsername: me.username?.trim() || null,
+            accountRole: me.role,
+            isAdmin: me.role === 'admin',
+            effectivePolicy: me.effectivePolicy ?? null,
+            hasOtherAccounts,
+            memberNameById,
+            outboundGrantsBySessionId,
+        };
+        emit();
+    } catch (error) {
+        if (expectedGen !== generation || sync.getCredentials()?.token !== token) return;
+        // Only treat 404 as a single-account server where multi-account endpoints do not exist.
+        // Transient network / background-wake / 5xx errors MUST NOT poison `loadedToken` so
+        // mobile drawers, reconnects, and foreground resumes recover cleanly.
+        if (errorStatus(error) === 404) {
+            loadedToken = token;
+            resourcesLoaded = true;
+            lastFetchedAt = Date.now();
+            state = { ...EMPTY_STATE, loaded: true };
+            emit();
+            return;
+        }
+        loadedToken = null;
+        resourcesLoaded = false;
+    }
+}
+
+export function refreshAdminSharingOverview(force = false): void {
+    const token = sync.getCredentials()?.token ?? null;
+    if (!token) {
+        if (state !== EMPTY_STATE || loadedToken !== null) {
+            generation += 1;
+            loadedToken = null;
+            resourcesLoaded = false;
+            lastFetchedAt = 0;
+            inFlight = null;
+            state = EMPTY_STATE;
+            emit();
+        }
+        return;
+    }
+    if (!force && loadedToken === token && resourcesLoaded) return;
+    if (!force && inFlight) return;
+
+    generation += 1;
+    const expectedGen = generation;
+    const task = fetchOverview(token, expectedGen).finally(() => {
+        if (inFlight === task) inFlight = null;
+    });
+    inFlight = task;
+}
+
+export function refreshAdminSharingOverviewIfStale(maxAgeMs = DEFAULT_STALE_MS): void {
+    const token = sync.getCredentials()?.token ?? null;
+    if (!token) {
+        refreshAdminSharingOverview(false);
+        return;
+    }
+    const stale = loadedToken !== token || !resourcesLoaded || (Date.now() - lastFetchedAt >= maxAgeMs);
+    if (stale) {
+        refreshAdminSharingOverview(true);
+    }
+}
+
+export function invalidateAdminSharingOverview(): void {
+    loadedToken = null;
+    resourcesLoaded = false;
+    lastFetchedAt = 0;
+    refreshAdminSharingOverview(true);
+}
+
+export function getAdminSharingOverviewSnapshot(): AdminSharingOverviewState {
+    return state;
+}
+
+export function __resetAdminSharingOverviewForTest(): void {
+    generation += 1;
+    loadedToken = null;
+    resourcesLoaded = false;
+    lastFetchedAt = 0;
+    inFlight = null;
+    state = EMPTY_STATE;
+}
+
+export function useAdminSharingOverview(sessionCountKey: number): AdminSharingOverviewState {
+    const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    React.useEffect(() => {
+        refreshAdminSharingOverviewIfStale(DEFAULT_STALE_MS);
+    }, []);
+    React.useEffect(() => {
+        if (sessionCountKey > 0 && snapshot.loaded && snapshot.isAdmin) {
+            refreshAdminSharingOverview(true);
+        }
+    }, [sessionCountKey]);
+    React.useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                refreshAdminSharingOverviewIfStale(DEFAULT_STALE_MS);
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+        };
+    }, []);
+    return snapshot;
+}
+
+export function useCurrentLmcAccount() {
+    const overview = useAdminSharingOverview(0);
+    // Single-account centers (no /v1/lmc/accounts/me -> accountId === null) retain owner quota views.
+    // Multi-account centers expose quota cards strictly to administrators.
+    const showQuota = overview.loaded ? (overview.accountId === null || overview.isAdmin) : false;
+    return {
+        loaded: overview.loaded,
+        accountId: overview.accountId,
+        username: overview.accountUsername,
+        role: overview.accountRole,
+        isAdmin: overview.isAdmin,
+        effectivePolicy: overview.effectivePolicy,
+        showQuota,
+    };
+}

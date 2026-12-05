@@ -1,9 +1,9 @@
 /**
  * Happy MCP STDIO Bridge
  *
- * STDIO MCP server exposing Yulor session, orchestration, platform, and workspace tools.
- * On invocation it forwards each tool call to the session's Happy HTTP MCP server
- * using StreamableHTTPClientTransport with per-session Bearer authentication.
+ * Minimal STDIO MCP server exposing a single tool `change_title`.
+ * On invocation it forwards the tool call to an existing Happy HTTP MCP server
+ * using the StreamableHTTPClientTransport.
  *
  * Configure the target HTTP MCP URL via env var `HAPPY_HTTP_MCP_URL` or
  * via CLI flag `--url <http://127.0.0.1:PORT>`.
@@ -17,26 +17,73 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
 import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
-import { YULOR_PLATFORM_TOOL_DEFS, YULOR_PLATFORM_TOOL_NAMES } from '@/modules/yulor/toolSchemas';
+import {
+  getYulorToolNamesForActor,
+  YULOR_PLATFORM_TOOL_DEFS,
+  type YulorActorRole,
+} from '@/modules/yulor/toolSchemas';
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL } from '@/modules/common/fileDelivery';
 
-function parseArgs(argv: string[]): { url: string | null } {
+function parseArgs(argv: string[]): {
+  url: string | null;
+  role: YulorActorRole | null;
+  noAdmin: boolean;
+  noAccountTools: boolean;
+} {
   let url: string | null = null;
+  let role: YulorActorRole | null = null;
+  let noAdmin = false;
+  let noAccountTools = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--url' && i + 1 < argv.length) {
       url = argv[i + 1];
       i++;
+    } else if (a === '--role' && i + 1 < argv.length) {
+      const candidate = argv[i + 1];
+      if (candidate === 'admin' || candidate === 'member') role = candidate;
+      i++;
+    } else if (a === '--no-admin') {
+      noAdmin = true;
+    } else if (a === '--no-account-tools') {
+      noAccountTools = true;
     }
   }
-  return { url };
+  return { url, role, noAdmin, noAccountTools };
+}
+
+function resolveBridgeActor(parsed: {
+  role: YulorActorRole | null;
+  noAdmin: boolean;
+  noAccountTools: boolean;
+}): {
+  role: YulorActorRole;
+  includeAdmin: boolean;
+  excludeAccountTools: boolean;
+} {
+  const envRole = process.env.LMC_MCP_ACTOR_ROLE;
+  const inferredShared = Boolean(
+    process.env.LMC_SHARED_WORKSPACE_ROOT
+    || process.env.LMC_USER_SSH_CONFIG
+    || process.env.LMC_SESSION_RUNTIME_FILE,
+  );
+  const role: YulorActorRole = parsed.role
+    ?? (envRole === 'member' || envRole === 'admin' ? envRole : (inferredShared ? 'member' : 'admin'));
+  const includeAdmin = role === 'admin'
+    && !parsed.noAdmin
+    && process.env.LMC_MCP_INCLUDE_ADMIN !== '0';
+  const excludeAccountTools = parsed.noAccountTools
+    || process.env.LMC_MCP_EXCLUDE_ACCOUNT_TOOLS === '1';
+  return { role, includeAdmin, excludeAccountTools };
 }
 
 async function main() {
+  // Resolve target HTTP MCP URL and role-scoped tool surface
   const parsed = parseArgs(process.argv.slice(2));
   const baseUrl = parsed.url || process.env.HAPPY_HTTP_MCP_URL || '';
   const authToken = process.env.HAPPY_HTTP_MCP_TOKEN || '';
+  const actor = resolveBridgeActor(parsed);
 
   if (!baseUrl) {
     // Write to stderr; never stdout.
@@ -78,6 +125,7 @@ async function main() {
     catch { return { isError: true, content: [{ type: 'text' as const, text: 'File sharing is unavailable. Use the signed-in LMC file page or upgrade the Agent.' }] }; }
   });
 
+  // Register the single tool and forward to HTTP MCP
   server.registerTool(
     'change_title',
     {
@@ -91,6 +139,7 @@ async function main() {
       try {
         const client = await ensureHttpClient();
         const response = await client.callTool({ name: 'change_title', arguments: args });
+        // Pass-through response from HTTP server
         return response as any;
       } catch (error) {
         return {
@@ -194,8 +243,8 @@ async function main() {
     server.registerTool(name, ORCHESTRATION_TOOL_DEFS[name], forward(name));
   }
 
-  // Yulor platform, routine, marketplace, and personal LAN SSH tools.
-  for (const name of YULOR_PLATFORM_TOOL_NAMES) {
+  // Yulor platform, routine, and role-authorized tools, matching the HTTP server's actor scope.
+  for (const name of getYulorToolNamesForActor(actor)) {
     server.registerTool(name, YULOR_PLATFORM_TOOL_DEFS[name], forward(name));
   }
 
@@ -217,3 +266,4 @@ main().catch((err) => {
     process.exit(1);
   }
 });
+

@@ -63,6 +63,13 @@ import { createTaskMeter } from '@/modules/orchestration/meter';
 import { hubDisallowedTools } from '@/modules/orchestration/hubGuard';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
 import { poeClaudeEnvironment, readPoeSettings } from '@/runtime/poe';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import {
+    resolveSharedAccountOverrideForSession,
+    startSharedAccountPolicyRuntime,
+} from '@/daemon/sharedAccountPolicyProxy';
+import { migrateClaudeSessionIfAbsent } from '@/daemon/sharedAccountIsolation';
+import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
@@ -108,9 +115,13 @@ type PendingClaudeGoalAction = {
 };
 
 export async function runClaude(credentials: Credentials, options: StartOptions = {}): Promise<void> {
+    const preSessionOverride = !getSharedRuntime()
+        ? resolveSharedAccountOverrideForSession(process.env.HAPPY_RECONNECT_SESSION_ID, configuration.lmcHomeDir)
+        : null;
+    const isSharedAccount = Boolean(getSharedRuntime() || preSessionOverride);
     const poeEnv = poeClaudeEnvironment(readPoeSettings());
     if (poeEnv) options = { ...options, claudeEnvVars: { ...options.claudeEnvVars, ...poeEnv } };
-    const computerUse = readComputerUseSetup('claude');
+    const computerUse = isSharedAccount ? { mcpServers: {}, chrome: false } : readComputerUseSetup('claude');
     options = { ...options, claudeArgs: withClaudeChromeDefault(options.claudeArgs, computerUse.chrome) };
     logger.debug(`[CLAUDE] ===== CLAUDE MODE STARTING =====`);
     logger.debug(`[CLAUDE] This is the Claude agent, NOT Gemini`);
@@ -493,22 +504,43 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }));
     };
 
+    const sharedRuntime = getSharedRuntime();
+    const sessionOverrideAccountId = !sharedRuntime
+        ? resolveSharedAccountOverrideForSession(session.sessionId, configuration.lmcHomeDir)
+        : null;
+    const policyAccountId = sharedRuntime?.accountId ?? sessionOverrideAccountId;
+    const effectiveIsolatedSharedAccount = Boolean(policyAccountId);
     const hostClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(os.homedir(), '.claude');
-    const marketplaceBundle = await fetchMarketplaceRuntimeBundle(
-        typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
-    );
-    if (marketplaceBundle) {
+    // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
+    // is the host owner's token — NEVER fetch the owner's Marketplace bundle and apply it to a shared member!
+    const marketplaceBundle = (effectiveIsolatedSharedAccount && !sharedRuntime)
+        ? null
+        : await fetchMarketplaceRuntimeBundle(
+            typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
+        );
+    const sharedPolicyRuntime = policyAccountId
+        ? await startSharedAccountPolicyRuntime({
+            accountId: policyAccountId,
+            accountUsername: sharedRuntime?.accountUsername,
+            marketplaceBundle,
+            workspaceDir: sharedRuntime ? workingDirectory : undefined,
+            engine: 'claude',
+            lmcHomeDir: configuration.lmcHomeDir,
+        })
+        : null;
+    if (!policyAccountId && marketplaceBundle) {
         materializeMarketplaceSkillsAndWorkflows(marketplaceBundle, {
             skillDirs: [join(hostClaudeConfigDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
             workflowDirs: [join(hostClaudeConfigDir, 'commands')],
         });
     }
     void publishMarketplaceSummaryToSession(session, marketplaceBundle);
-    const ownerMarketplaceMcpServers = marketplaceBundle
+    const ownerMarketplaceMcpServers = !effectiveIsolatedSharedAccount && marketplaceBundle
         ? buildMarketplaceDirectMcpMap(marketplaceBundle.mcpServers)
         : {};
     if (
-        marketplaceBundle?.builtinRequiredMcps.includes('yulor-desktop')
+        !effectiveIsolatedSharedAccount
+        && marketplaceBundle?.builtinRequiredMcps.includes('yulor-desktop')
         && !computerUse.mcpServers['lmc-computer']
         && !computerUse.mcpServers['yulor-desktop']
         && !ownerMarketplaceMcpServers['yulor-desktop']
@@ -518,12 +550,64 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             ownerMarketplaceMcpServers['yulor-desktop'] = { ...ownerDesktop };
         }
     }
-    const ownerMarketplaceCatalogPrompt = marketplaceBundle
-        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle) || undefined
+    const ownerMarketplaceCatalogPrompt = !effectiveIsolatedSharedAccount && marketplaceBundle
+        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, { actorRole: 'admin' }) || undefined
         : undefined;
     const ownerMarketplaceEnv: Record<string, string> = {};
-    if (marketplaceBundle?.managedEnv) {
+    if (!effectiveIsolatedSharedAccount && marketplaceBundle?.managedEnv) {
         applyManagedMarketplaceEnv(ownerMarketplaceEnv, marketplaceBundle.managedEnv);
+    }
+    if (sharedPolicyRuntime) {
+        applySharedRuntimeProcessEnv(sharedPolicyRuntime.env);
+    }
+
+    const extractClaudeResumeId = (args?: string[]): string | undefined => {
+        if (!args) return undefined;
+        for (let i = 0; i < args.length; i++) {
+            if (args[i] === '--resume' && i + 1 < args.length) {
+                const next = args[i + 1];
+                if (next && !next.startsWith('-')) return next;
+            }
+        }
+        return undefined;
+    };
+    // Server-authoritative transfer provenance: when migrating a transferred session,
+    // use ONLY transferProvenance.claudeSessionId (never fall back to client-writable metadata/args).
+    const transferProvenance = sharedRuntime
+        ? (sharedRuntime.transferProvenance ?? null)
+        : (!policyAccountId && typeof session.getMetadata()?.transferredFromAccountId === 'string'
+            ? await session.fetchTransferProvenance()
+            : null);
+    const localOverrideClaudeSessionId = sessionOverrideAccountId
+        ? (extractClaudeResumeId(options.claudeArgs)
+            ?? (typeof session.getMetadata()?.claudeSessionId === 'string'
+                ? session.getMetadata()!.claudeSessionId
+                : undefined))
+        : undefined;
+    const authoritativeMigrationClaudeSessionId = sessionOverrideAccountId
+        ? localOverrideClaudeSessionId
+        : (transferProvenance?.claudeSessionId ?? undefined);
+    const authoritativeSourceWorkspaceDir = sessionOverrideAccountId
+        ? workingDirectory
+        : (transferProvenance?.sourceWorkspaceDir ?? undefined);
+    if (authoritativeMigrationClaudeSessionId && (sessionOverrideAccountId || transferProvenance)) {
+        const targetClaudeConfigDir = sharedPolicyRuntime?.env.CLAUDE_CONFIG_DIR || hostClaudeConfigDir;
+        const migrated = migrateClaudeSessionIfAbsent({
+            claudeSessionId: authoritativeMigrationClaudeSessionId,
+            targetClaudeConfigDir,
+            targetWorkspaceDir: workingDirectory,
+            sourceWorkspaceDir: authoritativeSourceWorkspaceDir,
+            sourceAccountId: transferProvenance?.sourceAccountId,
+            targetAccountId: policyAccountId,
+            allowHostSource: Boolean(
+                sessionOverrideAccountId || transferProvenance?.sourceIsHostOwner === true,
+            ),
+            lmcHomeDir: configuration.lmcHomeDir,
+            hostClaudeConfigDir,
+        });
+        if (migrated) {
+            logger.debug(`[CLAUDE] Migrated native session ${authoritativeMigrationClaudeSessionId} into ${targetClaudeConfigDir}`);
+        }
     }
 
     // Remote-mode session scanner: catches user-typed prompts that
@@ -587,6 +671,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport: (id, attempt, dispatchId) => consumeQueuedReport?.(id, attempt, dispatchId),
         onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        sharedTerminalEnv: sharedPolicyRuntime?.env,
+        actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
+        sharedProject: sharedRuntime?.project,
     });
     // Taking a session over: the briefing goes in the same way agent mail does,
     // as a user message, because that is the only door into a running engine.
@@ -647,7 +734,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     logger.debug(`[START] Hook server started on port ${hookServer.port}`);
 
     // Generate hook settings file for Claude
-    const hookSettingsPath = generateHookSettingsFile(hookServer.port);
+    const hookSettingsPath = generateHookSettingsFile(hookServer.port, { isolatedSharedAccount: effectiveIsolatedSharedAccount });
     logger.debug(`[START] Generated hook settings file: ${hookSettingsPath}`);
 
     // Print log file path
@@ -1096,6 +1183,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
             // Stop Happy MCP server
             happyServer.stop();
+            await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration();
 
@@ -1178,8 +1266,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         },
         onAbort: resetCurrentModeDefaults,
         mcpServers: {
-            ...computerUse.mcpServers,
+            ...(effectiveIsolatedSharedAccount ? {} : computerUse.mcpServers),
             ...ownerMarketplaceMcpServers,
+            ...(sharedPolicyRuntime?.mcpServers ?? {}),
             'happy': {
                 type: 'http' as const,
                 url: happyServer.url,
@@ -1189,14 +1278,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             }
         },
         session,
-        claudeEnvVars: Object.keys(ownerMarketplaceEnv).length > 0
-            ? { ...options.claudeEnvVars, ...ownerMarketplaceEnv }
-            : options.claudeEnvVars,
+        claudeEnvVars: sharedPolicyRuntime
+            ? { ...options.claudeEnvVars, ...sharedPolicyRuntime.env }
+            : (Object.keys(ownerMarketplaceEnv).length > 0 ? { ...options.claudeEnvVars, ...ownerMarketplaceEnv } : options.claudeEnvVars),
         claudeArgs: options.claudeArgs,
         sandboxConfig,
         hookSettingsPath,
         jsRuntime: options.jsRuntime,
         marketplaceCatalogPrompt: ownerMarketplaceCatalogPrompt,
+        isSharedAccount: effectiveIsolatedSharedAccount,
     });
 
     // Cleanup session resources (intervals, callbacks) - prevents memory leak
@@ -1216,6 +1306,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Stop Happy MCP server
     happyServer.stop();
+    await sharedPolicyRuntime?.stop();
     agentMail.stop();
     stopWatchingConfiguration();
     logger.debug('Stopped Happy MCP server');

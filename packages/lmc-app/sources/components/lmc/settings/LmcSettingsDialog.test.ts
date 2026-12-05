@@ -7,7 +7,12 @@ const {
     modalShow,
     routerPush,
     navigateToSession,
-    fetchCurrentLmcAccountMock,
+    accountMeMock,
+    accountListMock,
+    accountDirectoryMock,
+    accountRequestMock,
+    getSharingMock,
+    putSharingMock,
     mockMachines,
     mockSessions,
     mockLanguage,
@@ -15,7 +20,12 @@ const {
     modalShow: vi.fn(),
     routerPush: vi.fn(),
     navigateToSession: vi.fn(),
-    fetchCurrentLmcAccountMock: vi.fn(),
+    accountMeMock: vi.fn(),
+    accountListMock: vi.fn(),
+    accountDirectoryMock: vi.fn(),
+    accountRequestMock: vi.fn(),
+    getSharingMock: vi.fn(),
+    putSharingMock: vi.fn(),
     mockMachines: [
         {
             id: 'm-mini',
@@ -191,6 +201,9 @@ vi.mock('@/brand', () => ({
     APP_LOGO: 1,
 }));
 vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('@/sync/adminSharingOverview', () => ({
+    useCurrentLmcAccount: () => ({ isAdmin: true, role: 'admin', showQuota: true, effectivePolicy: null }),
+}));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example.com' }));
 vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn(), connectService: vi.fn() }));
 vi.mock('@/sync/apiFileAssets', () => ({
@@ -228,18 +241,15 @@ vi.mock('@/sync/storage', () => ({
     useSession: (id: string) => mockSessions.find((s) => s.id === id) ?? null,
 }));
 vi.mock('@/sync/apiAccounts', () => ({
-    fetchCurrentLmcAccount: fetchCurrentLmcAccountMock,
-    fetchMachineLanSshStatus: vi.fn().mockResolvedValue({
-        publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest',
-        fingerprint: 'SHA256:test',
-        keyGenerated: true,
-        hostPlatform: 'darwin',
-        hostName: 'MacMini',
-        sshConfigPath: '~/.ssh/config',
-        devices: [],
-    }),
-    testAndSaveMachineLanSsh: vi.fn(),
-    removeMachineLanSsh: vi.fn(),
+    accountMe: accountMeMock,
+    accountList: accountListMock,
+    accountDirectory: accountDirectoryMock,
+    accountRequest: accountRequestMock,
+    accountUpdate: vi.fn(),
+    getSharing: getSharingMock,
+    putSharing: putSharingMock,
+    getOnboardingDefaults: vi.fn().mockResolvedValue(null),
+    updateOnboardingDefaults: vi.fn().mockResolvedValue(null),
 }));
 vi.mock('@/text', () => ({
     SUPPORTED_LANGUAGES: {
@@ -338,9 +348,53 @@ describe('LmcSettingsDialog single-window navigation', () => {
                 json: async () => ({ devices: [] }),
             })),
         );
-        fetchCurrentLmcAccountMock.mockResolvedValue({
-            account: { id: 'u-owner', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 },
+        accountMeMock.mockResolvedValue({
+            account: { id: 'u-admin', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 },
+            capabilities: { version: 1, fileSharing: true, sessionSharing: true, sharedExecution: true },
         });
+        accountListMock.mockResolvedValue({
+            accounts: [
+                { id: 'u-admin', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 },
+                { id: 'u-bob', username: 'bob', role: 'member', enabled: true, accessVersion: 1 },
+            ],
+        });
+        accountDirectoryMock.mockResolvedValue({
+            accounts: [
+                { id: 'u-admin', username: 'alice' },
+                { id: 'u-bob', username: 'bob' },
+            ],
+        });
+        accountRequestMock.mockImplementation(async (url: string) => {
+            if (url === '/v1/lmc/invitations') {
+                return { invitations: [] };
+            }
+            if (url.startsWith('/v1/lmc/sharing/resources')) {
+                return {
+                    resources: [
+                        {
+                            id: 's-alpha',
+                            kind: 'session',
+                            createdAt: '2026-11-03T07:00:00.000Z',
+                            updatedAt: '2026-11-03T07:10:00.000Z',
+                            grants: [],
+                        },
+                    ],
+                };
+            }
+            if (url.endsWith('/audit')) {
+                return { events: [] };
+            }
+            return {};
+        });
+        getSharingMock.mockImplementation(async (kind: string, id: string) => ({
+            kind,
+            id,
+            ownerAccountId: 'u-admin',
+            canManage: true,
+            sharingSupported: true,
+            adminManaged: false,
+            grants: [],
+        }));
     });
 
     it('opens Changelog in-place inside About without spawning a new Modal or closing Settings', async () => {
@@ -380,7 +434,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('drills Devices -> Machine Details inside one window and closes Settings when opening a session', async () => {
+    it('drills Devices -> Machine Details -> Sharing Settings inside one window and closes Settings when opening a session', async () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
@@ -405,15 +459,32 @@ describe('LmcSettingsDialog single-window navigation', () => {
         expect(onClose).not.toHaveBeenCalled();
         expect(tree.root.findByProps({ testID: 'machine-dialog' })).toBeDefined();
 
-        // Personal Edition removes multi-member Sharing Settings from Machine Details
         const activeSubpage = tree.root.findByProps({ testID: 'settings-active-subpage' });
         const sharingRow = activeSubpage
             .findAllByType('Item')
             .find((n: any) => n.props.title === '共享设置');
-        expect(sharingRow).toBeUndefined();
+        expect(sharingRow).toBeDefined();
+
+        await act(async () => {
+            sharingRow.props.onPress();
+        });
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        expect(modalShow).not.toHaveBeenCalled();
+        expect(tree.root.findByProps({ testID: 'resource-sharing-dialog' })).toBeDefined();
+
+        // Pop 1 level back to Machine Details
+        await act(async () => {
+            tree.root.findByProps({ testID: 'settings-back-button' }).props.onPress();
+        });
+        expect(tree.root.findAllByProps({ testID: 'resource-sharing-dialog' })).toHaveLength(0);
+        expect(tree.root.findByProps({ testID: 'machine-dialog' })).toBeDefined();
 
         // Clicking a session row closes the Settings dialog and navigates to that session
-        const sessionRow = activeSubpage
+        const sessionRow = tree.root
+            .findByProps({ testID: 'settings-active-subpage' })
             .findAllByType('Item')
             .find((n: any) => n.props.title === '设置窗口改造会话');
         expect(sessionRow).toBeDefined();
@@ -427,7 +498,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('keeps Account settings clean for Personal Edition without team Members or Sharing entries', async () => {
+    it('supports 3-level Account -> Members -> Member Resources -> Sharing Settings navigation, breadcrumb jump, and tab reset (without Connect Claude)', async () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
@@ -435,13 +506,87 @@ describe('LmcSettingsDialog single-window navigation', () => {
             await Promise.resolve();
         });
 
-        const rootItems = tree.root
+        // Connect Claude account link section has been removed from Account settings
+        const connectClaudeItem = tree.root
             .findByProps({ testID: 'settings-root-pane' })
             .findAllByType('Item')
-            .map((n: any) => n.props.title);
-        expect(rootItems).not.toContain('连接 Claude Code 账号');
-        expect(rootItems).not.toContain('成员与权限');
-        expect(rootItems).not.toContain('我的共享');
+            .find((n: any) => n.props.title === '连接 Claude Code 账号');
+        expect(connectClaudeItem).toBeUndefined();
+
+        // Level 1: Members
+        const membersItem = tree.root
+            .findByProps({ testID: 'settings-root-pane' })
+            .findAllByType('Item')
+            .find((n: any) => n.props.title === '成员与权限');
+        await act(async () => {
+            membersItem.props.onPress();
+        });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(modalShow).not.toHaveBeenCalled();
+        expect(tree.root.findByProps({ testID: 'members-dialog' })).toBeDefined();
+
+        // Level 2: Member's shared resources (bob)
+        const sharedResourcesButtons = tree.root
+            .findByProps({ testID: 'settings-active-subpage' })
+            .findAllByType('Pressable')
+            .filter((node: any) =>
+                node.findAllByType('Text').some((tNode: any) => tNode.children.join('') === '共享资源'),
+            );
+        expect(sharedResourcesButtons.length).toBeGreaterThanOrEqual(2);
+        await act(async () => {
+            sharedResourcesButtons[1].props.onPress();
+        });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(modalShow).not.toHaveBeenCalled();
+        expect(tree.root.findByProps({ testID: 'resource-sharing-list' })).toBeDefined();
+
+        // Level 3: Resource sharing settings for s-alpha
+        const sessionCard = tree.root
+            .findByProps({ testID: 'settings-active-subpage' })
+            .findAllByType('Pressable')
+            .find((node: any) =>
+                node.findAllByType('Text').some((tNode: any) => tNode.children.join('') === '设置窗口改造会话'),
+            );
+        expect(sessionCard).toBeDefined();
+        await act(async () => {
+            sessionCard.props.onPress();
+        });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(modalShow).not.toHaveBeenCalled();
+        expect(tree.root.findByProps({ testID: 'resource-sharing-dialog' })).toBeDefined();
+
+        const headerTexts = tree.root
+            .findByProps({ testID: 'settings-subpage-header' })
+            .findAllByType('Text')
+            .map((n: any) => n.children.join(''));
+        expect(headerTexts).toEqual(['返回', '账户', '成员与权限', 'bob · 共享资源', '共享设置']);
+
+        // Jump straight back to Level 1 via breadcrumb
+        const membersCrumb = tree.root
+            .findByProps({ testID: 'settings-subpage-header' })
+            .findAllByType('Pressable')
+            .find((node: any) =>
+                node.findAllByType('Text').some((tNode: any) => tNode.children.join('') === '成员与权限'),
+            );
+        await act(async () => {
+            membersCrumb.props.onPress();
+        });
+        expect(tree.root.findAllByProps({ testID: 'resource-sharing-dialog' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'resource-sharing-list' })).toHaveLength(0);
+        expect(tree.root.findByProps({ testID: 'members-dialog' })).toBeDefined();
+
+        // Switching top-level tab resets subpage stack
+        await act(async () => {
+            tree.root.findByProps({ testID: 'settings-tab-about' }).props.onPress();
+        });
+        expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'members-dialog' })).toHaveLength(0);
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();

@@ -1,18 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+    runAdminManageMarketplace,
+    runAdminManageMembers,
     runGetQuotaStatus,
+    runGetReflectRecap,
     runGetWorkspaceRecap,
     runListMachines,
+    runListMarketplace,
     runListPublishedFiles,
+    runManageExtensions,
     runManageLanSsh,
     runManageRoutines,
+    runSearchSessions,
     runSendNotification,
+    runWorkflowTool,
     type YulorToolPort,
 } from './tools';
 import {
     decodeKvUtf8,
     encodeKvUtf8,
     evaluateRoutineDueBucket,
+    MACHINE_CAPABILITIES_KV_KEY,
     QUOTA_KV_KEY,
     ROUTINES_KV_KEY,
     type KvClient,
@@ -53,20 +61,20 @@ function createMemoryKv(): KvClient & { store: Map<string, { value: string; vers
 function makePort(overrides: Partial<YulorToolPort> = {}): YulorToolPort {
     const kv = createMemoryKv();
     return {
-        sessionId: 'sess-main-1',
-        sessionTitle: () => 'Yulor Workspace',
-        machineId: () => 'mach-primary',
-        webappUrl: 'https://yulor.example.test',
+        sessionId: 'sess-owner-1',
+        sessionTitle: () => '【研发】Yulor 平台开发',
+        machineId: () => 'mach-mini',
+        webappUrl: 'https://lmc.example.test',
         kv,
         listDirectorySessions: vi.fn(async () => [
-            { sessionId: 'sess-worker-2', descriptor: { machine: 'Workstation', engine: 'codex', title: 'Backend API', path: '/repo' }, updatedAt: '2026-11-27T03:00:00Z' },
+            { sessionId: 'sess-owner-2', descriptor: { machine: 'MacMini', engine: 'codex', title: '【编码】后端接口', path: '/repo' }, updatedAt: '2026-11-27T03:00:00Z' },
         ]),
         sendMail: vi.fn(async () => ({ ok: true })),
         readLocalQuota: vi.fn(async () => ({ providers: [{ engine: 'agy', windows: [{ id: 'seven_day', remaining: 90.9 }] }] })),
         readPoeBalance: vi.fn(async () => ({ points: 12000 })),
         fetchMachines: vi.fn(async () => [
-            { id: 'mach-primary', active: true, activeAt: 1795748000000, updatedAt: 1795748000000 },
-            { id: 'mach-secondary', active: false, activeAt: 1795648000000, updatedAt: 1795648000000 },
+            { id: 'mach-mini', active: true, activeAt: 1795748000000, updatedAt: 1795748000000 },
+            { id: 'mach-win', active: false, activeAt: 1795648000000, updatedAt: 1795648000000 },
         ]),
         queryUsage: vi.fn(async () => ({ usage: [{ timestamp: 1795744800, tokens: { total: 5000 }, cost: { total: 0.12 } }] })),
         sendPushEvent: vi.fn(async () => ({ success: true, result: 'sent', tokens: 2, delivered: 2 })),
@@ -78,30 +86,47 @@ function makePort(overrides: Partial<YulorToolPort> = {}): YulorToolPort {
                     publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestPublicKeyMaterial1234567890abcd alice@yulor',
                     fingerprint: 'SHA256:testfp',
                     hostPlatform: 'darwin',
-                    hostName: 'HostMachine',
+                    hostName: 'MacMini',
                     devices: [{ alias: 'my-pc', host: '192.168.1.50', port: 22, username: 'alice', os: 'windows' }],
                 };
             }
             if (method === 'POST' && suffix === '/test') {
-                return { ok: true, latencyMs: 42, sshConfigPath: '/tmp/lan-ssh/config', devices: [body] };
+                return { ok: true, latencyMs: 42, devices: [body] };
             }
             if (method === 'DELETE') {
                 return { removed: true, devices: [] };
             }
             return { ok: true };
         }),
-        marketplaceRequest: vi.fn(async () => ({ revision: 1, isAdmin: true, items: [], managedSecrets: [], summary: {} })),
+        marketplaceRequest: vi.fn(async (method, path) => {
+            if (method === 'GET' && path === '/v1/lmc/marketplace') {
+                return {
+                    revision: 2,
+                    isAdmin: true,
+                    summary: { mcpActive: 3, mcpTotal: 11, skillActive: 2, skillTotal: 8, workflowActive: 1, workflowTotal: 5 },
+                    managedSecrets: [{ key: 'YUNXIAO_TOKEN', description: 'Employee token', injectAsEnv: false, configured: true }],
+                    items: [
+                        { id: 'nowledge-mem', kind: 'mcp', scope: 'builtin', name: 'Nowledge Mem', enabled: true, locked: true, lockReason: 'required', managedByAdmin: false, configured: true, missingRequiredFields: [], mcp: { serverName: 'nowledge-mem', transport: 'builtin' } },
+                        { id: 'wf-daily-recap', kind: 'workflow', scope: 'builtin', name: '工作复盘日报', enabled: true, locked: true, lockReason: 'required', managedByAdmin: false, configured: true, missingRequiredFields: [], workflow: { slashCommand: 'daily-recap' } },
+                    ],
+                };
+            }
+            if (method === 'POST' && path.includes('/workflows/')) {
+                return { itemId: 'wf-daily-recap', name: '工作复盘日报', slashCommand: 'daily-recap', prompt: 'Run recap' };
+            }
+            return { ok: true, method, path };
+        }),
         ...overrides,
     };
 }
 
-describe('Yulor platform & routine MCP tools', () => {
-    it('round-trips UTF-8 KV values cleanly through base64', () => {
+describe('Yulor Agent MCP tools', () => {
+    it('round-trips UTF-8 KV values through base64', () => {
         const sample = JSON.stringify({ version: 1, routines: [{ title: '每日早报巡检 🚀', prompt: '检查服务' }] });
         expect(decodeKvUtf8(encodeKvUtf8(sample))).toBe(sample);
     });
 
-    it('get_quota_status reads local quota or falls back to KV snapshot', async () => {
+    it('Tier 1: get_quota_status reads local quota or falls back to KV snapshot', async () => {
         const port = makePort();
         const localRes = await runGetQuotaStatus(port, { include_usage_hours: 24 });
         expect(localRes.isError).toBe(false);
@@ -110,42 +135,44 @@ describe('Yulor platform & routine MCP tools', () => {
         expect(parsed.providerQuota.providers[0].engine).toBe('agy');
         expect(parsed.poeBalance.points).toBe(12000);
 
+        // Remote machine without local quota source falls back to KV snapshot
         const kv = createMemoryKv();
-        await kv.set(QUOTA_KV_KEY, JSON.stringify({ providers: [{ engine: 'codex', windows: [] }], sourceHost: 'Primary' }), -1);
+        await kv.set(QUOTA_KV_KEY, JSON.stringify({ providers: [{ engine: 'codex', windows: [] }], sourceHost: 'MacMini' }), -1);
         const remotePort = makePort({ kv, readLocalQuota: vi.fn(async () => null) });
         const remoteRes = await runGetQuotaStatus(remotePort, {});
         expect(remoteRes.isError).toBe(false);
         expect(JSON.parse(remoteRes.text).quotaSource).toBe('kv-snapshot');
     });
 
-    it('list_machines, send_notification, get_workspace_recap, and list_published_files return expected snapshots', async () => {
+    it('Tier 1: list_machines, send_notification, get_workspace_recap, list_published_files return expected snapshots', async () => {
         const port = makePort();
         const machinesRes = JSON.parse((await runListMachines(port, { include_offline: false })).text);
         expect(machinesRes.machines).toHaveLength(1);
         expect(machinesRes.machines[0].isCurrentMachine).toBe(true);
+        expect(machinesRes.liveSessionsByMachineName.MacMini.map((s: any) => s.sessionId)).toEqual(['sess-owner-2']);
 
-        const pushRes = JSON.parse((await runSendNotification(port, { title: 'Check done', body: 'All healthy' })).text);
+        const pushRes = JSON.parse((await runSendNotification(port, { title: '巡检完成', body: '全部正常' })).text);
         expect(pushRes.delivery.result).toBe('sent');
 
         const recapRes = JSON.parse((await runGetWorkspaceRecap(port, { hours: 24 })).text);
-        expect(recapRes.activeSessions.map((s: any) => s.sessionId)).toEqual(['sess-worker-2']);
+        expect(recapRes.activeSessions.map((s: any) => s.sessionId)).toEqual(['sess-owner-2']);
 
         const filesRes = JSON.parse((await runListPublishedFiles(port, { limit: 10 })).text);
-        expect(filesRes.files[0].url).toBe('https://yulor.example.test/saved-files/file-1');
+        expect(filesRes.files[0].url).toBe('https://lmc.example.test/saved-files/file-1');
     });
 
-    it('manage_routines supports create, list, toggle, run_now, and delete with KV CAS', async () => {
+    it('Tier 2: manage_routines supports create, list, toggle, run_now, delete with KV CAS', async () => {
         const port = makePort();
         const created = JSON.parse((await runManageRoutines(port, {
             action: 'upsert',
             id: 'rt-daily-check',
-            title: 'Morning check',
-            prompt: 'Inspect service health',
+            title: '早报巡检',
+            prompt: '检查服务状态',
             schedule_kind: 'daily',
             time_of_day: '09:00',
         })).text);
         expect(created.mode).toBe('created');
-        expect(created.routine.sessionId).toBe('sess-main-1');
+        expect(created.routine.sessionId).toBe('sess-owner-1');
 
         const toggled = JSON.parse((await runManageRoutines(port, { action: 'toggle', id: 'rt-daily-check', enabled: false })).text);
         expect(toggled.routine.enabled).toBe(false);
@@ -161,12 +188,12 @@ describe('Yulor platform & routine MCP tools', () => {
         expect(listed.count).toBe(0);
     });
 
-    it('daemon runner claims due bucket exactly once via CAS under concurrent ticks', async () => {
+    it('Tier 2 daemon runner claims due bucket exactly once via CAS even under concurrent ticks', async () => {
         const kv = createMemoryKv();
         const routine: ScheduledRoutine = {
             id: 'rt-interval',
-            title: 'Hourly check',
-            sessionId: 'sess-main-1',
+            title: '每小时巡检',
+            sessionId: 'sess-owner-1',
             prompt: 'ping',
             scheduleKind: 'interval',
             intervalMinutes: 60,
@@ -188,21 +215,44 @@ describe('Yulor platform & routine MCP tools', () => {
         expect(dispatchLocal).toHaveBeenCalledTimes(1);
     });
 
-    it('manage_lan_ssh generates setup scripts, tests/saves, and removes personal devices', async () => {
-        const port = makePort();
-        const status = await runManageLanSsh(port, { action: 'status' });
+    it('Tier 4: marketplace, workflow, reflect recap, and session search tools work end-to-end', async () => {
+        const ownerPort = makePort();
+        const market = await runListMarketplace(ownerPort, { kind: 'mcp' });
+        expect(market.isError).toBe(false);
+        expect(JSON.parse(market.text).items).toHaveLength(1);
+        expect(JSON.parse(market.text).managedSecretSlots[0].key).toBe('YUNXIAO_TOKEN');
+
+        const toggle = await runManageExtensions(ownerPort, { action: 'enable', item_id: 'github' });
+        expect(toggle.isError).toBe(false);
+
+        const wf = await runWorkflowTool(ownerPort, { workflow: '/daily-recap', inputs: { hours: '24' } });
+        expect(wf.isError).toBe(false);
+        expect(JSON.parse(wf.text).prompt).toBe('Run recap');
+
+        const reflect = await runGetReflectRecap(ownerPort, { range_days: 'all' });
+        expect(reflect.isError).toBe(false);
+        expect(reflect.text).toContain('后端接口');
+
+        const searched = await runSearchSessions(ownerPort, { query: '后端' });
+        expect(searched.isError).toBe(false);
+        expect(JSON.parse(searched.text).totalMatched).toBe(1);
+    });
+
+    it('Tier 5: manage_lan_ssh generates setup scripts, tests/saves, and removes personal devices', async () => {
+        const memberPort = makePort({ actorRole: 'member', isSharedRuntime: true });
+        const status = await runManageLanSsh(memberPort, { action: 'status' });
         expect(status.isError).toBe(false);
         const statusData = JSON.parse(status.text);
         expect(statusData.suggestedNextAlias).toBe('my-pc-2');
         expect(statusData.multiMachineSupported).toBe(true);
 
-        const setupWin = await runManageLanSsh(port, { action: 'get_setup_command', os: 'windows' });
+        const setupWin = await runManageLanSsh(memberPort, { action: 'get_setup_command', os: 'windows' });
         expect(setupWin.isError).toBe(false);
         const winData = JSON.parse(setupWin.text);
         expect(winData.command).toContain('administrators_authorized_keys');
         expect(winData.command).toContain('ssh-ed25519 AAAAC3Nza');
 
-        const saved = await runManageLanSsh(port, {
+        const saved = await runManageLanSsh(memberPort, {
             action: 'test_and_save',
             alias: 'office-win',
             host: '192.168.1.88',
@@ -210,16 +260,471 @@ describe('Yulor platform & routine MCP tools', () => {
             os: 'windows',
         });
         expect(saved.isError).toBe(false);
-        expect(saved.text).toContain('office-win');
+        expect(saved.text).toContain('ssh office-win');
 
-        const removed = await runManageLanSsh(port, { action: 'remove', alias: 'office-win' });
+        const removed = await runManageLanSsh(memberPort, { action: 'remove', alias: 'office-win' });
         expect(removed.isError).toBe(false);
         expect(JSON.parse(removed.text).removed).toBe(true);
     });
 
-    it('sanitizeDiagnosticUrl strips query tokens, fragments, and userinfo from diagnostic URLs', () => {
-        expect(sanitizeDiagnosticUrl('https://user:pass@app.example.com/auth/callback?access_token=secret123&code=abc#id_token=xyz')).toBe('https://app.example.com/auth/callback');
-        expect(sanitizeDiagnosticUrl('https://app.example.com/api/items?page=2')).toBe('https://app.example.com/api/items');
+    it('Tier 6: admin governance tools succeed for admin and fail closed for member sessions', async () => {
+        const adminPort = makePort({ actorRole: 'admin', isSharedRuntime: false });
+        expect((await runAdminManageMarketplace(adminPort, { action: 'set_policy', item_id: 'github', policy: 'required' })).isError).toBe(false);
+        expect((await runAdminManageMembers(adminPort, { action: 'list_members' })).isError).toBe(false);
+        expect((await runAdminManageMembers(adminPort, { action: 'grant_member_item', member_id: 'acct_m1', item_id: 'yulor-desktop', enabled: true, locked: true })).isError).toBe(false);
+        expect((await runAdminManageMembers(adminPort, { action: 'set_member_secret', member_id: 'acct_m1', secret_key: 'YUNXIAO_TOKEN', secret_payload: { value: 'pt-secret' } })).isError).toBe(false);
+
+        const memberPort = makePort({ actorRole: 'member', isSharedRuntime: true });
+        expect((await runAdminManageMarketplace(memberPort, { action: 'set_policy', item_id: 'github', policy: 'required' })).isError).toBe(true);
+        expect((await runAdminManageMembers(memberPort, { action: 'list_members' })).isError).toBe(true);
+        expect(memberPort.marketplaceRequest).not.toHaveBeenCalled();
+    });
+
+    it('Tier 7: browser diagnostic URL sanitizer strips query tokens, userinfo, about:blank, and redacts data/blob URIs', () => {
+        expect(sanitizeDiagnosticUrl('https://app.example.com/api/orders?token=secret123&uid=42#frag')).toBe('https://app.example.com/api/orders');
         expect(sanitizeDiagnosticUrl('about:blank')).toBe('about:blank');
+        expect(sanitizeDiagnosticUrl('http://user:pass@bad host/path?secret=1')).toBe('http://bad host/path');
+        expect(sanitizeDiagnosticUrl('data:image/png;base64,AAAA')).toBe('data:[omitted]');
+        expect(sanitizeDiagnosticUrl('blob:https://app.example.com/uuid-123')).toBe('blob:[omitted]');
+    });
+
+    it('Tier 8: list_machines merges KV + local machine capabilities and attaches top-level quotaSummary', async () => {
+        const kv = createMemoryKv();
+        const now = Date.now();
+        await kv.set(
+            MACHINE_CAPABILITIES_KV_KEY,
+            JSON.stringify({
+                version: 1,
+                updatedAt: now,
+                machines: {
+                    'mach-win': {
+                        machineId: 'mach-win',
+                        hostname: 'workstation-win',
+                        platform: 'win32',
+                        agentVersion: '0.15.9',
+                        cliAvailability: { claude: false, codex: true, agy: true },
+                        cliAccounts: { codex: { poolId: 'codex-main', label: 'Team Codex' } },
+                        claudeProvider: 'native',
+                        modelCatalogs: {
+                            codex: {
+                                source: 'native',
+                                stale: false,
+                                runtimeVersion: '0.120.0',
+                                capturedAt: now - 5_000,
+                                models: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', isDefault: true }],
+                            },
+                            agy: {
+                                source: 'native',
+                                stale: false,
+                                runtimeVersion: '1.8.0',
+                                capturedAt: now - 4_000,
+                                models: [{ id: 'gemini-3-pro', name: 'Gemini 3 Pro', efforts: ['medium', 'high'], isDefault: true }],
+                            },
+                        },
+                        updatedAt: now - 2_000,
+                        secretLeak: 'must-never-appear',
+                    },
+                },
+            }),
+            -1,
+        );
+        await kv.set(
+            QUOTA_KV_KEY,
+            JSON.stringify({
+                providers: [],
+                machines: {
+                    'mach-win': {
+                        host: 'workstation-win',
+                        publishedAt: now - 1_000,
+                        providers: [
+                            {
+                                engine: 'codex',
+                                poolId: 'codex-main',
+                                plan: 'pro',
+                                capturedAt: now - 1_000,
+                                stale: false,
+                                refreshFailed: false,
+                                windows: [
+                                    { id: 'five_hour', remaining: 82, resetsAt: now + 3_600_000, durationMins: 300, pending: false },
+                                    { id: 'seven_day', remaining: 64, resetsAt: now + 86_400_000, durationMins: 10080, pending: false },
+                                ],
+                                usageCredits: { balance: 450, unlimited: false, capturedAt: now - 1_000, stale: false },
+                                resetCredits: null,
+                            },
+                        ],
+                    },
+                },
+            }),
+            -1,
+        );
+
+        const port = makePort({
+            kv,
+            readLocalCapabilities: () => ({
+                machineId: 'mach-mini',
+                hostname: 'MacMini',
+                platform: 'darwin',
+                agentVersion: '0.15.9',
+                cliAvailability: { claude: true, codex: true, agy: true },
+                cliAccounts: { claude: { poolId: 'claude-main', label: 'Primary' } },
+                claudeProvider: 'poe',
+                modelCatalogs: {
+                    claude: {
+                        source: 'poe',
+                        stale: false,
+                        runtimeVersion: '2.1.0',
+                        capturedAt: now - 1_000,
+                        models: [{ id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', isDefault: true }],
+                    },
+                },
+                updatedAt: now,
+            }),
+            readLocalQuota: vi.fn(async () => ({
+                providers: [
+                    {
+                        engine: 'claude',
+                        poolId: 'claude-main',
+                        plan: 'max',
+                        capturedAt: now - 500,
+                        stale: false,
+                        refreshFailed: false,
+                        windows: [
+                            { id: 'five_hour', remaining: 91, resetsAt: now + 7_200_000, durationMins: 300, pending: false },
+                            { id: 'seven_day', remaining: 77, resetsAt: now + 172_800_000, durationMins: 10080, pending: false },
+                        ],
+                        resetCredits: null,
+                    },
+                ],
+            })),
+            readPoeBalance: vi.fn(async () => ({ points: 18500, status: 'ok', stale: false, capturedAt: now })),
+        });
+
+        const res = await runListMachines(port, { include_offline: true });
+        expect(res.isError).toBe(false);
+        expect(res.text).not.toContain('must-never-appear');
+        const parsed = JSON.parse(res.text);
+
+        const mini = parsed.machines.find((m: any) => m.id === 'mach-mini');
+        const win = parsed.machines.find((m: any) => m.id === 'mach-win');
+        expect(mini).toMatchObject({
+            hostname: 'MacMini',
+            platform: 'darwin',
+            agentVersion: '0.15.9',
+            claudeProvider: 'poe',
+            cliAvailability: { claude: true, codex: true, agy: true },
+            cliAccounts: { claude: { poolId: 'claude-main', label: 'Primary' } },
+        });
+        expect(mini.modelCatalogs.claude.models[0]).toMatchObject({ id: 'claude-sonnet-4-6', efforts: ['low', 'medium', 'high'] });
+        expect(mini.capabilitiesUpdatedAt).toBeTruthy();
+
+        expect(win).toMatchObject({
+            hostname: 'workstation-win',
+            platform: 'win32',
+            agentVersion: '0.15.9',
+            claudeProvider: 'native',
+            cliAvailability: { claude: false, codex: true, agy: true },
+        });
+        expect(win.modelCatalogs.codex.models[0]).toMatchObject({ id: 'gpt-5.4', efforts: ['low', 'medium', 'high', 'xhigh'] });
+        expect(win.modelCatalogs.agy.models[0]).toMatchObject({ id: 'gemini-3-pro', efforts: ['medium', 'high'] });
+
+        expect(parsed.quotaSummary.source).toBe('merged-local-and-kv');
+        expect(parsed.quotaSummary.poe).toMatchObject({ points: 18500, status: 'ok', stale: false });
+        const codexSummary = parsed.quotaSummary.providers.find((p: any) => p.engine === 'codex');
+        const claudeSummary = parsed.quotaSummary.providers.find((p: any) => p.engine === 'claude');
+        expect(codexSummary).toMatchObject({
+            fiveHour: { remaining: 82 },
+            sevenDay: { remaining: 64 },
+            usageCredits: { balance: 450, unlimited: false, stale: false },
+            stale: false,
+            refreshFailed: false,
+        });
+        expect(claudeSummary).toMatchObject({
+            fiveHour: { remaining: 91 },
+            sevenDay: { remaining: 77 },
+        });
+
+        // Non-admin shared runtime member never receives host owner quotaSummary or KV capabilities
+        const memberPort = makePort({
+            kv,
+            actorRole: 'member',
+            isSharedRuntime: true,
+        });
+        const memberRes = JSON.parse((await runListMachines(memberPort, { include_offline: true })).text);
+        expect(memberRes.quotaSummary).toEqual({ source: 'none', providers: [] });
+        expect(memberRes.machines.find((m: any) => m.id === 'mach-win')?.cliAccounts).toBeUndefined();
+    });
+
+    it('Tier 8: get_quota_status merges fresher cross-machine KV windows with local quota and returns cliCapabilitiesByMachine', async () => {
+        const kv = createMemoryKv();
+        const now = Date.now();
+        await kv.set(
+            QUOTA_KV_KEY,
+            JSON.stringify({
+                providers: [],
+                machines: {
+                    'mach-win': {
+                        host: 'workstation-win',
+                        publishedAt: now - 500,
+                        providers: [
+                            {
+                                engine: 'codex',
+                                poolId: 'codex-shared',
+                                plan: 'pro',
+                                capturedAt: now - 500,
+                                stale: false,
+                                refreshFailed: false,
+                                windows: [{ id: 'five_hour', remaining: 94, resetsAt: now + 3_600_000, durationMins: 300, pending: false }],
+                                resetCredits: null,
+                            },
+                        ],
+                    },
+                },
+            }),
+            -1,
+        );
+        await kv.set(
+            MACHINE_CAPABILITIES_KV_KEY,
+            JSON.stringify({
+                version: 1,
+                updatedAt: now,
+                machines: {
+                    'mach-win': {
+                        machineId: 'mach-win',
+                        hostname: 'workstation-win',
+                        platform: 'win32',
+                        agentVersion: '0.15.9',
+                        cliAvailability: { claude: false, codex: true, agy: true },
+                        claudeProvider: 'native',
+                        modelCatalogs: {
+                            codex: {
+                                source: 'native',
+                                stale: false,
+                                runtimeVersion: '0.120.0',
+                                capturedAt: now,
+                                models: [
+                                    { id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+                                    { id: 'gpt-5.3-codex-spark', name: 'Spark', efforts: ['low', 'medium'] },
+                                ],
+                            },
+                        },
+                        updatedAt: now,
+                    },
+                },
+            }),
+            -1,
+        );
+
+        const port = makePort({
+            kv,
+            readLocalQuota: vi.fn(async () => ({
+                providers: [
+                    {
+                        engine: 'codex',
+                        poolId: 'codex-shared',
+                        plan: 'pro',
+                        capturedAt: now - 90 * 60_000,
+                        stale: true,
+                        refreshFailed: true,
+                        windows: [{ id: 'five_hour', remaining: 12, resetsAt: now + 1_800_000, durationMins: 300, pending: false }],
+                        resetCredits: null,
+                    },
+                ],
+            })),
+        });
+
+        const res = await runGetQuotaStatus(port, { include_usage_hours: 12 });
+        expect(res.isError).toBe(false);
+        const parsed = JSON.parse(res.text);
+        expect(parsed.quotaSource).toBe('merged-local-and-kv');
+        // Fresher non-stale WinPC sample (94%) wins over stale local sample (12%) for the shared pool
+        expect(parsed.providerQuota.providers[0]).toMatchObject({
+            engine: 'codex',
+            poolId: 'codex-shared',
+            stale: false,
+            windows: [expect.objectContaining({ id: 'five_hour', remaining: 94 })],
+        });
+        expect(parsed.providerQuota.machines['mach-win']).toBeDefined();
+        expect(parsed.providerQuota.machines['mach-mini']).toBeDefined();
+        expect(parsed.cliCapabilitiesByMachine['mach-win']).toMatchObject({
+            hostname: 'workstation-win',
+            platform: 'win32',
+            cliAvailability: { claude: false, codex: true, agy: true },
+            claudeProvider: 'native',
+            modelsByCli: {
+                codex: {
+                    defaultModel: 'gpt-5.4',
+                    modelIds: ['gpt-5.4', 'gpt-5.3-codex-spark'],
+                    effortsByModel: {
+                        'gpt-5.4': ['low', 'medium', 'high', 'xhigh'],
+                        'gpt-5.3-codex-spark': ['low', 'medium'],
+                    },
+                },
+            },
+        });
+    });
+
+    it('Tier 9: list_machines and get_quota_status report real-time host & account concurrency with zero cross-account leaks', async () => {
+        const kv = createMemoryKv();
+        const now = Date.now();
+        await kv.set(
+            MACHINE_CAPABILITIES_KV_KEY,
+            JSON.stringify({
+                version: 1,
+                updatedAt: now,
+                machines: {
+                    'mach-mini': {
+                        machineId: 'mach-mini',
+                        hostname: 'MacMini',
+                        platform: 'darwin',
+                        agentVersion: '0.15.9',
+                        cliAvailability: { claude: true, codex: true, agy: true },
+                        claudeProvider: 'native',
+                        modelCatalogs: {},
+                        concurrency: {
+                            activeTotal: 9,
+                            activeOwner: 4,
+                            activeShared: 5,
+                            maxOwner: 12,
+                            maxSharedAccount: 6,
+                            maxMachineTotal: 30,
+                            ownerRemaining: 8,
+                            machineRemaining: 21,
+                            unlimited: false,
+                        },
+                        updatedAt: now,
+                    },
+                    'mach-win': {
+                        machineId: 'mach-win',
+                        hostname: 'workstation-win',
+                        platform: 'win32',
+                        agentVersion: '0.15.9',
+                        cliAvailability: { claude: false, codex: true, agy: true },
+                        claudeProvider: 'native',
+                        modelCatalogs: {},
+                        concurrency: {
+                            activeTotal: 1,
+                            activeOwner: 1,
+                            activeShared: 0,
+                            maxOwner: 0,
+                            maxSharedAccount: 0,
+                            maxMachineTotal: 0,
+                            ownerRemaining: null,
+                            machineRemaining: null,
+                            unlimited: true,
+                        },
+                        updatedAt: now,
+                    },
+                },
+            }),
+            -1,
+        );
+
+        const ownerPort = makePort({
+            kv,
+            hubWorkerSessionIds: () => ['sess-owner-2', 'sess-archived-worker'],
+        });
+
+        const listRes = JSON.parse((await runListMachines(ownerPort, { include_offline: true })).text);
+        const mini = listRes.machines.find((m: any) => m.id === 'mach-mini');
+        const win = listRes.machines.find((m: any) => m.id === 'mach-win');
+        expect(mini.concurrency).toMatchObject({
+            activeTotal: 9,
+            activeOwner: 4,
+            activeShared: 5,
+            maxOwner: 12,
+            maxMachineTotal: 30,
+            ownerRemaining: 8,
+            machineRemaining: 21,
+            unlimited: false,
+            currentAccountActive: 2, // sess-owner-1 (self) + sess-owner-2 (directory on MacMini)
+        });
+        expect(win.concurrency).toMatchObject({
+            activeTotal: 1,
+            ownerRemaining: null,
+            machineRemaining: null,
+            unlimited: true,
+            currentAccountActive: 0,
+        });
+        expect(listRes.currentAccountConcurrency).toEqual({
+            totalActiveSessions: 2,
+            activeByMachine: { MacMini: 2 },
+            activeHubWorkers: {
+                liveCount: 1,
+                totalBound: 2,
+                liveSessionIds: ['sess-owner-2'],
+            },
+        });
+
+        // get_quota_status ALSO reports currentAccountConcurrency and per-machine concurrency
+        const quotaRes = JSON.parse((await runGetQuotaStatus(ownerPort, {})).text);
+        expect(quotaRes.currentAccountConcurrency).toEqual({
+            totalActiveSessions: 2,
+            activeByMachine: { MacMini: 2 },
+            activeHubWorkers: {
+                liveCount: 1,
+                totalBound: 2,
+                liveSessionIds: ['sess-owner-2'],
+            },
+        });
+        expect(quotaRes.cliCapabilitiesByMachine['mach-mini'].concurrency).toMatchObject({
+            activeTotal: 9,
+            ownerRemaining: 8,
+            machineRemaining: 21,
+            currentAccountActive: 2,
+        });
+
+        // Fallback when daemon KV has no concurrency yet: readLocalConcurrencyLimits computes local headroom
+        const fallbackPort = makePort({
+            readLocalConcurrencyLimits: () => ({ maxOwner: 8, maxSharedAccount: 4, maxMachineTotal: 16 }),
+            readLocalCapabilities: () => ({
+                machineId: 'mach-mini',
+                hostname: 'MacMini',
+                platform: 'darwin',
+                agentVersion: '0.15.9',
+                cliAvailability: { claude: true, codex: true, agy: true },
+                claudeProvider: 'native',
+                modelCatalogs: {},
+                updatedAt: now,
+            }),
+        });
+        const fallbackRes = JSON.parse((await runListMachines(fallbackPort, { include_offline: false })).text);
+        expect(fallbackRes.machines[0].concurrency).toMatchObject({
+            activeTotal: 2,
+            activeOwner: 2,
+            maxOwner: 8,
+            ownerRemaining: 6,
+            machineRemaining: 14,
+            unlimited: false,
+        });
+
+        // Shared-runtime member sees ONLY its own concurrencyLimits + active count, never host owner/shared counts
+        const memberPort = makePort({
+            kv,
+            actorRole: 'member',
+            isSharedRuntime: true,
+            fetchMachines: vi.fn(async () => [
+                {
+                    id: 'mach-mini',
+                    name: 'MacMini',
+                    active: true,
+                    activeAt: now,
+                    updatedAt: now,
+                    concurrencyLimits: { accountLimit: 6, machineTotalLimit: 30 },
+                },
+            ]),
+            listDirectorySessions: vi.fn(async () => [
+                { sessionId: 'sess-member-2', descriptor: { machine: 'MacMini', engine: 'codex', title: 'Member worker' }, updatedAt: '2026-12-05T12:00:00Z' },
+            ]),
+        });
+        const memberRes = JSON.parse((await runListMachines(memberPort, { include_offline: false })).text);
+        expect(memberRes.machines[0].concurrency).toEqual({
+            currentAccountActive: 2,
+            accountLimit: 6,
+            accountRemaining: 4,
+            machineTotalLimit: 30,
+            unlimited: false,
+        });
+        expect(memberRes.machines[0].concurrency.activeOwner).toBeUndefined();
+        expect(memberRes.machines[0].concurrency.activeShared).toBeUndefined();
     });
 });

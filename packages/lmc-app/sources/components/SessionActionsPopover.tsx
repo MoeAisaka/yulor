@@ -1,3 +1,5 @@
+import { accountMe } from '@/sync/apiAccounts';
+import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { ScrollView, Modal as RNModal, Platform, View, useWindowDimensions } from 'react-native';
@@ -18,6 +20,7 @@ import {
 import { MobileGlassSurface } from './MobileGlass';
 import { AnimatedPopup, LocalBlurHalo } from './AnimatedOverlay';
 import { isSecondaryPressEvent } from '@/utils/pointerEvents';
+import { t } from '@/text';
 
 export type SessionActionsAnchor =
     | {
@@ -144,6 +147,15 @@ export function SessionActionsPopover({
     const safeArea = useSafeAreaInsets();
     const { height: windowHeight, width: windowWidth } = useWindowDimensions();
     const session = useSession(sessionId);
+    const [sharingAvailable, setSharingAvailable] = React.useState(false);
+    React.useEffect(() => {
+        let active = true;
+        setSharingAvailable(false);
+        if (visible && session && !session.shared) void accountMe().then(me => {
+            if (active) setSharingAvailable(me.capabilities.sessionSharing);
+        }).catch(() => {});
+        return () => { active = false; };
+    }, [visible, sessionId, session?.shared]);
     const { actionItems: actions } = useSessionQuickActions(session!, {
         onAfterArchive,
         onAfterDelete,
@@ -157,7 +169,7 @@ export function SessionActionsPopover({
             return null;
         }
 
-        const estimatedHeight = actions.length * WEB_MENU_ITEM_HEIGHT;
+        const estimatedHeight = (actions.length + (session?.shared ? 0 : 1) + (sharingAvailable ? 1 : 0)) * WEB_MENU_ITEM_HEIGHT;
         const leftBase = anchor.type === 'point'
             ? anchor.x
             : anchor.x + anchor.width - WEB_MENU_WIDTH;
@@ -174,7 +186,7 @@ export function SessionActionsPopover({
             left: Math.max(WEB_MENU_MARGIN, Math.min(windowWidth - WEB_MENU_WIDTH - WEB_MENU_MARGIN, leftBase)),
             top: Math.max(WEB_MENU_MARGIN, Math.min(windowHeight - estimatedHeight - WEB_MENU_MARGIN, topBase)),
         };
-    }, [actions.length, anchor, windowHeight, windowWidth]);
+    }, [actions.length, sharingAvailable, session?.shared, anchor, windowHeight, windowWidth]);
 
     const handleActionPress = React.useCallback((action: SessionActionItem) => {
         if (action.disabled) return;
@@ -293,6 +305,14 @@ export function SessionActionsPopover({
             </Pressable>
         );
     });
+
+    if (sharingAvailable && !session.shared) actionItems.push(
+        <Pressable key="sharing" accessibilityRole="button" onPress={() => runWhenArmed(() => { onClose(); openResourceSharing('session', sessionId); })}
+            style={({ pressed }) => [styles.menuItem, Platform.OS !== 'web' && pressed && styles.menuItemPressed]}>
+            <Ionicons color={colors.text} name="share-social-outline" size={18} />
+            <Text style={[styles.menuItemLabel, { color: colors.text }]}>{t('lmc.sharing.settingsTitle')}</Text>
+        </Pressable>
+    );
 
     const nativeContent = (
         <>

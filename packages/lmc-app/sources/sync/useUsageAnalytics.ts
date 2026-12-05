@@ -1,72 +1,253 @@
 import * as React from 'react';
 import { AppState, Platform } from 'react-native';
-import { UsageRecordSchema, type UsageRecord } from 'lmc-wire';
+import type { UsageRecord } from 'lmc-wire';
 import { apiSocket } from './apiSocket';
+import { storage } from './storage';
 import { usageQueryRange, type UsagePeriod } from './usageAnalytics';
 import { t } from '@/text';
 
-export type UsageAnalyticsState = { records: UsageRecord[]; loading: boolean; error: string | null;
-    collectedSince: number | null; updatedAt: number | null; now: number };
+export type UsageAnalyticsState = {
+    records: UsageRecord[];
+    loading: boolean;
+    error: string | null;
+    collectedSince: number | null;
+    updatedAt: number | null;
+    now: number;
+};
+
+interface CachedAccountUsage {
+    accountKey: string;
+    records: Map<string, UsageRecord>;
+    coveredRanges: Array<{ start: number; end: number; since: number }>;
+    collectedSince: number | null;
+    updatedAt: number | null;
+}
+
+const MAX_CACHED_RECORDS = 120_000;
+let accountCache: CachedAccountUsage | null = null;
+
+function currentAccountKey(): string {
+    const profile = storage.getState().profile;
+    return profile?.id || '__anonymous__';
+}
+
+function getAccountCache(): CachedAccountUsage {
+    const key = currentAccountKey();
+    if (!accountCache || accountCache.accountKey !== key) {
+        accountCache = {
+            accountKey: key,
+            records: new Map(),
+            coveredRanges: [],
+            collectedSince: null,
+            updatedAt: null,
+        };
+    }
+    return accountCache;
+}
+
+/** Fast structural guard avoiding per-row Zod overhead across tens of thousands of records on mobile. */
+function coerceUsageRecord(raw: unknown): UsageRecord | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const r = raw as Record<string, unknown>;
+    const engine = r.engine;
+    if (engine !== 'claude' && engine !== 'codex' && engine !== 'agy') return null;
+    if (typeof r.key !== 'string' || typeof r.sessionId !== 'string' || typeof r.machineId !== 'string') return null;
+    if (typeof r.occurredAt !== 'number' || !Number.isFinite(r.occurredAt)) return null;
+    const tokens = r.tokens as Record<string, unknown> | null | undefined;
+    if (!tokens || typeof tokens !== 'object') return null;
+    const input = tokens.input, output = tokens.output, cacheRead = tokens.cacheRead, cacheWrite = tokens.cacheWrite;
+    if (
+        typeof input !== 'number' || !Number.isFinite(input) || input < 0
+        || typeof output !== 'number' || !Number.isFinite(output) || output < 0
+        || typeof cacheRead !== 'number' || !Number.isFinite(cacheRead) || cacheRead < 0
+        || typeof cacheWrite !== 'number' || !Number.isFinite(cacheWrite) || cacheWrite < 0
+    ) {
+        return null;
+    }
+    return raw as UsageRecord;
+}
+
+function selectRecordsInRange(records: Map<string, UsageRecord>, start: number, end: number): UsageRecord[] {
+    const out: UsageRecord[] = [];
+    for (const r of records.values()) {
+        if (r.occurredAt >= start && r.occurredAt < end) out.push(r);
+    }
+    return out;
+}
+
+function findCoveringWatermark(cache: CachedAccountUsage, start: number, end: number, now: number): number {
+    let bestSince = 0;
+    for (const cov of cache.coveredRanges) {
+        const coversEnd = cov.end >= end || (Math.abs(now - cov.end) < 6 * 3600_000 && Math.abs(now - end) < 6 * 3600_000);
+        if (cov.start <= start && coversEnd && cov.since > 0 && cov.since <= end) {
+            if (cov.since > bestSince) bestSince = cov.since;
+        }
+    }
+    return bestSince;
+}
+
+function recordCoveredRange(cache: CachedAccountUsage, start: number, end: number, since: number): void {
+    const next = cache.coveredRanges.filter((r) => !(r.start >= start && r.end <= end));
+    next.push({ start, end, since });
+    cache.coveredRanges = next.slice(-12);
+}
+
+function pruneCacheIfNeeded(cache: CachedAccountUsage): void {
+    if (cache.records.size <= MAX_CACHED_RECORDS) return;
+    const cutoff = Date.now() - 45 * 86400_000;
+    for (const [k, r] of cache.records) {
+        if (r.occurredAt < cutoff) cache.records.delete(k);
+    }
+}
+
+export function resetUsageAnalyticsCache(): void {
+    accountCache = null;
+}
+
 export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
-    const [state, setState] = React.useState<UsageAnalyticsState>({ records: [], loading: true, error: null, collectedSince: null, updatedAt: null, now: Date.now() });
+    const [state, setState] = React.useState<UsageAnalyticsState>(() => {
+        const now = Date.now();
+        const range = usageQueryRange(period, now, monthOffset);
+        const cache = getAccountCache();
+        const cached = selectRecordsInRange(cache.records, range.start, range.end);
+        return {
+            records: cached,
+            loading: true,
+            error: null,
+            collectedSince: cache.collectedSince,
+            updatedAt: cache.updatedAt,
+            now,
+        };
+    });
     const refreshRef = React.useRef(() => {});
     React.useEffect(() => {
-        let disposed = false, busy = false, since = 0, rangeStart = 0;
-        const records = new Map<string, UsageRecord>();
+        let disposed = false, busy = false;
         const abort = new AbortController();
-        setState({ records: [], loading: true, error: null, collectedSince: null, updatedAt: null, now: Date.now() });
-        const refresh = async () => {
-            if (busy || (Platform.OS === 'web' && document.hidden)) return;
+        const cache = getAccountCache();
+        const initNow = Date.now();
+        const initRange = usageQueryRange(period, initNow, monthOffset);
+        const initialCached = selectRecordsInRange(cache.records, initRange.start, initRange.end);
+        setState({
+            records: initialCached,
+            loading: true,
+            error: null,
+            collectedSince: cache.collectedSince,
+            updatedAt: cache.updatedAt,
+            now: initNow,
+        });
+
+        const refresh = async (forceFull = false) => {
+            if (busy) return;
             busy = true;
-            setState(s => ({ ...s, loading: true }));
-            const now = Date.now(), range = usageQueryRange(period, now, monthOffset);
-            if (range.start !== rangeStart) { since = 0; rangeStart = range.start; records.clear(); }
+            setState((s) => ({ ...s, loading: true, error: null }));
+            const now = Date.now();
+            const range = usageQueryRange(period, now, monthOffset);
+            const activeCache = getAccountCache();
+            const since = forceFull ? 0 : findCoveringWatermark(activeCache, range.start, range.end, now);
             try {
-                let cursor: string | undefined, snapshotAt: number | undefined, collectedSince: number | null = null;
-                const changes = new Map<string, UsageRecord>();
+                let cursor: string | undefined, snapshotAt: number | undefined;
+                let collectedSince: number | null = activeCache.collectedSince;
+                let receivedAny = false;
                 do {
                     const pageAbort = new AbortController();
                     const cancel = () => pageAbort.abort();
                     abort.signal.addEventListener('abort', cancel, { once: true });
-                    const timeout = setTimeout(cancel, 20_000);
+                    const timeout = setTimeout(cancel, 25_000);
                     let response: Response;
                     try {
-                        response = await apiSocket.request('/v2/usage/query', { method: 'POST',
-                            headers: { 'Content-Type': 'application/json' }, signal: pageAbort.signal,
-                            body: JSON.stringify({ ...range, updatedSince: since || undefined, cursor, snapshotAt }) });
-                    } finally { clearTimeout(timeout); abort.signal.removeEventListener('abort', cancel); }
-                    if (!response.ok) throw new Error(response.status === 404 ? t('lmc.usage.errUsageCenterUpgrade') : t('lmc.usage.errUsageLoadFailed'));
-                    const page = await response.json();
-                    if (!Array.isArray(page.records) || !Number.isFinite(page.snapshotAt)) throw new Error(t('lmc.usage.errUsageInvalid'));
-                    for (const value of page.records) {
-                        const record = UsageRecordSchema.parse(value);
-                        changes.set(`${record.sessionId}:${record.key}`, record);
+                        response = await apiSocket.request('/v2/usage/query', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            signal: pageAbort.signal,
+                            body: JSON.stringify({
+                                ...range,
+                                updatedSince: since || undefined,
+                                cursor,
+                                snapshotAt,
+                            }),
+                        });
+                    } finally {
+                        clearTimeout(timeout);
+                        abort.signal.removeEventListener('abort', cancel);
                     }
-                    if (page.nextCursor && page.nextCursor === cursor) throw new Error(t('lmc.usage.errUsagePagination'));
-                    cursor = page.nextCursor ?? undefined; snapshotAt = page.snapshotAt; collectedSince = page.collectedSince;
+                    if (!response.ok) {
+                        throw new Error(response.status === 404 ? t('lmc.usage.errUsageCenterUpgrade') : t('lmc.usage.errUsageLoadFailed'));
+                    }
+                    const page = await response.json();
+                    if (!Array.isArray(page.records) || !Number.isFinite(page.snapshotAt)) {
+                        throw new Error(t('lmc.usage.errUsageInvalid'));
+                    }
+                    for (const value of page.records) {
+                        const record = coerceUsageRecord(value);
+                        if (record) {
+                            activeCache.records.set(`${record.sessionId}:${record.key}`, record);
+                            receivedAny = true;
+                        }
+                    }
+                    if (page.nextCursor && page.nextCursor === cursor) {
+                        throw new Error(t('lmc.usage.errUsagePagination'));
+                    }
+                    cursor = page.nextCursor ?? undefined;
+                    snapshotAt = page.snapshotAt;
+                    if (typeof page.collectedSince === 'number' || page.collectedSince === null) {
+                        collectedSince = page.collectedSince;
+                        if (collectedSince !== null) activeCache.collectedSince = collectedSince;
+                    }
+                    // Render progressively as each page arrives so 30d/month views populate immediately.
+                    if (!disposed && cursor && receivedAny) {
+                        setState({
+                            records: selectRecordsInRange(activeCache.records, range.start, range.end),
+                            loading: true,
+                            error: null,
+                            collectedSince: activeCache.collectedSince,
+                            updatedAt: Date.now(),
+                            now,
+                        });
+                    }
                 } while (cursor && !disposed);
                 if (disposed) return;
-                for (const [key, record] of changes) records.set(key, record);
-                for (const [key, record] of records) if (record.occurredAt < range.start || record.occurredAt >= range.end) records.delete(key);
                 // Overlap covers client/server clock skew and records produced
                 // between this request's end time and the server snapshot.
-                since = Math.max(0, Math.min(snapshotAt!, range.end) - 300_000);
-                setState({ records: [...records.values()], loading: false, error: null, updatedAt: now, collectedSince, now });
+                const nextSince = Math.max(0, Math.min(snapshotAt!, range.end) - 300_000);
+                recordCoveredRange(activeCache, range.start, range.end, nextSince);
+                pruneCacheIfNeeded(activeCache);
+                activeCache.updatedAt = now;
+                setState({
+                    records: selectRecordsInRange(activeCache.records, range.start, range.end),
+                    loading: false,
+                    error: null,
+                    collectedSince: activeCache.collectedSince,
+                    updatedAt: now,
+                    now,
+                });
             } catch (error) {
-                if (!disposed) setState(s => ({ ...s, loading: false, error: error instanceof Error && error.name === 'AbortError'
-                    ? t('lmc.usage.errUsageTimeout') : error instanceof Error ? error.message : t('lmc.usage.errUsageGeneric'), now }));
-            } finally { busy = false; }
+                if (!disposed) {
+                    setState((s) => ({
+                        ...s,
+                        loading: false,
+                        error: error instanceof Error && error.name === 'AbortError'
+                            ? t('lmc.usage.errUsageTimeout')
+                            : error instanceof Error ? error.message : t('lmc.usage.errUsageGeneric'),
+                        now,
+                    }));
+                }
+            } finally {
+                busy = false;
+            }
         };
-        refreshRef.current = () => { void refresh(); };
-        void refresh();
-        const timer = setInterval(() => {
-            if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) return;
-            void refresh();
-        }, 30_000);
-        const visible = () => { if (!document.hidden) void refresh(); };
-        const sub = AppState.addEventListener('change', state => { if (state === 'active') void refresh(); });
+        refreshRef.current = () => { void refresh(false); };
+        void refresh(false);
+        const timer = setInterval(() => { void refresh(false); }, 30_000);
+        const visible = () => { if (!document.hidden) void refresh(false); };
+        const sub = AppState.addEventListener('change', (nextState) => { if (nextState === 'active') void refresh(false); });
         if (Platform.OS === 'web') document.addEventListener('visibilitychange', visible);
-        return () => { disposed = true; abort.abort(); clearInterval(timer); sub.remove(); if (Platform.OS === 'web') document.removeEventListener('visibilitychange', visible); };
+        return () => {
+            disposed = true;
+            abort.abort();
+            clearInterval(timer);
+            sub.remove();
+            if (Platform.OS === 'web') document.removeEventListener('visibilitychange', visible);
+        };
     }, [period, monthOffset]);
     return { ...state, refresh: () => refreshRef.current() };
 }

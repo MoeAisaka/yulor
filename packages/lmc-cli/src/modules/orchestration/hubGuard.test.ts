@@ -76,14 +76,14 @@ it.each([
     }
 });
 
-it('exposes personal platform + manage_lan_ssh tools with per-session Bearer auth token and no commercial admin tools', async () => {
+it('hides admin governance tools from member sessions while keeping common + manage_lan_ssh tools', async () => {
     const register = vi.spyOn(McpServer.prototype, 'registerTool');
-    let server: McpServer | undefined;
+    let memberServer: McpServer | undefined;
     let running: Awaited<ReturnType<typeof startHappyServer>> | undefined;
     const mail = {} as any;
     const handoff = { isPending: () => false, submit: () => false };
     try {
-        server = createMcpServer(
+        memberServer = createMcpServer(
             async () => ({ success: true }),
             mail,
             handoff,
@@ -94,29 +94,33 @@ it('exposes personal platform + manage_lan_ssh tools with per-session Bearer aut
             null,
             async () => ({ state: 'ready' }),
             async () => ({ shares: [] }),
-            { sessionTitle: () => 'Personal Task' } as any,
+            { actorRole: 'member', isSharedRuntime: true, sessionTitle: () => 'Member Task' } as any,
             {} as any,
+            { role: 'member' },
         );
         running = await startHappyServer(
-            { sessionId: 'personal-test', getMetadata: () => ({ name: 'Personal Task' }) } as any,
+            { sessionId: 'shared-member-test', getMetadata: () => ({ name: 'Member Task' }) } as any,
             mail,
             handoff,
-            { cwd: '/tmp', machineId: 'test' },
+            { cwd: '/tmp', machineId: 'test', actorRole: 'member' },
         );
         const registered = register.mock.calls.map(call => call[0] as string);
+        expect(running.actorRole).toBe('member');
+        expect(running.includeAdminTools).toBe(false);
         expect(running.authToken).toMatch(/^[a-f0-9]{64}$/);
-        expect(running.toolNames).toContain('manage_lan_ssh');
-        expect(running.toolNames).toContain('manage_extensions');
+        expect(running.excludeAccountTools).toBe(true);
+        expect(running.toolNames).not.toContain('manage_lan_ssh');
+        expect(running.toolNames).not.toContain('manage_extensions');
         expect(registered).toContain('manage_lan_ssh');
         expect(registered).toContain('spawn_worker');
         expect(registered).toContain('manage_extensions');
-        for (const removed of ['admin_manage_marketplace', 'admin_manage_members']) {
-            expect(registered).not.toContain(removed);
-            expect(running.toolNames).not.toContain(removed);
+        for (const forbidden of ['admin_manage_marketplace', 'admin_manage_members']) {
+            expect(registered).not.toContain(forbidden);
+            expect(running.toolNames).not.toContain(forbidden);
         }
     } finally {
         running?.stop();
         register.mockRestore();
-        await server?.close();
+        await memberServer?.close();
     }
 });

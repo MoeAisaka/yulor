@@ -37,6 +37,7 @@ import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig'
 import { normalizeRemotePermissionMode } from './utils/permissionMode';
 import { nativeTransportAvailable } from './native/interactiveProcess';
 import { nativeResumeIdentity } from './native/policy';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
 
 interface PermissionsField {
     date: number;
@@ -256,7 +257,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         if (target) session.client.sendSessionEvent({ type: 'engine-switch-cancelled', target });
         return { status: 'cancelled' };
     });
-    const nativeComputerAllowed = nativeTransportAvailable() && !session.sandboxConfig?.enabled;
+    const nativeComputerAllowed = nativeTransportAvailable() && !session.sandboxConfig?.enabled && !session.isSharedAccount && !getSharedRuntime();
     await session.client.updateMetadata(m => ({ ...m,
         claudeNativeActive: false,
         sessionCapabilities: { ...engineCapabilities('claude'), nativeComputer: nativeComputerAllowed, refresh: true, runtimeConfiguration: false },

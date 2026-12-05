@@ -1995,7 +1995,7 @@ export const zhTW: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `按每個活躍會話常駐約 0.5 GB 記憶體估算，滿載（${total} 個）約佔 ${gb} GB 記憶體。`,
             settingsRamUnlimitedNote: '單機總上限已設為不限制，高併發時請注意主機記憶體餘量。',
             settingsTotalOrderWarning: '提示：單帳號上限高於單機總上限，實際會優先觸發單機總上限。',
-            settingsResetDefault: '恢復預設 (6/12/30)',
+            settingsResetDefault: '恢復預設 (不限)',
             settingsSaved: '併發上限已儲存並立即生效',
             settingsUpgradeRequired: '請先升級該裝置的 Agent 後再遠端調整併發上限',
         },

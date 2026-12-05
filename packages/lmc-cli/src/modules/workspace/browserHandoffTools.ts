@@ -171,6 +171,11 @@ export interface BrowserHandoffInspectResult {
     error?: string;
 }
 
+/**
+ * Builds a self-contained DOM inspection script executed via CDP `Runtime.evaluate`
+ * for Browser Design Mode. Redacts password/OTP field values so credentials never
+ * enter prompts or transcripts.
+ */
 export function buildElementInspectorExpression(rawX: number, rawY: number): string {
     const x = Math.max(0, Math.min(VIEWPORT_WIDTH, Math.round(Number.isFinite(rawX) ? rawX : 0)));
     const y = Math.max(0, Math.min(VIEWPORT_HEIGHT, Math.round(Number.isFinite(rawY) ? rawY : 0)));
@@ -202,9 +207,13 @@ export function buildElementInspectorExpression(rawX: number, rawY: number): str
                 || /(passw|secret|token|otp|pin|cvv)/i.test(nameOrId);
         };
         const buildSelector = (node) => {
-            if (node.id && !/\\s/.test(node.id)) return '#' + esc(node.id);
+            if (node.id && !/\\s/.test(node.id)) {
+                return '#' + esc(node.id);
+            }
             const tid = node.getAttribute && (node.getAttribute('data-testid') || node.getAttribute('data-test-id'));
-            if (tid) return '[data-testid="' + String(tid).replace(/"/g, '\\\\"') + '"]';
+            if (tid) {
+                return '[data-testid="' + String(tid).replace(/"/g, '\\\\"') + '"]';
+            }
             const parts = [];
             let cur = node;
             for (let i = 0; i < 4 && cur && cur.nodeType === 1; i++) {
@@ -508,6 +517,7 @@ export class WorkspaceBrowserHandoffManager {
     private inflightRequests = new Map<string, { method: string; url: string; resourceType?: string; startedAt: number }>();
 
     constructor(
+        private readonly getAccountId: () => string,
         private readonly options: {
             lmcHomeDir?: string;
             onUpdate?: (meta: ActiveBrowserHandoffMeta | null) => void;
@@ -647,7 +657,7 @@ export class WorkspaceBrowserHandoffManager {
         this.options.onUpdate?.(next ? { ...next } : null);
     }
 
-    private handoffLocked = false;
+    private handoffLockedAccountId: string | null = null;
     private initializedWsUrl = '';
     private cachedTargets: CdpTarget[] = [];
     private cachedTargetsAt = 0;
@@ -666,37 +676,39 @@ export class WorkspaceBrowserHandoffManager {
     private setHandoffLock(active: boolean): void {
         const leaseOpts = { lmcHomeDir: this.options.lmcHomeDir };
         if (active) {
-            if (!this.handoffLocked) {
-                this.handoffLocked = true;
-                setIsolatedBrowserHandoffActive(true, leaseOpts);
-            } else {
-                touchIsolatedBrowser({ ...leaseOpts, force: true, renewHandoff: true });
+            const accountId = this.getAccountId();
+            if (this.handoffLockedAccountId && this.handoffLockedAccountId !== accountId) {
+                setIsolatedBrowserHandoffActive(this.handoffLockedAccountId, false, leaseOpts);
             }
-        } else if (this.handoffLocked) {
-            setIsolatedBrowserHandoffActive(false, leaseOpts);
-            this.handoffLocked = false;
+            this.handoffLockedAccountId = accountId;
+            setIsolatedBrowserHandoffActive(accountId, true, leaseOpts);
+        } else if (this.handoffLockedAccountId) {
+            setIsolatedBrowserHandoffActive(this.handoffLockedAccountId, false, leaseOpts);
+            this.handoffLockedAccountId = null;
         }
     }
 
     private async ensureInstance(force = false): Promise<IsolatedBrowserInstance> {
+        const accountId = this.getAccountId();
         const now = Date.now();
         if (
             !force
             && this.instance
+            && this.instance.accountId === accountId
             && this.cdp.isOpen()
             && (now - this.instanceCheckedAt) < WorkspaceBrowserHandoffManager.INSTANCE_CACHE_TTL_MS
         ) {
-            touchIsolatedBrowser({
+            touchIsolatedBrowser(accountId, {
                 lmcHomeDir: this.options.lmcHomeDir,
-                renewHandoff: this.handoffLocked,
+                renewHandoff: this.handoffLockedAccountId === accountId,
             });
             return this.instance;
         }
-        this.instance = await ensureIsolatedBrowser({ lmcHomeDir: this.options.lmcHomeDir });
+        this.instance = await ensureIsolatedBrowser(accountId, { lmcHomeDir: this.options.lmcHomeDir });
         this.instanceCheckedAt = now;
-        touchIsolatedBrowser({
+        touchIsolatedBrowser(accountId, {
             lmcHomeDir: this.options.lmcHomeDir,
-            renewHandoff: this.handoffLocked,
+            renewHandoff: this.handoffLockedAccountId === accountId,
         });
         return this.instance;
     }
@@ -719,6 +731,7 @@ export class WorkspaceBrowserHandoffManager {
         // Fast path: CDP WebSocket is already open and initialized for the active target.
         // Skips redundant /json/version, /json/list, and Emulation.setDeviceMetricsOverride
         // (which otherwise triggers a full Chrome re-layout & repaint on every single frame).
+        const accountId = this.getAccountId();
         if (
             !preferredId
             && !opts.refreshTargets
@@ -728,13 +741,14 @@ export class WorkspaceBrowserHandoffManager {
             && this.initializedWsUrl === this.cdp.currentUrl()
             && this.activeTargetId
             && this.instance
+            && this.instance.accountId === accountId
             && this.cachedTargets.length > 0
         ) {
             const cachedActive = this.cachedTargets.find((t) => t.id === this.activeTargetId);
             if (cachedActive) {
-                touchIsolatedBrowser({
+                touchIsolatedBrowser(accountId, {
                     lmcHomeDir: this.options.lmcHomeDir,
-                    renewHandoff: this.handoffLocked,
+                    renewHandoff: this.handoffLockedAccountId === accountId,
                 });
                 return { target: cachedActive, targets: this.cachedTargets };
             }

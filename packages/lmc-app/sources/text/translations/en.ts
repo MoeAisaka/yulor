@@ -1845,7 +1845,7 @@ export const en: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `At ~0.5 GB steady RAM per active session, full load (${total}) uses ~${gb} GB RAM.`,
             settingsRamUnlimitedNote: 'Machine-wide total limit is disabled (unlimited); monitor host memory under heavy concurrency.',
             settingsTotalOrderWarning: 'Note: an account limit exceeds the machine-wide total, so the machine-wide total will trigger first.',
-            settingsResetDefault: 'Reset defaults (6/12/30)',
+            settingsResetDefault: 'Reset defaults (Unlimited)',
             settingsSaved: 'Concurrency limits saved and applied immediately',
             settingsUpgradeRequired: 'Upgrade the Agent on this device first to adjust concurrency limits remotely',
         },

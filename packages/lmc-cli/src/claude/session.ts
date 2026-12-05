@@ -26,6 +26,8 @@ export class Session {
     readonly jsRuntime: JsRuntime;
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     readonly marketplaceCatalogPrompt?: string;
+    /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
+    readonly isSharedAccount: boolean;
 
     getRefreshSettings: () => { model?: string; effort?: string; permissionMode?: string; fastMode?: boolean } = () => ({});
     getNativeMode: () => EnhancedMode = () => ({});
@@ -77,6 +79,8 @@ export class Session {
         jsRuntime?: JsRuntime,
         /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
         marketplaceCatalogPrompt?: string,
+        /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
+        isSharedAccount?: boolean,
     }) {
         this.path = opts.path;
         this.api = opts.api;
@@ -94,6 +98,7 @@ export class Session {
         this.hookSettingsPath = opts.hookSettingsPath;
         this.jsRuntime = opts.jsRuntime ?? 'node';
         this.marketplaceCatalogPrompt = opts.marketplaceCatalogPrompt;
+        this.isSharedAccount = Boolean(opts.isSharedAccount);
 
         // Start keep alive
         this.client.keepAlive(this.thinking, this.mode);

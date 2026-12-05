@@ -59,10 +59,7 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
     React.useEffect(() => {
         if (!ticking) return;
         setNow(Date.now());
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            setNow(Date.now());
-        }, 1000);
+        const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
     }, [ticking, meta?.sessionConfigState, meta?.sessionConfigUpdatedAt]);
 

@@ -9,6 +9,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
 import { lmcCompleteSetup, lmcLogin, lmcSetupStatus } from '@/auth/lmcAuth';
 import { t } from '@/text';
+import { currentInvitation, clearInvitation } from '@/auth/invitation';
+import { getServerUrl } from '@/sync/serverConfig';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
 const USERNAME_PATTERN = /^[\p{L}\p{N}_-]{3,64}$/u;
@@ -84,18 +86,19 @@ export function LmcLogin() {
     const [setupMode, setSetupMode] = useState<{ needsSetup: boolean; tokenRequired: boolean }>({ needsSetup: false, tokenRequired: false });
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
+    const [invitation, setInvitation] = useState(currentInvitation);
 
     useEffect(() => {
-        if (auth.isAuthenticated) return;
+        if (invitation || auth.isAuthenticated) return;
         let active = true;
         void lmcSetupStatus().then((status) => {
             if (active) setSetupMode(status);
         });
         return () => { active = false; };
-    }, [auth.isAuthenticated]);
+    }, [invitation, auth.isAuthenticated]);
 
-    const isFirstRunSetup = setupMode.needsSetup;
-    const isRegistration = isFirstRunSetup;
+    const isFirstRunSetup = !invitation && setupMode.needsSetup;
+    const isRegistration = Boolean(invitation || isFirstRunSetup);
     const trimmedUsername = username.trim();
     const usernameValid = USERNAME_PATTERN.test(trimmedUsername);
     const strength = useMemo(() => evaluatePasswordStrength(password), [password]);
@@ -132,6 +135,19 @@ export function LmcLogin() {
                 const credentials = await lmcCompleteSetup(trimmedUsername, password, setupToken.trim() || undefined);
                 await auth.login(credentials.token, credentials.secret);
                 return;
+            }
+            if (invitation) {
+                const response = await fetch(getServerUrl() + '/v1/lmc/invitations/accept', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token: invitation, username: trimmedUsername, password }),
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(translateLmcServerMessage(result.error, result.code) || t('lmc.sharing.joinFailed'));
+                }
+                clearInvitation();
+                setInvitation(null);
             }
             const credentials = await lmcLogin(trimmedUsername, password);
             await auth.login(credentials.token, credentials.secret);
@@ -176,6 +192,12 @@ export function LmcLogin() {
         </View>
     );
 
+    if (invitation && auth.isAuthenticated) return <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 20, backgroundColor: theme.colors.surface }}>
+        <Text style={{ color: theme.colors.text, maxWidth: 360, lineHeight: 24 }}>{t('lmc.sharing.inviteAlreadySignedIn')}</Text>
+        <Pressable interaction="control" accessibilityRole="button" onPress={() => void auth.logout().catch(e => setError(e.message))} style={{ borderRadius: 8, padding: 16 }}><Text style={{ color: theme.colors.textLink }}>{t('lmc.sharing.signOutAndAcceptInvite')}</Text></Pressable>
+        {!!error && <Text accessibilityRole="alert" style={{ color: theme.colors.textDestructive }}>{error}</Text>}
+    </View>;
+
     return <ScrollView
         style={{ flex: 1, backgroundColor: theme.colors.surface }}
         contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}
@@ -184,6 +206,7 @@ export function LmcLogin() {
         <View style={{ width: '100%', maxWidth: 380 }}>
             <Image source={APP_LOGO} accessibilityLabel={APP_NAME} style={{ width: 56, height: 56, borderRadius: 14, marginBottom: 16 }} />
             <Text accessibilityRole="header" style={{ fontSize: 30, fontWeight: '700', color: theme.colors.text }}>{APP_NAME}</Text>
+            {invitation && <Text style={{ fontSize: 16, marginTop: 12, color: theme.colors.text }}>{t('lmc.sharing.invitePrompt')}</Text>}
             <Text style={{ fontSize: 15, marginTop: 10, marginBottom: 16, color: theme.colors.textSecondary }}>
                 {isFirstRunSetup ? t('lmc.login.setupSubtitle') : t('lmc.empty.loginSubtitle')}
             </Text>
@@ -330,12 +353,12 @@ export function LmcLogin() {
             <Pressable
                 interaction="control"
                 accessibilityRole="button"
-                accessibilityLabel={isFirstRunSetup ? t('lmc.login.createAdmin') : t('lmc.login.signIn')}
+                accessibilityLabel={isFirstRunSetup ? t('lmc.login.createAdmin') : (invitation ? t('lmc.sharing.createAccountAndJoin') : t('lmc.login.signIn'))}
                 disabled={submitDisabled}
                 onPress={submit}
                 style={{ marginTop: 20, borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', opacity: submitDisabled ? 0.5 : 1 }}
             >
-                {busy ? <ActivityIndicator color={theme.colors.surface} /> : <Text style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{isFirstRunSetup ? t('lmc.login.createAdmin') : t('lmc.login.signIn')}</Text>}
+                {busy ? <ActivityIndicator color={theme.colors.surface} /> : <Text style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{isFirstRunSetup ? t('lmc.login.createAdmin') : (invitation ? t('lmc.sharing.createAccountAndJoin') : t('lmc.login.signIn'))}</Text>}
             </Pressable>
             <Text style={{ marginTop: 18, color: theme.colors.textSecondary, lineHeight: 21 }}>{t('lmc.empty.loginFooter')}</Text>
         </View>

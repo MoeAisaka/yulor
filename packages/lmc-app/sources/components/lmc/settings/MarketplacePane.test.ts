@@ -7,25 +7,43 @@ const {
     mockMarketplaceState,
     refreshMock,
     updateSubscriptionMock,
+    setAdminPolicyMock,
     modalConfirmMock,
     modalAlertMock,
+    mockWindowWidth,
 } = vi.hoisted(() => ({
+    mockWindowWidth: { current: 1024 },
     mockMarketplaceState: {
         loaded: true,
         loading: false,
         error: null as string | null,
         data: {
             revision: 3,
+            isAdmin: true,
             summary: {
-                mcpActive: 3,
-                mcpTotal: 10,
+                mcpActive: 4,
+                mcpTotal: 12,
                 skillActive: 2,
                 skillTotal: 8,
                 workflowActive: 1,
                 workflowTotal: 5,
                 contextActive: 1,
                 contextTotal: 4,
+                managedSecretCount: 1,
             },
+            managedSecrets: [
+                {
+                    key: 'PROD_SSH',
+                    secretType: 'ssh' as const,
+                    description: 'Prod jumpbox',
+                    injectAsEnv: false,
+                    metadata: { alias: 'prod-jump', host: '10.0.1.8', port: '22', username: 'deploy', authMethod: 'private_key' as const },
+                    configuredFields: ['privateKey'],
+                    configured: true as const,
+                    updatedAt: 1,
+                    updatedBy: 'admin',
+                },
+            ],
             items: [
                 {
                     id: 'nowledge-mem',
@@ -37,12 +55,43 @@ const {
                     descriptionEn: 'Built-in personal memory graph',
                     category: 'core' as const,
                     icon: 'library-outline',
+                    policy: 'required' as const,
+                    coreLocked: false,
                     enabled: true,
+                    locked: true,
+                    lockReason: 'required' as const,
+                    managedByAdmin: false,
                     configured: true,
                     missingRequiredFields: [],
                     fields: [],
                     mcp: { serverName: 'nowledge-mem', transport: 'builtin' as const, fields: [] },
                     updatedAt: null,
+                },
+                {
+                    id: 'dingtalk-docs',
+                    kind: 'mcp' as const,
+                    scope: 'builtin' as const,
+                    name: '钉钉文档',
+                    nameEn: 'DingTalk Docs',
+                    description: '读写钉钉云文档',
+                    descriptionEn: 'Read and edit DingTalk Docs',
+                    category: 'collaboration' as const,
+                    icon: 'document-text-outline',
+                    policy: 'optional' as const,
+                    coreLocked: false,
+                    enabled: true,
+                    locked: true,
+                    lockReason: 'admin_managed' as const,
+                    managedByAdmin: true,
+                    configured: true,
+                    missingRequiredFields: [],
+                    fields: [{ key: 'url', configured: true, source: 'admin' as const, locked: true }],
+                    mcp: {
+                        serverName: 'dingtalk-docs',
+                        transport: 'http' as const,
+                        fields: [{ key: 'url', label: 'MCP 服务地址', secret: true, required: true, target: 'url' as const }],
+                    },
+                    updatedAt: 100,
                 },
                 {
                     id: 'fetch',
@@ -54,7 +103,12 @@ const {
                     descriptionEn: 'Web fetch',
                     category: 'docs' as const,
                     icon: 'cloud-download-outline',
+                    policy: 'optional' as const,
+                    coreLocked: false,
                     enabled: false,
+                    locked: false,
+                    lockReason: null,
+                    managedByAdmin: false,
                     configured: true,
                     missingRequiredFields: [],
                     fields: [],
@@ -71,7 +125,12 @@ const {
                     descriptionEn: 'Local Stdio MCP server',
                     category: 'custom' as const,
                     icon: 'terminal-outline',
+                    policy: 'optional' as const,
+                    coreLocked: false,
                     enabled: true,
+                    locked: false,
+                    lockReason: null,
+                    managedByAdmin: false,
                     installedLocally: true,
                     localSources: ['agy' as const],
                     localMachines: ['MacMini'],
@@ -91,7 +150,12 @@ const {
                     descriptionEn: 'Daily recap',
                     category: 'productivity' as const,
                     icon: 'today-outline',
+                    policy: 'required' as const,
+                    coreLocked: false,
                     enabled: true,
+                    locked: true,
+                    lockReason: 'required' as const,
+                    managedByAdmin: false,
                     configured: true,
                     missingRequiredFields: [],
                     fields: [],
@@ -106,6 +170,29 @@ const {
                     updatedAt: null,
                 },
                 {
+                    id: 'yulor-desktop',
+                    kind: 'mcp' as const,
+                    scope: 'builtin' as const,
+                    name: 'Yulor 桌面操作 (Computer Use)',
+                    nameEn: 'Yulor Computer Use (Desktop)',
+                    description: '跨平台桌面操作能力',
+                    descriptionEn: 'Desktop automation',
+                    category: 'core' as const,
+                    icon: 'desktop-outline',
+                    policy: 'optional' as const,
+                    coreLocked: false,
+                    requiresAdminGrant: true,
+                    enabled: false,
+                    locked: true,
+                    lockReason: 'admin_grant_required' as const,
+                    managedByAdmin: false,
+                    configured: true,
+                    missingRequiredFields: [],
+                    fields: [],
+                    mcp: { serverName: 'yulor-desktop', transport: 'builtin' as const, fields: [] },
+                    updatedAt: null,
+                },
+                {
                     id: 'ctx-mysql-ddl-spec',
                     kind: 'context' as const,
                     scope: 'builtin' as const,
@@ -115,7 +202,12 @@ const {
                     descriptionEn: 'InnoDB minimal-index DDL guidelines',
                     category: 'engineering' as const,
                     icon: 'server-outline',
+                    policy: 'optional' as const,
+                    coreLocked: false,
                     enabled: true,
+                    locked: false,
+                    lockReason: null,
+                    managedByAdmin: false,
                     configured: true,
                     missingRequiredFields: [],
                     fields: [],
@@ -130,6 +222,7 @@ const {
     },
     refreshMock: vi.fn().mockResolvedValue(undefined),
     updateSubscriptionMock: vi.fn().mockResolvedValue({ item: {} }),
+    setAdminPolicyMock: vi.fn().mockResolvedValue({ itemId: 'fetch', policy: 'required', revision: 4 }),
     modalConfirmMock: vi.fn().mockResolvedValue(true),
     modalAlertMock: vi.fn(),
 }));
@@ -142,7 +235,7 @@ vi.mock('react-native', () => ({
     ActivityIndicator: 'ActivityIndicator',
     Modal: 'RNModal',
     Platform: { OS: 'ios', select: (m: any) => m.ios ?? m.default },
-    useWindowDimensions: () => ({ width: 1024, height: 800 }),
+    useWindowDimensions: () => ({ width: mockWindowWidth.current, height: 800 }),
 }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
@@ -194,50 +287,55 @@ vi.mock('@/sync/apiMarketplace', () => ({
     useMarketplaceStore: () => ({ ...mockMarketplaceState, refresh: refreshMock }),
     estimateContextTokens: (c?: string) => (c?.trim() ? Math.max(1, Math.ceil(c.trim().length / 2)) : 0),
     updateMarketplaceSubscription: updateSubscriptionMock,
+    setAdminMarketplacePolicy: setAdminPolicyMock,
     deletePersonalMarketplaceItem: vi.fn(),
+    deleteAdminMarketplaceItem: vi.fn(),
     createPersonalMarketplaceItem: vi.fn(),
+    createAdminMarketplaceItem: vi.fn(),
     renderMarketplaceWorkflow: vi.fn(),
 }));
 
 import { MarketplacePane } from './MarketplacePane';
 
-describe('MarketplacePane (Personal Edition)', () => {
+describe('MarketplacePane', () => {
     beforeEach(() => {
+        mockWindowWidth.current = 1024;
         updateSubscriptionMock.mockClear();
+        setAdminPolicyMock.mockClear();
         refreshMock.mockClear();
     });
 
-    it('uses fixed 4-tab SegmentedTabs (MCP/Skills/Workflows/Contexts), removes admin policy UI, renders local discovered badges, and toggles items', async () => {
+    it('uses fixed 4-tab SegmentedTabs (MCP/Skills/Workflows/Contexts), renders admin-grant badge & managed credentials strip, and toggles optional items', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         let tree: any;
         await act(async () => {
             tree = create(React.createElement(MarketplacePane, {}));
         });
 
-        // SegmentedTabs must expose strictly MCP / Skills / Workflows / Contexts
+        // SegmentedTabs must expose strictly MCP / Skills / Workflows / Contexts (no 'all' tab)
         const seg = tree.root.findByProps({ testID: 'marketplace-kind-tabs' });
         expect(seg.props.items.map((i: any) => i.value)).toEqual(['mcp', 'skill', 'workflow', 'context']);
         expect(seg.props.selected).toBe('mcp');
 
-        // Personal Edition has no Admin Policy button or managed secrets strip
-        expect(tree.root.findAllByProps({ testID: 'marketplace-admin-mode-toggle' })).toHaveLength(0);
-        expect(tree.root.findAllByProps({ testID: 'marketplace-managed-secrets-strip' })).toHaveLength(0);
-
-        // Built-in MCPs render toggleable Switches; local discovered items render Installed badge
-        const nmemToggle = tree.root.findByProps({ testID: 'marketplace-toggle-nowledge-mem' });
-        expect(nmemToggle.props.value).toBe(true);
+        // Locked items (nowledge-mem, dingtalk-docs, ungranted yulor-desktop) must NOT render a Switch toggle
+        expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-nowledge-mem' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-dingtalk-docs' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-yulor-desktop' })).toHaveLength(0);
+        // Optional unlocked item (fetch) DOES render a Switch toggle
         const fetchToggle = tree.root.findByProps({ testID: 'marketplace-toggle-fetch' });
         expect(fetchToggle.props.value).toBe(false);
-        expect(tree.root.findAllByProps({ testID: 'marketplace-local-badge-local-mcp-chrome-bridge' })).toHaveLength(1);
 
         const allText = () => tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
         expect(allText()).toContain('Nowledge Mem (nmem)');
+        expect(allText()).toContain('需管理员授权');
+        expect(allText()).toContain('密钥已由管理员托管');
+        expect(allText()).toContain('PROD_SSH');
+        expect(allText()).toContain('ssh prod-jump');
         expect(allText()).toContain('chrome-bridge');
         expect(allText()).toContain('本机已配好 · AGY');
-        expect(allText()).toContain('本机发现');
-        expect(allText()).not.toContain('策略管理');
-        expect(allText()).not.toContain('需管理员授权');
-        expect(allText()).not.toContain('管理员已托管');
+        expect(allText()).toContain('仅宿主机本机');
+        expect(tree.root.findAllByProps({ testID: 'marketplace-local-badge-local-mcp-chrome-bridge' })).toHaveLength(1);
+        expect(allText()).not.toContain('全部 ');
 
         // Switch to Workflows tab and verify /daily-recap renders cleanly
         await act(async () => {
@@ -264,6 +362,23 @@ describe('MarketplacePane (Personal Edition)', () => {
             await fetchToggleAgain.props.onValueChange(true);
         });
         expect(updateSubscriptionMock).toHaveBeenCalledWith('fetch', { enabled: true });
+
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('moves summary, search, and filters inside the ScrollView on mobile widths so card list is not squeezed', async () => {
+        mockWindowWidth.current = 390;
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(MarketplacePane, {}));
+        });
+
+        expect(tree.root.findAllByProps({ testID: 'marketplace-compact-tabs-bar' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-sticky-controls' })).toHaveLength(0);
+        const scrollBody = tree.root.findByProps({ testID: 'marketplace-scroll-body' });
+        expect(scrollBody.findAllByProps({ testID: 'marketplace-scroll-controls' })).toHaveLength(1);
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();

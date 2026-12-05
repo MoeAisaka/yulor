@@ -9,6 +9,7 @@ import { isQueueMode, readQueueKey, readQueueMode } from './queueControlRequest'
  * persisting the consumption mode, and taking the two queue RPCs.
  */
 export type QueueSessionClient = {
+    claimSharedCommand?(key: string): Promise<boolean>;
     updateAgentState(handler: (state: AgentState) => AgentState): void;
     updateMetadata(handler: (metadata: Metadata) => Metadata): void;
     sendSessionEvent(event: { type: 'message'; message: string } | { type: 'queue-withdrawn'; key: string } | { type: 'queue-released'; keys: string[] }): void;
@@ -24,6 +25,7 @@ export type QueueSessionClient = {
  * left behind in agentState.
  */
 export function attachQueuePublisher<T>(queue: MessageQueue2<T>, client: QueueSessionClient, persistedMode: unknown): void {
+    if (client.claimSharedCommand) queue.setExecutionGuard(key => client.claimSharedCommand!(key));
     if (isQueueMode(persistedMode)) queue.setQueueMode(persistedMode);
     const publish = (snapshot: QueueSnapshotItem[]) => {
         client.updateAgentState((state) => ({ ...state, queue: snapshot.length > 0 ? snapshot : undefined }));

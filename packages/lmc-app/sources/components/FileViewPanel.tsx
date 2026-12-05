@@ -314,7 +314,6 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         const originalHash = fileState.originalHash;
 
         const interval = setInterval(async () => {
-            if (typeof document !== 'undefined' && document.hidden) return;
             const content = await readFileContent(sessionId, filePath);
             if (!content) return;
             const currentHash = await computeSHA256(content);

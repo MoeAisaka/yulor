@@ -41,6 +41,8 @@ import { collectMachineChoices } from '@/sync/machineChoices';
 import { isMachineOnline } from '@/utils/machineUtils';
 import { useRouter } from 'expo-router';
 import { newestModelCatalogs } from '@/sync/modelCatalogMetadata';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { openBotTriggersDialog } from '@/components/lmc/BotTriggersDialog';
 import { openCustomCliEnginesDialog } from '@/components/lmc/CustomCliEnginesDialog';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 
@@ -190,7 +192,9 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
     const { theme } = useUnistyles();
     const router = useRouter();
     const settingsNav = useSettingsNavigation();
+    const currentAccount = useCurrentLmcAccount();
     const isZh = isChineseLanguage(getCurrentLanguage());
+    const canManageBotTriggers = currentAccount.isAdmin || currentAccount.role === null;
     const [agentDefaultOverrides, setAgentDefaultOverrides] = useSettingMutable('agentDefaultOverrides');
     const machines = useAllMachines({ includeOffline: true });
     const catalogMetadata = React.useMemo(() => ({
@@ -350,7 +354,7 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                 </ItemGroup>
 
                 <ItemGroup
-                    title={isZh ? '扩展引擎插件' : 'Pluggable CLI Engines'}
+                    title={isZh ? '扩展引擎与自动化触发' : 'Pluggable Engines & Automation'}
                 >
                     <Item
                         title={isZh ? '自定义 CLI 引擎插件' : 'Custom CLI Agent Engines'}
@@ -358,6 +362,14 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                         icon={<Ionicons name="extension-puzzle-outline" size={26} color="#2563EB" />}
                         onPress={openCustomCliEnginesDialog}
                     />
+                    {canManageBotTriggers && (
+                        <Item
+                            title={isZh ? '外部事件触发器（Webhook / 机器人）' : 'External Event Bot Triggers'}
+                            subtitle={isZh ? '钉钉 / 云效 / GitHub 事件自动拉起 Worktree 与 Agent 会话' : 'DingTalk / Yunxiao / GitHub webhooks auto-spawn Worktree + Agent sessions'}
+                            icon={<Ionicons name="git-network-outline" size={26} color="#D97706" />}
+                            onPress={openBotTriggersDialog}
+                        />
+                    )}
                 </ItemGroup>
 
                 <ItemGroup

@@ -2,7 +2,9 @@ import { machineModelMetadata } from '@/sync/modelCatalogMetadata';
 import { getAvailableModels, getCatalogDefaultEffort, supportsModelFastMode } from '@/components/modelModeOptions';
 import { assertModelEffort, UnsupportedCodexEffortError } from '@/components/modelModeOptions';
 import * as React from 'react';
-import { useAllMachines, useSessions, useSetting } from '@/sync/storage';
+import { storage, useAllMachines, useSessions, useSetting } from '@/sync/storage';
+import { evaluateMachineConcurrency, parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
+import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDialog';
 import { getCodeAgentDefaults, resolveAgentDefaultConfig } from '@/sync/agentDefaults';
 import {
     machineSpawnNewSession,
@@ -179,6 +181,27 @@ export function useStartSessionFromDraft() {
         if (agentType === 'rig' && !rigCreation) {
             Modal.alert(t('common.error'), 'This machine cannot start Happy agent sessions');
             return false;
+        }
+        if (!rigCreation) {
+            const liveSessions: Session[] = typeof storage?.getState === 'function'
+                ? Object.values(storage.getState().sessions)
+                : (sessions ?? []).filter((item): item is Session => typeof item !== 'string');
+            const preflightConcurrency = evaluateMachineConcurrency({
+                machineId: machine.id,
+                sessions: liveSessions,
+                isSharedMachine: false,
+                machineMetadata: machine.metadata ?? null,
+            });
+            if (preflightConcurrency.atLimit) {
+                openConcurrencyLimitDialog({
+                    machineId: machine.id,
+                    machineName: machine.metadata?.displayName || machine.metadata?.host || undefined,
+                    isSharedMachine: false,
+                    actionKind: 'create',
+                    onContinue: () => { void startSessionRef.current(); },
+                });
+                return false;
+            }
         }
         const defaults = rigCreation
             ? {
@@ -402,7 +425,19 @@ export function useStartSessionFromDraft() {
                 if (!isMountedRef.current || run.canceled) return null;
 
                 if (result.type === 'error') {
-                    Modal.alert(t('common.error'), result.errorMessage);
+                    const limitHit = parseConcurrencyLimitError(result.errorMessage, result.errorCode, result.rawErrorMessage);
+                    if (limitHit) {
+                        openConcurrencyLimitDialog({
+                            machineId: machine.id,
+                            machineName: machine.metadata?.displayName || machine.metadata?.host || undefined,
+                            isSharedMachine: false,
+                            limitError: limitHit,
+                            actionKind: 'create',
+                            onContinue: () => { void startSessionRef.current(); },
+                        });
+                    } else {
+                        Modal.alert(t('common.error'), result.errorMessage);
+                    }
                     return null;
                 }
                 if (result.type === 'pending') {

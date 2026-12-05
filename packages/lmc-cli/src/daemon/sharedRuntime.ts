@@ -1,0 +1,418 @@
+import { existsSync, readFileSync, lstatSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { mkdir, writeFile, unlink } from 'node:fs/promises';
+import os from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import axios from 'axios';
+import { SharedRuntimeSchema, type SharedRuntime } from 'lmc-wire';
+import { configuration } from '@/configuration';
+import type { Credentials } from '@/persistence';
+import type { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
+import { isInsideRoot, listSharedAccountProjects, resolveSharedAccountWorkspacePaths } from './sharedAccountWorkspace';
+import {
+    formatConcurrencyLimitError,
+    isCanonicalSharedPermissionMode,
+    readConcurrencyLimits,
+} from './concurrencyLimits';
+import {
+    ensureSharedAccountSsh,
+    removeSharedLanDevice,
+    testAndSaveSharedLanDevice,
+    type SharedLanDeviceOs,
+} from './sharedUserEnv';
+
+let runtime: SharedRuntime | null | undefined;
+let invalidRuntime = false;
+export function getSharedRuntime(): SharedRuntime | null {
+    if (invalidRuntime) throw new Error('共享会话启动身份无效');
+    if (runtime !== undefined) return runtime;
+    const path = process.env.LMC_SESSION_RUNTIME_FILE;
+    runtime = null;
+    if (!path) return null;
+    delete process.env.LMC_SESSION_RUNTIME_FILE;
+    try {
+        const stat = lstatSync(path);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024 || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
+        runtime = SharedRuntimeSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+    } catch { invalidRuntime = true; throw new Error('共享会话启动身份无效，未使用设备拥有者的 LMC 登录'); }
+    finally { try { unlinkSync(path); } catch { /* Parent also cleans up. */ } }
+    return runtime;
+}
+
+export function sharedRuntimeCredentials(): Credentials | null {
+    const run = getSharedRuntime();
+    return run ? { token: run.token, encryption: { type: 'dataKey', publicKey: new Uint8Array(Buffer.from(run.publicKey, 'base64')), machineKey: new Uint8Array(32) } } : null;
+}
+
+const ALLOWED_SHARED_CONFIGURE_KEYS = new Set([
+    'queueMode',
+    'model',
+    'modelMode',
+    'effort',
+    'effortLevel',
+    'permissionMode',
+    'fastMode',
+    'serviceTier',
+    'refresh',
+]);
+
+let sharedRuntimeShutdownHandler: (() => Promise<void> | void) | null = null;
+let sharedRuntimeShutdownTriggered = false;
+
+/**
+ * Register the active session runner's graceful shutdown routine so that if the
+ * server explicitly revokes this shared session's machine/engine authorization
+ * (HTTP 401/403 from `/v1/lmc/runtime/:id/authorize`), the process exits cleanly
+ * and releases its daemon concurrency slot instead of deadlocking online.
+ */
+export function registerSharedRuntimeShutdown(handler: (() => Promise<void> | void) | null): void {
+    sharedRuntimeShutdownHandler = handler;
+    sharedRuntimeShutdownTriggered = false;
+}
+
+/**
+ * Inspect an `/authorize` failure; only explicit 401/403 revocations trigger
+ * shutdown (transient 5xx or network timeouts keep the session alive).
+ */
+export function handleSharedRuntimeAuthError(error: unknown): boolean {
+    const status = (typeof axios.isAxiosError === 'function' && axios.isAxiosError(error))
+        ? error.response?.status
+        : (error && typeof error === 'object' && 'response' in error
+            ? (error as { response?: { status?: number } }).response?.status
+            : undefined);
+    if (status !== 401 && status !== 403) return false;
+    if (sharedRuntimeShutdownTriggered) return true;
+    sharedRuntimeShutdownTriggered = true;
+    const handler = sharedRuntimeShutdownHandler;
+    if (handler) {
+        Promise.resolve().then(() => handler()).catch(() => {});
+    }
+    const safetyTimer = setTimeout(() => {
+        process.exit(0);
+    }, 3_000);
+    if (typeof safetyTimer.unref === 'function') safetyTimer.unref();
+    return true;
+}
+
+export async function authorizeSharedRuntimeRpc(method: string, params: unknown) {
+    const run = getSharedRuntime();
+    if (!run || method === 'abort') return;
+    const value = params as Record<string, unknown> | null;
+    if (method === 'configure-session' && (!value || Object.keys(value).some(key => !ALLOWED_SHARED_CONFIGURE_KEYS.has(key)))) {
+        throw new Error('共享设备会话暂不支持运行中切换引擎或修改宿主机登录凭据；如需更换引擎请新建会话');
+    }
+    try { await axios.post(`${configuration.serverUrl}/v1/lmc/runtime/${encodeURIComponent(run.sessionId)}/authorize`, {}, { headers: { Authorization: `Bearer ${run.token}` }, timeout: 10000 }); }
+    catch (error) {
+        handleSharedRuntimeAuthError(error);
+        throw new Error('设备使用权限已变化或暂时无法核实');
+    }
+}
+
+export function sharedProjectsHandler() {
+    return async (input: unknown) => {
+        const value = input as { accountId?: unknown; accountUsername?: unknown } | null;
+        if (!value || typeof value.accountId !== 'string' || !/^[\w-]{1,191}$/.test(value.accountId)) {
+            throw new Error('Invalid shared project request');
+        }
+        return listSharedAccountProjects({
+            accountId: value.accountId,
+            accountUsername: typeof value.accountUsername === 'string' ? value.accountUsername : undefined,
+            lmcHomeDir: configuration.lmcHomeDir,
+        });
+    };
+}
+
+export function sharedSshHandler() {
+    return async (input: unknown) => {
+        const value = input as {
+            action?: unknown;
+            accountId?: unknown;
+            accountUsername?: unknown;
+            alias?: unknown;
+            host?: unknown;
+            port?: unknown;
+            username?: unknown;
+            os?: unknown;
+        } | null;
+        if (!value || typeof value.accountId !== 'string' || !/^[\w-]{1,191}$/.test(value.accountId)) {
+            throw new Error('Invalid shared SSH request');
+        }
+        const accountId = value.accountId;
+        const accountUsername = typeof value.accountUsername === 'string' ? value.accountUsername : undefined;
+        const action = typeof value.action === 'string' ? value.action : 'status';
+
+        if (action === 'status') {
+            const info = ensureSharedAccountSsh({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+            });
+            return {
+                publicKey: info.publicKey,
+                fingerprint: info.fingerprint,
+                keyGenerated: info.keyGenerated,
+                hostPlatform: process.platform,
+                hostName: os.hostname(),
+                sshConfigPath: info.configPath,
+                devices: info.devices,
+            };
+        }
+
+        if (action === 'test-and-save') {
+            if (typeof value.alias !== 'string' || typeof value.host !== 'string' || typeof value.username !== 'string') {
+                throw new Error('Invalid LAN SSH test payload');
+            }
+            const port = typeof value.port === 'number' ? value.port : undefined;
+            const targetOs: SharedLanDeviceOs | undefined =
+                value.os === 'windows' || value.os === 'macos' || value.os === 'linux'
+                    ? value.os
+                    : undefined;
+            return testAndSaveSharedLanDevice({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+                host: value.host,
+                port,
+                username: value.username,
+                os: targetOs,
+            });
+        }
+
+        if (action === 'remove') {
+            if (typeof value.alias !== 'string' || !value.alias.trim()) {
+                throw new Error('Invalid LAN SSH remove payload');
+            }
+            return removeSharedLanDevice({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+            });
+        }
+
+        throw new Error('Unsupported shared SSH action');
+    };
+}
+
+const SAFE_RESUME_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+const activeSharedAccountsBySession = new Map<string, string>();
+const inFlightSharedAccountsBySession = new Map<string, string>();
+
+/**
+ * Return the set of shared account IDs that currently have at least one live
+ * or in-flight shared session tracked on this daemon, so the idle browser
+ * reaper never kills a browser actively bound to a live session's `--browserUrl`.
+ */
+export function getActiveSharedAccountIds(): Set<string> {
+    const ids = new Set<string>(activeSharedAccountsBySession.values());
+    for (const acctId of inFlightSharedAccountsBySession.values()) {
+        ids.add(acctId);
+    }
+    return ids;
+}
+
+/**
+ * Return the number of shared-device launches currently awaiting spawn/registration
+ * so daemon-wide concurrency checks include in-flight shared launches atomically.
+ */
+export function getInFlightSharedSessionCount(): number {
+    return inFlightSharedAccountsBySession.size;
+}
+
+export function sharedRuntimeHandler(
+    machineId: string,
+    token: string,
+    spawn: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
+    isRunning?: (sessionId: string) => Promise<boolean> | boolean,
+    getTotalLiveSessions?: () => Promise<number> | number,
+) {
+    const pending = new Map<string, Promise<{ type: 'success'; sessionId: string }>>();
+    const pendingBySession = new Map<string, Promise<{ type: 'success'; sessionId: string }>>();
+    const activeSharedSessions = new Map<string, string>(); // sessionId -> accountId
+    const inFlightSharedSessions = new Map<string, string>(); // sessionId -> accountId (never pruned while spawning)
+
+    // Serialize prune -> count -> reserve across concurrent shared launches so
+    // two different sessionIds can never read the same pre-reservation counts.
+    let slotCheckTail: Promise<void> = Promise.resolve();
+    const withSlotCheckLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+        const prev = slotCheckTail;
+        let release!: () => void;
+        slotCheckTail = new Promise<void>((resolve) => { release = resolve; });
+        await prev;
+        try {
+            return await fn();
+        } finally {
+            release();
+        }
+    };
+
+    const pruneActiveSharedSessions = async () => {
+        if (!isRunning) return;
+        for (const sid of Array.from(activeSharedSessions.keys())) {
+            if (inFlightSharedSessions.has(sid)) continue;
+            try {
+                if (!(await isRunning(sid))) {
+                    activeSharedSessions.delete(sid);
+                    activeSharedAccountsBySession.delete(sid);
+                }
+            } catch {
+                activeSharedSessions.delete(sid);
+                activeSharedAccountsBySession.delete(sid);
+            }
+        }
+    };
+
+    return async (input: unknown) => {
+        const value = input as { sessionId?: unknown; launchId?: unknown } | null;
+        if (!value || typeof value.sessionId !== 'string' || !/^[\w-]{1,191}$/.test(value.sessionId) || typeof value.launchId !== 'string' || !/^[\w-]{36}$/.test(value.launchId)) throw new Error('Invalid shared launch');
+        const { sessionId, launchId } = value as { sessionId: string; launchId: string };
+        if (pending.has(launchId)) return pending.get(launchId)!;
+        if (pendingBySession.has(sessionId)) return pendingBySession.get(sessionId)!;
+        const work = (async () => {
+            if (await isRunning?.(sessionId)) return { type: 'success' as const, sessionId };
+            let response;
+            try { response = await axios.post(`${configuration.serverUrl}/v1/lmc/runtime/${sessionId}/claim`, { launchId }, { headers: { Authorization: `Bearer ${token}` }, timeout: 15_000 }); }
+            catch { throw new Error('共享设备启动授权已失效或无法核实'); }
+            const run = SharedRuntimeSchema.parse(response.data);
+            if (run.machineId !== machineId || run.sessionId !== sessionId) throw new Error('Shared device scope mismatch');
+
+            const {
+                maxSharedAccount: maxPerAccount,
+                maxMachineTotal: maxTotal,
+                allowedPermissionModes,
+            } = readConcurrencyLimits(run.accountId, configuration.lmcHomeDir);
+            let reservedInFlight = false;
+            if (isRunning) {
+                await withSlotCheckLock(async () => {
+                    await pruneActiveSharedSessions();
+                    if (!activeSharedSessions.has(sessionId) && !inFlightSharedSessions.has(sessionId)) {
+                        const accountSessions = new Set<string>();
+                        for (const [sid, acctId] of activeSharedSessions.entries()) {
+                            if (acctId === run.accountId) accountSessions.add(sid);
+                        }
+                        for (const [sid, acctId] of inFlightSharedSessions.entries()) {
+                            if (acctId === run.accountId) accountSessions.add(sid);
+                        }
+                        const accountCount = accountSessions.size;
+                        if (maxPerAccount > 0 && accountCount >= maxPerAccount) {
+                            throw new Error(formatConcurrencyLimitError('account', accountCount, maxPerAccount));
+                        }
+                        const trackedSharedUnion = new Set<string>([
+                            ...activeSharedSessions.keys(),
+                            ...inFlightSharedSessions.keys(),
+                        ]);
+                        const reportedTotal = getTotalLiveSessions
+                            ? await getTotalLiveSessions()
+                            : trackedSharedUnion.size;
+                        const effectiveTotal = Math.max(trackedSharedUnion.size, reportedTotal);
+                        if (maxTotal > 0 && effectiveTotal >= maxTotal) {
+                            throw new Error(formatConcurrencyLimitError('machine', effectiveTotal, maxTotal));
+                        }
+                        // Reserve in-flight slot atomically before releasing the lock.
+                        inFlightSharedSessions.set(sessionId, run.accountId);
+                        inFlightSharedAccountsBySession.set(sessionId, run.accountId);
+                        reservedInFlight = true;
+                    }
+                });
+            }
+
+            const effectivePermissionMode = (() => {
+                const rawMode = run.permissionMode;
+                if (!rawMode || !isCanonicalSharedPermissionMode(rawMode)) return undefined;
+                if (allowedPermissionModes && !allowedPermissionModes.has(rawMode)) {
+                    return allowedPermissionModes.has('default') ? 'default' : Array.from(allowedPermissionModes)[0];
+                }
+                return rawMode;
+            })();
+
+            const safeResumeClaudeId = run.resume
+                && run.engine === 'claude'
+                && typeof run.metadata.claudeSessionId === 'string'
+                && SAFE_RESUME_ID_RE.test(run.metadata.claudeSessionId)
+                ? run.metadata.claudeSessionId
+                : undefined;
+            const safeResumeCodexId = run.resume
+                && run.engine === 'codex'
+                && typeof run.metadata.codexThreadId === 'string'
+                && SAFE_RESUME_ID_RE.test(run.metadata.codexThreadId)
+                ? run.metadata.codexThreadId
+                : undefined;
+
+            let file: string | null = null;
+            try {
+                const wsPaths = resolveSharedAccountWorkspacePaths({
+                    accountId: run.accountId,
+                    accountUsername: run.accountUsername,
+                    project: run.project,
+                    lmcHomeDir: configuration.lmcHomeDir,
+                    ensureDirs: true,
+                });
+                const rawWorktreeSubdir = typeof (run.metadata as { sharedLaunch?: { worktreeSubdir?: unknown } }).sharedLaunch?.worktreeSubdir === 'string'
+                    ? (run.metadata as { sharedLaunch?: { worktreeSubdir?: string } }).sharedLaunch!.worktreeSubdir!.trim()
+                    : '';
+                let spawnDirectory = wsPaths.projectDir;
+                if (rawWorktreeSubdir) {
+                    const segs = rawWorktreeSubdir.split('/');
+                    const safeRel = !rawWorktreeSubdir.startsWith('/')
+                        && !rawWorktreeSubdir.includes('\\')
+                        && segs.length > 0
+                        && segs.every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+                    if (!safeRel) {
+                        throw new Error('无效的隔离工作树子目录路径');
+                    }
+                    const candidateDir = join(wsPaths.userRoot, ...segs);
+                    if (!isInsideRoot(candidateDir, wsPaths.userRoot) || !existsSync(candidateDir) || !statSync(candidateDir).isDirectory()) {
+                        throw new Error('指定的隔离工作树目录不存在或超出成员隔离工作区边界');
+                    }
+                    spawnDirectory = realpathSync(candidateDir);
+                }
+                const folder = join(configuration.lmcHomeDir, 'shared-runtimes');
+                await mkdir(folder, { recursive: true, mode: 0o700 });
+                file = join(folder, randomUUID() + '.json');
+                await writeFile(file, JSON.stringify(run), { mode: 0o600, flag: 'wx' });
+                const metaOrch = (run.metadata as { orchestration?: { role?: unknown; hub?: { sessionId?: unknown } } }).orchestration;
+                const workerHubSessionId = metaOrch?.role === 'worker'
+                    && typeof metaOrch?.hub?.sessionId === 'string'
+                    && /^[\w-]{1,191}$/.test(metaOrch.hub.sessionId)
+                    ? metaOrch.hub.sessionId
+                    : undefined;
+                const metaSummaryText = typeof (run.metadata as { summary?: { text?: unknown } }).summary?.text === 'string'
+                    ? (run.metadata as { summary?: { text?: string } }).summary!.text!.trim()
+                    : '';
+                const metaName = typeof run.metadata.name === 'string' ? run.metadata.name.trim() : '';
+                const workerTitle = (metaSummaryText || (metaName && metaName !== '新对话' ? metaName : '')).slice(0, 120) || undefined;
+                const result = await spawn({
+                    directory: spawnDirectory,
+                    machineId,
+                    agent: run.engine,
+                    sharedRuntimeFile: file,
+                    ...(workerHubSessionId ? { hubSessionId: workerHubSessionId } : {}),
+                    ...(workerTitle ? { title: workerTitle } : {}),
+                    ...(run.modelMode ? { modelMode: run.modelMode } : {}),
+                    ...(run.effortLevel ? { effortLevel: run.effortLevel } : {}),
+                    ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+                    ...(run.fastMode === true ? { fastMode: true } : {}),
+                    ...(safeResumeClaudeId ? { resumeClaudeSessionId: safeResumeClaudeId } : {}),
+                    ...(safeResumeCodexId ? { resumeCodexThreadId: safeResumeCodexId } : {}),
+                });
+                if (result.type !== 'success' || result.sessionId !== sessionId) throw new Error(result.type === 'error' ? result.errorMessage : '共享会话尚未完成注册');
+                activeSharedSessions.set(sessionId, run.accountId);
+                activeSharedAccountsBySession.set(sessionId, run.accountId);
+                return { type: 'success' as const, sessionId };
+            } finally {
+                if (reservedInFlight) {
+                    inFlightSharedSessions.delete(sessionId);
+                    inFlightSharedAccountsBySession.delete(sessionId);
+                }
+                if (file) {
+                    await unlink(file).catch(() => {});
+                }
+            }
+        })();
+        pending.set(launchId, work);
+        pendingBySession.set(sessionId, work);
+        try { return await work; } finally { pending.delete(launchId); pendingBySession.delete(sessionId); }
+    };
+}

@@ -116,6 +116,8 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     onSession: (id: string) => void; quota?: React.ReactNode;
     /** Each machine's AI traffic ledger; the card is left out when the caller has none to give. */
     aiTraffic?: AiTrafficMachine[];
+    /** Admin-only per-user analytics breakdown section. */
+    teamBreakdown?: React.ReactNode;
 };
 export function UsageDashboard(props: UsageDashboardProps) {
     const { theme } = useUnistyles();
@@ -241,6 +243,9 @@ export function UsageDashboard(props: UsageDashboardProps) {
             {!(props.period === 'month' && monthOffset < 0) && <DashboardSection title={t('lmc.usage.liveUsage')} summary={t('lmc.usage.pulseCaption')}>
                 <Trend buckets={summary.pulse} small emptyLabel={emptyChartLabel} />
                 <Caption>{t('lmc.usage.cacheReadWrite', { read: display(summary.total.cacheRead), write: display(summary.total.cacheWrite) })}</Caption>
+            </DashboardSection>}
+            {props.teamBreakdown && <DashboardSection title={t('lmc.usage.teamBreakdownTitle')} summary={t('lmc.usage.teamBreakdownSummary')} testID="usage-team-breakdown-section">
+                {props.teamBreakdown}
             </DashboardSection>}
             <DashboardSection title={t('lmc.usage.efficiencyTitle')} summary={t('lmc.usage.efficiencySummary')} testID="usage-efficiency-section">
                 <QuotaEfficiencyCard records={props.records} range={summary.range} machineNames={props.machineNames} />

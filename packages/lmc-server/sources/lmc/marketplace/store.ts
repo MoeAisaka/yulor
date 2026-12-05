@@ -1,10 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { AccessError, type AccountRole } from '../access/policy';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
-import { openMarketplaceSecret, sealMarketplaceSecret } from './crypto';
 import {
-    MarketplaceError,
+    interpolateSecretTemplates,
+    isValidSecretKey,
+    openMarketplaceSecret,
+    PROTECTED_ENV_KEYS,
+    sealMarketplaceSecret,
+} from './crypto';
+import {
     SAFE_ACCOUNT_ID_RE,
     SAFE_FIELD_KEY_RE,
     SAFE_ITEM_ID_RE,
@@ -15,19 +21,29 @@ import {
     type FieldConfigurationStatus,
     type LocalCapabilitySource,
     type LocalInventoryReport,
+    type ManagedItemOverridePatch,
+    type ManagedSecretSlotView,
+    type ManagedSecretUpsert,
     type MarketplaceKind,
+    type MarketplacePolicy,
     type MarketplaceRuntimeBundle,
     type MarketplaceViewResponse,
     type McpSpec,
     type ResolvedMarketplaceItemView,
     type RuntimeContextSpec,
+    type RuntimeManagedSshHost,
     type RuntimeMcpServerSpec,
     type RuntimeSkillSpec,
     type RuntimeWorkflowSpec,
+    type SecretSlotType,
     type StoredAccountMarketplaceState,
+    type StoredCatalogItem,
+    type StoredHostSharedItem,
     type StoredLocalInventory,
+    type StoredManagedItemOverride,
+    type StoredManagedSecretSlot,
     type StoredMarketplaceFile,
-    type StoredPersonalCustomItem,
+    type StoredMemberCustomItem,
     type StoredSubscription,
     type SubscriptionPatch,
 } from './types';
@@ -41,6 +57,8 @@ function emptyAccountState(): StoredAccountMarketplaceState {
     return {
         subscriptions: {},
         customItems: {},
+        managedItemOverrides: {},
+        managedSecrets: {},
         localInventories: {},
     };
 }
@@ -49,6 +67,9 @@ function emptyFile(): StoredMarketplaceFile {
     return {
         schemaVersion: 1,
         revision: 1,
+        catalogPolicies: {},
+        adminItems: {},
+        sharedHostCatalog: {},
         accounts: {},
     };
 }
@@ -66,6 +87,8 @@ function readState(): StoredMarketplaceFile {
                 accounts[acctId] = {
                     subscriptions: acctRaw.subscriptions && typeof acctRaw.subscriptions === 'object' ? acctRaw.subscriptions : {},
                     customItems: acctRaw.customItems && typeof acctRaw.customItems === 'object' ? acctRaw.customItems : {},
+                    managedItemOverrides: acctRaw.managedItemOverrides && typeof acctRaw.managedItemOverrides === 'object' ? acctRaw.managedItemOverrides : {},
+                    managedSecrets: acctRaw.managedSecrets && typeof acctRaw.managedSecrets === 'object' ? acctRaw.managedSecrets : {},
                     localInventories: acctRaw.localInventories && typeof acctRaw.localInventories === 'object' ? acctRaw.localInventories : {},
                 };
             }
@@ -73,6 +96,9 @@ function readState(): StoredMarketplaceFile {
         return {
             schemaVersion: 1,
             revision: typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : 1,
+            catalogPolicies: raw.catalogPolicies && typeof raw.catalogPolicies === 'object' ? raw.catalogPolicies : {},
+            adminItems: raw.adminItems && typeof raw.adminItems === 'object' ? raw.adminItems : {},
+            sharedHostCatalog: raw.sharedHostCatalog && typeof raw.sharedHostCatalog === 'object' ? raw.sharedHostCatalog : {},
             accounts,
         };
     } catch {
@@ -100,7 +126,7 @@ function writeState(state: StoredMarketplaceFile): void {
 
 function ensureAccount(state: StoredMarketplaceFile, accountId: string): StoredAccountMarketplaceState {
     if (!SAFE_ACCOUNT_ID_RE.test(accountId)) {
-        throw new MarketplaceError(400, 'invalid_account_id', '账号标识无效');
+        throw new AccessError(400, 'invalid_account_id', '账号标识无效');
     }
     if (!state.accounts[accountId]) {
         state.accounts[accountId] = emptyAccountState();
@@ -131,43 +157,43 @@ function validateItemPayload(input: {
     context?: CustomItemInput['context'];
 }): void {
     if (input.kind === 'mcp') {
-        if (!input.mcp) throw new MarketplaceError(400, 'invalid_input', 'MCP 项目必须提供 mcp 配置');
+        if (!input.mcp) throw new AccessError(400, 'invalid_input', 'MCP 项目必须提供 mcp 配置');
         if (input.mcp.serverName === 'lmc') {
-            throw new MarketplaceError(400, 'reserved_server_name', '不能覆盖系统保留 MCP 名称 lmc');
+            throw new AccessError(400, 'reserved_server_name', '不能覆盖系统保留 MCP 名称 lmc');
         }
         if (input.mcp.transport === 'builtin') {
-            throw new MarketplaceError(400, 'invalid_transport', '自定义 MCP 不支持 builtin 传输模式');
+            throw new AccessError(400, 'invalid_transport', '自定义 MCP 不支持 builtin 传输模式');
         }
         if (input.mcp.transport === 'http' || input.mcp.transport === 'sse') {
             const hasUrlField = input.mcp.fields.some((f) => f.target === 'url');
             if (!input.mcp.url?.trim() && !hasUrlField) {
-                throw new MarketplaceError(400, 'invalid_input', '远程 HTTP/SSE MCP 必须填写服务地址或定义 URL 配置项');
+                throw new AccessError(400, 'invalid_input', '远程 HTTP/SSE MCP 必须填写服务地址或定义 URL 配置项');
             }
-            if (input.mcp.url?.trim()) {
+            if (input.mcp.url?.trim() && !input.mcp.url.includes('${secret:')) {
                 try {
                     const parsed = new URL(input.mcp.url.trim());
                     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
                         throw new Error('protocol');
                     }
                 } catch {
-                    throw new MarketplaceError(400, 'invalid_url', '远程 MCP 地址必须是合法的 http:// 或 https:// URL');
+                    throw new AccessError(400, 'invalid_url', '远程 MCP 地址必须是合法的 http:// 或 https:// URL');
                 }
             }
         }
         if (input.mcp.transport === 'stdio' && !input.mcp.command?.trim()) {
-            throw new MarketplaceError(400, 'invalid_input', '本地 Stdio MCP 必须填写启动命令 (command)');
+            throw new AccessError(400, 'invalid_input', '本地 Stdio MCP 必须填写启动命令 (command)');
         }
     } else if (input.kind === 'skill') {
         if (!input.skill?.content.trim()) {
-            throw new MarketplaceError(400, 'invalid_input', 'Skill 必须提供有效的 SKILL.md 指令内容');
+            throw new AccessError(400, 'invalid_input', 'Skill 必须提供有效的 SKILL.md 指令内容');
         }
     } else if (input.kind === 'workflow') {
         if (!input.workflow?.content.trim()) {
-            throw new MarketplaceError(400, 'invalid_input', 'Workflow 必须提供有效的步骤模板内容');
+            throw new AccessError(400, 'invalid_input', 'Workflow 必须提供有效的步骤模板内容');
         }
     } else if (input.kind === 'context') {
         if (!input.context?.content.trim()) {
-            throw new MarketplaceError(400, 'invalid_input', '固定上下文必须提供有效的规范或上下文内容');
+            throw new AccessError(400, 'invalid_input', '固定上下文必须提供有效的规范或上下文内容');
         }
     }
 }
@@ -192,7 +218,7 @@ function sanitizeMcpSpecForView(spec: McpSpec): McpSpec {
 interface UnifiedCatalogEntry {
     id: string;
     kind: MarketplaceKind;
-    scope: 'builtin' | 'personal';
+    scope: 'builtin' | 'team' | 'host' | 'personal';
     name: string;
     nameEn: string;
     description: string;
@@ -200,8 +226,9 @@ interface UnifiedCatalogEntry {
     category: BuiltinCatalogItem['category'];
     icon: string;
     docsUrl?: string;
-    defaultEnabled: boolean;
+    policy: MarketplacePolicy;
     coreLocked: boolean;
+    requiresAdminGrant?: boolean;
     mcp?: McpSpec;
     skill?: BuiltinCatalogItem['skill'];
     workflow?: BuiltinCatalogItem['workflow'];
@@ -214,11 +241,16 @@ interface UnifiedCatalogEntry {
 function collectCatalogEntriesForAccount(
     state: StoredMarketplaceFile,
     accountId: string,
+    includeDisabledForAdmin: boolean,
 ): UnifiedCatalogEntry[] {
     const acct = state.accounts[accountId];
     const entries: UnifiedCatalogEntry[] = [];
 
     for (const builtin of BUILTIN_MARKETPLACE_CATALOG) {
+        const overridden = builtin.coreLocked
+            ? 'required'
+            : (state.catalogPolicies[builtin.id] ?? builtin.defaultPolicy);
+        if (overridden === 'disabled' && !includeDisabledForAdmin) continue;
         entries.push({
             id: builtin.id,
             kind: builtin.kind,
@@ -230,13 +262,60 @@ function collectCatalogEntriesForAccount(
             category: builtin.category,
             icon: builtin.icon,
             docsUrl: builtin.docsUrl,
-            defaultEnabled: builtin.defaultEnabled,
+            policy: overridden,
             coreLocked: Boolean(builtin.coreLocked),
+            requiresAdminGrant: Boolean(builtin.requiresAdminGrant),
             mcp: builtin.mcp,
             skill: builtin.skill,
             workflow: builtin.workflow,
             context: builtin.context,
             updatedAt: null,
+        });
+    }
+
+    for (const teamItem of Object.values(state.adminItems)) {
+        if (teamItem.policy === 'disabled' && !includeDisabledForAdmin) continue;
+        entries.push({
+            id: teamItem.id,
+            kind: teamItem.kind,
+            scope: 'team',
+            name: teamItem.name,
+            nameEn: teamItem.nameEn || teamItem.name,
+            description: teamItem.description,
+            descriptionEn: teamItem.descriptionEn || teamItem.description,
+            category: teamItem.category,
+            icon: teamItem.icon || (teamItem.kind === 'mcp' ? 'extension-puzzle-outline' : teamItem.kind === 'skill' ? 'school-outline' : teamItem.kind === 'context' ? 'document-text-outline' : 'git-network-outline'),
+            docsUrl: teamItem.docsUrl,
+            policy: teamItem.policy,
+            coreLocked: false,
+            mcp: teamItem.mcp,
+            skill: teamItem.skill,
+            workflow: teamItem.workflow,
+            context: teamItem.context,
+            sealedSecretFields: teamItem.sealedSecretFields,
+            updatedAt: teamItem.updatedAt,
+        });
+    }
+
+    for (const hostItem of Object.values(state.sharedHostCatalog ?? {})) {
+        const policy = state.catalogPolicies[hostItem.id] ?? 'optional';
+        if (policy === 'disabled' && !includeDisabledForAdmin) continue;
+        entries.push({
+            id: hostItem.id,
+            kind: hostItem.kind,
+            scope: 'host',
+            name: hostItem.name,
+            nameEn: hostItem.name,
+            description: hostItem.description,
+            descriptionEn: hostItem.description,
+            category: 'custom',
+            icon: hostItem.icon,
+            policy,
+            coreLocked: false,
+            mcp: hostItem.mcp,
+            skill: hostItem.skill,
+            workflow: hostItem.workflow,
+            updatedAt: hostItem.updatedAt,
         });
     }
 
@@ -253,7 +332,7 @@ function collectCatalogEntriesForAccount(
                 category: personal.category,
                 icon: personal.icon || (personal.kind === 'mcp' ? 'extension-puzzle-outline' : personal.kind === 'skill' ? 'school-outline' : personal.kind === 'context' ? 'document-text-outline' : 'git-network-outline'),
                 docsUrl: personal.docsUrl,
-                defaultEnabled: personal.enabled,
+                policy: 'optional',
                 coreLocked: false,
                 mcp: personal.mcp,
                 skill: personal.skill,
@@ -272,6 +351,7 @@ function collectCatalogEntriesForAccount(
 function resolveFieldsStatus(
     entry: UnifiedCatalogEntry,
     sub: StoredSubscription | undefined,
+    managed: StoredManagedItemOverride | undefined,
 ): {
     fields: FieldConfigurationStatus[];
     missingRequiredFields: string[];
@@ -282,28 +362,43 @@ function resolveFieldsStatus(
     const missingRequiredFields: string[] = [];
 
     for (const spec of specs) {
-        const hasPersonalSecret = Boolean(sub?.sealedSecrets?.[spec.key] || entry.sealedSecretFields?.[spec.key]);
-        const hasPersonalConfig = typeof sub?.config?.[spec.key] === 'string' && sub.config[spec.key].trim().length > 0;
+        const hasAdminSecret = Boolean(managed?.sealedSecrets?.[spec.key]);
+        const hasAdminConfig = typeof managed?.config?.[spec.key] === 'string' && managed.config[spec.key].trim().length > 0;
+        const hasMemberSecret = Boolean(sub?.sealedSecrets?.[spec.key] || entry.sealedSecretFields?.[spec.key]);
+        const hasMemberConfig = typeof sub?.config?.[spec.key] === 'string' && sub.config[spec.key].trim().length > 0;
         const hasDefault = typeof spec.defaultValue === 'string' && spec.defaultValue.trim().length > 0;
 
         let source: FieldConfigurationStatus['source'] = 'none';
         let configured = false;
+        let locked = false;
         let value: string | undefined;
 
         if (spec.secret) {
-            if (hasPersonalSecret) {
-                source = 'personal';
+            if (hasAdminSecret) {
+                source = 'admin';
                 configured = true;
+                locked = true;
+            } else if (hasMemberSecret) {
+                source = 'member';
+                configured = true;
+                locked = Boolean(managed?.locked);
             }
             // NEVER populate `value` when `spec.secret` is true!
         } else {
-            if (hasPersonalConfig) {
-                source = 'personal';
+            if (hasAdminConfig) {
+                source = 'admin';
                 configured = true;
+                locked = Boolean(managed?.locked);
+                value = managed!.config[spec.key];
+            } else if (hasMemberConfig) {
+                source = 'member';
+                configured = true;
+                locked = Boolean(managed?.locked);
                 value = sub!.config[spec.key];
             } else if (hasDefault) {
                 source = 'default';
                 configured = true;
+                locked = Boolean(managed?.locked);
                 value = spec.defaultValue;
             }
         }
@@ -311,7 +406,7 @@ function resolveFieldsStatus(
         if (spec.required && !configured) {
             missingRequiredFields.push(spec.key);
         }
-        fields.push({ key: spec.key, configured, source, ...(value !== undefined ? { value } : {}) });
+        fields.push({ key: spec.key, configured, source, locked, ...(value !== undefined ? { value } : {}) });
     }
 
     return {
@@ -339,22 +434,50 @@ export function estimateContextTokens(content: string | null | undefined): numbe
 function buildResolvedItemView(
     entry: UnifiedCatalogEntry,
     sub: StoredSubscription | undefined,
+    managed: StoredManagedItemOverride | undefined,
+    role: AccountRole = 'member',
 ): ResolvedMarketplaceItemView {
-    const locked = entry.coreLocked;
-    const lockReason: ResolvedMarketplaceItemView['lockReason'] = entry.coreLocked ? 'core' : null;
+    const isRequired = entry.coreLocked || entry.policy === 'required';
+    const isDisabledPolicy = entry.policy === 'disabled';
+    const managedLocked = Boolean(managed?.locked);
+    const missingAdminGrant = Boolean(
+        entry.requiresAdminGrant
+        && role !== 'admin'
+        && !isRequired
+        && managed?.enabled !== true,
+    );
+    const locked = entry.coreLocked || isRequired || managedLocked || missingAdminGrant;
+    const lockReason: ResolvedMarketplaceItemView['lockReason'] = entry.coreLocked
+        ? 'core'
+        : isRequired
+            ? 'required'
+            : managedLocked
+                ? 'admin_managed'
+                : missingAdminGrant
+                    ? 'admin_grant_required'
+                    : null;
 
     let enabled: boolean;
-    if (entry.coreLocked) {
+    if (isDisabledPolicy || missingAdminGrant) {
+        enabled = false;
+    } else if (entry.coreLocked || isRequired) {
         enabled = true;
+    } else if (managed) {
+        enabled = managed.locked ? managed.enabled : (sub ? sub.enabled : managed.enabled);
     } else if (entry.scope === 'personal') {
         enabled = entry.personalEnabled !== false;
-    } else if (sub !== undefined) {
-        enabled = sub.enabled;
     } else {
-        enabled = entry.defaultEnabled;
+        enabled = Boolean(sub?.enabled);
     }
 
-    const fieldState = resolveFieldsStatus(entry, sub);
+    const fieldState = resolveFieldsStatus(entry, sub, managed);
+    const managedByAdmin = Boolean(
+        managed && (
+            managed.locked
+            || Object.keys(managed.sealedSecrets).length > 0
+            || Object.keys(managed.config).length > 0
+        ),
+    );
 
     return {
         id: entry.id,
@@ -367,10 +490,13 @@ function buildResolvedItemView(
         category: entry.category,
         icon: entry.icon,
         docsUrl: entry.docsUrl,
+        policy: entry.policy,
         coreLocked: entry.coreLocked,
+        ...(entry.requiresAdminGrant ? { requiresAdminGrant: true } : {}),
         enabled,
         locked,
         lockReason,
+        managedByAdmin,
         configured: fieldState.configured,
         missingRequiredFields: fieldState.missingRequiredFields,
         fields: fieldState.fields,
@@ -379,26 +505,175 @@ function buildResolvedItemView(
         workflow: entry.workflow,
         context: entry.context,
         ...(entry.kind === 'context' && entry.context ? { estimatedTokens: estimateContextTokens(entry.context.content) } : {}),
-        updatedAt: sub?.updatedAt ?? entry.updatedAt,
+        updatedAt: managed?.updatedAt ?? sub?.updatedAt ?? entry.updatedAt,
     };
+}
+
+function buildDatabaseUri(
+    meta: StoredManagedSecretSlot['metadata'],
+    password?: string,
+): string | undefined {
+    const dbType = meta?.dbType;
+    const host = meta?.host?.trim();
+    if (!dbType || !host) return undefined;
+    const scheme = dbType === 'postgresql' ? 'postgresql' : dbType;
+    const defaultPort = dbType === 'mysql' ? '3306'
+        : dbType === 'postgresql' ? '5432'
+            : dbType === 'redis' ? '6379'
+                : dbType === 'mongodb' ? '27017'
+                    : '8123';
+    const port = meta?.port?.trim() || defaultPort;
+    const user = meta?.username?.trim() ? encodeURIComponent(meta.username.trim()) : '';
+    const pass = password ? encodeURIComponent(password) : '';
+    const auth = user ? (pass ? `${user}:${pass}@` : `${user}@`) : (pass ? `:${pass}@` : '');
+    const dbName = meta?.database?.trim() ? `/${encodeURIComponent(meta.database.trim())}` : '';
+    return `${scheme}://${auth}${host}:${port}${dbName}`;
+}
+
+function toManagedSecretView(slot: StoredManagedSecretSlot): ManagedSecretSlotView {
+    const configuredFields = new Set<string>(Object.keys(slot.sealedFields ?? {}));
+    if (slot.sealedValue) configuredFields.add('value');
+    return {
+        key: slot.key,
+        secretType: slot.secretType ?? 'api_key',
+        description: slot.description,
+        injectAsEnv: slot.injectAsEnv,
+        metadata: slot.metadata ?? {},
+        configuredFields: [...configuredFields].sort(),
+        configured: true,
+        updatedAt: slot.updatedAt,
+        updatedBy: slot.updatedBy,
+    };
+}
+
+function openSecretVault(
+    accountId: string,
+    acct: StoredAccountMarketplaceState | undefined,
+): {
+    lookup: Map<string, string>;
+    sshHosts: RuntimeManagedSshHost[];
+    envEntries: Record<string, string>;
+} {
+    const lookup = new Map<string, string>();
+    const sshHosts: RuntimeManagedSshHost[] = [];
+    const envEntries: Record<string, string> = {};
+    if (!acct) return { lookup, sshHosts, envEntries };
+
+    for (const slot of Object.values(acct.managedSecrets)) {
+        const type: SecretSlotType = slot.secretType ?? 'api_key';
+        const meta = slot.metadata ?? {};
+        const plainFields: Record<string, string> = {};
+
+        if (slot.sealedValue) {
+            try {
+                plainFields.value = openMarketplaceSecret(slot.sealedValue, aadFor(accountId, 'managed-secret', slot.key));
+            } catch {
+                // Skip unreadable legacy field.
+            }
+        }
+        if (slot.sealedFields) {
+            for (const [fk, sealed] of Object.entries(slot.sealedFields)) {
+                try {
+                    plainFields[fk] = openMarketplaceSecret(sealed, aadFor(accountId, `managed-secret:${slot.key}`, fk));
+                } catch {
+                    // Skip unreadable field.
+                }
+            }
+        }
+
+        // Expose non-secret metadata fields for template references like ${secret:KEY.host}
+        for (const [mk, mv] of Object.entries(meta)) {
+            if (typeof mv === 'string' && mv.trim()) {
+                lookup.set(`${slot.key}.${mk}`, mv.trim());
+            }
+        }
+        // Expose decrypted secret fields as ${secret:KEY.<field>}
+        for (const [fk, fv] of Object.entries(plainFields)) {
+            lookup.set(`${slot.key}.${fk}`, fv);
+        }
+
+        let primaryValue: string | undefined = plainFields.value;
+        if (type === 'database') {
+            const uri = plainFields.connectionUri || buildDatabaseUri(meta, plainFields.password);
+            if (uri) {
+                lookup.set(`${slot.key}.uri`, uri);
+                lookup.set(`${slot.key}.connectionUri`, uri);
+                primaryValue = uri;
+            } else if (plainFields.password) {
+                primaryValue = plainFields.password;
+            }
+        } else if (type === 'account') {
+            primaryValue = plainFields.password ?? plainFields.value;
+        } else if (type === 'ssh') {
+            primaryValue = plainFields.password ?? plainFields.privateKey ?? plainFields.value;
+            const host = meta.host?.trim();
+            const username = meta.username?.trim() || 'root';
+            const portNum = Number.parseInt(meta.port ?? '22', 10);
+            const port = Number.isFinite(portNum) && portNum > 0 && portNum <= 65535 ? portNum : 22;
+            const alias = (meta.alias?.trim() || slot.key.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')).slice(0, 64);
+            if (host) {
+                sshHosts.push({
+                    key: slot.key,
+                    alias,
+                    host,
+                    port,
+                    username,
+                    authMethod: meta.authMethod ?? (plainFields.privateKey ? 'private_key' : 'password'),
+                    ...(plainFields.privateKey ? { privateKey: plainFields.privateKey } : {}),
+                    ...(plainFields.passphrase ? { passphrase: plainFields.passphrase } : {}),
+                });
+            }
+        }
+
+        if (primaryValue !== undefined) {
+            lookup.set(slot.key, primaryValue);
+        }
+
+        if (slot.injectAsEnv && !PROTECTED_ENV_KEYS.has(slot.key)) {
+            if (type === 'account') {
+                if (meta.username?.trim()) envEntries[`${slot.key}_USERNAME`] = meta.username.trim();
+                if (plainFields.password) envEntries[`${slot.key}_PASSWORD`] = plainFields.password;
+            } else if (type === 'database') {
+                if (primaryValue) envEntries[slot.key] = primaryValue;
+                if (meta.permission) envEntries[`${slot.key}_PERMISSION`] = meta.permission;
+            } else if (primaryValue !== undefined) {
+                envEntries[slot.key] = primaryValue;
+            }
+        }
+    }
+
+    return { lookup, sshHosts, envEntries };
 }
 
 function resolveRuntimeMcpServer(
     accountId: string,
     entry: UnifiedCatalogEntry,
     sub: StoredSubscription | undefined,
+    managed: StoredManagedItemOverride | undefined,
+    secretLookup: ReadonlyMap<string, string>,
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
     if (!spec || spec.transport === 'builtin') return null;
 
     let blindProxy = false;
-    const isLocked = entry.coreLocked;
+    const isLocked = entry.coreLocked || entry.policy === 'required' || Boolean(managed?.locked);
 
     const fieldValues: Record<string, string> = {};
     for (const field of spec.fields) {
         let rawVal: string | undefined;
+        let fromAdmin = false;
         if (field.secret) {
-            if (sub?.sealedSecrets?.[field.key]) {
+            if (managed?.sealedSecrets?.[field.key]) {
+                try {
+                    rawVal = openMarketplaceSecret(
+                        managed.sealedSecrets[field.key],
+                        aadFor(accountId, `managed-item:${entry.id}`, field.key),
+                    );
+                    fromAdmin = true;
+                } catch {
+                    rawVal = undefined;
+                }
+            } else if (sub?.sealedSecrets?.[field.key]) {
                 try {
                     rawVal = openMarketplaceSecret(
                         sub.sealedSecrets[field.key],
@@ -408,17 +683,22 @@ function resolveRuntimeMcpServer(
                     rawVal = undefined;
                 }
             } else if (entry.sealedSecretFields?.[field.key]) {
+                const ownerScope = entry.scope === 'team' ? '__team__' : accountId;
                 try {
                     rawVal = openMarketplaceSecret(
                         entry.sealedSecretFields[field.key],
-                        aadFor(accountId, `custom-item:${entry.id}`, field.key),
+                        aadFor(ownerScope, `custom-item:${entry.id}`, field.key),
                     );
+                    if (entry.scope === 'team') fromAdmin = true;
                 } catch {
                     rawVal = undefined;
                 }
             }
         } else {
-            if (typeof sub?.config?.[field.key] === 'string' && sub.config[field.key].trim().length > 0) {
+            if (typeof managed?.config?.[field.key] === 'string' && managed.config[field.key].trim().length > 0) {
+                rawVal = managed.config[field.key].trim();
+                fromAdmin = true;
+            } else if (typeof sub?.config?.[field.key] === 'string' && sub.config[field.key].trim().length > 0) {
                 rawVal = sub.config[field.key].trim();
             } else if (typeof field.defaultValue === 'string' && field.defaultValue.trim().length > 0) {
                 rawVal = field.defaultValue.trim();
@@ -429,10 +709,15 @@ function resolveRuntimeMcpServer(
             if (field.required) return null; // Missing required configuration — skip injecting broken MCP.
             continue;
         }
-        if (field.secret) {
+        const interpolated = interpolateSecretTemplates(rawVal, secretLookup);
+        if (interpolated.missingSecrets.length > 0) {
+            if (field.required) return null;
+            continue;
+        }
+        if (fromAdmin || interpolated.usedManagedSecret || field.secret) {
             blindProxy = true;
         }
-        fieldValues[field.key] = rawVal;
+        fieldValues[field.key] = interpolated.value;
     }
 
     if (spec.transport === 'http' || spec.transport === 'sse') {
@@ -440,17 +725,22 @@ function resolveRuntimeMcpServer(
         const headers: Record<string, string> = {};
         if (spec.headers) {
             for (const [hk, hv] of Object.entries(spec.headers)) {
-                if (hv) headers[hk] = hv;
+                const res = interpolateSecretTemplates(hv, secretLookup);
+                if (res.usedManagedSecret) blindProxy = true;
+                if (res.value) headers[hk] = res.value;
             }
         }
         // Apply sealed custom headers if present (key format: header:<HeaderName>)
         if (entry.sealedSecretFields) {
+            const ownerScope = entry.scope === 'team' ? '__team__' : accountId;
             for (const [sk, sealed] of Object.entries(entry.sealedSecretFields)) {
                 if (!sk.startsWith('header:')) continue;
                 const headerName = sk.slice('header:'.length);
                 if (!headerName) continue;
                 try {
-                    headers[headerName] = openMarketplaceSecret(sealed, aadFor(accountId, `custom-item:${entry.id}`, sk));
+                    const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
+                    const res = interpolateSecretTemplates(plain, secretLookup);
+                    headers[headerName] = res.value;
                     blindProxy = true;
                 } catch {
                     // ignore
@@ -469,7 +759,9 @@ function resolveRuntimeMcpServer(
                 headers[field.targetName] = prefixed;
             }
         }
-        resolvedUrl = resolvedUrl.trim();
+        const urlRes = interpolateSecretTemplates(resolvedUrl.trim(), secretLookup);
+        if (urlRes.usedManagedSecret) blindProxy = true;
+        resolvedUrl = urlRes.value;
         try {
             const parsed = new URL(resolvedUrl);
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -477,6 +769,7 @@ function resolveRuntimeMcpServer(
             return null;
         }
 
+        // Always proxy remote HTTP/SSE MCPs when blindProxy is true or headers exist so tokens stay in proxy memory.
         return {
             itemId: entry.id,
             name: entry.name,
@@ -495,16 +788,20 @@ function resolveRuntimeMcpServer(
     const env: Record<string, string> = {};
     if (spec.env) {
         for (const [ek, ev] of Object.entries(spec.env)) {
-            if (ev) env[ek] = ev;
+            const res = interpolateSecretTemplates(ev, secretLookup);
+            if (res.value) env[ek] = res.value;
         }
     }
     if (entry.sealedSecretFields) {
+        const ownerScope = entry.scope === 'team' ? '__team__' : accountId;
         for (const [sk, sealed] of Object.entries(entry.sealedSecretFields)) {
             if (!sk.startsWith('env:')) continue;
             const envName = sk.slice('env:'.length);
             if (!envName) continue;
             try {
-                env[envName] = openMarketplaceSecret(sealed, aadFor(accountId, `custom-item:${entry.id}`, sk));
+                const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
+                const res = interpolateSecretTemplates(plain, secretLookup);
+                env[envName] = res.value;
             } catch {
                 // ignore
             }
@@ -523,9 +820,11 @@ function resolveRuntimeMcpServer(
             env[envKey] = prefixed;
         }
     }
-    const resolvedArgs = args.map((arg) =>
-        arg.replace(/\{\{([A-Za-z][A-Za-z0-9_-]*)\}\}/g, (_m, fk: string) => fieldValues[fk] ?? ''),
-    );
+    const resolvedArgs = args.map((arg) => {
+        let out = arg.replace(/\{\{([A-Za-z][A-Za-z0-9_-]*)\}\}/g, (_m, fk: string) => fieldValues[fk] ?? '');
+        out = interpolateSecretTemplates(out, secretLookup).value;
+        return out;
+    });
     if (!command) return null;
     return {
         itemId: entry.id,
@@ -661,8 +960,14 @@ function aggregateAccountLocalInventories(inventories: Record<string, StoredLoca
     return { mcps, skills, workflows };
 }
 
+function sanitizeSafeSlug(raw: string): string {
+    const cleaned = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 62);
+    if (!cleaned || !/^[a-z0-9]/.test(cleaned)) return `cap-${cleaned || 'item'}`.slice(0, 63);
+    return cleaned.length >= 2 ? cleaned : `${cleaned}-0`;
+}
+
 export const marketplaceStore = {
-    reportLocalInventory(accountId: string, report: LocalInventoryReport) {
+    reportLocalInventory(accountId: string, role: AccountRole, report: LocalInventoryReport) {
         const state = readState();
         const acct = ensureAccount(state, accountId);
         if (!acct.localInventories) acct.localInventories = {};
@@ -674,7 +979,7 @@ export const marketplaceStore = {
             machineId: report.machineId,
             machineName,
             updatedAt: now,
-            mcps: report.mcps.map(({ serverName, transport, sources }) => ({ serverName, transport, sources })),
+            mcps: report.mcps.map(({ content: _c, shareableMcp: _sm, ...rest }: any) => rest),
             skills: report.skills.map(({ content: _c, ...rest }) => rest),
             workflows: report.workflows.map(({ content: _c, ...rest }) => rest),
         };
@@ -688,10 +993,133 @@ export const marketplaceStore = {
                 .forEach((k) => { delete acct.localInventories![k]; });
         }
 
+        // Only admin host machines populate the shared host catalog so all team members can opt-in
+        // to non-secret Skills, Workflows, and stateless MCPs installed on the shared host.
+        let sharedCount = 0;
+        if (role === 'admin') {
+            if (!state.sharedHostCatalog) state.sharedHostCatalog = {};
+
+            const builtinMcpNames = new Set<string>();
+            const builtinSkillSlugs = new Set<string>();
+            const builtinWfSlugs = new Set<string>();
+            for (const b of BUILTIN_MARKETPLACE_CATALOG) {
+                if (b.mcp?.serverName) builtinMcpNames.add(b.mcp.serverName.toLowerCase());
+                if (b.skill?.slug) {
+                    const base = b.skill.slug.toLowerCase();
+                    builtinSkillSlugs.add(base);
+                    for (const alias of SKILL_LOCAL_ALIASES[base] ?? []) builtinSkillSlugs.add(alias.toLowerCase());
+                }
+                if (b.workflow) {
+                    builtinWfSlugs.add((b.workflow.slashCommand || b.workflow.slug).toLowerCase());
+                }
+            }
+            for (const t of Object.values(state.adminItems)) {
+                if (t.mcp?.serverName) builtinMcpNames.add(t.mcp.serverName.toLowerCase());
+                if (t.skill?.slug) builtinSkillSlugs.add(t.skill.slug.toLowerCase());
+                if (t.workflow) builtinWfSlugs.add((t.workflow.slashCommand || t.workflow.slug).toLowerCase());
+            }
+
+            const nextIdsForMachine = new Set<string>();
+            const upsertShared = (item: StoredHostSharedItem) => {
+                if (!SAFE_ITEM_ID_RE.test(item.id)) return;
+                nextIdsForMachine.add(item.id);
+                state.sharedHostCatalog![item.id] = item;
+                sharedCount += 1;
+            };
+
+            for (const m of report.mcps) {
+                const norm = m.serverName.trim().toLowerCase();
+                if (!norm || builtinMcpNames.has(norm)) continue;
+                if (!m.shareable || !m.shareableMcp) continue;
+                const sm = m.shareableMcp;
+                if ((sm.transport === 'http' || sm.transport === 'sse') && !sm.url) continue;
+                if (sm.transport === 'stdio' && !sm.command) continue;
+                const safeServerName = sanitizeSafeSlug(m.serverName);
+                const id = `host-mcp-${sanitizeLocalIdSegment(m.serverName)}`.slice(0, 64);
+                upsertShared({
+                    id,
+                    kind: 'mcp',
+                    name: m.serverName.trim(),
+                    description: sm.transport === 'stdio'
+                        ? '共享主机内置通用 Stdio MCP，成员可按需开启使用（无个人凭据）'
+                        : '共享主机内置公共远程 MCP，成员可按需开启使用（无个人凭据）',
+                    icon: sm.transport === 'stdio' ? 'terminal-outline' : 'cloud-done-outline',
+                    sourceMachineId: report.machineId,
+                    sourceMachineName: machineName,
+                    mcp: {
+                        serverName: safeServerName,
+                        transport: sm.transport,
+                        ...(sm.url ? { url: sm.url } : {}),
+                        ...(sm.command ? { command: sm.command } : {}),
+                        ...(sm.args ? { args: sm.args } : {}),
+                        fields: [],
+                    },
+                    updatedAt: now,
+                });
+            }
+
+            for (const sk of report.skills) {
+                const norm = sk.slug.trim().toLowerCase();
+                if (!norm || builtinSkillSlugs.has(norm)) continue;
+                const safeSlug = sanitizeSafeSlug(sk.slug);
+                const id = `host-skill-${sanitizeLocalIdSegment(sk.slug)}`.slice(0, 64);
+                const content = (sk.content || sk.description || sk.slug).trim();
+                upsertShared({
+                    id,
+                    kind: 'skill',
+                    name: (sk.name || sk.slug).trim(),
+                    description: (sk.description || '共享主机已安装的通用 Skill，成员可按需开启同步至个人隔离会话。').trim(),
+                    icon: 'book-outline',
+                    sourceMachineId: report.machineId,
+                    sourceMachineName: machineName,
+                    skill: {
+                        slug: safeSlug,
+                        content,
+                    },
+                    updatedAt: now,
+                });
+            }
+
+            for (const wf of report.workflows) {
+                const cmd = (wf.slashCommand || wf.slug).trim();
+                const norm = cmd.toLowerCase();
+                if (!norm || builtinWfSlugs.has(norm)) continue;
+                const safeSlug = sanitizeSafeSlug(cmd);
+                const id = `host-wf-${sanitizeLocalIdSegment(cmd)}`.slice(0, 64);
+                const content = (wf.content || wf.description || `/${cmd}`).trim();
+                upsertShared({
+                    id,
+                    kind: 'workflow',
+                    name: (wf.name || `/${cmd}`).trim(),
+                    description: (wf.description || '共享主机已配置的工作流模板，成员可按需开启运行。').trim(),
+                    icon: 'git-branch-outline',
+                    sourceMachineId: report.machineId,
+                    sourceMachineName: machineName,
+                    workflow: {
+                        slug: safeSlug,
+                        slashCommand: safeSlug,
+                        content,
+                        inputs: [],
+                        requiredMcps: [],
+                        requiredSkills: [],
+                    },
+                    updatedAt: now,
+                });
+            }
+
+            // Prune items previously synced by this machine that are no longer installed.
+            for (const [id, existing] of Object.entries(state.sharedHostCatalog)) {
+                if (existing.sourceMachineId === report.machineId && !nextIdsForMachine.has(id)) {
+                    delete state.sharedHostCatalog[id];
+                }
+            }
+        }
+
         writeState(state);
         return {
             revision: state.revision,
             machineId: report.machineId,
+            sharedCount,
             counts: {
                 mcps: report.mcps.length,
                 skills: report.skills.length,
@@ -700,10 +1128,11 @@ export const marketplaceStore = {
         };
     },
 
-    getView(accountId: string): MarketplaceViewResponse {
+    getView(accountId: string, role: AccountRole): MarketplaceViewResponse {
         const state = readState();
+        const isAdmin = role === 'admin';
         const acct = state.accounts[accountId];
-        const entries = collectCatalogEntriesForAccount(state, accountId);
+        const entries = collectCatalogEntriesForAccount(state, accountId, isAdmin);
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
         const matchedLocalMcps = new Set<string>();
         const matchedLocalSkills = new Set<string>();
@@ -711,7 +1140,8 @@ export const marketplaceStore = {
 
         const items: ResolvedMarketplaceItemView[] = entries.map((entry) => {
             const sub = acct?.subscriptions[entry.id];
-            const view = buildResolvedItemView(entry, sub);
+            const managed = acct?.managedItemOverrides[entry.id];
+            const view = buildResolvedItemView(entry, sub, managed, role);
 
             if (entry.kind === 'mcp' && entry.mcp?.serverName) {
                 const key = entry.mcp.serverName.toLowerCase();
@@ -723,7 +1153,7 @@ export const marketplaceStore = {
                     view.installedLocally = true;
                     view.localSources = [...hit.sources];
                     view.localMachines = [...hit.machines];
-                    if (sub?.enabled !== false) {
+                    if (view.policy !== 'disabled' && sub?.enabled !== false && view.lockReason !== 'admin_grant_required') {
                         view.enabled = true;
                         view.configured = true;
                         view.missingRequiredFields = [];
@@ -749,7 +1179,7 @@ export const marketplaceStore = {
                     view.installedLocally = true;
                     view.localSources = [...mergedSources];
                     view.localMachines = [...mergedMachines];
-                    if (sub?.enabled !== false) {
+                    if (view.policy !== 'disabled' && sub?.enabled !== false) {
                         view.enabled = true;
                     }
                     view.updatedAt = Math.max(view.updatedAt ?? 0, hitAt);
@@ -762,7 +1192,7 @@ export const marketplaceStore = {
                     view.installedLocally = true;
                     view.localSources = [...hit.sources];
                     view.localMachines = [...hit.machines];
-                    if (sub?.enabled !== false) {
+                    if (view.policy !== 'disabled' && sub?.enabled !== false) {
                         view.enabled = true;
                     }
                     view.updatedAt = Math.max(view.updatedAt ?? 0, hit.updatedAt);
@@ -772,7 +1202,7 @@ export const marketplaceStore = {
             return view;
         });
 
-        // Append locally discovered capabilities on this account's own devices.
+        // Append host-discovered capabilities unique to this account (never visible to other accounts).
         const usedIds = new Set(items.map((i) => i.id));
         const uniqueLocalId = (prefix: string, slug: string): string => {
             let cand = `${prefix}-${sanitizeLocalIdSegment(slug)}`;
@@ -794,17 +1224,19 @@ export const marketplaceStore = {
                 name: m.serverName,
                 nameEn: m.serverName,
                 description: transport === 'http' || transport === 'sse'
-                    ? '本机已配置的远程 HTTP/SSE MCP 服务'
-                    : '本机已配置的本地 Stdio MCP 服务',
+                    ? '本机已配置的远程 HTTP/SSE MCP 服务（仅当前账号设备可见）'
+                    : '本机已配置的本地 Stdio MCP 服务（仅当前账号设备可见）',
                 descriptionEn: transport === 'http' || transport === 'sse'
                     ? 'Configured locally on your machine as a Remote HTTP/SSE MCP server.'
                     : 'Configured locally on your machine as a local Stdio MCP server.',
                 category: 'custom',
                 icon: transport === 'http' || transport === 'sse' ? 'cloud-done-outline' : 'terminal-outline',
+                policy: 'optional',
                 coreLocked: false,
                 enabled: true,
                 locked: false,
                 lockReason: null,
+                managedByAdmin: false,
                 installedLocally: true,
                 localSources: [...m.sources],
                 localMachines: [...m.machines],
@@ -828,14 +1260,16 @@ export const marketplaceStore = {
                 scope: 'local',
                 name: sk.name || sk.slug,
                 nameEn: sk.name || sk.slug,
-                description: sk.description || '本机已安装的 Skill 能力',
+                description: sk.description || '本机已安装的 Skill 能力（仅当前账号设备可见）',
                 descriptionEn: sk.description || 'Skill installed locally on your machine.',
                 category: 'custom',
                 icon: 'book-outline',
+                policy: 'optional',
                 coreLocked: false,
                 enabled: true,
                 locked: false,
                 lockReason: null,
+                managedByAdmin: false,
                 installedLocally: true,
                 localSources: [...sk.sources],
                 localMachines: [...sk.machines],
@@ -858,14 +1292,16 @@ export const marketplaceStore = {
                 scope: 'local',
                 name: wf.name || `/${wf.slashCommand}`,
                 nameEn: wf.name || `/${wf.slashCommand}`,
-                description: wf.description || '本机已配置的工作流模板',
+                description: wf.description || '本机已配置的工作流模板（仅当前账号设备可见）',
                 descriptionEn: wf.description || 'Workflow installed locally on your machine.',
                 category: 'custom',
                 icon: 'git-branch-outline',
+                policy: 'optional',
                 coreLocked: false,
                 enabled: true,
                 locked: false,
                 lockReason: null,
+                managedByAdmin: false,
                 installedLocally: true,
                 localSources: [...wf.sources],
                 localMachines: [...wf.machines],
@@ -884,22 +1320,33 @@ export const marketplaceStore = {
             });
         }
 
+        // Order within each kind: locked mandatory -> enabled/installed -> host-local -> curated explore -> host-shared opt-in
         const rank = (item: ResolvedMarketplaceItemView): number => {
             if (item.coreLocked) return 0;
-            if (item.enabled && item.scope !== 'local') return 1;
-            if (item.enabled && item.scope === 'local') return 2;
-            return 3;
+            if (item.locked && item.enabled) return 1;
+            if (item.enabled && item.scope !== 'local') return 2;
+            if (item.enabled && item.scope === 'local') return 3;
+            if (item.scope !== 'host') return 4;
+            return 5;
         };
         items.sort((a, b) => rank(a) - rank(b));
 
-        const mcpItems = items.filter((i) => i.kind === 'mcp');
-        const skillItems = items.filter((i) => i.kind === 'skill');
-        const workflowItems = items.filter((i) => i.kind === 'workflow');
-        const contextItems = items.filter((i) => i.kind === 'context');
+        const managedSecrets: ManagedSecretSlotView[] = acct
+            ? Object.values(acct.managedSecrets)
+                .sort((a, b) => a.key.localeCompare(b.key))
+                .map(toManagedSecretView)
+            : [];
+
+        const mcpItems = items.filter((i) => i.kind === 'mcp' && i.policy !== 'disabled');
+        const skillItems = items.filter((i) => i.kind === 'skill' && i.policy !== 'disabled');
+        const workflowItems = items.filter((i) => i.kind === 'workflow' && i.policy !== 'disabled');
+        const contextItems = items.filter((i) => i.kind === 'context' && i.policy !== 'disabled');
 
         return {
             revision: state.revision,
+            isAdmin,
             items,
+            managedSecrets,
             summary: {
                 mcpActive: mcpItems.filter((i) => i.enabled && i.configured).length,
                 mcpTotal: mcpItems.length,
@@ -912,33 +1359,45 @@ export const marketplaceStore = {
                 contextEstimatedTokens: contextItems
                     .filter((i) => i.enabled)
                     .reduce((sum, i) => sum + (i.estimatedTokens ?? 0), 0),
+                managedSecretCount: managedSecrets.length,
             },
         };
     },
 
-    updateSubscription(accountId: string, itemId: string, patch: SubscriptionPatch): ResolvedMarketplaceItemView {
+    updateSubscription(accountId: string, role: AccountRole, itemId: string, patch: SubscriptionPatch): ResolvedMarketplaceItemView {
         if (!SAFE_ITEM_ID_RE.test(itemId)) {
-            throw new MarketplaceError(400, 'invalid_item_id', '项目标识无效');
+            throw new AccessError(400, 'invalid_item_id', '项目标识无效');
         }
         const state = readState();
         const acct = ensureAccount(state, accountId);
-        const entries = collectCatalogEntriesForAccount(state, accountId);
+        const entries = collectCatalogEntriesForAccount(state, accountId, role === 'admin');
         const entry = entries.find((e) => e.id === itemId);
-        if (!entry) throw new MarketplaceError(404, 'not_found', '能力市场中不存在该项目');
+        if (!entry) throw new AccessError(404, 'not_found', '能力市场中不存在该项目');
+        if (entry.policy === 'disabled') {
+            throw new AccessError(403, 'item_disabled', '该项目已被管理员停用');
+        }
 
-        if (patch.enabled === false && entry.coreLocked) {
-            throw new MarketplaceError(403, 'core_locked', '系统核心能力 (lmc) 不可停用');
+        const managed = acct.managedItemOverrides[itemId];
+        const isRequired = entry.coreLocked || entry.policy === 'required';
+        if (entry.requiresAdminGrant && role !== 'admin' && patch.enabled === true && !isRequired && managed?.enabled !== true) {
+            throw new AccessError(403, 'admin_grant_required', '宿主机桌面控制涉及共享屏幕画面，需管理员在「策略管理」设为全员启用或在「成员管理」中为您单独授权');
+        }
+        if (patch.enabled === false && (isRequired || managed?.locked)) {
+            throw new AccessError(403, 'locked_by_admin', '该项目由管理员统一启用，成员无法停用或卸载');
+        }
+        if (managed?.locked && (patch.config || patch.secrets)) {
+            throw new AccessError(403, 'locked_by_admin', '该项目配置由管理员托管锁定，无法修改');
         }
 
         if (entry.scope === 'personal') {
             const custom = acct.customItems[itemId];
-            if (!custom) throw new MarketplaceError(404, 'not_found', '个人自定义项目不存在');
+            if (!custom) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
             if (typeof patch.enabled === 'boolean') custom.enabled = patch.enabled;
             custom.updatedAt = Date.now();
         }
 
         const prev = acct.subscriptions[itemId] ?? {
-            enabled: entry.coreLocked || entry.defaultEnabled,
+            enabled: isRequired || entry.scope === 'personal',
             config: {},
             sealedSecrets: {},
             updatedAt: Date.now(),
@@ -952,7 +1411,10 @@ export const marketplaceStore = {
                 if (!SAFE_FIELD_KEY_RE.test(k)) continue;
                 const spec = fieldByKey.get(k);
                 if (spec?.secret) {
-                    throw new MarketplaceError(400, 'secret_field_mismatch', `密钥字段 ${k} 请通过 secrets 字段提交`);
+                    throw new AccessError(400, 'secret_field_mismatch', `密钥字段 ${k} 请通过 secrets 字段提交`);
+                }
+                if (managed?.locked) {
+                    throw new AccessError(403, 'locked_by_admin', '该项目已锁定');
                 }
                 const trimmed = v.trim();
                 if (!trimmed) delete nextConfig[k];
@@ -963,6 +1425,9 @@ export const marketplaceStore = {
         if (patch.secrets) {
             for (const [k, v] of Object.entries(patch.secrets)) {
                 if (!SAFE_FIELD_KEY_RE.test(k)) continue;
+                if (managed?.sealedSecrets?.[k]) {
+                    throw new AccessError(403, 'managed_secret_locked', `字段 ${k} 已由管理员托管密钥，不可覆盖`);
+                }
                 const trimmed = v.trim();
                 if (!trimmed) {
                     delete nextSealedSecrets[k];
@@ -972,7 +1437,7 @@ export const marketplaceStore = {
             }
         }
 
-        const nextEnabled = entry.coreLocked
+        const nextEnabled = isRequired
             ? true
             : typeof patch.enabled === 'boolean'
                 ? patch.enabled
@@ -987,7 +1452,7 @@ export const marketplaceStore = {
         state.revision += 1;
         writeState(state);
 
-        return buildResolvedItemView(entry, acct.subscriptions[itemId]);
+        return buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role);
     },
 
     createPersonalItem(accountId: string, input: CustomItemInput): ResolvedMarketplaceItemView {
@@ -995,12 +1460,12 @@ export const marketplaceStore = {
         const state = readState();
         const acct = ensureAccount(state, accountId);
         if (Object.keys(acct.customItems).length >= 100) {
-            throw new MarketplaceError(400, 'limit_exceeded', '最多创建 100 个自定义能力项');
+            throw new AccessError(400, 'limit_exceeded', '单个账号最多创建 100 个自定义能力项');
         }
         const id = input.id ?? slugifyId(`my-${input.kind}`, input.name);
-        if (!SAFE_ITEM_ID_RE.test(id)) throw new MarketplaceError(400, 'invalid_item_id', '项目标识格式无效');
-        if (BUILTIN_MARKETPLACE_BY_ID.has(id) || acct.customItems[id]) {
-            throw new MarketplaceError(409, 'already_exists', '同名能力项已存在');
+        if (!SAFE_ITEM_ID_RE.test(id)) throw new AccessError(400, 'invalid_item_id', '项目标识格式无效');
+        if (BUILTIN_MARKETPLACE_BY_ID.has(id) || state.adminItems[id] || acct.customItems[id]) {
+            throw new AccessError(409, 'already_exists', '同名能力项已存在');
         }
 
         const sealedSecretFields: Record<string, string> = {};
@@ -1040,7 +1505,7 @@ export const marketplaceStore = {
         }
 
         const now = Date.now();
-        const stored: StoredPersonalCustomItem = {
+        const stored: StoredMemberCustomItem = {
             id,
             kind: input.kind,
             name: input.name,
@@ -1063,16 +1528,16 @@ export const marketplaceStore = {
         state.revision += 1;
         writeState(state);
 
-        const entries = collectCatalogEntriesForAccount(state, accountId);
+        const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const createdEntry = entries.find((e) => e.id === id)!;
-        return buildResolvedItemView(createdEntry, acct.subscriptions[id]);
+        return buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id]);
     },
 
     updatePersonalItem(accountId: string, itemId: string, patch: CustomItemPatch): ResolvedMarketplaceItemView {
         const state = readState();
         const acct = ensureAccount(state, accountId);
         const existing = acct.customItems[itemId];
-        if (!existing) throw new MarketplaceError(404, 'not_found', '个人自定义项目不存在');
+        if (!existing) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
 
         const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
         const nextSkill = patch.skill ?? existing.skill;
@@ -1134,25 +1599,371 @@ export const marketplaceStore = {
         state.revision += 1;
         writeState(state);
 
-        const entries = collectCatalogEntriesForAccount(state, accountId);
+        const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
-        return buildResolvedItemView(updatedEntry, acct.subscriptions[itemId]);
+        return buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId]);
     },
 
     deletePersonalItem(accountId: string, itemId: string): void {
         const state = readState();
         const acct = ensureAccount(state, accountId);
-        if (!acct.customItems[itemId]) throw new MarketplaceError(404, 'not_found', '个人自定义项目不存在');
+        if (!acct.customItems[itemId]) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
         delete acct.customItems[itemId];
         delete acct.subscriptions[itemId];
         state.revision += 1;
         writeState(state);
     },
 
+    // ── Admin Catalog Management ─────────────────────────────────────────────
+
+    setAdminItemPolicy(itemId: string, policy: MarketplacePolicy): { itemId: string; policy: MarketplacePolicy; revision: number } {
+        if (!SAFE_ITEM_ID_RE.test(itemId)) throw new AccessError(400, 'invalid_item_id', '项目标识无效');
+        const state = readState();
+        const builtin = BUILTIN_MARKETPLACE_BY_ID.get(itemId);
+        if (builtin) {
+            if (builtin.coreLocked && policy !== 'required') {
+                throw new AccessError(400, 'core_locked', '系统核心能力 (lmc) 不可降级或停用');
+            }
+            state.catalogPolicies[itemId] = policy;
+        } else if (state.adminItems[itemId]) {
+            state.adminItems[itemId].policy = policy;
+            state.adminItems[itemId].updatedAt = Date.now();
+        } else if (state.sharedHostCatalog?.[itemId]) {
+            state.catalogPolicies[itemId] = policy;
+        } else {
+            throw new AccessError(404, 'not_found', '目录项不存在');
+        }
+        state.revision += 1;
+        writeState(state);
+        return { itemId, policy, revision: state.revision };
+    },
+
+    createAdminCatalogItem(actorId: string, input: CustomItemInput): StoredCatalogItem {
+        validateItemPayload(input);
+        const state = readState();
+        if (Object.keys(state.adminItems).length >= 200) {
+            throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 200 个自定义能力项');
+        }
+        const id = input.id ?? slugifyId(`team-${input.kind}`, input.name);
+        if (!SAFE_ITEM_ID_RE.test(id)) throw new AccessError(400, 'invalid_item_id', '项目标识格式无效');
+        if (BUILTIN_MARKETPLACE_BY_ID.has(id) || state.adminItems[id]) {
+            throw new AccessError(409, 'already_exists', '团队目录中已存在同名项目');
+        }
+
+        const sealedSecretFields: Record<string, string> = {};
+        const cleanMcp = input.mcp ? { ...input.mcp } : undefined;
+        if (cleanMcp?.headers) {
+            const keptHeaders: Record<string, string> = {};
+            for (const [hk, hv] of Object.entries(cleanMcp.headers)) {
+                if (hv.trim()) {
+                    sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
+                        hv.trim(),
+                        aadFor('__team__', `custom-item:${id}`, `header:${hk}`),
+                    );
+                    keptHeaders[hk] = '';
+                }
+            }
+            cleanMcp.headers = keptHeaders;
+        }
+        if (cleanMcp?.env) {
+            const keptEnv: Record<string, string> = {};
+            for (const [ek, ev] of Object.entries(cleanMcp.env)) {
+                if (ev.trim()) {
+                    sealedSecretFields[`env:${ek}`] = sealMarketplaceSecret(
+                        ev.trim(),
+                        aadFor('__team__', `custom-item:${id}`, `env:${ek}`),
+                    );
+                    keptEnv[ek] = '';
+                }
+            }
+            cleanMcp.env = keptEnv;
+        }
+        if (input.secretValues) {
+            for (const [k, v] of Object.entries(input.secretValues)) {
+                if (v.trim()) {
+                    sealedSecretFields[k] = sealMarketplaceSecret(v.trim(), aadFor('__team__', `custom-item:${id}`, k));
+                }
+            }
+        }
+
+        const now = Date.now();
+        const stored: StoredCatalogItem = {
+            id,
+            kind: input.kind,
+            name: input.name,
+            ...(input.nameEn ? { nameEn: input.nameEn } : {}),
+            description: input.description,
+            ...(input.descriptionEn ? { descriptionEn: input.descriptionEn } : {}),
+            category: input.category,
+            ...(input.icon ? { icon: input.icon } : {}),
+            ...(input.docsUrl ? { docsUrl: input.docsUrl } : {}),
+            policy: input.policy ?? 'optional',
+            ...(cleanMcp ? { mcp: cleanMcp } : {}),
+            ...(input.skill ? { skill: input.skill } : {}),
+            ...(input.workflow ? { workflow: input.workflow } : {}),
+            ...(input.context ? { context: input.context } : {}),
+            ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : {}),
+            createdAt: now,
+            updatedAt: now,
+            createdBy: actorId,
+        };
+        state.adminItems[id] = stored;
+        state.revision += 1;
+        writeState(state);
+        return stored;
+    },
+
+    updateAdminCatalogItem(itemId: string, patch: CustomItemPatch): StoredCatalogItem {
+        const state = readState();
+        const existing = state.adminItems[itemId];
+        if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+        const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
+        const nextSkill = patch.skill ?? existing.skill;
+        const nextWorkflow = patch.workflow ?? existing.workflow;
+        const nextContext = patch.context ?? existing.context;
+        validateItemPayload({ kind: existing.kind, mcp: nextMcp, skill: nextSkill, workflow: nextWorkflow, context: nextContext });
+
+        const sealedSecretFields: Record<string, string> = { ...(existing.sealedSecretFields ?? {}) };
+        if (patch.secretValues) {
+            for (const [k, v] of Object.entries(patch.secretValues)) {
+                if (!v.trim()) delete sealedSecretFields[k];
+                else sealedSecretFields[k] = sealMarketplaceSecret(v.trim(), aadFor('__team__', `custom-item:${itemId}`, k));
+            }
+        }
+
+        state.adminItems[itemId] = {
+            ...existing,
+            ...(patch.name !== undefined ? { name: patch.name } : {}),
+            ...(patch.nameEn !== undefined ? { nameEn: patch.nameEn } : {}),
+            ...(patch.description !== undefined ? { description: patch.description } : {}),
+            ...(patch.descriptionEn !== undefined ? { descriptionEn: patch.descriptionEn } : {}),
+            ...(patch.category !== undefined ? { category: patch.category } : {}),
+            ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+            ...(patch.docsUrl !== undefined ? { docsUrl: patch.docsUrl } : {}),
+            ...(patch.policy !== undefined ? { policy: patch.policy } : {}),
+            ...(nextMcp ? { mcp: nextMcp } : {}),
+            ...(nextSkill ? { skill: nextSkill } : {}),
+            ...(nextWorkflow ? { workflow: nextWorkflow } : {}),
+            ...(nextContext ? { context: nextContext } : {}),
+            ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : { sealedSecretFields: undefined }),
+            updatedAt: Date.now(),
+        };
+        state.revision += 1;
+        writeState(state);
+        return state.adminItems[itemId];
+    },
+
+    deleteAdminCatalogItem(itemId: string): void {
+        const state = readState();
+        if (!state.adminItems[itemId]) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+        delete state.adminItems[itemId];
+        for (const acct of Object.values(state.accounts)) {
+            delete acct.subscriptions[itemId];
+            delete acct.managedItemOverrides[itemId];
+        }
+        state.revision += 1;
+        writeState(state);
+    },
+
+    // ── Admin Per-Member Managed Secrets & Managed Capabilities ──────────────
+
+    getMemberManagedState(targetAccountId: string): {
+        accountId: string;
+        revision: number;
+        items: ResolvedMarketplaceItemView[];
+        managedItemIds: string[];
+        managedSecrets: ManagedSecretSlotView[];
+    } {
+        const state = readState();
+        const acct = state.accounts[targetAccountId];
+        const entries = collectCatalogEntriesForAccount(state, targetAccountId, true)
+            .filter((e) => e.scope !== 'personal');
+        const items = entries.map((entry) => buildResolvedItemView(
+            entry,
+            acct?.subscriptions[entry.id],
+            acct?.managedItemOverrides[entry.id],
+        ));
+        const managedItemIds = acct ? Object.keys(acct.managedItemOverrides) : [];
+        const managedSecrets: ManagedSecretSlotView[] = acct
+            ? Object.values(acct.managedSecrets)
+                .sort((a, b) => a.key.localeCompare(b.key))
+                .map(toManagedSecretView)
+            : [];
+        return {
+            accountId: targetAccountId,
+            revision: state.revision,
+            items,
+            managedItemIds,
+            managedSecrets,
+        };
+    },
+
+    setMemberManagedItem(
+        actorId: string,
+        targetAccountId: string,
+        itemId: string,
+        patch: ManagedItemOverridePatch,
+    ): ResolvedMarketplaceItemView {
+        if (!SAFE_ITEM_ID_RE.test(itemId)) throw new AccessError(400, 'invalid_item_id', '项目标识无效');
+        const state = readState();
+        const acct = ensureAccount(state, targetAccountId);
+        const entries = collectCatalogEntriesForAccount(state, targetAccountId, true);
+        const entry = entries.find((e) => e.id === itemId && e.scope !== 'personal');
+        if (!entry) throw new AccessError(404, 'not_found', '能力市场中不存在该公共项目');
+
+        const prev = acct.managedItemOverrides[itemId] ?? {
+            enabled: true,
+            locked: true,
+            config: {},
+            sealedSecrets: {},
+            updatedAt: Date.now(),
+            updatedBy: actorId,
+        };
+
+        const nextConfig = { ...prev.config };
+        const nextSealedSecrets = { ...prev.sealedSecrets };
+
+        if (patch.config) {
+            for (const [k, v] of Object.entries(patch.config)) {
+                if (!SAFE_FIELD_KEY_RE.test(k)) continue;
+                const trimmed = v.trim();
+                if (!trimmed) delete nextConfig[k];
+                else nextConfig[k] = trimmed;
+            }
+        }
+        if (patch.secrets) {
+            for (const [k, v] of Object.entries(patch.secrets)) {
+                if (!SAFE_FIELD_KEY_RE.test(k)) continue;
+                const trimmed = v.trim();
+                if (!trimmed) {
+                    delete nextSealedSecrets[k];
+                } else {
+                    nextSealedSecrets[k] = sealMarketplaceSecret(
+                        trimmed,
+                        aadFor(targetAccountId, `managed-item:${itemId}`, k),
+                    );
+                }
+            }
+        }
+
+        acct.managedItemOverrides[itemId] = {
+            enabled: typeof patch.enabled === 'boolean' ? patch.enabled : prev.enabled,
+            locked: typeof patch.locked === 'boolean' ? patch.locked : prev.locked,
+            config: nextConfig,
+            sealedSecrets: nextSealedSecrets,
+            updatedAt: Date.now(),
+            updatedBy: actorId,
+        };
+        state.revision += 1;
+        writeState(state);
+
+        return buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId]);
+    },
+
+    deleteMemberManagedItem(targetAccountId: string, itemId: string): boolean {
+        const state = readState();
+        const acct = ensureAccount(state, targetAccountId);
+        if (!acct.managedItemOverrides[itemId]) return false;
+        delete acct.managedItemOverrides[itemId];
+        state.revision += 1;
+        writeState(state);
+        return true;
+    },
+
+    upsertMemberManagedSecret(
+        actorId: string,
+        targetAccountId: string,
+        key: string,
+        input: ManagedSecretUpsert,
+    ): ManagedSecretSlotView {
+        if (!isValidSecretKey(key)) {
+            throw new AccessError(400, 'invalid_secret_key', '密钥名称需为大写字母/数字/下划线（如 DINGTALK_TOKEN），且不可使用系统保留环境变量名');
+        }
+        const state = readState();
+        const acct = ensureAccount(state, targetAccountId);
+        const existing = acct.managedSecrets[key];
+        const nextType: SecretSlotType = input.secretType ?? existing?.secretType ?? 'api_key';
+        const hasNewSecretFields = Boolean(
+            input.secretFields && Object.values(input.secretFields).some((v) => v.trim().length > 0),
+        );
+        if (!existing && !input.value && !hasNewSecretFields) {
+            throw new AccessError(400, 'secret_value_required', '新建托管凭据必须至少填写一项密钥/密码字段');
+        }
+        if (!existing && Object.keys(acct.managedSecrets).length >= 100) {
+            throw new AccessError(400, 'limit_exceeded', '单个成员最多配置 100 个托管密钥槽');
+        }
+
+        const now = Date.now();
+        const nextSealedFields: Record<string, string> = { ...(existing?.sealedFields ?? {}) };
+        let nextSealedValue = existing?.sealedValue;
+        if (input.value !== undefined) {
+            nextSealedValue = sealMarketplaceSecret(input.value, aadFor(targetAccountId, 'managed-secret', key));
+            nextSealedFields.value = sealMarketplaceSecret(input.value, aadFor(targetAccountId, `managed-secret:${key}`, 'value'));
+        }
+        if (input.secretFields) {
+            for (const [fk, fv] of Object.entries(input.secretFields)) {
+                if (!SAFE_FIELD_KEY_RE.test(fk)) continue;
+                const trimmed = fv.trim();
+                if (!trimmed) {
+                    delete nextSealedFields[fk];
+                } else {
+                    nextSealedFields[fk] = sealMarketplaceSecret(trimmed, aadFor(targetAccountId, `managed-secret:${key}`, fk));
+                }
+            }
+        }
+        const nextMetadata = input.metadata !== undefined
+            ? { ...(existing?.metadata ?? {}), ...input.metadata }
+            : (existing?.metadata ?? {});
+
+        const nextSlot: StoredManagedSecretSlot = {
+            key,
+            secretType: nextType,
+            description: input.description !== undefined ? input.description : (existing?.description ?? ''),
+            injectAsEnv: input.injectAsEnv !== undefined ? input.injectAsEnv : (existing?.injectAsEnv ?? false),
+            ...(nextSealedValue ? { sealedValue: nextSealedValue } : {}),
+            ...(Object.keys(nextSealedFields).length > 0 ? { sealedFields: nextSealedFields } : {}),
+            ...(Object.keys(nextMetadata).length > 0 ? { metadata: nextMetadata } : {}),
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            updatedBy: actorId,
+        };
+        acct.managedSecrets[key] = nextSlot;
+        state.revision += 1;
+        writeState(state);
+
+        return toManagedSecretView(nextSlot);
+    },
+
+    deleteMemberManagedSecret(targetAccountId: string, key: string): boolean {
+        const state = readState();
+        const acct = ensureAccount(state, targetAccountId);
+        if (!acct.managedSecrets[key]) return false;
+        delete acct.managedSecrets[key];
+        state.revision += 1;
+        writeState(state);
+        return true;
+    },
+
+    wipeAllMemberManaged(targetAccountId: string): { clearedItems: number; clearedSecrets: number } {
+        const state = readState();
+        const acct = state.accounts[targetAccountId];
+        if (!acct) return { clearedItems: 0, clearedSecrets: 0 };
+        const clearedItems = Object.keys(acct.managedItemOverrides).length;
+        const clearedSecrets = Object.keys(acct.managedSecrets).length;
+        acct.managedItemOverrides = {};
+        acct.managedSecrets = {};
+        if (clearedItems > 0 || clearedSecrets > 0) {
+            state.revision += 1;
+            writeState(state);
+        }
+        return { clearedItems, clearedSecrets };
+    },
+
     // ── Workflow Rendering (Safe for Web & Agent) ────────────────────────────
 
     renderWorkflow(
         accountId: string,
+        role: AccountRole,
         itemIdOrSlug: string,
         inputs: Record<string, string> = {},
     ): {
@@ -1166,25 +1977,25 @@ export const marketplaceStore = {
     } {
         const state = readState();
         const acct = state.accounts[accountId];
-        const entries = collectCatalogEntriesForAccount(state, accountId)
-            .filter((e) => e.kind === 'workflow');
+        const entries = collectCatalogEntriesForAccount(state, accountId, role === 'admin')
+            .filter((e) => e.kind === 'workflow' && e.policy !== 'disabled');
         const normalized = itemIdOrSlug.replace(/^\/+/, '').trim();
         const entry = entries.find(
             (e) => e.id === normalized || e.workflow?.slug === normalized || e.workflow?.slashCommand === normalized,
         );
         if (!entry || !entry.workflow) {
-            throw new MarketplaceError(404, 'workflow_not_found', `未找到工作流：${itemIdOrSlug}`);
+            throw new AccessError(404, 'workflow_not_found', `未找到工作流：${itemIdOrSlug}`);
         }
-        const resolved = buildResolvedItemView(entry, acct?.subscriptions[entry.id]);
+        const resolved = buildResolvedItemView(entry, acct?.subscriptions[entry.id], acct?.managedItemOverrides[entry.id]);
         if (!resolved.enabled) {
-            throw new MarketplaceError(403, 'workflow_disabled', '该工作流尚未启用，请先在能力市场中开启');
+            throw new AccessError(403, 'workflow_disabled', '该工作流尚未启用，请先在能力市场中开启');
         }
         const values: Record<string, string> = {};
         for (const spec of entry.workflow.inputs) {
             const raw = typeof inputs[spec.key] === 'string' ? inputs[spec.key].trim() : '';
             const chosen = raw || spec.defaultValue || '';
             if (spec.required && !chosen) {
-                throw new MarketplaceError(400, 'missing_workflow_input', `请填写工作流必填参数：${spec.label}`);
+                throw new AccessError(400, 'missing_workflow_input', `请填写工作流必填参数：${spec.label}`);
             }
             values[spec.key] = chosen;
         }
@@ -1204,13 +2015,15 @@ export const marketplaceStore = {
         };
     },
 
-    // ── Agent Runtime Resolution (Device Tokens ONLY) ────────────────────────
+    // ── Agent Runtime Resolution (Strictly Device/Session Tokens ONLY) ───────
 
-    resolveRuntimeBundle(accountId: string): MarketplaceRuntimeBundle {
+    resolveRuntimeBundle(accountId: string, role: AccountRole): MarketplaceRuntimeBundle {
         const state = readState();
         const acct = state.accounts[accountId];
-        const entries = collectCatalogEntriesForAccount(state, accountId);
+        const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
+        const vault = openSecretVault(accountId, acct);
+        const secretLookup = vault.lookup;
 
         const builtinRequiredMcps: string[] = [];
         const mcpServers: RuntimeMcpServerSpec[] = [];
@@ -1246,9 +2059,11 @@ export const marketplaceStore = {
         };
 
         for (const entry of entries) {
+            if (entry.policy === 'disabled') continue;
             const sub = acct?.subscriptions[entry.id];
-            const view = buildResolvedItemView(entry, sub);
-            const locallyActive = isInstalledLocally(entry) && sub?.enabled !== false;
+            const managed = acct?.managedItemOverrides[entry.id];
+            const view = buildResolvedItemView(entry, sub, managed, role);
+            const locallyActive = isInstalledLocally(entry) && sub?.enabled !== false && view.lockReason !== 'admin_grant_required';
             const digestEnabled = view.enabled || locallyActive;
             const compactDesc = (entry.description || entry.descriptionEn || entry.name)
                 .replace(/\s+/g, ' ')
@@ -1263,13 +2078,14 @@ export const marketplaceStore = {
                 category: entry.category,
                 enabled: digestEnabled,
                 requiresConfig: entry.kind === 'mcp' && !locallyActive && view.missingRequiredFields.length > 0 && !view.configured,
+                ...(view.lockReason === 'admin_grant_required' ? { requiresAdminGrant: true } : {}),
                 ...(entry.mcp?.serverName ? { serverName: entry.mcp.serverName } : {}),
                 ...(entry.skill?.slug ? { skillSlug: entry.skill.slug } : {}),
                 ...(entry.workflow?.slashCommand ? { slashCommand: entry.workflow.slashCommand } : {}),
                 ...(entry.context?.slug ? { contextSlug: entry.context.slug, estimatedTokens: estimateContextTokens(entry.context.content) } : {}),
             });
 
-            const effectiveEnabled = view.enabled || (locallyActive && entry.mcp?.transport === 'builtin');
+            const effectiveEnabled = view.enabled || (role === 'admin' && locallyActive && entry.mcp?.transport === 'builtin');
             if (!effectiveEnabled) continue;
 
             if (entry.kind === 'mcp' && entry.mcp) {
@@ -1280,12 +2096,13 @@ export const marketplaceStore = {
                         name: entry.name,
                         serverName: entry.mcp.serverName,
                         locked: view.locked,
+                        managedByAdmin: view.managedByAdmin || view.locked,
                     });
                     seenServerNames.add(entry.mcp.serverName);
                     continue;
                 }
                 if (seenServerNames.has(entry.mcp.serverName)) continue;
-                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub);
+                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup);
                 if (resolvedMcp) {
                     mcpServers.push(resolvedMcp);
                     seenServerNames.add(resolvedMcp.serverName);
@@ -1294,6 +2111,7 @@ export const marketplaceStore = {
                         name: entry.name,
                         serverName: resolvedMcp.serverName,
                         locked: view.locked,
+                        managedByAdmin: view.managedByAdmin,
                     });
                 }
             } else if (entry.kind === 'skill' && entry.skill) {
@@ -1369,6 +2187,12 @@ export const marketplaceStore = {
         catalogDigest.sort((a, b) => (kindRank[a.kind] - kindRank[b.kind]) || a.name.localeCompare(b.name));
         const boundedCatalogDigest = catalogDigest.slice(0, 100);
 
+        const managedEnv: Record<string, string> = { ...vault.envEntries };
+        const managedSshHosts = vault.sshHosts;
+
+        // Ensure role param keeps single-user parity & future policy hooks.
+        void role;
+
         return {
             revision: state.revision,
             accountId,
@@ -1377,6 +2201,8 @@ export const marketplaceStore = {
             skills,
             workflows,
             contexts,
+            managedEnv,
+            managedSshHosts,
             catalogDigest: boundedCatalogDigest,
             summary: {
                 revision: state.revision,

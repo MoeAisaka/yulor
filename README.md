@@ -96,19 +96,19 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
       </ul>
     </td>
     <td width="33.3%" valign="top">
-      <h3>🛠️ Multi-Device &amp; Personal LAN</h3>
+      <h3>🛠️ Multi-Device &amp; Team Collaboration</h3>
       <p><em>Own every host, tool &amp; knowledge layer.</em></p>
       <ul>
-        <li>Manage all your Macs, Linux servers &amp; Windows PCs in one hub</li>
-        <li>Personal Capability Marketplace: MCPs, Skills, Workflows &amp; Pinned Contexts</li>
-        <li>One-click passwordless LAN SSH + isolated browser &amp; QA diagnostics</li>
+        <li>Multi-account &amp; shared-host isolation with zero seat caps</li>
+        <li>4-Role Capability Marketplace: MCPs, Skills, Workflows &amp; Pinned Contexts</li>
+        <li>Host-network anti-risk setup, webhook bot triggers &amp; passwordless LAN SSH</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **Editions**: This repository is **Yulor Personal / Community Edition (MIT)** — built for individual power users running across their own machines. Need multi-user accounts, shared-host isolation, team marketplace policies, blind secrets vault, prompt guardrails, and per-user analytics? Those ship in the separate self-hosted commercial **Yulor Team &amp; Enterprise Edition**.
+> **Generous Full Open-Source Edition (MIT)**: Yulor ships **complete and unrestricted** under the MIT license—with **zero license wall and zero seat caps**. That includes the multi-machine 3-CLI Hub (Hub-by-default with CLI/quota/concurrency-aware routing), multi-account &amp; shared-host team isolation, 4-role Capability Marketplace &amp; blind managed secrets, host-network anti-risk setup, webhook bot triggers, Browser Design Mode, inline diff review, `yulor.yaml` worktrees, custom CLI engines, and passwordless LAN SSH.
 
 <br />
 
@@ -165,14 +165,14 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
       Manage <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong> across your macOS, Linux, and Windows machines with per-host subscription slots, grounded 5h/monthly usage analytics, and built-in <strong>multi-PC passwordless LAN SSH</strong> setup.
     </td>
     <td width="50%" valign="top">
-      <h3>📚 Personal Capability Marketplace &amp; Contexts</h3>
-      Organize your <strong>MCP servers, Skills, slash Workflows, and Pinned Contexts</strong> in one place—with automatic local discovery, one-click starter templates, smart <code>mcpServers</code> / CLI paste import, and live token footprint estimates.
+      <h3>📚 Team &amp; Personal Capability Marketplace</h3>
+      Organize <strong>MCP servers, Skills, slash Workflows, and Pinned Contexts</strong> across 4 roles—with admin Required/Optional/Disabled policies, blind managed secrets, local host discovery, starter templates, smart paste import, and live token estimates.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🔀 Cross-CLI Interop, Hub/Worker &amp; Session Mail</h3>
-      Hand off structured context cleanly across all three CLIs; let a Hub controller delegate to parallel execution nodes in <strong>isolated Git worktrees</strong>, coordinate across sessions via durable internal mail, and run <strong>24/7 daemon routines</strong> unattended.
+      <h3>🔀 Hub-by-Default, Smart Routing &amp; Session Mail</h3>
+      Every session is a Hub by default with inline live worker cards, auto-archive &amp; wake-first reuse, and <strong>CLI / model / quota / concurrency-aware routing</strong>—plus isolated <code>yulor.yaml</code> Git worktrees, webhook bot triggers, durable session mail, and <strong>24/7 daemon routines</strong>.
     </td>
     <td width="50%" valign="top">
       <h3>🎨 Approachable Web UI, Isolated Browser &amp; Review</h3>
@@ -201,7 +201,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 | **Personal Fleet** | **Unified Subscriptions &amp; Multi-Host Control** | First-class Claude Code, OpenAI Codex, and Google Antigravity drivers with live model discovery, per-host subscription slots, and centralized machine management | `macOS · Linux · Win` |
 | **Personal Fleet** | **Multi-PC Passwordless LAN SSH** | Guided setup wizard and `manage_lan_ssh` MCP tool with isolated host SSH keys and one-click PowerShell/bash scripts to connect your desktop, laptop, VM, or Linux box | `macOS · Linux · Win` |
 | **Personal Fleet** | **Real Usage &amp; Quota Analytics** | Grounded 5-hour official rolling windows, monthly heatmaps, per-model/host token breakdowns, and cache-hit tracking from real CLI ledgers (no synthetic cost guesses) | `Multi-Host · Local` |
-| **Capabilities &amp; Context** | **Personal Capability Marketplace** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with live token estimates, starter templates, `.md`/`.json` import, and smart paste parsing | `All Engines` |
+| **Capabilities &amp; Context** | **Capability Marketplace &amp; Governance** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with team policies, blind managed secrets, live token estimates, starter templates, and smart paste parsing | `All Engines` |
 | **Capabilities &amp; Context** | **Automatic Local Discovery &amp; Prompt Assistant** | Scans installed host Skills/Workflows/MCPs automatically; contextual composer assistant switches between Prompt Suggestions (empty) and 3-mode Prompt Optimizer (drafting) | `Full Web UI` |
 | **Cross-CLI &amp; Agents** | **Cross-CLI Interop &amp; Handoffs** | Break single-vendor silos—hand tasks across Claude Code, Codex, and Antigravity (e.g., plan → build → review) via explicit structured handoff context | `Claude · Codex · Agy` |
 | **Cross-CLI &amp; Agents** | **Hub / Worker Node Division** | Hub controllers delegate across your machines (`spawn_worker` / `assign_task` / `await_report` / `review_report`) while execution Workers build in isolated native Git worktrees | `Multi-Host · Parallel` |
@@ -226,10 +226,10 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 <a id="why-lmc"></a>
 ## ⚖️ How Yulor Compares
 
-| | Raw CLI | Desktop AI IDE | Cloud SaaS | **Yulor Personal (Self-Hosted)** |
+| | Raw CLI | Desktop AI IDE | Cloud SaaS | **Yulor (MIT · Self-Hosted)** |
 |---|---|---|---|---|
-| **Subscriptions &amp; Fleet** | Scattered per host | Per-seat desktop | Cloud + markup | **All your CLI plans &amp; hosts in one hub (zero markup)** |
-| **Capabilities &amp; Context** | Manual per laptop | Local workspace | Vendor cloud | **Unified MCPs, Skills, Workflows &amp; Pinned Contexts** |
+| **Subscriptions &amp; Fleet** | Scattered per host | Per-seat desktop | Cloud + markup | **All CLI plans &amp; shared hosts in one hub (zero seat cap)** |
+| **Capabilities &amp; Context** | Manual per laptop | Local workspace | Vendor cloud | **Unified MCPs, Skills, Workflows, Contexts &amp; Policies** |
 | **Cross-CLI &amp; Agents** | Isolated tabs | Single engine | Single vendor | **3-CLI interop · Hub/Worker · session mail** |
 | **Web UI &amp; Continuity** | SSH / tmux only | Desktop bound | Web-first | **Easy full Web UI · multi-device · isolated browser** |
 | **Boundaries &amp; Safety** | No guardrails | Manual watching | Code leaves host | **Checkpoints · watchdogs · E2EE · code stays local** |
@@ -367,7 +367,7 @@ Local interactive diagrams: [architecture](docs/diagrams/architecture.html), [se
 <a id="sharing-and-privacy"></a>
 ## 🛡️ Security & Privacy
 
-- **Single-owner isolation &amp; authenticated local MCP.** Designed as a private single-owner control plane; localhost MCP endpoints require a per-session 32-byte Bearer token, and LAN SSH targets block loopback/link-local addresses.
+- **Multi-account isolation &amp; authenticated local MCP.** Supports invite-only multi-account workspaces with per-member shared-host workspace confinement, blind encrypted managed secrets, optional host-network anti-risk hardening, per-session 32-byte Bearer tokens for localhost MCP, and loopback/link-local guards for LAN SSH.
 - **Client-side E2EE.** Session content and file chunks encrypt before upload; account root keys are sealed by `LMC_MASTER_KEY` (**centre operator is inside the trust boundary**). See [encryption details](docs/encryption.md).
 - **100% self-hosted control plane.** No Happy relay, mandatory mobile app, upstream voice, push, or telemetry; Yulor permissions are not an OS sandbox.
 

@@ -7,44 +7,8 @@ import { log } from "@/utils/log";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { allocateUserSeq } from "@/storage/seq";
 import { sessionDelete } from "@/app/session/sessionDelete";
+import { readableSession, sessionResponse, sharedSessionIds, visibleSessionRows } from '@/lmc/access/sessions';
 import { activityCache } from "@/app/presence/sessionCache";
-
-const OWNER_SESSION_ACTIONS = ['read', 'send', 'stop', 'approve', 'configure'] as const;
-
-function serializeOwnedSession(v: {
-    id: string;
-    accountId: string;
-    seq: number;
-    createdAt: Date;
-    updatedAt: Date;
-    active: boolean;
-    lastActiveAt: Date;
-    metadata: string;
-    metadataVersion: number;
-    agentState: string | null;
-    agentStateVersion: number;
-    dataEncryptionKey: Uint8Array | null;
-    projectId: string | null;
-}) {
-    return {
-        id: v.id,
-        seq: v.seq,
-        createdAt: v.createdAt.getTime(),
-        updatedAt: v.updatedAt.getTime(),
-        active: v.active,
-        activeAt: v.lastActiveAt.getTime(),
-        metadata: v.metadata,
-        metadataVersion: v.metadataVersion,
-        agentState: v.agentState,
-        agentStateVersion: v.agentStateVersion,
-        dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
-        projectId: v.projectId,
-        ownerAccountId: v.accountId,
-        shared: false,
-        accessVersion: 0,
-        accessActions: [...OWNER_SESSION_ACTIONS],
-    };
-}
 
 export function sessionRoutes(app: Fastify) {
 
@@ -55,8 +19,9 @@ export function sessionRoutes(app: Fastify) {
         const userId = request.userId;
 
         reply.header('Cache-Control', 'no-store');
+        const sharedIds = await sharedSessionIds(userId, request.authKind);
         const sessions = await db.session.findMany({
-            where: { accountId: userId },
+            where: { OR: [{ accountId: userId }, { id: { in: sharedIds } }] },
             orderBy: { updatedAt: 'desc' },
             take: 150,
             select: {
@@ -73,14 +38,45 @@ export function sessionRoutes(app: Fastify) {
                 projectId: true,
                 active: true,
                 lastActiveAt: true,
+                // messages: {
+                //     orderBy: { seq: 'desc' },
+                //     take: 1,
+                //     select: {
+                //         id: true,
+                //         seq: true,
+                //         content: true,
+                //         localId: true,
+                //         createdAt: true
+                //     }
+                // }
             }
         });
 
         return reply.send({
-            sessions: sessions.map((v) => ({
-                ...serializeOwnedSession(v),
-                lastMessage: null
-            }))
+            sharedSessionIds: await sharedSessionIds(userId, request.authKind),
+            sessions: (await visibleSessionRows(userId, request.authKind, sessions)).map((v) => {
+                // const lastMessage = v.messages[0];
+                const sessionUpdatedAt = v.updatedAt.getTime();
+                // const lastMessageCreatedAt = lastMessage ? lastMessage.createdAt.getTime() : 0;
+
+                return {
+                    id: v.id,
+                    seq: v.seq,
+                    createdAt: v.createdAt.getTime(),
+                    updatedAt: sessionUpdatedAt,
+                    active: v.active,
+                    activeAt: v.lastActiveAt.getTime(),
+                    metadata: v.metadata,
+                    metadataVersion: v.metadataVersion,
+                    agentState: v.agentState,
+                    agentStateVersion: v.agentStateVersion,
+                    dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
+                    projectId: v.projectId,
+                    ownerAccountId: v.ownerAccountId,
+                    shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
+                    lastMessage: null
+                };
+            })
         });
     });
 
@@ -97,9 +93,10 @@ export function sessionRoutes(app: Fastify) {
         const limit = request.query?.limit || 150;
 
         reply.header('Cache-Control', 'no-store');
+        const sharedIds = await sharedSessionIds(userId, request.authKind);
         const sessions = await db.session.findMany({
             where: {
-                accountId: userId,
+                OR: [{ accountId: userId }, { id: { in: sharedIds } }],
                 active: true,
                 lastActiveAt: { gt: new Date(Date.now() - 1000 * 60 * 15) /* 15 minutes */ }
             },
@@ -123,7 +120,23 @@ export function sessionRoutes(app: Fastify) {
         });
 
         return reply.send({
-            sessions: sessions.map(serializeOwnedSession)
+            sharedSessionIds: await sharedSessionIds(userId, request.authKind),
+            sessions: (await visibleSessionRows(userId, request.authKind, sessions)).map((v) => ({
+                id: v.id,
+                seq: v.seq,
+                createdAt: v.createdAt.getTime(),
+                updatedAt: v.updatedAt.getTime(),
+                active: v.active,
+                activeAt: v.lastActiveAt.getTime(),
+                metadata: v.metadata,
+                metadataVersion: v.metadataVersion,
+                agentState: v.agentState,
+                agentStateVersion: v.agentStateVersion,
+                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
+                projectId: v.projectId,
+                ownerAccountId: v.ownerAccountId,
+                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
+            }))
         });
     });
 
@@ -153,11 +166,12 @@ export function sessionRoutes(app: Fastify) {
 
         // Build where clause
         reply.header('Cache-Control', 'no-store');
-        const where: Prisma.SessionWhereInput = { accountId: userId };
+        const sharedIds = await sharedSessionIds(userId, request.authKind);
+        const where: Prisma.SessionWhereInput = { OR: [{ accountId: userId }, { id: { in: sharedIds } }] };
 
         // Add changedSince filter (just a filter, doesn't affect pagination)
         if (changedSince) {
-            where.updatedAt = { gt: new Date(changedSince) };
+            where.AND = [{ OR: [{ updatedAt: { gt: new Date(changedSince) } }, { id: { in: sharedIds } }] }];
         }
 
         // Add cursor pagination - always by ID descending (most recent first)
@@ -203,7 +217,23 @@ export function sessionRoutes(app: Fastify) {
         }
 
         return reply.send({
-            sessions: resultSessions.map(serializeOwnedSession),
+            sharedSessionIds: await sharedSessionIds(userId, request.authKind),
+            sessions: (await visibleSessionRows(userId, request.authKind, resultSessions)).map((v) => ({
+                id: v.id,
+                seq: v.seq,
+                createdAt: v.createdAt.getTime(),
+                updatedAt: v.updatedAt.getTime(),
+                active: v.active,
+                activeAt: v.lastActiveAt.getTime(),
+                metadata: v.metadata,
+                metadataVersion: v.metadataVersion,
+                agentState: v.agentState,
+                agentStateVersion: v.agentStateVersion,
+                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
+                projectId: v.projectId,
+                ownerAccountId: v.ownerAccountId,
+                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
+            })),
             nextCursor,
             hasNext
         });
@@ -214,11 +244,9 @@ export function sessionRoutes(app: Fastify) {
         schema: { params: z.object({ sessionId: z.string() }) },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
-        const session = await db.session.findFirst({
-            where: { id: request.params.sessionId, accountId: request.userId },
-        });
+        const session = await readableSession(request.userId, request.params.sessionId, request.authKind);
         if (!session) return reply.code(404).send({ error: 'Session not found' });
-        return { session: { ...serializeOwnedSession(session), lastMessage: null } };
+        return { session: sessionResponse(session) };
     });
 
     // Create or load session by tag
@@ -354,10 +382,7 @@ export function sessionRoutes(app: Fastify) {
 
         // Verify session belongs to user
         reply.header('Cache-Control', 'no-store');
-        const session = await db.session.findFirst({
-            where: { id: sessionId, accountId: userId },
-            select: { id: true }
-        });
+        const session = await readableSession(userId, sessionId, request.authKind);
 
         if (!session) {
             return reply.code(404).send({ error: 'Session not found' });
@@ -380,6 +405,7 @@ export function sessionRoutes(app: Fastify) {
             }
         });
 
+        if (session.shared && !(await readableSession(userId, sessionId, request.authKind))) return reply.code(404).send({ error: 'Session not found' });
         return reply.send({
             messages: messages.map((v) => ({
                 id: v.id,

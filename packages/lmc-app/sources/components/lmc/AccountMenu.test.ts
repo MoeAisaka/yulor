@@ -5,11 +5,13 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { openLmcSettings, openUsage, openChangelog, fetchCurrentLmcAccount } = vi.hoisted(() => ({
+const { openLmcSettings, openUsage, openChangelog, openMembers, openResourceSharingList, accountMe } = vi.hoisted(() => ({
     openLmcSettings: vi.fn(),
     openUsage: vi.fn(),
     openChangelog: vi.fn(),
-    fetchCurrentLmcAccount: vi.fn(),
+    openMembers: vi.fn(),
+    openResourceSharingList: vi.fn(),
+    accountMe: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -103,7 +105,9 @@ vi.mock('./elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () =
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings }));
 vi.mock('./AccountQuotaCards', () => ({ AccountQuotaCards: 'AccountQuotaCards' }));
 vi.mock('@/sync/useAccountQuota', () => ({ useAccountQuota: () => ({ providers: [], loading: false, error: false, refresh: vi.fn() }) }));
-vi.mock('@/sync/apiAccounts', () => ({ fetchCurrentLmcAccount }));
+vi.mock('@/sync/apiAccounts', () => ({ accountMe }));
+vi.mock('@/components/lmc/MembersDialog', () => ({ openMembers }));
+vi.mock('@/components/lmc/ResourceSharingDialog', () => ({ openResourceSharingList }));
 vi.mock('@/text', () => ({
     SUPPORTED_LANGUAGES: { 'zh-Hans': {}, en: {} },
     getCurrentLanguage: () => 'zh-Hans',
@@ -152,22 +156,21 @@ import { AboutPane } from './settings/AboutPane';
 import { Switch } from '@/components/Switch';
 
 describe('AccountMenu and Settings consolidation', () => {
-    it('keeps only quota, usage, marketplace, settings, and sign-out in AccountMenu', async () => {
+    it('keeps only usage, settings, and sign-out in AccountMenu (changelog moved into Settings)', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-        fetchCurrentLmcAccount.mockClear();
+        accountMe.mockClear();
         let tree: any;
         await act(async () => {
             tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
         });
         const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
-        expect(labels).toEqual(['仪表盘', '能力市场', '设置', '退出登录']);
-        expect(tree.root.findAllByType('AccountQuotaCards')).toHaveLength(1);
+        expect(labels).toEqual(['A', 'Alice', '设置', '仪表盘', '能力市场', '设置', '退出登录']);
         expect(labels).not.toContain('设备与 Agent 升级');
         expect(labels).not.toContain('个人资料');
         expect(labels).not.toContain('我的共享');
         expect(labels).not.toContain('成员与权限');
         expect(labels).not.toContain('更新日志');
-        expect(fetchCurrentLmcAccount).not.toHaveBeenCalled();
+        expect(accountMe).not.toHaveBeenCalled();
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });
@@ -189,22 +192,35 @@ describe('AccountMenu and Settings consolidation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('omits team sharing and members sections inside Personal Edition AccountSettings', async () => {
+    it('renders My Sharing and role-gated Members inside AccountSettings', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ devices: [] }) })));
 
-        fetchCurrentLmcAccount.mockResolvedValueOnce({ account: { id: 'a1', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 } });
-        let tree: any;
+        accountMe.mockResolvedValueOnce({ account: { id: 'a1', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 }, capabilities: { version: 1, fileSharing: true, sessionSharing: true, sharedExecution: true } });
+        let adminTree: any;
         await act(async () => {
-            tree = create(React.createElement(AccountSettings));
+            adminTree = create(React.createElement(AccountSettings));
         });
-        const titles = tree.root.findAllByType('Item').map((node: any) => node.props.title);
-        expect(titles).not.toContain('我的共享');
-        expect(titles).not.toContain('成员与权限');
-        expect(titles).not.toContain('连接 Claude Code 账号');
-        expect(titles).toContain('连接设备');
-        expect(titles).toContain('退出登录');
-        await act(async () => tree.unmount());
+        const adminTitles = adminTree.root.findAllByType('Item').map((node: any) => node.props.title);
+        expect(adminTitles).toContain('我的共享');
+        expect(adminTitles).toContain('成员与权限');
+        expect(adminTitles).not.toContain('连接 Claude Code 账号');
+
+        await act(async () => adminTree.root.findAllByType('Item').find((n: any) => n.props.title === '我的共享').props.onPress());
+        expect(openResourceSharingList).toHaveBeenCalledTimes(1);
+        await act(async () => adminTree.root.findAllByType('Item').find((n: any) => n.props.title === '成员与权限').props.onPress());
+        expect(openMembers).toHaveBeenCalledTimes(1);
+        await act(async () => adminTree.unmount());
+
+        accountMe.mockResolvedValueOnce({ account: { id: 'm1', username: 'Member', role: 'member', enabled: true, accessVersion: 1 }, capabilities: { version: 1, fileSharing: true, sessionSharing: true, sharedExecution: true } });
+        let memberTree: any;
+        await act(async () => {
+            memberTree = create(React.createElement(AccountSettings));
+        });
+        const memberTitles = memberTree.root.findAllByType('Item').map((node: any) => node.props.title);
+        expect(memberTitles).toContain('我的共享');
+        expect(memberTitles).not.toContain('成员与权限');
+        await act(async () => memberTree.unmount());
         vi.unstubAllGlobals();
     });
 });

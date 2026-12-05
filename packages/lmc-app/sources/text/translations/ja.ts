@@ -1995,7 +1995,7 @@ export const ja: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `1セッションあたり約 0.5 GB 換算で、最大稼働時（${total} 件）は約 ${gb} GB のメモリを使用します。`,
             settingsRamUnlimitedNote: 'マシン全体の上限は無制限です。高負荷時はホストメモリ残量にご注意ください。',
             settingsTotalOrderWarning: '注意：アカウント別上限がマシン全体上限を超えているため、全体上限が先に適用されます。',
-            settingsResetDefault: '初期値に戻す (6/12/30)',
+            settingsResetDefault: '初期値に戻す (無制限)',
             settingsSaved: '同時実行上限を保存し即時反映しました',
             settingsUpgradeRequired: 'このデバイスの Agent を最新に更新してから設定してください',
         },

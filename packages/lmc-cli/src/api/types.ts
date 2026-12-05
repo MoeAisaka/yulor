@@ -142,6 +142,11 @@ export const MachineMetadataSchema = z.object({
     systemDiagnostics: MachineSystemDiagnosticsSchema.optional().catch(undefined),
     accountQuota: z.boolean().optional(),
     cliAccounts: CliAccountsMetadataSchema.optional().catch(undefined),
+    concurrencyLimits: z.object({
+        owner: z.number(),
+        sharedAccount: z.number(),
+        machineTotal: z.number(),
+    }).optional().catch(undefined),
     sessionMigration: z.boolean().optional(),
     poeBalance: z.boolean().optional(),
     engineLogin: z.object({ claude: z.boolean(), codex: z.boolean(), agy: z.boolean().optional() }).optional(),
@@ -437,6 +442,7 @@ export type Orchestration =
   | { role: 'worker', hub: OrchestrationBinding, board?: BoardEntry[] };
 
 export type Metadata = {
+  sharedDevice?: boolean;
   /** Agent-to-agent mail; on unless this is explicitly false. */
   agentMail?: boolean;
   /** Recipient receipts; encrypted and retained across refreshes and engine switches. */
@@ -687,6 +693,10 @@ export type Metadata = {
   /** Lineage for sessions created via the fork / duplicate flow. */
   parentSessionId?: string
   forkedFromMessageId?: string
+  /** Previous owner account ID stamped on ownership transfer for one-time native storage migration. */
+  transferredFromAccountId?: string
+  /** Epoch milliseconds when session ownership was last transferred. */
+  transferredAt?: number
   /**
    * Marks a session as a hidden "side chat" forked from `parentSessionId`.
    * Side chats never appear in the top-level session list; they render only

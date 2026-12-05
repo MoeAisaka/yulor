@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import { join } from 'node:path';
 import { INTERACTIVE_BLOCK_MAX_BYTES } from 'lmc-wire';
 import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { createHttpKvClient, type KvClient } from '@/modules/yulor/routines';
 import { getSessionWorktreeStatus, runManageWorktree, type ManageWorktreeArgs } from './worktreeTools';
 import {
@@ -228,6 +230,7 @@ export function createWorkspaceSessionHub(
         sessionTitle?: () => string;
         machineId?: () => string | null;
         scope?: () => string;
+        sharedTerminalEnv?: Record<string, string>;
     } = {},
 ): WorkspaceSessionHub {
     const storageRoot = options.storageRoot ?? configuration.lmcHomeDir;
@@ -253,13 +256,36 @@ export function createWorkspaceSessionHub(
         if (typeof client.updateMetadata !== 'function') return;
         void client.updateMetadata((m) => ({ ...m, activeBrowserHandoff: meta ?? undefined })).catch(() => {});
     };
+    const readClientMetadata = () => (typeof client.getMetadata === 'function' ? client.getMetadata() : null);
+    const isSharedRestricted = (): boolean => Boolean(readClientMetadata()?.sharedDevice || options.sharedTerminalEnv);
+    const sharedConfinedRoot = (() => {
+        if (!isSharedRestricted()) return undefined;
+        return options.sharedTerminalEnv?.LMC_SHARED_WORKSPACE_ROOT || process.env.LMC_SHARED_WORKSPACE_ROOT || cwd;
+    })();
     const terminalManager = new WorkspaceTerminalManager(cwd, {
+        ...(sharedConfinedRoot ? {
+            confinedRoot: sharedConfinedRoot,
+            extraEnv: {
+                ...(options.sharedTerminalEnv ?? {}),
+                NMEM_IGNORE_HOST_CONFIG: '1',
+                NMEM_CONFIG_PATH: os.devNull,
+                NMEM_CLI_CONFIG_DIR: os.devNull,
+                SSH_AUTH_SOCK: '',
+                SSH_AGENT_PID: '',
+            },
+        } : {}),
         onUpdate: syncTerminalMeta,
     });
-    const browserManager = new WorkspaceBrowserHandoffManager({
-        lmcHomeDir: storageRoot,
-        onUpdate: syncBrowserMeta,
-    });
+    const browserManager = new WorkspaceBrowserHandoffManager(
+        () => {
+            try {
+                const rt = getSharedRuntime();
+                if (rt?.accountId) return rt.accountId;
+            } catch {}
+            return process.env.LMC_ISOLATED_BROWSER_ACCOUNT_ID || '__owner__';
+        },
+        { lmcHomeDir: storageRoot, onUpdate: syncBrowserMeta },
+    );
     const uiActionWaiters: Array<{
         panelId?: string;
         resolve: (receipt: InteractivePanelActionReceipt) => void;
@@ -428,6 +454,9 @@ export function createWorkspaceSessionHub(
         },
 
         async manageWorktree(args) {
+            if (isSharedRestricted()) {
+                return { text: 'Refused: Git worktree management is disabled on shared device sessions.', isError: true };
+            }
             return runManageWorktree(cwd, args);
         },
 
@@ -564,6 +593,9 @@ export function createWorkspaceSessionHub(
         },
 
         async createCheckpoint(args) {
+            if (isSharedRestricted()) {
+                return { text: 'Refused: Workspace checkpoints are disabled on shared device sessions.', isError: true };
+            }
             const res = createWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, {
                 label: args.label,
                 reason: args.reason,
@@ -595,6 +627,9 @@ export function createWorkspaceSessionHub(
         },
 
         async restoreCheckpoint(args) {
+            if (isSharedRestricted()) {
+                return { text: 'Refused: Restoring workspace checkpoints is disabled on shared device sessions.', isError: true };
+            }
             const res = restoreWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, args.id, {
                 backupCurrent: args.backup_current !== false,
             });
@@ -800,9 +835,11 @@ export function createWorkspaceSessionHub(
         client.rpcHandlerManager.registerHandler('interactive-panel-get', (params) => hub.handleInteractivePanelGet(params ?? {}));
         client.rpcHandlerManager.registerHandler('plan-submit-review', (params) => hub.handlePlanSubmitReview(params ?? {}));
         client.rpcHandlerManager.registerHandler('worktree-status', async () => {
+            if (isSharedRestricted()) return { isGitRepo: false, isWorktree: false };
             return getSessionWorktreeStatus(cwd);
         });
         client.rpcHandlerManager.registerHandler('worktree-merge', async (params: { strategy?: 'merge' | 'ff-only' | 'squash'; base_ref?: string }) => {
+            if (isSharedRestricted()) return { ok: false, error: 'Disabled on shared device sessions' };
             const res = await runManageWorktree(cwd, {
                 action: 'merge',
                 strategy: params?.strategy ?? 'merge',
@@ -811,6 +848,7 @@ export function createWorkspaceSessionHub(
             return res.isError ? { ok: false, error: res.text } : { ok: true, result: JSON.parse(res.text) };
         });
         client.rpcHandlerManager.registerHandler('worktree-cleanup', async (params: { delete_branch?: boolean; force?: boolean }) => {
+            if (isSharedRestricted()) return { ok: false, error: 'Disabled on shared device sessions' };
             const res = await runManageWorktree(cwd, {
                 action: 'cleanup',
                 delete_branch: params?.delete_branch === true,
@@ -891,7 +929,7 @@ export function createWorkspaceSessionHub(
             if (!receipt) return { ok: false, error: 'Missing feedback comment' };
             return { ok: true, receipt };
         });
-        // PTY Terminal RPCs
+        // Shared PTY Terminal RPCs (strictly confined to isolated workspace on sharedDevice)
         client.rpcHandlerManager.registerHandler('terminal-open', async (params: {
             id?: string;
             title?: string;

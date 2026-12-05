@@ -1,4 +1,36 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { SAFE_SECRET_KEY_RE } from './types';
+
+const SECRET_PLACEHOLDER_RE = /\$\{secret:([A-Z][A-Z0-9_]{1,63}(?:\.[A-Za-z][A-Za-z0-9_]{0,31})?)\}/g;
+
+/** Protected process environment variables that managed secret env injection may never override. */
+export const PROTECTED_ENV_KEYS = new Set([
+    'HOME',
+    'USERPROFILE',
+    'PATH',
+    'SHELL',
+    'TERM',
+    'PWD',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'CLAUDE_CONFIG_DIR',
+    'CODEX_HOME',
+    'LMC_HOME_DIR',
+    'LMC_SESSION_RUNTIME_FILE',
+    'LMC_MASTER_KEY',
+    'LMC_ISOLATED_BROWSER_URL',
+    'LMC_ISOLATED_BROWSER_PROFILE_DIR',
+    'LMC_ISOLATED_BROWSER_DOWNLOADS_DIR',
+    'NMEM_API_URL',
+    'NMEM_API_KEY',
+    'NMEM_SPACE',
+    'NMEM_AGENT_ID',
+    'NMEM_HOST_AGENT_ID',
+    'NODE_OPTIONS',
+    'LD_PRELOAD',
+    'DYLD_INSERT_LIBRARIES',
+]);
 
 function deriveMarketplaceKey(): Buffer {
     const raw = process.env.LMC_MASTER_KEY;
@@ -52,4 +84,25 @@ export function openMarketplaceSecret(sealed: string, aadContext: string): strin
         key.fill(0);
         plaintext.fill(0);
     }
+}
+
+export function isValidSecretKey(key: string): boolean {
+    return SAFE_SECRET_KEY_RE.test(key) && !PROTECTED_ENV_KEYS.has(key);
+}
+
+export function interpolateSecretTemplates(
+    raw: string,
+    secretLookup: ReadonlyMap<string, string>,
+): { value: string; usedManagedSecret: boolean; missingSecrets: string[] } {
+    let usedManagedSecret = false;
+    const missing = new Set<string>();
+    const value = raw.replace(SECRET_PLACEHOLDER_RE, (full, keyName: string) => {
+        if (secretLookup.has(keyName)) {
+            usedManagedSecret = true;
+            return secretLookup.get(keyName)!;
+        }
+        missing.add(keyName);
+        return full;
+    });
+    return { value, usedManagedSecret, missingSecrets: [...missing] };
 }

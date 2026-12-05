@@ -1,9 +1,12 @@
+import { resolveHostNetworkCliEnv } from './hostNetworkEnv';
+
 /**
  * Environment variables that identify one particular LMC or provider
  * session. A daemon can live much longer than the session that created it, so
  * these must never flow from an ambient daemon environment into a new child.
  */
 export const SESSION_SCOPED_ENV_KEYS = [
+    'LMC_SESSION_RUNTIME_FILE',
     'HAPPY_RECONNECT_SESSION_ID',
     'HAPPY_RECONNECT_ENCRYPTION_KEY',
     'HAPPY_RECONNECT_ENCRYPTION_VARIANT',
@@ -26,6 +29,9 @@ export const SESSION_SCOPED_ENV_KEYS = [
     'HAPPY_SIDE_CHAT',
     'HAPPY_HTTP_MCP_URL',
     'HAPPY_HTTP_MCP_TOKEN',
+    'LMC_MCP_INCLUDE_ADMIN',
+    'LMC_MCP_ACTOR_ROLE',
+    'LMC_MCP_EXCLUDE_ACCOUNT_TOOLS',
     'CODEX_THREAD_ID',
     // launchd exports this to the job it starts and every descendant inherits
     // it, so a daemon spawned by a session would otherwise look launchd-started.
@@ -54,9 +60,11 @@ export function sanitizeSessionEnvironment(env: NodeJS.ProcessEnv = process.env)
 export function buildSessionChildEnvironment(
     ambientEnv: NodeJS.ProcessEnv = process.env,
     explicitEnv: NodeJS.ProcessEnv = {},
+    lmcHomeDir?: string,
 ): NodeJS.ProcessEnv {
     return {
         ...sanitizeSessionEnvironment(ambientEnv),
+        ...resolveHostNetworkCliEnv(lmcHomeDir),
         ...explicitEnv,
     };
 }

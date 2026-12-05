@@ -46,8 +46,10 @@ export const PROTECTED_MANAGED_ENV_KEYS = new Set([
     'CLAUDE_CONFIG_DIR',
     'CODEX_HOME',
     'LMC_HOME_DIR',
+    'LMC_SESSION_RUNTIME_FILE',
     'LMC_MASTER_KEY',
     'LMC_ISOLATED_BROWSER_URL',
+    'LMC_ISOLATED_BROWSER_ACCOUNT_ID',
     'LMC_ISOLATED_BROWSER_PROFILE_DIR',
     'LMC_ISOLATED_BROWSER_DOWNLOADS_DIR',
     'LMC_DESKTOP_LOCK_FILE',
@@ -242,7 +244,7 @@ export function renderPinnedContextsPromptBlock(
  */
 export function renderMarketplaceCatalogPromptBlock(
     bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'> | null | undefined,
-    opts: { maxAvailableItems?: number } = {},
+    opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     const digest = bundle?.catalogDigest;
     if (!Array.isArray(digest) || digest.length === 0) return '';
@@ -252,15 +254,28 @@ export function renderMarketplaceCatalogPromptBlock(
     if (enabledItems.length === 0 && availableItems.length === 0) return '';
 
     const maxAvailable = Math.max(10, Math.min(80, opts.maxAvailableItems ?? 50));
+    const safeUsername = opts.actorUsername
+        ? sanitizePromptText(opts.actorUsername, { singleLine: true, stripBackticks: true }).slice(0, 64)
+        : '';
+    const roleBanner = opts.actorRole === 'admin'
+        ? [
+            '- **Current Actor Role: Administrator / Host Owner**: You are acting for the host administrator with full team governance tools — use `admin_manage_marketplace` to set team-wide policies (`required`/`optional`/`disabled`) or publish/edit team MCPs, Skills, Workflows, and Pinned Contexts, and use `admin_manage_members` to list members, grant/revoke gated capabilities (such as `yulor-desktop`), or provision blind encrypted member secrets (zero plaintext echoed).',
+        ]
+        : opts.actorRole === 'member'
+            ? [
+                `- **Current Actor Role: Team Member${safeUsername ? ` (\`${safeUsername}\`)` : ''}**: You are acting inside this member's isolated workspace with full shell/PowerShell & PTY terminal (\`request_terminal_handoff\`), isolated browser (\`yulor-browser\` + \`request_browser_handoff\`), full Hub & Workers (\`spawn_worker\` / \`assign_task\` / \`review_report\`), personal multi-PC SSH (\`manage_lan_ssh\`), and personal Capability Marketplace (\`list_marketplace\` / \`manage_extensions\` / \`run_workflow\`). Admin governance tools and host-private modules are intentionally hidden; host desktop control (\`yulor-desktop\`) remains restricted unless explicitly granted by an administrator.`,
+            ]
+            : [];
     const lines: string[] = [
         MARKETPLACE_CATALOG_BEGIN,
         '## Yulor Platform Features & Capability Marketplace (Agent-Assisted Setup)',
         'Automatically make full use of Yulor\'s native platform features whenever they improve the user\'s workflow, and briefly explain what each Yulor feature does when introducing it so users naturally discover Yulor:',
+        ...roleBanner,
         '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). When a task matches an item under **Available to Enable**, or when the user wants a new tool/rule pinned into future sessions, **proactively ask first: "要不要我直接帮你开启/配置「XXX」？"** (mentioning estimated token cost for Pinned Contexts) rather than telling them to click through settings manually. Once confirmed, call `manage_extensions` directly (noting that MCP changes take effect on a new session or safe refresh).',
         '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: For complex multi-module tasks, parallel investigation/implementation, or changes warranting independent cross-model code review, **proactively recommend setting up a Hub Session + Worker Units** (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar) and briefly explain how parallel workers and cross-model reviews improve speed and quality.',
-        '- **Personal Multi-PC Passwordless SSH (`manage_lan_ssh`)**: Whenever the user wants to connect to other LAN computers, servers, or VMs, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> user runs one command on Windows/macOS/Linux -> `test_and_save`) to bind one or **multiple** personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.).',
+        '- **Personal Multi-PC Passwordless SSH (`manage_lan_ssh`)**: Whenever the user needs to install/uninstall software, run Docker, or customize environments without polluting the shared host, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> user runs one command on Windows/macOS/Linux -> `test_and_save`) to bind one or **multiple** personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.).',
         '- **Native Yulor Tools**: Deliver requested files via `publish_file` / `share_file` (never raw local paths), use `lmc-ui` interactive HTML blocks for charts/dashboards/checklists, use `yulor-browser` + `request_browser_handoff` for live split-pane website logins/QR/2FA, use `manage_routines` + `send_notification` for scheduled recurring tasks, use `memory_search` / `memory_add` for cross-session memory, keep titles clear with `change_title`, and check quotas/machines via `get_quota_status` / `list_machines`.',
-        '- **Credentials Hygiene**: For `[needs credentials]` items, offer to configure non-secret fields while letting the user enter API keys or tokens in Capability Marketplace (never echo secrets into chat logs).',
+        '- **Security Boundaries**: Items marked `[requires admin grant]` (e.g. host desktop control `yulor-desktop`) cannot be self-enabled by non-admin members; explain an admin can grant access in Member Management or Admin Policy (or via `admin_manage_members`). For `[needs credentials]` items, offer to configure non-secret fields while keeping tokens in Capability Marketplace or Admin Managed Secrets (never chat logs).',
     ];
 
     if (enabledItems.length > 0) {
@@ -306,9 +321,11 @@ export function renderMarketplaceCatalogPromptBlock(
                 const tokenHint = item.kind === 'context' && typeof item.estimatedTokens === 'number' && item.estimatedTokens > 0
                     ? ` [~${item.estimatedTokens} tokens]`
                     : '';
-                const credHint = item.requiresConfig
-                    ? ' [needs credentials]'
-                    : '';
+                const credHint = item.requiresAdminGrant
+                    ? ' [requires admin grant]'
+                    : item.requiresConfig
+                        ? ' [needs credentials]'
+                        : '';
                 lines.push(`  - ${safeName} (\`${safeId}\`${cmdHint})${tokenHint}${credHint}: ${desc}`);
             }
         }
@@ -323,11 +340,11 @@ export function renderMarketplaceCatalogPromptBlock(
 
 /**
  * Combines enabled Pinned Contexts and the Marketplace Catalog digest into one
- * session prompt block.
+ * session prompt block for owner engines (shared members receive both via managed rules files).
  */
 export function renderMarketplaceSessionPromptBlocks(
     bundle: Pick<MarketplaceRuntimeBundle, 'contexts' | 'catalogDigest'> | null | undefined,
-    opts: { maxAvailableItems?: number } = {},
+    opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     return [
         renderPinnedContextsPromptBlock(bundle),
@@ -574,8 +591,8 @@ export function applyManagedMarketplaceEnv(
 }
 
 /**
- * Materializes managed SSH private keys (`0600`) and Host aliases into an
- * `.ssh` directory and `ssh_config`. Prunes revoked keys/blocks automatically
+ * Materializes admin-managed SSH private keys (`0600`) and Host aliases into a member's
+ * isolated `.ssh` directory and `ssh_config`. Prunes revoked keys/blocks automatically
  * and validates all SSH config tokens against newline/directive injection.
  */
 export function syncManagedSshCredentials(

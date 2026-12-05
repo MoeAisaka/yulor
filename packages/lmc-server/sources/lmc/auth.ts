@@ -1,39 +1,10 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import nacl from 'tweetnacl';
 import { db } from '@/storage/db';
 import { Prisma } from '@/generated/client';
-
-/** Matches the existing app/CLI Happy EnCoder derivation; not the signing key. */
-function contentBox(secret: Uint8Array) {
-    const root = createHmac('sha512', 'Happy EnCoder Master Seed').update(secret).digest();
-    const child = createHmac('sha512', root.subarray(32)).update(Buffer.concat([Buffer.from([0]), Buffer.from('content')])).digest();
-    const seedHash = createHash('sha512').update(child.subarray(0, 32)).digest();
-    const pair = nacl.box.keyPair.fromSecretKey(seedHash.subarray(0, 32));
-    root.fill(0); child.fill(0); seedHash.fill(0);
-    return pair;
-}
-
-function unwrapResourceKey(ownerSecret: Uint8Array, bundle: Uint8Array, mode: string): Uint8Array {
-    let key: Uint8Array | null = null;
-    try {
-        if (mode === 'sealed' && bundle.length === 105 && bundle[0] === 0) {
-            const pair = contentBox(ownerSecret);
-            try { key = nacl.box.open(bundle.slice(57), bundle.slice(33, 57), bundle.slice(1, 33), pair.secretKey); }
-            finally { pair.secretKey.fill(0); }
-        } else if (mode === 'legacy' && bundle.length >= 40) {
-            const plaintext = nacl.secretbox.open(bundle.slice(24), bundle.slice(0, 24), ownerSecret);
-            if (plaintext) {
-                try {
-                    const value: unknown = JSON.parse(Buffer.from(plaintext).toString('utf8'));
-                    if (typeof value === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(value)) key = new Uint8Array(Buffer.from(value, 'base64'));
-                } finally { plaintext.fill(0); }
-            }
-        }
-        if (key?.length !== 32) throw new Error('Resource key cannot be unwrapped');
-        return key.slice();
-    } finally { key?.fill(0); }
-}
+import { accessTransaction } from './access/transaction';
+import { rewrapFileKey, unwrapResourceKey, wrapResourceKey, resourcePublicKey } from './access/fileKeys';
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 const derive = (password: string, salt: string) => new Promise<Buffer>((resolve, reject) => {
@@ -79,8 +50,19 @@ export async function prepareLmcAccount(username: string, password: string, opts
 }
 export const lmcAuth = {
     async init() { masterKey(); },
-    /** Internal resource adapter only, after checking resource ownership. */
-    async withResourceKey<T>(tx: Pick<Prisma.TransactionClient, 'account'>, resource: { accountId: string; ownerKey: Uint8Array; keyMode: string }, work: (key: Uint8Array) => Promise<T> | T): Promise<T> {
+    async createSessionToken(tx: Prisma.TransactionClient, accountId: string, sessionId: string, machineId: string) {
+        const token = randomBytes(32).toString('base64url');
+        await tx.lmcLogin.create({ data: { hash: hashToken(token), accountId, kind: 'session', extras: { sessionId, machineId }, expiresAt: PERMANENT_LOGIN_EXPIRES_AT } });
+        return token;
+    },
+    async resourcePublicKey(tx: Prisma.TransactionClient, accountId: string) {
+        const account = await tx.account.findUnique({ where: { id: accountId }, select: { lmcSecret: true } });
+        if (!account?.lmcSecret) throw new Error('Account key unavailable');
+        const secret = Buffer.from(open(account.lmcSecret, accountId), 'base64url');
+        try { return Buffer.from(resourcePublicKey(secret)).toString('base64'); } finally { secret.fill(0); }
+    },
+    /** Internal resource adapter only, after checking ACL in the same transaction. */
+    async withResourceKey<T>(tx: Prisma.TransactionClient, resource: { accountId: string; ownerKey: Uint8Array; keyMode: string }, work: (key: Uint8Array) => Promise<T> | T): Promise<T> {
         const owner = await tx.account.findUnique({ where: { id: resource.accountId }, select: { lmcSecret: true } });
         if (!owner?.lmcSecret) throw new Error('Account key unavailable');
         const secret = Buffer.from(open(owner.lmcSecret, resource.accountId), 'base64url');
@@ -88,17 +70,33 @@ export const lmcAuth = {
         try { key = unwrapResourceKey(secret, resource.ownerKey, resource.keyMode); return await work(key); }
         finally { key?.fill(0); secret.fill(0); }
     },
+    async wrapNewResourceKey(tx: Prisma.TransactionClient, accountId: string, key: Uint8Array) {
+        const owner = await tx.account.findUnique({ where: { id: accountId }, select: { lmcSecret: true, enabled: true } });
+        if (!owner?.lmcSecret || !owner.enabled) throw new Error('Account key unavailable');
+        const secret = Buffer.from(open(owner.lmcSecret, accountId), 'base64url');
+        try { return wrapResourceKey(secret, key); } finally { secret.fill(0); }
+    },
+    /** Internal only: caller has checked the resource ACL before rewrapping. */
+    async rewrapResourceKey(tx: Pick<Prisma.TransactionClient, 'account'>, file: { accountId: string; ownerKey: Uint8Array; keyMode: string }, recipientId: string) {
+        const owner = await tx.account.findUnique({ where: { id: file.accountId }, select: { lmcSecret: true } });
+        const recipient = await tx.account.findUnique({ where: { id: recipientId }, select: { lmcSecret: true, enabled: true } });
+        if (!owner?.lmcSecret || !recipient?.lmcSecret || !recipient.enabled) throw new Error('Account key unavailable');
+        const ownerSecret = Buffer.from(open(owner.lmcSecret, file.accountId), 'base64url');
+        const recipientSecret = Buffer.from(open(recipient.lmcSecret, recipientId), 'base64url');
+        try { return rewrapFileKey(ownerSecret, recipientSecret, file.ownerKey, file.keyMode); }
+        finally { ownerSecret.fill(0); recipientSecret.fill(0); }
+    },
     async createAccount(username: string, password: string, opts?: { role?: 'admin' | 'member' }) {
         return db.$transaction(await prepareLmcAccount(username, password, opts));
     },
     /**
      * Atomically creates the very first workspace account as admin only when the
-     * database has zero accounts. Serialized via Serializable isolation so concurrent
+     * database has zero accounts. Serialized via LmcAccessLock so concurrent
      * first-run requests can never create more than one initial account.
      */
     async createFirstAccount(username: string, password: string): Promise<{ accountId: string; token: string; secret: string } | null> {
         const createInTx = await prepareLmcAccount(username, password, { role: 'admin' });
-        return db.$transaction(async tx => {
+        return accessTransaction(async tx => {
             if (await tx.account.count() > 0) return null;
             const accountId = await createInTx(tx);
             const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { lmcSecret: true } });
@@ -107,7 +105,7 @@ export const lmcAuth = {
             const expiresAt = new Date(Date.now() + 30 * 86400_000);
             await tx.lmcLogin.create({ data: { hash: hashToken(token), accountId, kind: 'web', expiresAt } });
             return { accountId, token, secret: open(account.lmcSecret, accountId) };
-        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 10_000, timeout: 15_000 });
+        });
     },
     async login(username: string, password: string) {
         if (typeof username !== 'string' || typeof password !== 'string' || username.length > 64 || password.length > 256) return null;
@@ -120,7 +118,7 @@ export const lmcAuth = {
     },
     async createToken(userId: string, extras?: Prisma.InputJsonValue, kind: 'web' | 'device' = 'device') {
         const token = randomBytes(32).toString('base64url');
-        await db.$transaction(async tx => {
+        await accessTransaction(async tx => {
             const account = await tx.account.findUnique({ where: { id: userId }, select: { enabled: true } });
             if (!account?.enabled) throw new Error('Account is unavailable');
             const expiresAt = kind === 'web' ? new Date(Date.now() + 30 * 86400_000) : PERMANENT_LOGIN_EXPIRES_AT;

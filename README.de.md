@@ -108,7 +108,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 </table>
 
 > [!NOTE]
-> **Editionen**: Dieses Repository ist die kostenlose **Yulor Personal / Community Edition (MIT)** für Einzelpersonen auf eigenen Geräten. Multi-User-Konten, Shared-Host-Isolation, Team-Policies, Blind Secrets Vault und Nutzer-Audits sind Teil der separaten kommerziellen **Yulor Team &amp; Enterprise Edition**. 
+> **Vollständige Open-Source-Edition (MIT)**: Yulor erscheint **vollständig und uneingeschränkt** unter der MIT-Lizenz – **ohne Lizenzschranke und ohne Sitzplatzlimit**. Enthalten sind Multi-Host-3-CLI-Hub (Hub-by-Default mit CLI-/Quota-/Concurrency-Routing), Multi-Account- &amp; Shared-Host-Isolation, 4-Rollen-Capability-Marketplace &amp; Blind Secrets Vault, Host-Netzwerk- &amp; Tunnel-Setup, Webhook-Bot-Trigger, Browser Design Mode, Inline-Diff-Review, Custom-CLI-Engines und passwortloses LAN-SSH.
 
 <br />
 

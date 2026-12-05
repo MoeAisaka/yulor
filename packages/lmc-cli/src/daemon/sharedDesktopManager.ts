@@ -75,7 +75,7 @@ function validateDesktopEntry(
     if (cmd === 'node' || cmd === 'node.exe') {
         cmd = nodeExecutable;
     }
-    // Require an absolute executable path on disk so sessions cannot resolve untrusted relative PATH entries.
+    // Require an absolute executable path on disk so member sessions cannot hijack PATH.
     if (!isAbsolute(cmd) || !existsSync(cmd)) return null;
     const argList = Array.isArray(args)
         ? args.filter((a): a is string => typeof a === 'string')
@@ -95,8 +95,9 @@ function validateDesktopEntry(
 
 /**
  * Discover the host's installed `yulor-desktop` Computer Use MCP server across macOS and Windows,
- * always binding `LMC_DESKTOP_LOCK_FILE` to `<lmcHomeDir>/desktop-write.lock`
- * so concurrent sessions serialize GUI write actions through the same host-level mutex.
+ * always binding `LMC_DESKTOP_LOCK_FILE` to the host's shared `<lmcHomeDir>/desktop-write.lock`
+ * so isolated member profiles (`HOME=profileHomeDir`) and host sessions serialize GUI write
+ * actions through the exact same host-level mutex.
  */
 export function discoverHostDesktopMcpServer(opts: {
     hostHomeDir?: string;

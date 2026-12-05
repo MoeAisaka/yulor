@@ -79,6 +79,14 @@ import {
 import { discoverCodexSkillCommands } from './codexSkills';
 import { CodexRemoteModeState } from './remoteModeState';
 import { assertCodexModelEffort, UnsupportedCodexEffortError } from './modelEffort';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import {
+    resolveSharedAccountOverrideForSession,
+    startSharedAccountPolicyRuntime,
+    type SharedAccountPolicyRuntime,
+} from '@/daemon/sharedAccountPolicyProxy';
+import { migrateCodexThreadIfAbsent } from '@/daemon/sharedAccountIsolation';
+import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
@@ -242,7 +250,15 @@ export async function runCodex(opts: {
     if (serviceTier !== undefined) metadata.fastMode = serviceTier === 'fast';
     metadata.codexContextLimits = contextLimits;
 
-    const skillCommands = await discoverCodexSkillCommands();
+    const sharedRuntime = getSharedRuntime();
+    const preSessionOverrideAccountId = !sharedRuntime
+        ? resolveSharedAccountOverrideForSession(process.env.HAPPY_RECONNECT_SESSION_ID, configuration.lmcHomeDir)
+        : null;
+    const skillCommands = preSessionOverrideAccountId
+        ? []
+        : await discoverCodexSkillCommands(
+            sharedRuntime ? { cwd: process.cwd(), codexHome: join(process.cwd(), '.codex') } : undefined,
+        );
     if (skillCommands.length > 0) {
         metadata.skills = skillCommands;
         metadata.slashCommands = Array.from(new Set([...(metadata.slashCommands ?? []), ...skillCommands]));
@@ -281,6 +297,7 @@ export async function runCodex(opts: {
     let stopWatchingConfiguration: (() => void) | undefined;
     let attachConfiguration: ((nextSession: ApiSessionClient) => void) | undefined;
     let client!: CodexAppServerClient;
+    let sharedPolicyRuntime: SharedAccountPolicyRuntime | null = null;
     let reasoningProcessor!: ReasoningProcessor;
     let abortInProgress: Promise<void> | null = null;
     // Always report to daemon if it exists (skip if offline)
@@ -749,6 +766,7 @@ export async function runCodex(opts: {
 
             // Stop Happy MCP server
             happyServer.stop();
+            await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
 
@@ -806,6 +824,7 @@ export async function runCodex(opts: {
             }
             try { await client.disconnect(); } catch {}
             happyServer.stop();
+            await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
             process.exit(0);
@@ -856,39 +875,106 @@ export async function runCodex(opts: {
     // Start Context 
     //
 
+    const sessionOverrideAccountId = !sharedRuntime
+        ? resolveSharedAccountOverrideForSession(session.sessionId, configuration.lmcHomeDir)
+        : null;
+    const policyAccountId = sharedRuntime?.accountId ?? sessionOverrideAccountId;
     const hostCodexHomeDir = process.env.CODEX_HOME || join(os.homedir(), '.codex');
-    const marketplaceBundle = await fetchMarketplaceRuntimeBundle(
-        typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
-    );
-    if (marketplaceBundle) {
+    // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
+    // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
+    const marketplaceBundle = (policyAccountId && !sharedRuntime)
+        ? null
+        : await fetchMarketplaceRuntimeBundle(
+            typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
+        );
+    sharedPolicyRuntime = policyAccountId
+        ? await startSharedAccountPolicyRuntime({
+            accountId: policyAccountId,
+            accountUsername: sharedRuntime?.accountUsername,
+            marketplaceBundle,
+            workspaceDir: sharedRuntime ? process.cwd() : undefined,
+            engine: 'codex',
+            lmcHomeDir: configuration.lmcHomeDir,
+        })
+        : null;
+    if (!policyAccountId && marketplaceBundle) {
         materializeMarketplaceSkillsAndWorkflows(marketplaceBundle, {
             skillDirs: [join(hostCodexHomeDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
             workflowDirs: [join(hostCodexHomeDir, 'prompts')],
         });
         const ownerEnv: Record<string, string> = {};
         applyManagedMarketplaceEnv(ownerEnv, marketplaceBundle.managedEnv);
-        for (const [k, v] of Object.entries(ownerEnv)) {
-            process.env[k] = v;
+        if (Object.keys(ownerEnv).length > 0) {
+            applySharedRuntimeProcessEnv(ownerEnv);
         }
     }
     void publishMarketplaceSummaryToSession(session, marketplaceBundle);
-    const ownerMarketplaceCodexMcps = marketplaceBundle
+    const ownerMarketplaceCodexMcps = !policyAccountId && marketplaceBundle
         ? buildMarketplaceDirectMcpMap(marketplaceBundle.mcpServers, { codexFormat: true })
         : {};
-    const ownerMarketplaceCatalogPrompt = marketplaceBundle
-        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle)
+    const ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
+        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, { actorRole: 'admin' })
         : '';
-    if (marketplaceBundle?.builtinRequiredMcps.includes('yulor-desktop') && !ownerMarketplaceCodexMcps['yulor-desktop']) {
+    if (!policyAccountId && marketplaceBundle?.builtinRequiredMcps.includes('yulor-desktop') && !ownerMarketplaceCodexMcps['yulor-desktop']) {
         const ownerDesktop = discoverHostDesktopMcpServer({ lmcHomeDir: configuration.lmcHomeDir });
         if (ownerDesktop) {
             ownerMarketplaceCodexMcps['yulor-desktop'] = { ...ownerDesktop };
         }
     }
-    const effectiveResumeThreadId = opts.resumeThreadId;
+    if (sharedPolicyRuntime) {
+        applySharedRuntimeProcessEnv(sharedPolicyRuntime.env);
+    }
+    // Server-authoritative transfer provenance: when migrating a transferred session,
+    // use ONLY transferProvenance.codexThreadId (never fall back to client-writable metadata/args).
+    const transferProvenance = sharedRuntime
+        ? (sharedRuntime.transferProvenance ?? null)
+        : (!policyAccountId && typeof session.getMetadata()?.transferredFromAccountId === 'string'
+            ? await session.fetchTransferProvenance()
+            : null);
+    const effectiveResumeThreadId = opts.resumeThreadId
+        ?? (sharedRuntime?.resume && typeof sharedRuntime.metadata.codexThreadId === 'string'
+            ? sharedRuntime.metadata.codexThreadId
+            : undefined);
+    const localOverrideCodexThreadId = sessionOverrideAccountId
+        ? (effectiveResumeThreadId
+            ?? (typeof session.getMetadata()?.codexThreadId === 'string'
+                ? session.getMetadata()!.codexThreadId
+                : undefined))
+        : undefined;
+    const authoritativeMigrationCodexThreadId = sessionOverrideAccountId
+        ? localOverrideCodexThreadId
+        : (transferProvenance?.codexThreadId ?? undefined);
+    if (authoritativeMigrationCodexThreadId && (sessionOverrideAccountId || transferProvenance)) {
+        const targetCodexHomeDir = sharedPolicyRuntime?.env.CODEX_HOME || hostCodexHomeDir;
+        const migrated = migrateCodexThreadIfAbsent({
+            codexThreadId: authoritativeMigrationCodexThreadId,
+            targetCodexHomeDir,
+            sourceAccountId: transferProvenance?.sourceAccountId,
+            targetAccountId: policyAccountId,
+            allowHostSource: Boolean(
+                sessionOverrideAccountId || transferProvenance?.sourceIsHostOwner === true,
+            ),
+            lmcHomeDir: configuration.lmcHomeDir,
+            hostCodexHomeDir,
+        });
+        if (migrated) {
+            logger.debug(`[Codex] Migrated native thread ${authoritativeMigrationCodexThreadId} into ${targetCodexHomeDir}`);
+        }
+    }
     client = new CodexAppServerClient(
         sandboxConfig,
         contextLimits,
         serviceTier,
+        undefined,
+        policyAccountId
+            ? {
+                isolatedSharedAccount: true,
+                workspaceDir: process.cwd(),
+                ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId),
+                managedMcpServers: sharedPolicyRuntime?.mcpServers,
+                extraEnv: sharedPolicyRuntime?.env,
+            }
+            : undefined,
     );
     client.setActivityHandler(() => progress.progress());
 
@@ -1261,6 +1347,9 @@ export async function runCodex(opts: {
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport,
         onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        sharedTerminalEnv: sharedPolicyRuntime?.env,
+        actorRole: policyAccountId ? 'member' : 'admin',
+        sharedProject: sharedRuntime?.project,
     });
     // Taking a session over: same door as agent mail, for the same reason.
     const inherited = await consumePendingHandoff(session);
@@ -1286,7 +1375,7 @@ export async function runCodex(opts: {
     // codex would otherwise fail to start the MCP server, the change_title tool would
     // not be visible to the model, and the model would improvise with shell echoes.
     const bridgeEntrypoint = join(projectPath(), 'bin', 'happy-mcp.mjs');
-    const computerUse = readComputerUseSetup('codex');
+    const computerUse = policyAccountId ? { mcpServers: {} } : readComputerUseSetup('codex');
     const mcpServersForRole = () => ({
         ...computerUse.mcpServers,
         ...ownerMarketplaceCodexMcps,
@@ -1298,6 +1387,10 @@ export async function runCodex(opts: {
                 bridgeEntrypoint,
                 '--url',
                 happyServer.url,
+                '--role',
+                happyServer.actorRole,
+                ...(happyServer.includeAdminTools ? [] : ['--no-admin']),
+                ...(happyServer.excludeAccountTools ? ['--no-account-tools'] : []),
             ],
             env: {
                 HAPPY_HTTP_MCP_TOKEN: happyServer.authToken,
@@ -1767,6 +1860,7 @@ export async function runCodex(opts: {
         stopWatchingConfiguration?.();
         logger.debug('[codex]: happyServer.stop');
         happyServer.stop();
+        await sharedPolicyRuntime?.stop();
 
         // Clean up ink UI
         if (process.stdin.isTTY) {

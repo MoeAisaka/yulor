@@ -1,0 +1,1397 @@
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import dns from 'node:dns/promises';
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    unlinkSync,
+    writeFileSync,
+} from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import {
+    deriveSharedAccountSlugPure,
+    resolveSharedAccountWorkspacePaths,
+} from './sharedAccountWorkspace';
+import {
+    MARKETPLACE_CATALOG_BEGIN,
+    MARKETPLACE_CATALOG_END,
+    PINNED_CONTEXTS_BEGIN,
+    PINNED_CONTEXTS_END,
+} from '@/modules/marketplace/marketplaceMarkers';
+
+const execFileAsync = promisify(execFile);
+
+const SAFE_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const SAFE_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$/;
+const SAFE_USERNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/;
+
+export const SHARED_RULES_BEGIN = '<!-- YULOR-SHARED-GLOBAL-RULES BEGIN -->';
+export const SHARED_RULES_END = '<!-- YULOR-SHARED-GLOBAL-RULES END -->';
+export const SHARED_LAN_DEVICES_BEGIN = '<!-- YULOR-LAN-DEVICES BEGIN -->';
+export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
+
+export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
+
+export interface SharedLanDeviceEntry {
+    alias: string;
+    host: string;
+    port: number;
+    username: string;
+    os: SharedLanDeviceOs;
+    verifiedAt: string;
+    lastTestStatus: 'ok';
+}
+
+export interface SharedAccountPortRange {
+    start: number;
+    end: number;
+}
+
+export interface SharedAccountToolchainEnv {
+    userRoot: string;
+    tmpDir: string;
+    configDir: string;
+    cacheDir: string;
+    dataDir: string;
+    gitConfigPath: string;
+    npmrcPath: string;
+    portRange: SharedAccountPortRange;
+    env: Record<string, string>;
+}
+
+/**
+ * Env vars propagated into the session process and child bash/terminal processes
+ * so every CLI, shell command, git invocation, and package manager stays isolated
+ * inside the member's own root without leaking or overwriting host config/tokens.
+ */
+export const SHARED_PROPAGATED_ENV_KEYS = [
+    'LMC_SHARED_WORKSPACE_ROOT',
+    'LMC_USER_SSH_DIR',
+    'LMC_USER_SSH_BIN_DIR',
+    'LMC_USER_SSH_KEY',
+    'LMC_USER_SSH_CONFIG',
+    'GIT_SSH_COMMAND',
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_NOSYSTEM',
+    'GIT_TERMINAL_PROMPT',
+    'GCM_INTERACTIVE',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'XDG_CONFIG_HOME',
+    'XDG_CACHE_HOME',
+    'XDG_DATA_HOME',
+    'NPM_CONFIG_USERCONFIG',
+    'NPM_CONFIG_CACHE',
+    'PIP_CACHE_DIR',
+    'UV_CACHE_DIR',
+    'YARN_CACHE_FOLDER',
+    'PNPM_HOME',
+    'GH_CONFIG_DIR',
+    'DOCKER_CONFIG',
+    'KUBECONFIG',
+    'AWS_SHARED_CREDENTIALS_FILE',
+    'AWS_CONFIG_FILE',
+    'LMC_USER_PORT_START',
+    'LMC_USER_PORT_END',
+    'LMC_SHARED_USER_ROOT',
+    'LMC_ISOLATED_BROWSER_ACCOUNT_ID',
+    'GIT_SSH_VARIANT',
+    'CLAUDE_CONFIG_DIR',
+] as const;
+
+export const SHARED_CLEARED_HOST_TOKEN_KEYS = [
+    'SSH_AUTH_SOCK',
+    'SSH_AGENT_PID',
+    'GITHUB_TOKEN',
+    'GH_TOKEN',
+    'GITLAB_TOKEN',
+    'NPM_TOKEN',
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY',
+    'AWS_SESSION_TOKEN',
+    'DOCKER_AUTH_CONFIG',
+] as const;
+
+export function applySharedRuntimeProcessEnv(
+    envMap: Record<string, string>,
+    target: NodeJS.ProcessEnv = process.env,
+): void {
+    for (const key of SHARED_PROPAGATED_ENV_KEYS) {
+        if (typeof envMap[key] === 'string' && envMap[key].length > 0) {
+            target[key] = envMap[key];
+        }
+    }
+    for (const key of SHARED_CLEARED_HOST_TOKEN_KEYS) {
+        target[key] = '';
+    }
+}
+
+const PORT_BLOCK_SIZE = 100;
+const PORT_BLOCK_BASE = 18000;
+const PORT_BLOCK_SLOTS = 400; // [18000, 57999] -> 400 non-overlapping 100-port blocks
+
+/**
+ * Collision-free 100-port block per account inside [18000, 57999].
+ * When `lmcHomeDir` is provided, persists slot allocation in `shared-port-registry.json`
+ * so two accounts never collide even across hash collisions.
+ */
+export function deriveSharedAccountPortRange(accountId: string, lmcHomeDir?: string): SharedAccountPortRange {
+    const hash = createHash('sha256').update(accountId).digest();
+    const preferredSlot = hash.readUInt16BE(0) % PORT_BLOCK_SLOTS;
+    if (!lmcHomeDir) {
+        const start = PORT_BLOCK_BASE + preferredSlot * PORT_BLOCK_SIZE;
+        return { start, end: start + PORT_BLOCK_SIZE - 1 };
+    }
+    const resolvedHome = resolve(lmcHomeDir);
+    const registryPath = join(resolvedHome, 'shared-port-registry.json');
+    const registry: Record<string, number> = {};
+    if (existsSync(registryPath)) {
+        try {
+            const parsed = JSON.parse(readFileSync(registryPath, 'utf8'));
+            if (isPlainRecord(parsed)) {
+                for (const [k, v] of Object.entries(parsed)) {
+                    if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < PORT_BLOCK_SLOTS) {
+                        registry[k] = v;
+                    }
+                }
+            }
+        } catch {
+            // Rebuild registry on corrupted JSON.
+        }
+    }
+    let slot = Object.hasOwn(registry, accountId) ? registry[accountId] : -1;
+    if (slot < 0) {
+        const used = new Set<number>(Object.values(registry));
+        for (let offset = 0; offset < PORT_BLOCK_SLOTS; offset += 1) {
+            const candidate = (preferredSlot + offset) % PORT_BLOCK_SLOTS;
+            if (!used.has(candidate)) {
+                slot = candidate;
+                break;
+            }
+        }
+        if (slot < 0) slot = preferredSlot;
+        registry[accountId] = slot;
+        try {
+            mkdirSync(resolvedHome, { recursive: true, mode: 0o700 });
+            const tmpPath = `${registryPath}.${process.pid}.${Date.now()}.tmp`;
+            writeFileSync(tmpPath, JSON.stringify(registry, null, 2) + '\n', { mode: 0o600 });
+            try {
+                renameSync(tmpPath, registryPath);
+            } catch {
+                writeFileSync(registryPath, JSON.stringify(registry, null, 2) + '\n', { mode: 0o600 });
+                try { unlinkSync(tmpPath); } catch {}
+            }
+            safeChmod(registryPath, 0o600);
+        } catch {
+            // Non-fatal; return allocated slot in memory.
+        }
+    }
+    const start = PORT_BLOCK_BASE + slot * PORT_BLOCK_SIZE;
+    return { start, end: start + PORT_BLOCK_SIZE - 1 };
+}
+
+/**
+ * Provision per-account isolated toolchain directories, Git config, npmrc, temp
+ * directory, XDG directories, and blanked host third-party CLI tokens.
+ */
+export function ensureSharedAccountToolchainEnv(opts: {
+    accountId: string;
+    accountUsername?: string;
+    userRoot: string;
+    lmcHomeDir?: string;
+}): SharedAccountToolchainEnv {
+    const userRoot = resolve(opts.userRoot);
+    const slug = deriveSharedAccountSlugPure(opts.accountId, opts.accountUsername);
+    const tmpDir = join(userRoot, 'tmp');
+    const configDir = join(userRoot, '.config');
+    const ghConfigDir = join(configDir, 'gh');
+    const cacheDir = join(userRoot, '.cache');
+    const npmCacheDir = join(cacheDir, 'npm');
+    const pipCacheDir = join(cacheDir, 'pip');
+    const uvCacheDir = join(cacheDir, 'uv');
+    const yarnCacheDir = join(cacheDir, 'yarn');
+    const dataDir = join(userRoot, '.local', 'share');
+    const pnpmHomeDir = join(dataDir, 'pnpm');
+    const dockerDir = join(userRoot, '.docker');
+    const kubeDir = join(userRoot, '.kube');
+    const awsDir = join(userRoot, '.aws');
+    const gitConfigPath = join(userRoot, '.gitconfig');
+    const npmrcPath = join(userRoot, '.npmrc');
+
+    for (const dir of [
+        userRoot,
+        tmpDir,
+        configDir,
+        ghConfigDir,
+        cacheDir,
+        npmCacheDir,
+        pipCacheDir,
+        uvCacheDir,
+        yarnCacheDir,
+        dataDir,
+        pnpmHomeDir,
+        dockerDir,
+        kubeDir,
+        awsDir,
+    ]) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        safeChmod(dir, 0o700);
+    }
+
+    if (!existsSync(gitConfigPath)) {
+        const gitContent = [
+            '# Managed initial Git config for isolated Yulor account.',
+            '# Disables fallback to host OS credential helpers / Keychain / Credential Manager.',
+            '[user]',
+            `\tname = ${slug}`,
+            `\temail = ${slug}@local.yulor`,
+            '[credential]',
+            '\thelper =',
+            '[init]',
+            '\tdefaultBranch = main',
+            '',
+        ].join('\n');
+        writeFileSync(gitConfigPath, gitContent, { mode: 0o600 });
+        safeChmod(gitConfigPath, 0o600);
+    }
+
+    if (!existsSync(npmrcPath)) {
+        writeFileSync(npmrcPath, '# Isolated per-account npm config (never inherits host ~/.npmrc)\n', { mode: 0o600 });
+        safeChmod(npmrcPath, 0o600);
+    }
+
+    const portRange = deriveSharedAccountPortRange(opts.accountId, opts.lmcHomeDir);
+    const env: Record<string, string> = {
+        LMC_SHARED_USER_ROOT: userRoot,
+        TMPDIR: tmpDir,
+        TEMP: tmpDir,
+        TMP: tmpDir,
+        XDG_CONFIG_HOME: configDir,
+        XDG_CACHE_HOME: cacheDir,
+        XDG_DATA_HOME: dataDir,
+        GIT_CONFIG_GLOBAL: gitConfigPath,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: 'never',
+        NPM_CONFIG_USERCONFIG: npmrcPath,
+        NPM_CONFIG_CACHE: npmCacheDir,
+        PIP_CACHE_DIR: pipCacheDir,
+        UV_CACHE_DIR: uvCacheDir,
+        YARN_CACHE_FOLDER: yarnCacheDir,
+        PNPM_HOME: pnpmHomeDir,
+        GH_CONFIG_DIR: ghConfigDir,
+        DOCKER_CONFIG: dockerDir,
+        KUBECONFIG: join(kubeDir, 'config'),
+        AWS_SHARED_CREDENTIALS_FILE: join(awsDir, 'credentials'),
+        AWS_CONFIG_FILE: join(awsDir, 'config'),
+        LMC_USER_PORT_START: String(portRange.start),
+        LMC_USER_PORT_END: String(portRange.end),
+    };
+    for (const key of SHARED_CLEARED_HOST_TOKEN_KEYS) {
+        env[key] = '';
+    }
+
+    return {
+        userRoot,
+        tmpDir,
+        configDir,
+        cacheDir,
+        dataDir,
+        gitConfigPath,
+        npmrcPath,
+        portRange,
+        env,
+    };
+}
+
+export interface SharedAccountSshInfo {
+    accountId: string;
+    accountSlug: string;
+    userRoot: string;
+    sshDir: string;
+    binDir: string;
+    privateKeyPath: string;
+    publicKeyPath: string;
+    knownHostsPath: string;
+    configPath: string;
+    devicesPath: string;
+    publicKey: string;
+    fingerprint: string;
+    keyGenerated: boolean;
+    devices: SharedLanDeviceEntry[];
+}
+
+export interface SharedLanSshTestResult {
+    ok: boolean;
+    device?: SharedLanDeviceEntry;
+    devices: SharedLanDeviceEntry[];
+    error?: string;
+    detail?: string;
+    latencyMs: number;
+}
+
+/**
+ * Clean, all-member generic global rules synced across Codex, Antigravity (`agy`),
+ * and Claude Code for shared accounts. Strictly contains zero host-owner personal,
+ * family, private-repo, credential, or internal LAN IP information.
+ */
+export const ALL_MEMBER_GLOBAL_RULES_MD = [
+    '## Yulor Shared Engineering & Collaboration Standards',
+    '',
+    '<!-- PROACTIVE-WEB-SEARCH v1 BEGIN -->',
+    'Proactively verify mutable or external facts on the live web before answering from memory — including latest software/CLI/model releases, external APIs, SDK flags, deprecations, unfamiliar third-party errors, and current policies/pricing. Cite concrete versions, dates, or URLs. Skip web search for purely local codebase work or timeless fundamentals. Never include secrets or confidential business data in search queries.',
+    '<!-- PROACTIVE-WEB-SEARCH END -->',
+    '',
+    '<!-- LMC-ANTIGRAVITY-PROGRESS v2 BEGIN -->',
+    'For multi-step tasks, send a brief user-visible update before the first tool call stating your plan, and emit concise 1–3 sentence milestone updates as investigation, implementation, or verification advances. Report blockers or needed decisions promptly; never invent percentages/ETAs or busy-poll.',
+    '<!-- LMC-ANTIGRAVITY-PROGRESS END -->',
+    '',
+    '<!-- PRODUCT-REQUIREMENTS-ROUTING v1 BEGIN -->',
+    'Distinguish human-facing product requirements (PRD) from AI-executable engineering specifications by recipient; preserve requirement IDs across both. Do not force heavy specification workflows onto clear small fixes.',
+    '<!-- PRODUCT-REQUIREMENTS-ROUTING END -->',
+    '',
+    '<!-- MYSQL-RELAY-DDL-PRECHECK v1 BEGIN -->',
+    'Before authoring or revising MySQL / DataWorks relay-table DDL: lock the full end-to-end upstream primary key, enum, sync mode, and timestamp semantics first; enforce InnoDB minimal-index discipline (avoid redundant trailing `, id` in secondary indexes and justify write amplification on large bulk-write tables); separate initial backfill from daily incremental updates.',
+    '<!-- MYSQL-RELAY-DDL-PRECHECK END -->',
+    '',
+    '<!-- SHARED-WORKSPACE-ISOLATION v1 BEGIN -->',
+    '- Work strictly inside your own isolated workspace (`LMC_SHARED_WORKSPACE_ROOT`) and any LAN devices you explicitly configured below.',
+    '- **Shared Host Protection & Multi-PC Personal SSH (`manage_lan_ssh`)**: This shared host serves multiple team members — do NOT install or uninstall system software (e.g., `brew install/uninstall`, `winget`, `choco`, `apt`, `npm -g`), modify global toolchains, or make broad host OS changes here. Whenever the user needs to install/uninstall software, run Docker/heavy local tooling, or customize their machine environment, explain that the shared host stays clean for all members and **proactively offer to configure passwordless SSH on their own computers directly via `manage_lan_ssh`** (`get_setup_command` -> user runs the one-click Windows/macOS/Linux script -> `test_and_save`, or in Yulor Settings → Account → Personal LAN Devices). Emphasize that members are NOT limited to one machine — they can add **multiple** personal computers (e.g. office desktop, laptop, test VM, Linux server) with distinct aliases so heavy work runs cleanly on `ssh <alias>`.',
+    '- Never read, modify, or reference host-owner files, host `~/.ssh`, host credentials, or other accounts\' workspaces or memory spaces.',
+    '- When a task requires browsing or signing in to an external website or third-party account, use your dedicated isolated browser (`yulor-browser`). NEVER ask the user to send passwords, cookies, or tokens in chat — call `request_browser_handoff` to open your isolated browser live in the user\'s Web split pane so they sign in, scan QR codes, or finish 2FA/CAPTCHA directly while cookies persist inside your own browser profile.',
+    '- When a task requires controlling native desktop GUI apps or OS windows, use `yulor-desktop` (protected by a host-level desktop write mutex, when granted by an administrator). Operate strictly on the target application/window needed for the user\'s task — never inspect or interact with the host owner\'s or other users\' personal chats, browsers, or credential managers.',
+    '- **Agent-Assisted Capability Setup First**: When a user task matches an available MCP tool, Skill, Workflow, or Pinned Context in Yulor Capability Marketplace (see catalog below or call `list_marketplace`), or when they want to create/adjust custom tools or fixed engineering rules, **proactively ask first whether they want you to enable or configure it for them directly via `manage_extensions`** rather than telling them to manually click through settings. Keep secrets safe: for items requiring personal tokens, offer to set non-secret config directly while letting them enter secrets in Capability Marketplace or request Admin Managed Secrets.',
+    '- **Proactive Hub Session, Workers & Yulor Native Feature Discovery**: Automatically leverage Yulor\'s built-in platform capabilities and briefly explain their usefulness when first introducing them so users master Yulor effortlessly: (1) for complex, parallel, or review-gated tasks, **proactively suggest upgrading to a Hub Session + Worker Units (中枢会话与执行单元)** via `spawn_worker` / `assign_task` / `review_report` (or dragging sessions onto a hub in the sidebar) for parallel execution and cross-model independent review; (2) deliver requested files via `publish_file` / `share_file` instead of raw paths, render rich comparison tables/charts/dashboards in `lmc-ui` interactive panels, set clear titles with `change_title`, schedule recurring jobs via `manage_routines` + `send_notification`, check quotas/machines via `get_quota_status` / `list_machines`, and remind beginners of the `💡/✨` Prompt Suggestions & Optimizer button beside Send.',
+    '- Keep memory lookups and writes (`memory_search`, `memory_add`, `thread_search`) strictly scoped to your dedicated Space.',
+    '- When connecting to your own LAN computer over SSH, use your isolated SSH keypair and configured aliases (`LMC_USER_SSH_CONFIG`). Host SSH keys and agent forwarding are disabled.',
+    '- Keep local dev servers on ports inside your assigned port block (`$LMC_USER_PORT_START`–`$LMC_USER_PORT_END`) so multiple members on the same host never collide on common ports (3000/5173/8000).',
+    '- Never run unscoped process-kill commands (`pkill -f`, `killall`, `taskkill /IM`) that could terminate host or other accounts\' processes; only stop specific PIDs you started in this session.',
+    '<!-- SHARED-WORKSPACE-ISOLATION END -->',
+].join('\n');
+
+function safeChmod(targetPath: string, mode: number): void {
+    if (process.platform === 'win32') return;
+    try {
+        chmodSync(targetPath, mode);
+    } catch {
+        // Ignore on filesystems without POSIX mode support.
+    }
+}
+
+function escapePosixSingleQuote(value: string): string {
+    return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function escapeSshConfigValue(value: string): string {
+    // Normalize backslashes on Windows to forward slashes inside quoted SSH config paths
+    // so OpenSSH parses paths containing spaces reliably across platforms.
+    const normalized = value.replace(/\\/g, '/').replace(/"/g, '\\"');
+    return `"${normalized}"`;
+}
+
+export function resolveSystemOpenSshBinary(
+    name: 'ssh' | 'scp' | 'sftp' | 'ssh-keygen',
+    platform: NodeJS.Platform = process.platform,
+): string {
+    if (platform === 'win32') {
+        const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+        const candidate = join(systemRoot, 'System32', 'OpenSSH', `${name}.exe`);
+        if (existsSync(candidate)) return candidate;
+        return `${name}.exe`;
+    }
+    const candidates = [
+        `/usr/bin/${name}`,
+        `/usr/local/bin/${name}`,
+        `/opt/homebrew/bin/${name}`,
+    ];
+    for (const candidate of candidates) {
+        if (existsSync(candidate)) return candidate;
+    }
+    return name;
+}
+
+export function computeSshPublicKeyFingerprint(publicKeyLine: string): string {
+    const trimmed = publicKeyLine.trim();
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 2) return '';
+    try {
+        const blob = Buffer.from(parts[1], 'base64');
+        if (blob.length === 0) return '';
+        const digest = createHash('sha256').update(blob).digest('base64').replace(/=+$/, '');
+        return `SHA256:${digest}`;
+    } catch {
+        return '';
+    }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
+    if (!isPlainRecord(raw)) return null;
+    const alias = typeof raw.alias === 'string' ? raw.alias.trim() : '';
+    const host = typeof raw.host === 'string' ? raw.host.trim() : '';
+    const username = typeof raw.username === 'string' ? raw.username.trim() : '';
+    const port = typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port >= 1 && raw.port <= 65535
+        ? raw.port
+        : 22;
+    const osRaw = raw.os === 'windows' || raw.os === 'macos' || raw.os === 'linux' ? raw.os : 'linux';
+    const verifiedAt = typeof raw.verifiedAt === 'string' && raw.verifiedAt.trim()
+        ? raw.verifiedAt.trim()
+        : new Date(0).toISOString();
+    if (!SAFE_ALIAS_RE.test(alias) || !host || !SAFE_USERNAME_RE.test(username)) {
+        return null;
+    }
+    return {
+        alias,
+        host,
+        port,
+        username,
+        os: osRaw,
+        verifiedAt,
+        lastTestStatus: 'ok',
+    };
+}
+
+export function readSharedLanDevices(devicesPath: string): SharedLanDeviceEntry[] {
+    if (!existsSync(devicesPath)) return [];
+    try {
+        const parsed = JSON.parse(readFileSync(devicesPath, 'utf8'));
+        const list = Array.isArray(parsed)
+            ? parsed
+            : (isPlainRecord(parsed) && Array.isArray(parsed.devices) ? parsed.devices : []);
+        const out: SharedLanDeviceEntry[] = [];
+        const seen = new Set<string>();
+        for (const item of list) {
+            const normalized = normalizeLanDeviceEntry(item);
+            if (!normalized) continue;
+            const key = normalized.alias.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(normalized);
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+function writeSharedLanDevices(devicesPath: string, devices: SharedLanDeviceEntry[]): void {
+    mkdirSync(dirname(devicesPath), { recursive: true, mode: 0o700 });
+    writeFileSync(
+        devicesPath,
+        JSON.stringify({ schemaVersion: 1, devices }, null, 2) + '\n',
+        { mode: 0o600 },
+    );
+    safeChmod(devicesPath, 0o600);
+}
+
+export function renderSharedSshConfig(opts: {
+    privateKeyPath: string;
+    knownHostsPath: string;
+    devices: SharedLanDeviceEntry[];
+}): string {
+    const lines = [
+        '# Managed by Yulor — isolated per-account SSH configuration.',
+        '# Host ~/.ssh keys and agent forwarding are permanently disabled.',
+        'Host *',
+        '  IdentitiesOnly yes',
+        '  IdentityAgent none',
+        '  ForwardAgent no',
+        `  IdentityFile ${escapeSshConfigValue(opts.privateKeyPath)}`,
+        `  UserKnownHostsFile ${escapeSshConfigValue(opts.knownHostsPath)}`,
+        '  StrictHostKeyChecking accept-new',
+        '  ServerAliveInterval 30',
+        '  ServerAliveCountMax 3',
+        '',
+    ];
+    for (const dev of opts.devices) {
+        lines.push(`Host ${dev.alias}`);
+        lines.push(`  HostName ${dev.host}`);
+        lines.push(`  User ${dev.username}`);
+        lines.push(`  Port ${dev.port}`);
+        lines.push('');
+    }
+    return lines.join('\n');
+}
+
+function writeSshWrapperScripts(opts: {
+    binDir: string;
+    sshDir: string;
+    hostSshDir: string;
+    configPath: string;
+    privateKeyPath: string;
+    knownHostsPath: string;
+    platform?: NodeJS.Platform;
+}): void {
+    const platform = opts.platform ?? process.platform;
+    mkdirSync(opts.binDir, { recursive: true, mode: 0o700 });
+    safeChmod(opts.binDir, 0o700);
+
+    const tools: Array<'ssh' | 'scp' | 'sftp'> = ['ssh', 'scp', 'sftp'];
+    for (const tool of tools) {
+        const realBin = resolveSystemOpenSshBinary(tool, platform);
+        if (platform === 'win32') {
+            const wrapperPath = join(opts.binDir, `${tool}.cmd`);
+            const sshDirWin = opts.sshDir.replace(/"/g, '');
+            const configWin = opts.configPath.replace(/"/g, '');
+            const keyWin = opts.privateKeyPath.replace(/"/g, '');
+            const knownHostsWin = opts.knownHostsPath.replace(/"/g, '');
+            const realBinWin = realBin.replace(/"/g, '');
+            const script = [
+                '@echo off',
+                'setlocal',
+                'set "SSH_AUTH_SOCK="',
+                'set "SSH_AGENT_PID="',
+                'for %%A in (%*) do (',
+                '  if /I "%%~A"=="-A" (',
+                '    echo Refused: SSH agent forwarding is disabled for shared sessions. 1>&2',
+                '    exit /b 126',
+                '  )',
+                '  if /I "%%~A"=="-J" (',
+                '    echo Refused: SSH ProxyJump ^(-J^) is disabled for shared sessions. 1>&2',
+                '    exit /b 126',
+                '  )',
+                '  if /I "%%~A"=="-F" (',
+                '    echo Refused: overriding SSH config ^(-F^) is disabled for shared sessions. 1>&2',
+                '    exit /b 126',
+                '  )',
+                '  if /I "%%~A"=="-S" (',
+                '    echo Refused: SSH ControlPath ^(-S^) is disabled for shared sessions. 1>&2',
+                '    exit /b 126',
+                '  )',
+                '  echo %%~A | findstr /I /R "IdentityFile IdentityAgent ForwardAgent ProxyCommand ProxyJump CertificateFile Include LocalCommand RemoteCommand ControlPath UserKnownHostsFile GlobalKnownHostsFile" >nul && (',
+                '    echo Refused: overriding restricted SSH options is disabled for shared sessions. 1>&2',
+                '    exit /b 126',
+                '  )',
+                '  echo %%~A | findstr /C:".." >nul && (',
+                '    echo Refused: path traversal is disabled in shared SSH arguments. 1>&2',
+                '    exit /b 126',
+                '  )',
+                `  echo %%~A | findstr /I /C:".ssh" | findstr /I /V /C:"${sshDirWin}" >nul && (`,
+                '    echo Refused: shared session cannot access host SSH keys or config. 1>&2',
+                '    exit /b 126',
+                '  )',
+                ')',
+                `"${realBinWin}" -F "${configWin}" -i "${keyWin}" -o IdentitiesOnly=yes -o IdentityAgent=none -o ForwardAgent=no -o "UserKnownHostsFile=${knownHostsWin}" %*`,
+                '',
+            ].join('\r\n');
+            writeFileSync(wrapperPath, script, 'utf8');
+        } else {
+            const wrapperPath = join(opts.binDir, tool);
+            const script = [
+                '#!/bin/sh',
+                '# Managed by Yulor shared-account SSH isolation.',
+                '# Blocks host ~/.ssh keys, host ~/.ssh/config, ProxyCommand/ProxyJump, and host SSH_AUTH_SOCK.',
+                'unset SSH_AUTH_SOCK',
+                'unset SSH_AGENT_PID',
+                `USER_SSH_DIR=${escapePosixSingleQuote(opts.sshDir)}`,
+                `HOST_SSH_DIR=${escapePosixSingleQuote(opts.hostSshDir)}`,
+                'check_user_ssh_path() {',
+                '  p="$1"',
+                '  case "$p" in',
+                '    *..*)',
+                '      echo "Refused: path traversal is disabled for shared SSH paths ($p)." >&2',
+                '      exit 126',
+                '      ;;',
+                '  esac',
+                '  dir="$(dirname "$p")"',
+                '  base="$(basename "$p")"',
+                '  if resolved_dir="$(cd "$dir" 2>/dev/null && pwd -P)"; then',
+                '    resolved="$resolved_dir/$base"',
+                '  else',
+                '    resolved="$p"',
+                '  fi',
+                '  case "$resolved" in',
+                '    "$USER_SSH_DIR"/*|"$USER_SSH_DIR") ;;',
+                '    *)',
+                '      echo "Refused: shared session cannot use external SSH key or config ($p)." >&2',
+                '      exit 126',
+                '      ;;',
+                '  esac',
+                '}',
+                'check_restricted_opt() {',
+                '  lower="$(printf "%s" "$1" | tr "[:upper:]" "[:lower:]")"',
+                '  case "$lower" in',
+                '    *identityfile*|*identityagent*|*forwardagent*|*userknownhostsfile*|*globalknownhostsfile*|*proxycommand*|*proxyjump*|*certificatefile*|*include*|*localcommand*|*remotecommand*|*controlpath*)',
+                '      echo "Refused: overriding restricted SSH options is disabled for shared sessions." >&2',
+                '      exit 126',
+                '      ;;',
+                '  esac',
+                '}',
+                'prev=""',
+                'for arg in "$@"; do',
+                '  case "$prev" in',
+                '    -i|-F|-S|-E)',
+                '      check_user_ssh_path "$arg"',
+                '      prev=""',
+                '      continue',
+                '      ;;',
+                '    -o)',
+                '      check_restricted_opt "$arg"',
+                '      prev=""',
+                '      continue',
+                '      ;;',
+                '  esac',
+                '  case "$arg" in',
+                '    -i|-F|-S|-E|-o)',
+                '      prev="$arg"',
+                '      ;;',
+                '    -i*|-F*|-S*|-E*)',
+                '      val="${arg#??}"',
+                '      check_user_ssh_path "$val"',
+                '      ;;',
+                '    -o*)',
+                '      val="${arg#??}"',
+                '      check_restricted_opt "$val"',
+                '      ;;',
+                '    -A|-J|-J*)',
+                '      echo "Refused: SSH agent forwarding (-A) and ProxyJump (-J) are disabled for shared sessions." >&2',
+                '      exit 126',
+                '      ;;',
+                '    *"$HOST_SSH_DIR"*)',
+                '      echo "Refused: shared session cannot access host ~/.ssh." >&2',
+                '      exit 126',
+                '      ;;',
+                '    *)',
+                '      check_restricted_opt "$arg"',
+                '      ;;',
+                '  esac',
+                'done',
+                `exec ${escapePosixSingleQuote(realBin)} \\`,
+                `  -F ${escapePosixSingleQuote(opts.configPath)} \\`,
+                `  -i ${escapePosixSingleQuote(opts.privateKeyPath)} \\`,
+                '  -o IdentitiesOnly=yes \\',
+                '  -o IdentityAgent=none \\',
+                '  -o ForwardAgent=no \\',
+                `  -o UserKnownHostsFile=${escapePosixSingleQuote(opts.knownHostsPath)} \\`,
+                '  "$@"',
+                '',
+            ].join('\n');
+            writeFileSync(wrapperPath, script, { mode: 0o755 });
+            safeChmod(wrapperPath, 0o755);
+        }
+    }
+}
+
+/**
+ * Provision (idempotently) a dedicated per-user Ed25519 SSH keypair, isolated SSH config,
+ * known_hosts file, and blocking `ssh`/`scp`/`sftp` wrapper scripts under `<userRoot>/.ssh`.
+ * Never reads, copies, or references the host owner's `~/.ssh`.
+ */
+export function ensureSharedAccountSsh(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    platform?: NodeJS.Platform;
+    skipKeygen?: boolean;
+}): SharedAccountSshInfo {
+    const platform = opts.platform ?? process.platform;
+    const hostHomeDir = resolve(opts.hostHomeDir ?? os.homedir());
+    const hostSshDir = join(hostHomeDir, '.ssh');
+    const wsPaths = resolveSharedAccountWorkspacePaths({
+        accountId: opts.accountId,
+        accountUsername: opts.accountUsername,
+        lmcHomeDir: opts.lmcHomeDir,
+        hostHomeDir,
+        ensureDirs: true,
+    });
+    const accountSlug = deriveSharedAccountSlugPure(opts.accountId, opts.accountUsername);
+    const sshDir = join(wsPaths.userRoot, '.ssh');
+    const binDir = join(sshDir, 'bin');
+    const privateKeyPath = join(sshDir, 'id_ed25519');
+    const publicKeyPath = join(sshDir, 'id_ed25519.pub');
+    const knownHostsPath = join(sshDir, 'known_hosts');
+    const configPath = join(sshDir, 'config');
+    const devicesPath = join(sshDir, 'lan-devices.json');
+
+    mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+    safeChmod(sshDir, 0o700);
+
+    let keyGenerated = false;
+    if (!opts.skipKeygen && (!existsSync(privateKeyPath) || !existsSync(publicKeyPath))) {
+        const keygenBin = resolveSystemOpenSshBinary('ssh-keygen', platform);
+        const comment = `yulor-${accountSlug}`;
+        execFileSync(
+            keygenBin,
+            ['-t', 'ed25519', '-N', '', '-C', comment, '-f', privateKeyPath],
+            { stdio: 'pipe', windowsHide: true },
+        );
+        keyGenerated = true;
+    }
+
+    if (existsSync(privateKeyPath)) safeChmod(privateKeyPath, 0o600);
+    if (existsSync(publicKeyPath)) safeChmod(publicKeyPath, 0o644);
+    if (!existsSync(knownHostsPath)) {
+        writeFileSync(knownHostsPath, '', { mode: 0o600 });
+    }
+    safeChmod(knownHostsPath, 0o600);
+
+    const devices = readSharedLanDevices(devicesPath);
+    const configContent = renderSharedSshConfig({
+        privateKeyPath,
+        knownHostsPath,
+        devices,
+    });
+    writeFileSync(configPath, configContent, { mode: 0o600 });
+    safeChmod(configPath, 0o600);
+
+    writeSshWrapperScripts({
+        binDir,
+        sshDir,
+        hostSshDir,
+        configPath,
+        privateKeyPath,
+        knownHostsPath,
+        platform,
+    });
+
+    const publicKey = existsSync(publicKeyPath)
+        ? readFileSync(publicKeyPath, 'utf8').trim()
+        : '';
+    const fingerprint = publicKey ? computeSshPublicKeyFingerprint(publicKey) : '';
+
+    return {
+        accountId: opts.accountId,
+        accountSlug,
+        userRoot: wsPaths.userRoot,
+        sshDir,
+        binDir,
+        privateKeyPath,
+        publicKeyPath,
+        knownHostsPath,
+        configPath,
+        devicesPath,
+        publicKey,
+        fingerprint,
+        keyGenerated,
+        devices,
+    };
+}
+
+/**
+ * Build isolated SSH environment variables for a shared account session or PTY terminal.
+ * Prepends `<userRoot>/.ssh/bin` onto `PATH`, clears `SSH_AUTH_SOCK`, and locks `GIT_SSH_COMMAND`
+ * strictly onto the member's dedicated keypair and isolated config.
+ */
+export function buildIsolatedSshEnv(
+    sshInfo: Pick<SharedAccountSshInfo, 'sshDir' | 'binDir' | 'privateKeyPath' | 'configPath' | 'knownHostsPath'>,
+    opts: { basePath?: string; platform?: NodeJS.Platform } = {},
+): Record<string, string> {
+    const platform = opts.platform ?? process.platform;
+    const sepChar = platform === 'win32' ? ';' : delimiter;
+    const existingPath = opts.basePath ?? process.env.PATH ?? '';
+    const segments = existingPath ? existingPath.split(sepChar).filter(Boolean) : [];
+    const normalizedBin = resolve(sshInfo.binDir);
+    const filtered = segments.filter((seg) => resolve(seg) !== normalizedBin);
+    const nextPath = [sshInfo.binDir, ...filtered].join(sepChar);
+
+    const gitSshCommand = platform === 'win32'
+        ? `"${join(sshInfo.binDir, 'ssh.cmd')}"`
+        : `${escapePosixSingleQuote(join(sshInfo.binDir, 'ssh'))}`;
+
+    return {
+        PATH: nextPath,
+        SSH_AUTH_SOCK: '',
+        SSH_AGENT_PID: '',
+        GIT_SSH_COMMAND: gitSshCommand,
+        ...(platform === 'win32' ? { GIT_SSH_VARIANT: 'ssh' } : {}),
+        LMC_USER_SSH_DIR: sshInfo.sshDir,
+        LMC_USER_SSH_BIN_DIR: sshInfo.binDir,
+        LMC_USER_SSH_KEY: sshInfo.privateKeyPath,
+        LMC_USER_SSH_CONFIG: sshInfo.configPath,
+    };
+}
+
+function renderSharedRulesBlock(spaceId?: string, portRange?: SharedAccountPortRange): string {
+    const lines = [SHARED_RULES_BEGIN, ALL_MEMBER_GLOBAL_RULES_MD];
+    if (spaceId) {
+        lines.push(
+            '',
+            '### Dedicated Memory Space',
+            `Your isolated Nowledge Mem Space ID is \`${spaceId}\`. Use \`memory_search\`, \`thread_search\`, and \`memory_add\` strictly within this Space.`,
+        );
+    }
+    if (portRange) {
+        lines.push(
+            '',
+            '### Assigned Local Dev Port Range',
+            `Use ports \`${portRange.start}\`–\`${portRange.end}\` for local web/API servers started on this host to avoid colliding with other users.`,
+        );
+    }
+    lines.push(SHARED_RULES_END);
+    return lines.join('\n');
+}
+
+function renderLanDevicesBlock(devices: SharedLanDeviceEntry[], sshConfigPath?: string): string {
+    const lines = [SHARED_LAN_DEVICES_BEGIN, '## Configured Personal LAN Devices (Passwordless SSH)'];
+    if (devices.length === 0) {
+        lines.push(
+            'No personal LAN devices are configured yet. Because the shared host restricts installing/uninstalling software or modifying system environments, whenever the user needs software installs, local services, or heavy tooling, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> `test_and_save`) to bind one or multiple personal computers by alias (or guide them to Yulor Settings → Account → Personal LAN Devices).',
+        );
+    } else {
+        lines.push(
+            `Use \`ssh <alias>\` directly (automatically bound to your dedicated isolated keypair${sshConfigPath ? ` via \`${sshConfigPath}\`` : ''}):`,
+            '',
+        );
+        for (const dev of devices) {
+            const portNote = dev.port === 22 ? '' : `:${dev.port}`;
+            lines.push(`- \`${dev.alias}\`: \`${dev.username}@${dev.host}${portNote}\` (${dev.os})`);
+        }
+    }
+    lines.push(SHARED_LAN_DEVICES_END);
+    return lines.join('\n');
+}
+
+export function upsertManagedMarkdownBlock(
+    existing: string,
+    beginMarker: string,
+    endMarker: string,
+    replacementBlock: string,
+): string {
+    const beginIdx = existing.indexOf(beginMarker);
+    const endIdx = beginIdx >= 0 ? existing.indexOf(endMarker, beginIdx + beginMarker.length) : -1;
+    if (beginIdx >= 0 && endIdx >= 0) {
+        const before = existing.slice(0, beginIdx);
+        const after = existing.slice(endIdx + endMarker.length);
+        return `${before}${replacementBlock}${after}`;
+    }
+    const trimmed = existing.trim();
+    if (!trimmed) {
+        return `${replacementBlock}\n`;
+    }
+    return `${replacementBlock}\n\n${trimmed}\n`;
+}
+
+export function removeManagedMarkdownBlock(
+    existing: string,
+    beginMarker: string,
+    endMarker: string,
+): string {
+    const beginIdx = existing.indexOf(beginMarker);
+    const endIdx = beginIdx >= 0 ? existing.indexOf(endMarker, beginIdx + beginMarker.length) : -1;
+    if (beginIdx < 0 || endIdx < 0) return existing;
+    const before = existing.slice(0, beginIdx).trimEnd();
+    const after = existing.slice(endIdx + endMarker.length).trimStart();
+    if (!before && !after) return '';
+    if (!before) return `${after}\n`;
+    if (!after) return `${before}\n`;
+    return `${before}\n\n${after}`;
+}
+
+/**
+ * Idempotently sync clean all-member global rules and configured LAN devices into:
+ * - `<userRoot>/AGENTS.md` (preserving any user-authored custom rules outside managed markers)
+ * - `<userRoot>/CLAUDE.md` (preserving any user-authored custom rules outside managed markers)
+ * - Optional engine-level files (e.g., `agy-home/.gemini/AGENTS.md`, `codex-home/AGENTS.md`),
+ *   which are completely managed and overwritten cleanly so zero host-owner rules can persist.
+ */
+export function syncSharedUserRulesFiles(opts: {
+    userRoot: string;
+    spaceId?: string;
+    devices?: SharedLanDeviceEntry[];
+    sshConfigPath?: string;
+    portRange?: SharedAccountPortRange;
+    pinnedContextsBlock?: string;
+    marketplaceCatalogBlock?: string;
+    extraManagedTargets?: string[];
+    workspaceAgentsPath?: string;
+}): { agentsMdPath: string; claudeMdPath: string } {
+    const devices = opts.devices ?? readSharedLanDevices(join(opts.userRoot, '.ssh', 'lan-devices.json'));
+    const rulesBlock = renderSharedRulesBlock(opts.spaceId, opts.portRange);
+    const lanBlock = renderLanDevicesBlock(devices, opts.sshConfigPath);
+    const pinnedBlock = typeof opts.pinnedContextsBlock === 'string'
+        ? opts.pinnedContextsBlock.trim()
+        : '';
+    const catalogBlock = typeof opts.marketplaceCatalogBlock === 'string'
+        ? opts.marketplaceCatalogBlock.trim()
+        : '';
+
+    const updateUserOwnedDoc = (filePath: string, title: string, includePersonalBlocks: boolean) => {
+        mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+        let content = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
+        if (!content.trim()) {
+            content = [
+                `# ${title}`,
+                '',
+                rulesBlock,
+                ...(includePersonalBlocks ? ['', lanBlock] : []),
+                ...(includePersonalBlocks && pinnedBlock ? ['', pinnedBlock] : []),
+                ...(includePersonalBlocks && catalogBlock ? ['', catalogBlock] : []),
+                '',
+                '## Personal Notes & Custom Rules',
+                '<!-- Add your own workspace instructions below; Yulor preserves everything outside the managed blocks above. -->',
+                '',
+            ].join('\n');
+        } else {
+            content = upsertManagedMarkdownBlock(content, SHARED_RULES_BEGIN, SHARED_RULES_END, rulesBlock);
+            if (includePersonalBlocks) {
+                content = upsertManagedMarkdownBlock(content, SHARED_LAN_DEVICES_BEGIN, SHARED_LAN_DEVICES_END, lanBlock);
+                if (pinnedBlock) {
+                    content = upsertManagedMarkdownBlock(content, PINNED_CONTEXTS_BEGIN, PINNED_CONTEXTS_END, pinnedBlock);
+                } else if (opts.pinnedContextsBlock !== undefined) {
+                    content = removeManagedMarkdownBlock(content, PINNED_CONTEXTS_BEGIN, PINNED_CONTEXTS_END);
+                }
+                if (catalogBlock) {
+                    content = upsertManagedMarkdownBlock(content, MARKETPLACE_CATALOG_BEGIN, MARKETPLACE_CATALOG_END, catalogBlock);
+                } else if (opts.marketplaceCatalogBlock !== undefined) {
+                    content = removeManagedMarkdownBlock(content, MARKETPLACE_CATALOG_BEGIN, MARKETPLACE_CATALOG_END);
+                }
+            } else {
+                // Shared workspace outside the member's private userRoot: NEVER write personal
+                // LAN devices, personal pinned contexts, or personal catalog digests here, and
+                // scrub any legacy personal blocks so other members/owner never read them.
+                content = removeManagedMarkdownBlock(content, SHARED_LAN_DEVICES_BEGIN, SHARED_LAN_DEVICES_END);
+                content = removeManagedMarkdownBlock(content, PINNED_CONTEXTS_BEGIN, PINNED_CONTEXTS_END);
+                content = removeManagedMarkdownBlock(content, MARKETPLACE_CATALOG_BEGIN, MARKETPLACE_CATALOG_END);
+            }
+            if (!content.endsWith('\n')) content += '\n';
+        }
+        writeFileSync(filePath, content, { mode: 0o600 });
+        safeChmod(filePath, 0o600);
+    };
+
+    const agentsMdPath = join(opts.userRoot, 'AGENTS.md');
+    const claudeMdPath = join(opts.userRoot, 'CLAUDE.md');
+    updateUserOwnedDoc(agentsMdPath, 'Workspace Guidelines', true);
+    updateUserOwnedDoc(claudeMdPath, 'Claude Workspace Guidelines', true);
+
+    if (opts.workspaceAgentsPath && resolve(opts.workspaceAgentsPath) !== resolve(agentsMdPath)) {
+        updateUserOwnedDoc(opts.workspaceAgentsPath, 'Workspace Guidelines', false);
+    }
+
+    if (opts.extraManagedTargets && opts.extraManagedTargets.length > 0) {
+        const engineDoc = [
+            '# Global Engineering Guidelines (Yulor Shared Runtime)',
+            '',
+            rulesBlock,
+            '',
+            lanBlock,
+            ...(pinnedBlock ? ['', pinnedBlock] : []),
+            ...(catalogBlock ? ['', catalogBlock] : []),
+            '',
+        ].join('\n');
+        for (const target of opts.extraManagedTargets) {
+            mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+            writeFileSync(target, engineDoc, { mode: 0o600 });
+            safeChmod(target, 0o600);
+        }
+    }
+
+    return { agentsMdPath, claudeMdPath };
+}
+
+function normalizeIpString(raw: string): string {
+    const lower = raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const zoneIdx = lower.indexOf('%');
+    const noZone = zoneIdx >= 0 ? lower.slice(0, zoneIdx) : lower;
+    if (noZone.startsWith('::ffff:')) {
+        const mapped = noZone.slice('::ffff:'.length);
+        if (net.isIPv4(mapped)) return mapped;
+    }
+    return noZone;
+}
+
+function buildBlockedIpList(hostOwnIps: Set<string>): net.BlockList {
+    const blocked = new net.BlockList();
+    blocked.addSubnet('127.0.0.0', 8, 'ipv4');
+    blocked.addSubnet('0.0.0.0', 8, 'ipv4');
+    blocked.addSubnet('169.254.0.0', 16, 'ipv4');
+    blocked.addAddress('::1', 'ipv6');
+    blocked.addAddress('::', 'ipv6');
+    blocked.addSubnet('fe80::', 10, 'ipv6');
+    blocked.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
+    blocked.addSubnet('::ffff:0.0.0.0', 104, 'ipv6');
+    blocked.addSubnet('::ffff:169.254.0.0', 112, 'ipv6');
+    blocked.addSubnet('::127.0.0.0', 104, 'ipv6');
+    blocked.addSubnet('::0.0.0.0', 104, 'ipv6');
+    blocked.addSubnet('::169.254.0.0', 112, 'ipv6');
+    for (const raw of hostOwnIps) {
+        const normalized = normalizeIpString(raw);
+        if (!normalized) continue;
+        try {
+            if (net.isIPv4(normalized)) {
+                blocked.addAddress(normalized, 'ipv4');
+                blocked.addAddress(`::ffff:${normalized}`, 'ipv6');
+                blocked.addAddress(`::${normalized}`, 'ipv6');
+            } else if (net.isIPv6(normalized)) {
+                blocked.addAddress(normalized, 'ipv6');
+            }
+        } catch {
+            // Ignore malformed interface addresses
+        }
+    }
+    return blocked;
+}
+
+function isForbiddenTargetIp(ipRaw: string, hostOwnIps: Set<string>): string | null {
+    const ip = normalizeIpString(ipRaw);
+    if (!ip) return '目标地址不能为空';
+    if (hostOwnIps.has(ip)) {
+        return '不能配置宿主机自身 IP 作为个人局域网设备';
+    }
+    const blocked = buildBlockedIpList(hostOwnIps);
+    if (net.isIPv4(ip)) {
+        if (blocked.check(ip, 'ipv4')) {
+            return '不能配置回环、链路本地或宿主机自身地址';
+        }
+        return null;
+    }
+    if (net.isIPv6(ip)) {
+        if (blocked.check(ip, 'ipv6')) {
+            return '不能配置 IPv6 回环、链路本地、IPv4 映射回环或宿主机自身地址';
+        }
+        return null;
+    }
+    return null;
+}
+
+export function collectHostLocalIps(): Set<string> {
+    const own = new Set<string>(['127.0.0.1', '::1', '0.0.0.0', '::']);
+    const interfaces = os.networkInterfaces();
+    for (const entries of Object.values(interfaces)) {
+        if (!entries) continue;
+        for (const iface of entries) {
+            if (iface.address) {
+                own.add(normalizeIpString(iface.address));
+            }
+        }
+    }
+    return own;
+}
+
+export async function validateLanSshTarget(input: {
+    alias: string;
+    host: string;
+    port?: number;
+    username: string;
+    os?: SharedLanDeviceOs;
+    hostOwnIps?: Set<string>;
+    hostName?: string;
+    skipDnsCheck?: boolean;
+}): Promise<
+    | { ok: true; alias: string; host: string; resolvedIp?: string; port: number; username: string; os: SharedLanDeviceOs }
+    | { ok: false; error: string }
+> {
+    const alias = input.alias.trim();
+    const host = input.host.trim();
+    const username = input.username.trim();
+    const port = input.port ?? 22;
+    const targetOs: SharedLanDeviceOs = input.os === 'windows' || input.os === 'macos' || input.os === 'linux'
+        ? input.os
+        : 'windows';
+
+    if (!SAFE_ALIAS_RE.test(alias) || alias.toLowerCase() === 'localhost') {
+        return { ok: false, error: '设备别名仅支持字母、数字、点、短横线和下划线（1–32 位）' };
+    }
+    if (!SAFE_USERNAME_RE.test(username)) {
+        return { ok: false, error: '登录用户名格式无效（不能包含空格或特殊符号）' };
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return { ok: false, error: 'SSH 端口必须是 1–65535 之间的整数' };
+    }
+
+    const hostLower = host.toLowerCase();
+    const hostShort = (input.hostName ?? os.hostname()).trim().toLowerCase();
+    const hostShortBase = hostShort.split('.')[0];
+    if (
+        !host
+        || host.startsWith('-')
+        || hostLower === 'localhost'
+        || hostLower.endsWith('.localhost')
+        || hostLower === hostShort
+        || hostLower === hostShortBase
+        || hostLower === `${hostShortBase}.local`
+    ) {
+        return { ok: false, error: '不能将宿主机自身或 localhost 配置为目标局域网设备' };
+    }
+
+    const normalizedIp = normalizeIpString(host);
+    const isLiteralIp = net.isIP(normalizedIp) !== 0;
+    if (!isLiteralIp && !SAFE_HOST_RE.test(host)) {
+        return { ok: false, error: '局域网 IP 或主机名格式无效' };
+    }
+
+    const ownIps = input.hostOwnIps ?? collectHostLocalIps();
+    let resolvedIp: string | undefined;
+    if (isLiteralIp) {
+        const ipErr = isForbiddenTargetIp(normalizedIp, ownIps);
+        if (ipErr) return { ok: false, error: ipErr };
+        resolvedIp = normalizedIp;
+    } else if (!input.skipDnsCheck) {
+        let resolved: Array<{ address: string }>;
+        try {
+            resolved = await dns.lookup(host, { all: true });
+        } catch {
+            return { ok: false, error: '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。' };
+        }
+        if (!resolved || resolved.length === 0) {
+            return { ok: false, error: '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。' };
+        }
+        for (const item of resolved) {
+            const ipErr = isForbiddenTargetIp(item.address, ownIps);
+            if (ipErr) {
+                return { ok: false, error: `主机名解析到了受限地址（${ipErr}）` };
+            }
+        }
+        resolvedIp = resolved[0].address;
+    }
+
+    return { ok: true, alias, host, ...(resolvedIp ? { resolvedIp } : {}), port, username, os: targetOs };
+}
+
+function classifySshFailure(stderr: string, message: string): string {
+    const combined = `${stderr}\n${message}`.toLowerCase();
+    if (combined.includes('permission denied')) {
+        return '免密认证未通过（Permission denied）：请确认已将本账号公钥写入目标电脑的 authorized_keys（Windows 管理员账号需写入 C:\\ProgramData\\ssh\\administrators_authorized_keys）并检查文件权限。';
+    }
+    if (combined.includes('connection refused')) {
+        return '目标电脑拒绝连接（Connection refused）：请确认目标电脑已启动 OpenSSH Server 并放行防火墙端口。';
+    }
+    if (combined.includes('timed out') || combined.includes('timeout') || combined.includes('no route to host') || combined.includes('network is unreachable')) {
+        return '连接超时或网络不可达：请确认两台设备在同一局域网、IP 填写正确且防火墙已放行 22 端口。';
+    }
+    if (combined.includes('could not resolve hostname') || combined.includes('nodename nor servname')) {
+        return '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。';
+    }
+    if (combined.includes('host key verification failed')) {
+        return '目标主机指纹发生变化，请核对局域网 IP 是否正确或清理旧主机记录。';
+    }
+    return 'SSH 连通性测试失败，请检查目标 IP、端口、用户名以及 OpenSSH 服务状态。';
+}
+
+function readKnownSharedSpaceId(lmcHomeDir: string, accountId: string): string | undefined {
+    const resolvedLmcHome = resolve(lmcHomeDir);
+    const markerPath = join(resolvedLmcHome, 'shared-accounts', accountId, '.nmem-provisioned.json');
+    if (existsSync(markerPath)) {
+        try {
+            const parsed = JSON.parse(readFileSync(markerPath, 'utf8'));
+            if (isPlainRecord(parsed) && typeof parsed.spaceId === 'string' && parsed.spaceId.trim()) {
+                return parsed.spaceId.trim();
+            }
+        } catch {}
+    }
+    const policyPath = join(resolvedLmcHome, 'shared-account-policies.json');
+    if (existsSync(policyPath)) {
+        try {
+            const parsed = JSON.parse(readFileSync(policyPath, 'utf8'));
+            if (isPlainRecord(parsed) && isPlainRecord(parsed.accounts) && Object.hasOwn(parsed.accounts, accountId)) {
+                const acct = parsed.accounts[accountId];
+                if (isPlainRecord(acct) && isPlainRecord(acct.env) && typeof acct.env.NMEM_SPACE === 'string' && acct.env.NMEM_SPACE.trim()) {
+                    return acct.env.NMEM_SPACE.trim();
+                }
+            }
+        } catch {}
+    }
+    return undefined;
+}
+
+function listExistingEngineRulesTargets(lmcHomeDir: string, accountId: string): string[] {
+    const profileRoot = join(resolve(lmcHomeDir), 'shared-profiles', accountId);
+    const targets: string[] = [];
+    const agyRules = join(profileRoot, 'agy-home', '.gemini', 'AGENTS.md');
+    if (existsSync(dirname(agyRules))) targets.push(agyRules);
+    const codexRules = join(profileRoot, 'codex-home', 'AGENTS.md');
+    if (existsSync(dirname(codexRules))) targets.push(codexRules);
+    return targets;
+}
+
+/**
+ * Test passwordless SSH connectivity strictly via the member's dedicated keypair
+ * (`BatchMode=yes`, `IdentitiesOnly=yes`, `IdentityAgent=none`). On success,
+ * persists the device to `<userRoot>/.ssh/lan-devices.json`, regenerates
+ * `<userRoot>/.ssh/config`, and updates `<userRoot>/AGENTS.md` + `CLAUDE.md`
+ * (plus any initialized engine profile rules).
+ */
+export async function testAndSaveSharedLanDevice(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    alias: string;
+    host: string;
+    port?: number;
+    username: string;
+    os?: SharedLanDeviceOs;
+    platform?: NodeJS.Platform;
+}): Promise<SharedLanSshTestResult> {
+    const startedAt = Date.now();
+    const sshInfo = ensureSharedAccountSsh({
+        accountId: opts.accountId,
+        accountUsername: opts.accountUsername,
+        lmcHomeDir: opts.lmcHomeDir,
+        hostHomeDir: opts.hostHomeDir,
+        platform: opts.platform,
+    });
+
+    const validation = await validateLanSshTarget({
+        alias: opts.alias,
+        host: opts.host,
+        port: opts.port,
+        username: opts.username,
+        os: opts.os,
+    });
+    if (!validation.ok) {
+        return {
+            ok: false,
+            devices: sshInfo.devices,
+            error: validation.error,
+            latencyMs: Date.now() - startedAt,
+        };
+    }
+
+    if (!existsSync(sshInfo.privateKeyPath) || !sshInfo.publicKey) {
+        return {
+            ok: false,
+            devices: sshInfo.devices,
+            error: '当前宿主机未能生成专属 SSH 密钥（缺少 ssh-keygen），请联系管理员检查 OpenSSH 环境。',
+            latencyMs: Date.now() - startedAt,
+        };
+    }
+
+    const connectHost = validation.resolvedIp ?? validation.host;
+    const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
+    const sshArgs = [
+        '-F', os.devNull,
+        '-i', sshInfo.privateKeyPath,
+        '-o', 'IdentitiesOnly=yes',
+        '-o', 'IdentityAgent=none',
+        '-o', 'ForwardAgent=no',
+        '-o', 'BatchMode=yes',
+        '-o', 'StrictHostKeyChecking=accept-new',
+        '-o', `UserKnownHostsFile=${sshInfo.knownHostsPath}`,
+        ...(connectHost !== validation.host ? ['-o', `HostKeyAlias=${validation.host}`] : []),
+        '-o', 'ConnectTimeout=8',
+        '-p', String(validation.port),
+        `${validation.username}@${connectHost}`,
+        'echo YULOR_SSH_OK',
+    ];
+
+    try {
+        const cleanEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            SSH_AUTH_SOCK: '',
+            SSH_AGENT_PID: '',
+        };
+        const { stdout, stderr } = await execFileAsync(sshBin, sshArgs, {
+            timeout: 15_000,
+            maxBuffer: 256 * 1024,
+            env: cleanEnv,
+            windowsHide: true,
+        });
+        if (!String(stdout).includes('YULOR_SSH_OK')) {
+            return {
+                ok: false,
+                devices: sshInfo.devices,
+                error: '已建立 SSH 连接，但未收到预期回显（YULOR_SSH_OK），请检查目标账号默认 Shell 是否正常输出。',
+                detail: String(stderr || stdout).trim().slice(0, 400),
+                latencyMs: Date.now() - startedAt,
+            };
+        }
+    } catch (error) {
+        const execErr = error as Error & { stderr?: string; stdout?: string };
+        const stderr = String(execErr.stderr ?? '').trim();
+        const message = execErr.message || '';
+        return {
+            ok: false,
+            devices: sshInfo.devices,
+            error: classifySshFailure(stderr, message),
+            detail: (stderr || message).slice(0, 400),
+            latencyMs: Date.now() - startedAt,
+        };
+    }
+
+    const entry: SharedLanDeviceEntry = {
+        alias: validation.alias,
+        host: validation.host,
+        port: validation.port,
+        username: validation.username,
+        os: validation.os,
+        verifiedAt: new Date().toISOString(),
+        lastTestStatus: 'ok',
+    };
+    const nextDevices = [
+        ...sshInfo.devices.filter((d) => d.alias.toLowerCase() !== entry.alias.toLowerCase()),
+        entry,
+    ].sort((a, b) => a.alias.localeCompare(b.alias));
+
+    writeSharedLanDevices(sshInfo.devicesPath, nextDevices);
+    writeFileSync(
+        sshInfo.configPath,
+        renderSharedSshConfig({
+            privateKeyPath: sshInfo.privateKeyPath,
+            knownHostsPath: sshInfo.knownHostsPath,
+            devices: nextDevices,
+        }),
+        { mode: 0o600 },
+    );
+    safeChmod(sshInfo.configPath, 0o600);
+
+    syncSharedUserRulesFiles({
+        userRoot: sshInfo.userRoot,
+        spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+        devices: nextDevices,
+        sshConfigPath: sshInfo.configPath,
+        extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),
+    });
+
+    return {
+        ok: true,
+        device: entry,
+        devices: nextDevices,
+        latencyMs: Date.now() - startedAt,
+    };
+}
+
+/**
+ * Remove a saved LAN device alias, regenerate isolated SSH config, and update rules files.
+ */
+export function removeSharedLanDevice(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    alias: string;
+    platform?: NodeJS.Platform;
+}): { removed: boolean; devices: SharedLanDeviceEntry[] } {
+    const sshInfo = ensureSharedAccountSsh({
+        accountId: opts.accountId,
+        accountUsername: opts.accountUsername,
+        lmcHomeDir: opts.lmcHomeDir,
+        hostHomeDir: opts.hostHomeDir,
+        platform: opts.platform,
+    });
+    const targetLower = opts.alias.trim().toLowerCase();
+    const nextDevices = sshInfo.devices.filter((d) => d.alias.toLowerCase() !== targetLower);
+    const removed = nextDevices.length !== sshInfo.devices.length;
+    if (removed) {
+        writeSharedLanDevices(sshInfo.devicesPath, nextDevices);
+        writeFileSync(
+            sshInfo.configPath,
+            renderSharedSshConfig({
+                privateKeyPath: sshInfo.privateKeyPath,
+                knownHostsPath: sshInfo.knownHostsPath,
+                devices: nextDevices,
+            }),
+            { mode: 0o600 },
+        );
+        safeChmod(sshInfo.configPath, 0o600);
+        syncSharedUserRulesFiles({
+            userRoot: sshInfo.userRoot,
+            spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+            devices: nextDevices,
+            sshConfigPath: sshInfo.configPath,
+            extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),
+        });
+    }
+    return { removed, devices: nextDevices };
+}

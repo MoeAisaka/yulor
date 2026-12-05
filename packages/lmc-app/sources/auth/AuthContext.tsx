@@ -8,6 +8,7 @@ import { Platform } from 'react-native';
 import { trackLogout } from '@/track';
 import { apiSocket } from '@/sync/apiSocket';
 import { broadcastAccountChange, watchAccountChanges } from './accountBroadcast';
+import { currentInvitation } from './invitation';
 
 interface AuthContextType {
     isAuthenticated: boolean;
@@ -58,7 +59,8 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         setIsAuthenticated(false);
         
         if (Platform.OS === 'web') {
-            window.location.replace('/');
+            const invite = currentInvitation();
+            window.location.replace(invite ? '/#lmc-invite=' + invite : '/');
         } else {
             try {
                 await Updates.reloadAsync();

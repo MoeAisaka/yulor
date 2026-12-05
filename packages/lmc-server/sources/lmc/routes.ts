@@ -10,8 +10,20 @@ import {
 } from './firstRunSetup';
 import { registerLmcIdentityRoute } from './identityRoute';
 import { registerInternalIdentityRoutes } from './internalIdentityRoute';
-import { registerPersonalLanSshRoutes } from './lanSshRoutes';
+import { registerAccountRoutes } from './access/routes';
+import { accountsService } from './access/accounts';
+import { registerResourceRoutes } from './access/resourceRoutes';
+import { registerCommandRoutes } from './access/commandRoutes';
+import { registerDeviceRunRoutes } from './access/deviceRuns';
+import { multiAccountEnabled, resourcesService } from './access/resources';
+import { notifyAccountAccessChanged } from './access/sessionNotifications';
 import { registerMarketplaceRoutes } from './marketplace/routes';
+import { AccessError } from './access/policy';
+import { sharedMachineTarget } from './access/execution';
+import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
+import { registerHostNetworkRoutes } from './hostNetworkRoutes';
+import { registerBotTriggerRoutes } from './botTriggerRoutes';
+import type { Prisma } from '@/generated/client';
 
 const digest = (s:string)=>createHash('sha256').update(s).digest('hex');
 const keySchema=z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
@@ -22,14 +34,234 @@ const expired=(date:Date)=>date.getTime()<Date.now()-10*60_000;
 
 export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const origin=new URL(process.env.LMC_PUBLIC_ORIGIN||'http://127.0.0.1:4193').origin;
-    registerPersonalLanSshRoutes(app, { origin });
+    const accessDeps = { enabled: multiAccountEnabled, origin, verifyToken: (token: string) => lmcAuth.verifyToken(token) };
+    registerAccountRoutes(app, { ...accessDeps, accounts: accountsService });
+    registerResourceRoutes(app, { ...accessDeps, resources: resourcesService });
+    registerCommandRoutes(app, accessDeps);
+    registerDeviceRunRoutes(app, accessDeps);
     registerMarketplaceRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
-        loadAccount: async (userId: string) => {
-            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, enabled: true } });
+        loadAccountRole: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
             if (!acct) return null;
-            return { id: acct.id, enabled: acct.enabled };
+            return {
+                id: acct.id,
+                role: multiAccountEnabled() ? acct.role : 'admin',
+                enabled: acct.enabled,
+            };
+        },
+        listTeamAccounts: async () => {
+            const rows = await db.account.findMany({
+                select: { id: true, username: true, role: true, enabled: true, createdAt: true },
+                orderBy: { createdAt: 'asc' },
+            });
+            const multi = multiAccountEnabled();
+            return rows.map((acct) => ({
+                id: acct.id,
+                username: acct.username ?? null,
+                role: multi ? acct.role : 'admin',
+                enabled: acct.enabled,
+                createdAt: acct.createdAt.getTime(),
+            }));
+        },
+        onAdminMutation: async ({ actorId, targetAccountId, action, detail }) => {
+            if (multiAccountEnabled()) {
+                try {
+                    await db.lmcAccessAudit.create({
+                        data: {
+                            actorId,
+                            targetId: targetAccountId ?? 'marketplace',
+                            kind: 'account',
+                            action,
+                            after: (detail ?? {}) as unknown as Prisma.InputJsonValue,
+                        },
+                    });
+                } catch {
+                    // Best-effort audit record; never fail state persistence.
+                }
+                if (targetAccountId) {
+                    notifyAccountAccessChanged([actorId, targetAccountId]);
+                }
+            }
+        },
+    });
+    registerHostNetworkRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+            if (!acct) return null;
+            return {
+                id: acct.id,
+                role: multiAccountEnabled() ? acct.role : 'admin',
+                enabled: acct.enabled,
+            };
+        },
+        callMachineHostNetworkRpc: async (actorUserId, machineId, payload, timeoutMs = 20_000) => {
+            const machine = await db.machine.findUnique({ where: { id: machineId } });
+            if (!machine) {
+                throw new AccessError(404, 'machine_not_found', '找不到该宿主机');
+            }
+            if (!machine.dataEncryptionKey) {
+                throw new AccessError(409, 'legacy_machine', '该宿主机密钥版本较旧，请升级 Agent 并重新配对');
+            }
+            let target;
+            try {
+                target = await sharedMachineTarget(machine.accountId, machineId);
+            } catch (error) {
+                if (error instanceof AccessError) {
+                    throw new AccessError(
+                        503,
+                        'machine_offline',
+                        '宿主机当前离线或 Agent 未连接，可使用下方离线一键脚本配置',
+                    );
+                }
+                throw error;
+            }
+            const params = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, { ...payload, actorUserId }),
+                ),
+            );
+            let raw: unknown;
+            try {
+                raw = await target.timeout(timeoutMs).emitWithAck('rpc-request', {
+                    method: `${machineId}:host-network-env`,
+                    params,
+                });
+            } catch {
+                throw new AccessError(504, 'host_network_rpc_timeout', '宿主机响应超时，请确认设备在线后重试或使用离线脚本');
+            }
+            if (typeof raw !== 'string') {
+                throw new AccessError(
+                    409,
+                    'agent_upgrade_required',
+                    '该宿主机 Agent 版本较旧，暂不支持在线风控体检与下发，请先升级 Agent 或使用离线脚本',
+                );
+            }
+            const response = (await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => decryptResourceJson(key, raw),
+                ),
+            )) as Record<string, unknown> | null;
+            if (!response || typeof response !== 'object') {
+                throw new AccessError(502, 'host_network_rpc_invalid', '宿主机返回了无效的网络环境响应');
+            }
+            if (typeof response.error === 'string' && response.ok !== true) {
+                const isOldAgent =
+                    response.error.includes('not found')
+                    || response.error.includes('Unsupported')
+                    || response.error.includes('RPC method not available');
+                throw new AccessError(
+                    409,
+                    isOldAgent ? 'agent_upgrade_required' : 'host_network_rpc_error',
+                    isOldAgent
+                        ? '该宿主机 Agent 版本较旧，暂不支持在线风控体检与下发，请先升级 Agent 或使用离线脚本'
+                        : response.error,
+                );
+            }
+            return response;
+        },
+        onAudit: async (actorId, action, detail) => {
+            try {
+                await db.lmcAccessAudit.create({
+                    data: {
+                        actorId,
+                        targetId: typeof detail?.machineId === 'string' ? detail.machineId : 'host-network',
+                        kind: typeof detail?.machineId === 'string' ? 'machine' : 'host_network',
+                        action,
+                        after: (detail ?? {}) as unknown as Prisma.InputJsonValue,
+                    },
+                });
+            } catch {
+                // Best-effort audit record; never fail host network operations.
+            }
+        },
+    });
+    registerBotTriggerRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+            if (!acct) return null;
+            return {
+                id: acct.id,
+                role: multiAccountEnabled() ? acct.role : 'admin',
+                enabled: acct.enabled,
+            };
+        },
+        dispatchTrigger: async ({ trigger, prompt, event }) => {
+            const machine = await db.machine.findUnique({ where: { id: trigger.machineId } });
+            if (!machine) return { ok: false, error: '目标宿主机不存在' };
+            if (!machine.dataEncryptionKey) return { ok: false, error: '目标宿主机密钥版本较旧' };
+            let target;
+            try {
+                target = await sharedMachineTarget(machine.accountId, trigger.machineId);
+            } catch {
+                return { ok: false, error: '目标宿主机当前离线或 Agent 未连接' };
+            }
+            const title = `【${trigger.provider}】${event.title}`.slice(0, 80);
+            const payload = {
+                directory: trigger.directory,
+                agent: trigger.agent,
+                ...(trigger.model ? { modelMode: trigger.model } : {}),
+                ...(trigger.effort ? { effortLevel: trigger.effort } : {}),
+                useWorktree: trigger.useWorktree,
+                title,
+                prompt,
+                triggerId: trigger.id,
+                triggerName: trigger.name,
+            };
+            const encryptedParams = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, payload),
+                ),
+            );
+            let raw: unknown;
+            try {
+                raw = await target.timeout(45_000).emitWithAck('rpc-request', {
+                    method: `${trigger.machineId}:bot-trigger-dispatch`,
+                    params: encryptedParams,
+                });
+            } catch {
+                return { ok: false, error: '目标宿主机派发超时' };
+            }
+            if (typeof raw !== 'string') {
+                return { ok: false, error: '目标宿主机 Agent 版本较旧，暂不支持 Webhook 自动派发' };
+            }
+            const decoded = (await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => decryptResourceJson(key, raw),
+                ),
+            )) as { ok?: boolean; sessionId?: string; error?: string } | null;
+            if (!decoded || decoded.ok !== true) {
+                return { ok: false, error: decoded?.error || '宿主机未返回有效会话结果' };
+            }
+            return { ok: true, sessionId: decoded.sessionId };
+        },
+        onAudit: async (actorId, action, detail) => {
+            try {
+                await db.lmcAccessAudit.create({
+                    data: {
+                        actorId,
+                        targetId: typeof detail?.triggerId === 'string' ? detail.triggerId : 'bot-triggers',
+                        kind: 'account',
+                        action,
+                        after: (detail ?? {}) as unknown as Prisma.InputJsonValue,
+                    },
+                });
+            } catch {
+                // Best-effort audit record
+            }
         },
     });
     if (!origin.startsWith('https:') && !['127.0.0.1','localhost','[::1]'].includes(new URL(origin).hostname)) throw new Error('Public LMC origin requires HTTPS');

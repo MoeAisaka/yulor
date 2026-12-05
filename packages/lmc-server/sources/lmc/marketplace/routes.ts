@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { AccessError, type AccountRole } from '../access/policy';
 import { marketplaceStore } from './store';
 import {
     buildPromptSuggestions,
@@ -7,27 +8,55 @@ import {
     PromptOptimizeInputSchema,
 } from './promptHelper';
 import {
+    AdminPolicyPatchSchema,
     CustomItemInputSchema,
     CustomItemPatchSchema,
     LocalInventoryReportSchema,
-    MarketplaceError,
+    ManagedItemOverridePatchSchema,
+    ManagedSecretUpsertSchema,
+    SAFE_ACCOUNT_ID_RE,
     SAFE_ITEM_ID_RE,
+    SAFE_SECRET_KEY_RE,
     SubscriptionPatchSchema,
     WorkflowRenderInputSchema,
 } from './types';
 
+export interface MarketplaceMemberSummary {
+    id: string;
+    username: string | null;
+    role: AccountRole;
+    enabled: boolean;
+    createdAt: number;
+}
+
 export interface MarketplaceRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null>;
-    loadAccount: (userId: string) => Promise<{ id: string; enabled: boolean } | null>;
+    loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
+    listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
+    onAdminMutation?: (input: {
+        actorId: string;
+        targetAccountId?: string;
+        action: string;
+        detail?: Record<string, unknown>;
+    }) => Promise<void> | void;
 }
 
 const itemParamsSchema = z.object({ id: z.string().regex(SAFE_ITEM_ID_RE) }).strict();
+const memberParamsSchema = z.object({ id: z.string().regex(SAFE_ACCOUNT_ID_RE) }).strict();
+const memberItemParamsSchema = z.object({
+    id: z.string().regex(SAFE_ACCOUNT_ID_RE),
+    itemId: z.string().regex(SAFE_ITEM_ID_RE),
+}).strict();
+const memberSecretParamsSchema = z.object({
+    id: z.string().regex(SAFE_ACCOUNT_ID_RE),
+    key: z.string().regex(SAFE_SECRET_KEY_RE),
+}).strict();
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
     const res = schema.safeParse(value);
     if (!res.success) {
-        throw new MarketplaceError(400, 'invalid_input', '输入参数格式无效');
+        throw new AccessError(400, 'invalid_input', '输入参数格式无效');
     }
     return res.data;
 }
@@ -44,7 +73,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const text = typeof body === 'string' ? body.trim() : '';
             if (!text) return done(null, undefined);
             try { done(null, JSON.parse(text)); }
-            catch { done(new MarketplaceError(400, 'invalid_input', '输入参数格式无效')); }
+            catch { done(new AccessError(400, 'invalid_input', '输入参数格式无效')); }
         });
 
         scope.addHook('onRequest', async (req, reply) => {
@@ -55,7 +84,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.setErrorHandler((error, _req, reply) => {
-            if (error instanceof MarketplaceError) {
+            if (error instanceof AccessError) {
                 return reply.code(error.status).send({ error: error.message, code: error.code });
             }
             const statusCode = (error as { statusCode?: number } | null)?.statusCode;
@@ -65,49 +94,62 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return reply.code(500).send({ error: '能力市场操作失败，请稍后重试', code: 'marketplace_error' });
         });
 
-        const requireAuth = async (req: FastifyRequest, allowedKinds: readonly ('web' | 'device')[]) => {
+        const requireAuth = async (req: FastifyRequest, allowedKinds: readonly string[]) => {
             const verified = await deps.verifyToken(bearerToken(req));
-            if (!verified) throw new MarketplaceError(401, 'auth_required', '请先登录 Yulor');
-            if (!allowedKinds.includes(verified.kind as 'web' | 'device')) {
-                throw new MarketplaceError(
+            if (!verified) throw new AccessError(401, 'auth_required', '请先登录 Yulor');
+            if (!allowedKinds.includes(verified.kind)) {
+                throw new AccessError(
                     403,
                     verified.kind === 'web' ? 'runtime_token_required' : 'web_required',
                     verified.kind === 'web'
-                        ? '运行时密钥解析接口仅允许受信任 Agent 设备凭据调用'
-                        : '登录身份不匹配',
+                        ? '运行时密钥解析接口仅允许受信任 Agent 运行时调用'
+                        : '此管理操作仅允许通过 Yulor 网页端或管理员设备凭据执行',
                 );
             }
-            const account = await deps.loadAccount(verified.userId);
+            const account = await deps.loadAccountRole(verified.userId);
             if (!account || !account.enabled) {
-                throw new MarketplaceError(401, 'account_unavailable', '账号已停用或登录已失效');
+                throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
             }
             return { ...account, tokenKind: verified.kind };
         };
 
-        // ── Personal Marketplace APIs (Zero plaintext secrets echoed back) ───
+        /**
+         * Admin governance accepts browser ('web') and host-owner Agent ('device')
+         * credentials — strictly rejects shared-device 'session' tokens and any
+         * non-admin account.
+         */
+        const requireAdminActor = async (req: FastifyRequest) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') {
+                throw new AccessError(403, 'admin_required', '需要管理员权限');
+            }
+            return actor;
+        };
+
+        // ── Member & Admin Sanitized Marketplace APIs (Zero plaintext secrets) ──
 
         scope.get('/v1/lmc/marketplace', async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
-            return marketplaceStore.getView(actor.id);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            return marketplaceStore.getView(actor.id, actor.role);
         });
 
         scope.put('/v1/lmc/marketplace/items/:id/subscription', { bodyLimit: 64 * 1024 }, async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(SubscriptionPatchSchema, req.body ?? {});
-            const item = marketplaceStore.updateSubscription(actor.id, id, patch);
+            const item = marketplaceStore.updateSubscription(actor.id, actor.role, id, patch);
             return { item };
         });
 
         scope.post('/v1/lmc/marketplace/custom', { bodyLimit: 128 * 1024 }, async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
             const input = parse(CustomItemInputSchema, req.body);
             const item = marketplaceStore.createPersonalItem(actor.id, input);
             return { item };
         });
 
         scope.patch('/v1/lmc/marketplace/custom/:id', { bodyLimit: 128 * 1024 }, async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
             const item = marketplaceStore.updatePersonalItem(actor.id, id, patch);
@@ -115,24 +157,24 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.delete('/v1/lmc/marketplace/custom/:id', async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             marketplaceStore.deletePersonalItem(actor.id, id);
             return { success: true };
         });
 
         scope.post('/v1/lmc/marketplace/workflows/:id/render', { bodyLimit: 32 * 1024 }, async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const body = parse(WorkflowRenderInputSchema, req.body ?? {});
-            return marketplaceStore.renderWorkflow(actor.id, id, body.inputs);
+            return marketplaceStore.renderWorkflow(actor.id, actor.role, id, body.inputs);
         });
 
-        // ── Prompt Suggestions & Prompt Optimizer ────────────────────────────
+        // ── Beginner Prompt Suggestions & Prompt Optimizer ───────────────────
 
         scope.get('/v1/lmc/marketplace/prompt-suggestions', async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
-            const view = marketplaceStore.getView(actor.id);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            const view = marketplaceStore.getView(actor.id, actor.role);
             const enabledMcpNames = view.items
                 .filter((i) => i.kind === 'mcp' && i.enabled && i.mcp?.serverName)
                 .map((i) => i.mcp!.serverName);
@@ -153,22 +195,167 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.post('/v1/lmc/marketplace/prompt-optimize', { bodyLimit: 32 * 1024 }, async (req) => {
-            await requireAuth(req, ['web', 'device']);
+            await requireAuth(req, ['web', 'device', 'session']);
             const input = parse(PromptOptimizeInputSchema, req.body);
             return optimizePrompt(input);
         });
 
-        // ── Trusted Agent Runtime Endpoints (Device token only; rejects web) ─
+        // ── Admin Team Catalog & Policy APIs ──────────────────────────────────
+
+        scope.get('/v1/lmc/marketplace/admin/members', async (req) => {
+            await requireAdminActor(req);
+            const members = deps.listTeamAccounts ? await deps.listTeamAccounts() : [];
+            return { members };
+        });
+
+        scope.put('/v1/lmc/marketplace/admin/items/:id/policy', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const { policy } = parse(AdminPolicyPatchSchema, req.body);
+            const result = marketplaceStore.setAdminItemPolicy(id, policy);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.policy.update',
+                detail: { itemId: id, policy },
+            });
+            return result;
+        });
+
+        scope.post('/v1/lmc/marketplace/admin/items', { bodyLimit: 128 * 1024 }, async (req) => {
+            const actor = await requireAdminActor(req);
+            const input = parse(CustomItemInputSchema, req.body);
+            const created = marketplaceStore.createAdminCatalogItem(actor.id, input);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.catalog.create',
+                detail: { itemId: created.id, kind: created.kind, policy: created.policy },
+            });
+            return { item: marketplaceStore.getView(actor.id, actor.role).items.find((i) => i.id === created.id) };
+        });
+
+        scope.patch('/v1/lmc/marketplace/admin/items/:id', { bodyLimit: 128 * 1024 }, async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const patch = parse(CustomItemPatchSchema, req.body ?? {});
+            marketplaceStore.updateAdminCatalogItem(id, patch);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.catalog.update',
+                detail: { itemId: id },
+            });
+            return { item: marketplaceStore.getView(actor.id, actor.role).items.find((i) => i.id === id) };
+        });
+
+        scope.delete('/v1/lmc/marketplace/admin/items/:id', async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            marketplaceStore.deleteAdminCatalogItem(id);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.catalog.delete',
+                detail: { itemId: id },
+            });
+            return { success: true };
+        });
+
+        // ── Admin Per-Member Managed Secrets & Managed Capabilities ──────────
+
+        scope.get('/v1/lmc/accounts/:id/marketplace-managed', async (req) => {
+            await requireAdminActor(req);
+            const { id: targetId } = parse(memberParamsSchema, req.params);
+            const target = await deps.loadAccountRole(targetId);
+            if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            return marketplaceStore.getMemberManagedState(target.id);
+        });
+
+        scope.put('/v1/lmc/accounts/:id/marketplace-managed/items/:itemId', { bodyLimit: 64 * 1024 }, async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id: targetId, itemId } = parse(memberItemParamsSchema, req.params);
+            const target = await deps.loadAccountRole(targetId);
+            if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            const patch = parse(ManagedItemOverridePatchSchema, req.body ?? {});
+            const item = marketplaceStore.setMemberManagedItem(actor.id, target.id, itemId, patch);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                targetAccountId: target.id,
+                action: 'marketplace.member_item.upsert',
+                detail: { itemId, enabled: item.enabled, locked: item.locked, secretKeysCount: Object.keys(patch.secrets ?? {}).length },
+            });
+            return { item };
+        });
+
+        scope.delete('/v1/lmc/accounts/:id/marketplace-managed/items/:itemId', async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id: targetId, itemId } = parse(memberItemParamsSchema, req.params);
+            const target = await deps.loadAccountRole(targetId);
+            if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            const removed = marketplaceStore.deleteMemberManagedItem(target.id, itemId);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                targetAccountId: target.id,
+                action: 'marketplace.member_item.delete',
+                detail: { itemId, removed },
+            });
+            return { success: true, removed };
+        });
+
+        scope.put('/v1/lmc/accounts/:id/marketplace-managed/secrets/:key', { bodyLimit: 32 * 1024 }, async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id: targetId, key } = parse(memberSecretParamsSchema, req.params);
+            const target = await deps.loadAccountRole(targetId);
+            if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            const body = parse(ManagedSecretUpsertSchema, req.body ?? {});
+            const secret = marketplaceStore.upsertMemberManagedSecret(actor.id, target.id, key, body);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                targetAccountId: target.id,
+                action: 'marketplace.member_secret.upsert',
+                detail: { key, injectAsEnv: secret.injectAsEnv, rotated: Boolean(body.value) },
+            });
+            return { secret };
+        });
+
+        scope.delete('/v1/lmc/accounts/:id/marketplace-managed/secrets/:key', async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id: targetId, key } = parse(memberSecretParamsSchema, req.params);
+            const target = await deps.loadAccountRole(targetId);
+            if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            const removed = marketplaceStore.deleteMemberManagedSecret(target.id, key);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                targetAccountId: target.id,
+                action: 'marketplace.member_secret.delete',
+                detail: { key, removed },
+            });
+            return { success: true, removed };
+        });
+
+        scope.delete('/v1/lmc/accounts/:id/marketplace-managed/all', async (req) => {
+            const actor = await requireAdminActor(req);
+            const { id: targetId } = parse(memberParamsSchema, req.params);
+            const target = await deps.loadAccountRole(targetId);
+            if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            const result = marketplaceStore.wipeAllMemberManaged(target.id);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                targetAccountId: target.id,
+                action: 'marketplace.member_managed.wipe_all',
+                detail: result,
+            });
+            return { success: true, ...result };
+        });
+
+        // ── Trusted Agent Runtime Endpoints (Strictly reject browser 'web' tokens!) ──
 
         scope.get('/v1/lmc/marketplace/runtime', async (req) => {
-            const actor = await requireAuth(req, ['device']);
-            return marketplaceStore.resolveRuntimeBundle(actor.id);
+            const actor = await requireAuth(req, ['device', 'session']);
+            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role);
         });
 
         scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 2 * 1024 * 1024 }, async (req) => {
-            const actor = await requireAuth(req, ['device']);
+            const actor = await requireAuth(req, ['device', 'session']);
             const report = parse(LocalInventoryReportSchema, req.body ?? {});
-            return marketplaceStore.reportLocalInventory(actor.id, report);
+            return marketplaceStore.reportLocalInventory(actor.id, actor.role, report);
         });
     });
 }

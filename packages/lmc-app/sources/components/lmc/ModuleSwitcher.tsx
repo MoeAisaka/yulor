@@ -2,8 +2,20 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useOptionalAuth } from '@/auth/AuthContext';
-import { fetchCurrentLmcAccount } from '@/sync/apiAccounts';
+import { accountList, accountMe, type LmcAccount } from '@/sync/apiAccounts';
 import { hubShellAsset } from './hubShellAsset';
+
+/**
+ * Only the founding enabled admin account owns the personal hub launcher;
+ * invited members and any later-promoted admins never mount or load it.
+ */
+export function isPrimaryOwnerAccount(self: LmcAccount, accounts: readonly LmcAccount[]): boolean {
+    if (!self.enabled || self.role !== 'admin') {
+        return false;
+    }
+    const primaryAdmin = accounts.find((account) => account.enabled && account.role === 'admin');
+    return primaryAdmin?.id === self.id;
+}
 
 function removeSwitcherElements() {
     if (typeof document === 'undefined') return;
@@ -27,9 +39,15 @@ export function ModuleSwitcher() {
         setAllowed(false);
         void (async () => {
             try {
-                const me = await fetchCurrentLmcAccount();
+                const me = await accountMe();
                 if (cancelled) return;
-                setAllowed(Boolean(me.account?.enabled));
+                if (!me.account.enabled || me.account.role !== 'admin') {
+                    setAllowed(false);
+                    return;
+                }
+                const list = await accountList();
+                if (cancelled) return;
+                setAllowed(isPrimaryOwnerAccount(me.account, list.accounts));
             } catch {
                 if (!cancelled) {
                     setAllowed(false);

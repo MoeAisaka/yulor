@@ -39,12 +39,31 @@ describe('usage storage contract', () => {
         const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
         app.decorate('authenticate', async (req: any) => { req.userId = 'owner'; });
         usageAnalyticsRoutes(app as any);
-        mocks.usageReport.findMany.mockResolvedValue(Array.from({ length: 1001 }, (_, i) => ({ id: `id-${i}`, data: { detail: record } })));
-        mocks.usageReport.findFirst.mockResolvedValue({ createdAt: new Date(record.occurredAt) });
         const start = record.occurredAt, end = start + 86400_000;
-        const response = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, cursor: 'cursor', updatedSince: start } });
-        expect(response.statusCode).toBe(200); expect(response.json().records).toHaveLength(1000); expect(response.json().nextCursor).toBe('id-999');
+        const rowTime = new Date(start + 1000);
+        // Legacy plain-id cursor fallback
+        mocks.usageReport.findMany.mockResolvedValueOnce(Array.from({ length: 5001 }, (_, i) => ({ id: `id-${i}`, createdAt: rowTime, data: { detail: record } })));
+        const legacyRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, cursor: 'cursor', updatedSince: start } });
+        expect(legacyRes.statusCode).toBe(200);
+        expect(legacyRes.json().records).toHaveLength(5000);
+        expect(legacyRes.json().nextCursor).toBe('id-4999');
         expect(mocks.usageReport.findMany.mock.calls[0][0].where).toMatchObject({ accountId: 'owner', key: { startsWith: 'u2:' }, sessionId: { not: null }, id: { gt: 'cursor' } });
+        // Composite keyset cursor on first page (zero-filesort createdAt+id order) & cached collectedSince
+        mocks.usageReport.findMany.mockResolvedValueOnce(Array.from({ length: 5001 }, (_, i) => ({ id: `cid-${i}`, createdAt: rowTime, data: { detail: record } })));
+        mocks.usageReport.findFirst.mockResolvedValueOnce({ createdAt: new Date(record.occurredAt) });
+        const firstPage = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end } });
+        expect(firstPage.statusCode).toBe(200);
+        expect(firstPage.json().records).toHaveLength(5000);
+        expect(firstPage.json().nextCursor).toBe(`${rowTime.getTime()}|cid-4999`);
+        expect(firstPage.json().collectedSince).toBe(record.occurredAt);
+        expect(mocks.usageReport.findFirst).toHaveBeenCalledTimes(1);
+        // Second page with composite cursor skips redundant findFirst
+        mocks.usageReport.findMany.mockResolvedValueOnce([{ id: 'cid-5000', createdAt: rowTime, data: { detail: record } }]);
+        const secondPage = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, cursor: `${rowTime.getTime()}|cid-4999` } });
+        expect(secondPage.statusCode).toBe(200);
+        expect(secondPage.json().records).toHaveLength(1);
+        expect(secondPage.json().nextCursor).toBeNull();
+        expect(mocks.usageReport.findFirst).toHaveBeenCalledTimes(1);
         expect((await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end: start + 40 * 86400_000 } })).statusCode).toBe(400);
         await app.close();
     });

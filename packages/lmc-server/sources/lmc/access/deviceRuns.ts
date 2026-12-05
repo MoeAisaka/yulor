@@ -1,0 +1,1150 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Prisma } from '@/generated/client';
+import { db } from '@/storage/db';
+import { lmcAuth } from '../auth';
+import { accessTransaction } from './transaction';
+import {
+    AccessError,
+    buildSharedMachineCliAvailability,
+    canExecuteMachine,
+    canExecuteMachineEngine,
+    resolveAllowedMachineEngines,
+    SHARED_MACHINE_ENGINES,
+    type SharedMachineCliAvailability,
+    type SharedMachineEngine,
+} from './policy';
+import { sharedMachineTarget } from './execution';
+import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
+import { sessionResponse, readableSession } from './sessions';
+import { multiAccountEnabled } from './features';
+import { SharedRuntimeSchema } from 'lmc-wire';
+import { requireSessionAction } from './execution';
+import { notifyAccountAccessChanged, notifySessionAccessChanged, notifySharedSession } from './sessionNotifications';
+import { sharingChanges } from './resources';
+import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from './memberPolicies';
+import { transferProvenanceStore } from './transferProvenance';
+import { parseRuntimeScope } from './runtimeScope';
+
+const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) });
+const SHARED_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'yolo', 'read-only', 'safe-yolo', 'auto'] as const;
+const sharedPermissionModeSchema = z.enum(SHARED_PERMISSION_MODES);
+const SHARED_PERMISSION_MODE_SET = new Set<string>(SHARED_PERMISSION_MODES);
+export async function requireMachineExecution(
+    tx: Prisma.TransactionClient,
+    actorId: string,
+    machineId: string,
+    engine?: string,
+) {
+    if (!multiAccountEnabled()) throw new AccessError(404, 'not_enabled', '多账号功能尚未启用');
+    const [actor, machine, policy] = await Promise.all([
+        tx.account.findUnique({ where: { id: actorId }, select: { enabled: true } }),
+        tx.machine.findUnique({ where: { id: machineId } }),
+        tx.lmcResourcePolicy.findUnique({ where: { kind_resourceId: { kind: 'machine', resourceId: machineId } }, include: { grants: { where: { accountId: actorId } } } }),
+    ]);
+    const rawActions = Array.isArray(policy?.grants[0]?.actions) ? (policy.grants[0].actions as string[]) : [];
+    const isOwner = Boolean(machine && machine.accountId === actorId);
+    if (
+        !actor?.enabled
+        || !machine
+        || (!isOwner && (policy?.ownerAccountId !== machine.accountId || !rawActions.includes('read') || !canExecuteMachine(rawActions)))
+    ) {
+        throw new AccessError(403, 'device_forbidden', '设备使用权限已撤销或尚未授予');
+    }
+    const allowedEngines: SharedMachineEngine[] = isOwner
+        ? [...SHARED_MACHINE_ENGINES]
+        : resolveAllowedMachineEngines(rawActions);
+    if (engine && !isOwner && !canExecuteMachineEngine(rawActions, engine)) {
+        throw new AccessError(403, 'engine_forbidden', '你没有在此设备上使用该 CLI 引擎的权限');
+    }
+    if (!machine.dataEncryptionKey) throw new AccessError(409, 'legacy_machine', '设备密钥版本不支持共享，请升级并重新连接');
+    return { machine, version: policy?.version ?? 0, allowedEngines };
+}
+
+export async function authorizeDeviceRun(tx: Prisma.TransactionClient, sessionId: string) {
+    const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+    if (!run) return;
+    // requireMachineExecution validates live account status, machine read+execute
+    // grants, and exact engine permission on every call, so an unrelated machine
+    // policy version bump (e.g. granting another member) must not brick existing
+    // authorized member sessions.
+    const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+    if (access.machine.accountId !== run.hostOwnerId) {
+        throw new AccessError(403, 'device_changed', '设备共享范围已变化，请重新打开此会话');
+    }
+}
+
+const CONCURRENCY_LIMIT_TAG_RE = /^\[CONCURRENCY_LIMIT:(account|owner|machine):(\d+)\/(\d+)\]\s*([\s\S]+)$/;
+
+type ExtractedConcurrencyLimit = {
+    message: string;
+    scope?: 'account' | 'owner' | 'machine';
+    current?: number;
+    limit?: number;
+};
+
+function extractConcurrencyLimitError(raw: unknown): ExtractedConcurrencyLimit | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const tagged = trimmed.match(CONCURRENCY_LIMIT_TAG_RE);
+    if (tagged) {
+        return {
+            scope: tagged[1] as 'account' | 'owner' | 'machine',
+            current: Number(tagged[2]),
+            limit: Number(tagged[3]),
+            message: tagged[4].trim().slice(0, 300),
+        };
+    }
+    if (
+        trimmed.includes('已达并发上限')
+        || trimmed.includes('同时运行的共享会话已达上限')
+        || trimmed.includes('共享会话总数已达上限')
+    ) {
+        return { message: trimmed.slice(0, 300) };
+    }
+    return null;
+}
+
+export async function dispatchSharedDeviceRun(sessionId: string): Promise<void> {
+    const run = await db.lmcDeviceRun.findUniqueOrThrow({ where: { sessionId } });
+    const machine = await db.machine.findUniqueOrThrow({ where: { id: run.machineId } });
+    try {
+        const target = await sharedMachineTarget(run.hostOwnerId, run.machineId);
+        const params = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: run.hostOwnerId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => encryptResourceJson(key, { sessionId, launchId: run.launchId })));
+        let result: unknown;
+        try {
+            result = await target.timeout(100_000).emitWithAck('rpc-request', { method: `${run.machineId}:shared-runtime`, params });
+        } catch {
+            throw new AccessError(504, 'start_timeout', '宿主机启动会话超时，请确认设备在线后重试');
+        }
+        if (typeof result !== 'string') {
+            throw new AccessError(409, 'start_failed', '设备未返回有效启动结果，请查看设备状态后重试');
+        }
+        const response = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: run.hostOwnerId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => decryptResourceJson(key, result))) as { type?: unknown; sessionId?: unknown; error?: unknown } | null;
+        if (response?.sessionId !== sessionId || response?.type !== 'success') {
+            const limitInfo = extractConcurrencyLimitError(response?.error);
+            if (limitInfo) {
+                throw new AccessError(
+                    409,
+                    'concurrency_limit',
+                    limitInfo.message,
+                    limitInfo.scope
+                        ? { concurrency: { scope: limitInfo.scope, current: limitInfo.current, limit: limitInfo.limit } }
+                        : undefined,
+                );
+            }
+            const hostError = typeof response?.error === 'string' && response.error.trim()
+                ? response.error.trim().slice(0, 300)
+                : null;
+            throw new AccessError(409, 'start_failed', hostError ?? '设备未完成启动，请查看设备状态后重试');
+        }
+        await db.lmcDeviceRun.updateMany({ where: { sessionId, state: 'pending' }, data: { state: 'active' } });
+    } catch (error) {
+        await db.lmcDeviceRun.updateMany({
+            where: { sessionId, launchId: run.launchId, state: { in: ['pending', 'claimed'] } },
+            data: { state: 'inactive' },
+        }).catch(() => {});
+        throw error;
+    }
+}
+
+async function cleanupFailedFreshSharedSession(sessionId: string): Promise<boolean> {
+    return db.$transaction(async tx => {
+        const session = await tx.session.findUnique({
+            where: { id: sessionId },
+            select: { id: true, seq: true, active: true },
+        });
+        if (!session || session.seq > 0 || session.active) return false;
+        const messageCount = await tx.sessionMessage.count({ where: { sessionId } });
+        if (messageCount > 0) return false;
+        await tx.lmcResourcePolicy.deleteMany({ where: { kind: 'session', resourceId: sessionId } });
+        await tx.lmcDeviceRun.deleteMany({ where: { sessionId } });
+        await tx.session.deleteMany({ where: { id: sessionId, seq: 0, active: false } });
+        return true;
+    }).catch(() => false);
+}
+
+export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string }) {
+    app.register(async scope => {
+        scope.addHook('onRequest', async (req, reply) => {
+            reply.header('Cache-Control', 'no-store');
+            if (!deps.enabled()) return reply.code(404).send({ error: '多账号功能尚未启用' });
+            if (req.headers.origin && req.headers.origin !== deps.origin) return reply.code(403).send({ error: '请求来源无效' });
+        });
+        scope.setErrorHandler((error, _req, reply) => {
+            if (error instanceof AccessError) {
+                return reply.code(error.status).send({
+                    error: error.message,
+                    code: error.code,
+                    ...(error.details ?? {}),
+                });
+            }
+            if (error instanceof z.ZodError) return reply.code(400).send({ error: '输入无效' });
+            return reply.code(500).send({ error: '设备操作未完成，请稍后重试' });
+        });
+        const identity = async (header: string | undefined, kind: 'web' | 'device' | 'session' | readonly ('web' | 'device' | 'session')[]) => {
+            const verified = await lmcAuth.verifyToken(header?.replace(/^Bearer /, '') ?? '');
+            const allowed = Array.isArray(kind) ? kind : [kind];
+            if (!verified || !allowed.includes(verified.kind as 'web' | 'device' | 'session')) {
+                throw new AccessError(401, 'identity_required', '登录身份不匹配');
+            }
+            return verified;
+        };
+        scope.get('/v1/lmc/shared-machines', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const policies = await db.lmcResourcePolicy.findMany({ where: { kind: 'machine', grants: { some: { accountId: actor.userId } } }, include: { grants: { where: { accountId: actor.userId } } } });
+            const result: Array<{
+                id: string;
+                name: string;
+                host?: string;
+                displayName?: string;
+                platform: string;
+                active: boolean;
+                lastActiveAt: number;
+                canExecute: boolean;
+                allowedEngines: SharedMachineEngine[];
+                agentVersion?: string;
+                cliAvailability?: SharedMachineCliAvailability;
+                modelCatalogs?: unknown;
+                concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+            }> = [];
+            for (const policy of policies) {
+                const rawActions = Array.isArray(policy.grants[0]?.actions) ? (policy.grants[0].actions as string[]) : [];
+                if (!rawActions.includes('read')) continue;
+                const machine = await db.machine.findUnique({ where: { id: policy.resourceId } });
+                if (!machine?.dataEncryptionKey || machine.accountId !== policy.ownerAccountId) continue;
+                const metadata = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => decryptResourceJson(key, machine.metadata))) as Record<string, unknown>;
+                const host = typeof metadata.host === 'string' && metadata.host.trim() ? metadata.host.trim() : undefined;
+                const displayName = typeof metadata.displayName === 'string' && metadata.displayName.trim() ? metadata.displayName.trim() : undefined;
+                const agentVersion = typeof metadata.happyCliVersion === 'string' ? metadata.happyCliVersion : undefined;
+                const allowedEngines = resolveAllowedMachineEngines(rawActions);
+                const rawCatalogs = metadata.modelCatalogs && typeof metadata.modelCatalogs === 'object' && !Array.isArray(metadata.modelCatalogs)
+                    ? metadata.modelCatalogs as Record<string, unknown>
+                    : null;
+                const rawAvailability = metadata.cliAvailability && typeof metadata.cliAvailability === 'object' && !Array.isArray(metadata.cliAvailability)
+                    ? metadata.cliAvailability as Record<string, unknown>
+                    : null;
+                let filteredModelCatalogs: Record<string, unknown> | undefined;
+                if (rawCatalogs && allowedEngines.length > 0) {
+                    const out: Record<string, unknown> = {};
+                    for (const eng of allowedEngines) {
+                        if (rawCatalogs[eng] !== undefined) out[eng] = rawCatalogs[eng];
+                    }
+                    if (Object.keys(out).length > 0) filteredModelCatalogs = out;
+                }
+                const filteredCliAvailability = buildSharedMachineCliAvailability(
+                    rawAvailability,
+                    rawCatalogs,
+                    rawActions,
+                    allowedEngines,
+                );
+                const rawConcurrency = metadata.concurrencyLimits && typeof metadata.concurrencyLimits === 'object' && !Array.isArray(metadata.concurrencyLimits)
+                    ? metadata.concurrencyLimits as Record<string, unknown>
+                    : null;
+                const isValidLimit = (value: unknown): value is number =>
+                    typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 200;
+                const concurrencyLimits = rawConcurrency
+                    && isValidLimit(rawConcurrency.sharedAccount)
+                    && isValidLimit(rawConcurrency.machineTotal)
+                    ? { accountLimit: rawConcurrency.sharedAccount, machineTotalLimit: rawConcurrency.machineTotal }
+                    : undefined;
+                result.push({
+                    id: machine.id,
+                    name: String(displayName ?? host ?? '共享设备'),
+                    ...(host ? { host } : {}),
+                    ...(displayName ? { displayName } : {}),
+                    platform: String(metadata.platform ?? ''),
+                    active: machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000,
+                    lastActiveAt: machine.lastActiveAt.getTime(),
+                    canExecute: allowedEngines.length > 0,
+                    allowedEngines,
+                    ...(agentVersion ? { agentVersion } : {}),
+                    ...(filteredCliAvailability !== undefined ? { cliAvailability: filteredCliAvailability } : {}),
+                    ...(filteredModelCatalogs !== undefined ? { modelCatalogs: filteredModelCatalogs } : {}),
+                    ...(concurrencyLimits ? { concurrencyLimits } : {}),
+                });
+            }
+            return { machines: result };
+        });
+
+        scope.get('/v1/lmc/machines/:id/projects', async req => {
+            const actor = await identity(req.headers.authorization, 'web');
+            const { id: machineId } = idSchema.parse(req.params);
+            const access = await accessTransaction(tx => requireMachineExecution(tx, actor.userId, machineId));
+            const memberAccount = await db.account.findUnique({ where: { id: actor.userId }, select: { username: true } });
+            try {
+                const target = await sharedMachineTarget(access.machine.accountId, machineId);
+                const params = await db.$transaction(tx => lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    key => encryptResourceJson(key, {
+                        accountId: actor.userId,
+                        ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                    }),
+                ));
+                const raw = await target.timeout(15_000).emitWithAck('rpc-request', { method: `${machineId}:shared-projects`, params });
+                const response = await db.$transaction(tx => lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    key => decryptResourceJson(key, raw),
+                )) as { workspaceRoot?: string; projects?: Array<{ name: string; path: string; isDefault?: boolean }> } | null;
+                if (response && Array.isArray(response.projects)) {
+                    return {
+                        workspaceRoot: typeof response.workspaceRoot === 'string' ? response.workspaceRoot : '',
+                        projects: response.projects,
+                    };
+                }
+            } catch {
+                // Older agents without shared-projects RPC cleanly fall back to default project.
+            }
+            return { workspaceRoot: '', projects: [{ name: 'default', path: 'default', isDefault: true }] };
+        });
+
+        async function callMachineSharedSshRpc(
+            actorUserId: string,
+            machineId: string,
+            payload: Record<string, unknown>,
+            timeoutMs = 15_000,
+            actorKind?: 'web' | 'device' | 'session',
+        ): Promise<Record<string, unknown>> {
+            const access = await accessTransaction(tx => requireMachineExecution(tx, actorUserId, machineId));
+            if (actorKind === 'device' && access.machine.accountId !== actorUserId) {
+                throw new AccessError(403, 'device_owner_required', '设备凭据仅可管理本人名下宿主机的个人 SSH 配置');
+            }
+            const memberAccount = await db.account.findUnique({ where: { id: actorUserId }, select: { username: true } });
+            const target = await sharedMachineTarget(access.machine.accountId, machineId);
+            const params = await db.$transaction(tx => lmcAuth.withResourceKey(
+                tx,
+                { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey!, keyMode: 'sealed' },
+                key => encryptResourceJson(key, {
+                    ...payload,
+                    accountId: actorUserId,
+                    ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                }),
+            ));
+            let raw: unknown;
+            try {
+                raw = await target.timeout(timeoutMs).emitWithAck('rpc-request', { method: `${machineId}:shared-ssh`, params });
+            } catch {
+                throw new AccessError(504, 'ssh_rpc_timeout', '宿主机响应超时，请确认宿主机在线且网络正常');
+            }
+            if (typeof raw !== 'string') {
+                throw new AccessError(409, 'agent_upgrade_required', '该宿主机 Agent 版本较旧，暂不支持局域网免密 SSH 向导，请先升级宿主机 Agent');
+            }
+            const response = await db.$transaction(tx => lmcAuth.withResourceKey(
+                tx,
+                { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey!, keyMode: 'sealed' },
+                key => decryptResourceJson(key, raw),
+            )) as Record<string, unknown> | null;
+            if (!response || typeof response !== 'object') {
+                throw new AccessError(502, 'ssh_rpc_invalid', '宿主机返回了无效的 SSH 状态响应');
+            }
+            if (typeof response.error === 'string' && !('ok' in response)) {
+                const msg = response.error.includes('not found') || response.error.includes('Unsupported')
+                    ? '该宿主机 Agent 版本较旧，暂不支持局域网免密 SSH 向导，请先升级宿主机 Agent'
+                    : response.error;
+                throw new AccessError(409, 'ssh_rpc_error', msg);
+            }
+            return response;
+        }
+
+        scope.get('/v1/lmc/machines/:id/ssh', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const { id: machineId } = idSchema.parse(req.params);
+            if (actor.kind === 'session') {
+                const rtScope = parseRuntimeScope(actor.extras);
+                if (!rtScope || rtScope.machineId !== machineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可访问所属宿主机的个人 SSH 配置');
+                }
+            }
+            return callMachineSharedSshRpc(actor.userId, machineId, { action: 'status' }, 15_000, actor.kind as 'web' | 'device' | 'session');
+        });
+
+        scope.post('/v1/lmc/machines/:id/ssh/test', { bodyLimit: 4096 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const { id: machineId } = idSchema.parse(req.params);
+            if (actor.kind === 'session') {
+                const rtScope = parseRuntimeScope(actor.extras);
+                if (!rtScope || rtScope.machineId !== machineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可配置所属宿主机的个人 SSH 设备');
+                }
+            }
+            const input = z.object({
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+                host: z.string().trim().min(1).max(253),
+                port: z.number().int().min(1).max(65535).optional(),
+                username: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/),
+                os: z.enum(['windows', 'macos', 'linux']).optional(),
+            }).strict().parse(req.body);
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'test-and-save', ...input },
+                25_000,
+                actor.kind as 'web' | 'device' | 'session',
+            );
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: actor.userId,
+                    kind: 'machine',
+                    targetId: machineId,
+                    action: 'device.ssh.test_save',
+                    after: {
+                        alias: input.alias,
+                        host: input.host,
+                        port: input.port ?? 22,
+                        os: input.os ?? 'windows',
+                        ok: result.ok === true,
+                    },
+                },
+            }).catch(() => {});
+            return result;
+        });
+
+        scope.delete('/v1/lmc/machines/:id/ssh/:alias', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const { id: machineId, alias } = z.object({
+                id: z.string().regex(/^[\w-]{1,191}$/),
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            if (actor.kind === 'session') {
+                const rtScope = parseRuntimeScope(actor.extras);
+                if (!rtScope || rtScope.machineId !== machineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可管理所属宿主机的个人 SSH 设备');
+                }
+            }
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'remove', alias },
+                15_000,
+                actor.kind as 'web' | 'device' | 'session',
+            );
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: actor.userId,
+                    kind: 'machine',
+                    targetId: machineId,
+                    action: 'device.ssh.remove',
+                    after: { alias, removed: result.removed === true },
+                },
+            }).catch(() => {});
+            return result;
+        });
+
+        scope.post('/v1/lmc/machines/:id/runs', { bodyLimit: 4096 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'session']);
+            const { id: machineId } = idSchema.parse(req.params);
+            const input = z.object({
+                requestId: z.string().min(1).max(128),
+                engine: z.enum(['claude', 'codex', 'agy']),
+                title: z.string().max(200).optional(),
+                project: z.string().max(128).optional(),
+                modelMode: z.string().max(128).optional(),
+                effortLevel: z.string().max(64).optional(),
+                permissionMode: sharedPermissionModeSchema.optional(),
+                fastMode: z.boolean().optional(),
+                hubSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+                worktreeSubdir: z.string()
+                    .regex(/^[A-Za-z0-9._/\u4e00-\u9fff-]{1,240}$/)
+                    .refine((val) => !val.startsWith('/') && !val.endsWith('/') && !val.includes('//') && val.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..'))
+                    .optional(),
+            }).strict().parse(req.body);
+            let callerSessionId: string | undefined;
+            if (actor.kind === 'session') {
+                const rtScope = parseRuntimeScope(actor.extras);
+                if (!rtScope || rtScope.machineId !== machineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可在所属宿主机上启动执行单元');
+                }
+                callerSessionId = rtScope.sessionId;
+                if (input.hubSessionId && input.hubSessionId !== rtScope.sessionId) {
+                    throw new AccessError(403, 'hub_scope_mismatch', '会话凭据仅可将执行单元绑定至自身中枢会话');
+                }
+            }
+            const access = await accessTransaction(tx => requireMachineExecution(tx, actor.userId, machineId, input.engine));
+            const actorAccount = await db.account.findUnique({ where: { id: actor.userId }, select: { role: true } });
+            const actorRole = actorAccount?.role ?? 'member';
+            assertModelSelectionAllowed({
+                role: actorRole,
+                policy: resolveEffectiveMemberPolicy(actor.userId, actorRole),
+                engine: input.engine,
+                modelMode: input.modelMode ?? null,
+                effortLevel: input.effortLevel ?? null,
+                fastMode: input.fastMode ?? null,
+            });
+            await sharedMachineTarget(access.machine.accountId, machineId);
+            const created = await accessTransaction(async tx => {
+                const current = await requireMachineExecution(tx, actor.userId, machineId, input.engine);
+                const parentSessionIdToCheck = input.hubSessionId ?? callerSessionId;
+                if (parentSessionIdToCheck) {
+                    const parentSession = await tx.session.findFirst({
+                        where: { id: parentSessionIdToCheck, accountId: actor.userId },
+                        select: { id: true, metadata: true, dataEncryptionKey: true },
+                    });
+                    if (!parentSession) {
+                        throw new AccessError(404, 'hub_not_found', '指定的中枢会话不存在或不属于当前账号');
+                    }
+                    if (parentSession.dataEncryptionKey) {
+                        const parentMeta = await lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: actor.userId, ownerKey: parentSession.dataEncryptionKey, keyMode: 'sealed' },
+                            (parentKey) => decryptResourceJson(parentKey, parentSession.metadata),
+                        ) as Record<string, unknown> | null;
+                        const parentOrch = parentMeta?.orchestration as { role?: unknown } | undefined;
+                        if (parentOrch?.role === 'worker') {
+                            throw new AccessError(403, 'worker_cannot_spawn', '执行单元不能再创建子执行单元，请向所属中枢汇报');
+                        }
+                        if (input.hubSessionId && typeof parentMeta?.machineId === 'string' && parentMeta.machineId !== machineId) {
+                            throw new AccessError(403, 'hub_machine_mismatch', '中枢会话所属设备与目标宿主机不一致');
+                        }
+                    }
+                }
+                const existing = await tx.lmcDeviceRun.findUnique({ where: { accountId_requestId: { accountId: actor.userId, requestId: input.requestId } } });
+                if (existing) {
+                    if (existing.machineId !== machineId || existing.engine !== input.engine) throw new AccessError(409, 'request_conflict', '创建请求已用于另一台设备或引擎');
+                    return { id: existing.sessionId, fresh: false };
+                }
+                const key = new Uint8Array(randomBytes(32));
+                try {
+                    const sharedLaunch = {
+                        ...(input.project?.trim() ? { project: input.project.trim() } : {}),
+                        ...(input.worktreeSubdir?.trim() ? { worktreeSubdir: input.worktreeSubdir.trim() } : {}),
+                        ...(input.modelMode?.trim() ? { modelMode: input.modelMode.trim() } : {}),
+                        ...(input.effortLevel?.trim() ? { effortLevel: input.effortLevel.trim() } : {}),
+                        ...(input.permissionMode?.trim() ? { permissionMode: input.permissionMode.trim() } : {}),
+                        ...(input.fastMode === true ? { fastMode: true } : {}),
+                    };
+                    const now = Date.now();
+                    const trimmedTitle = input.title?.trim();
+                    const metadata = {
+                        name: trimmedTitle || '新对话',
+                        flavor: input.engine,
+                        machineId,
+                        sharedDevice: true,
+                        ...(trimmedTitle ? { summary: { text: trimmedTitle.slice(0, 120), updatedAt: now } } : {}),
+                        ...(input.hubSessionId ? {
+                            orchestration: {
+                                role: 'worker',
+                                hub: { sessionId: input.hubSessionId, boundAt: now, by: 'auto' },
+                            },
+                        } : {}),
+                        ...(Object.keys(sharedLaunch).length > 0 ? { sharedLaunch } : {}),
+                    };
+                    const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, actor.userId, key));
+                    const session = await tx.session.create({ data: { accountId: actor.userId, tag: randomUUID(), metadata: encryptResourceJson(key, metadata), metadataVersion: 1, dataEncryptionKey: ownerWrappedKey, active: false } });
+                    await tx.lmcDeviceRun.create({ data: { sessionId: session.id, accountId: actor.userId, machineId, hostOwnerId: current.machine.accountId, engine: input.engine, requestId: input.requestId, launchId: randomUUID(), policyVersion: current.version } });
+                    await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'machine', targetId: machineId, action: 'device.session.create', after: { sessionId: session.id, engine: input.engine, ...(sharedLaunch.project ? { project: sharedLaunch.project } : {}) } } });
+                    const autoCollabActions = ['read', 'send', 'stop', 'approve', 'configure'];
+                    const autoReadRecipients: string[] = [];
+                    if (current.machine.accountId !== actor.userId) {
+                        const candidates = await tx.account.findMany({
+                            where: {
+                                enabled: true,
+                                id: { not: actor.userId },
+                                OR: [{ role: 'admin' }, { id: current.machine.accountId }],
+                            },
+                            select: { id: true },
+                        });
+                        const envelopes: Array<{ accountId: string; keyEnvelope: Uint8Array<ArrayBuffer> }> = [];
+                        for (const recipient of candidates) {
+                            try {
+                                const wrapped = await lmcAuth.rewrapResourceKey(
+                                    tx,
+                                    { accountId: actor.userId, ownerKey: ownerWrappedKey, keyMode: 'sealed' },
+                                    recipient.id,
+                                );
+                                envelopes.push({ accountId: recipient.id, keyEnvelope: new Uint8Array(wrapped) });
+                            } catch {
+                                // Skip recipients without an available wrapping key rather than blocking session creation.
+                            }
+                        }
+                        if (envelopes.length > 0) {
+                            const policy = await tx.lmcResourcePolicy.create({
+                                data: {
+                                    kind: 'session',
+                                    resourceId: session.id,
+                                    ownerAccountId: actor.userId,
+                                    version: 1,
+                                    adminManaged: false,
+                                },
+                            });
+                            for (const item of envelopes) {
+                                await tx.lmcResourceGrant.create({
+                                    data: {
+                                        policyId: policy.id,
+                                        accountId: item.accountId,
+                                        actions: autoCollabActions,
+                                        keyEnvelope: item.keyEnvelope,
+                                    },
+                                });
+                                autoReadRecipients.push(item.accountId);
+                            }
+                            await tx.lmcAccessAudit.create({
+                                data: {
+                                    actorId: actor.userId,
+                                    kind: 'session',
+                                    targetId: session.id,
+                                    action: 'sharing.auto_admin_read',
+                                    after: {
+                                        machineId,
+                                        grants: autoReadRecipients.map((accountId) => ({ accountId, actions: autoCollabActions })),
+                                    },
+                                },
+                            });
+                        }
+                    }
+                    return { id: session.id, fresh: true, autoReadRecipients };
+                } finally { key.fill(0); }
+            });
+            if (created.fresh) {
+                try {
+                    await dispatchSharedDeviceRun(created.id);
+                } catch (error) {
+                    const cleaned = await cleanupFailedFreshSharedSession(created.id);
+                    if (!cleaned && 'autoReadRecipients' in created && created.autoReadRecipients && created.autoReadRecipients.length > 0) {
+                        const affected = Array.from(new Set([actor.userId, ...created.autoReadRecipients]));
+                        sharingChanges.emit('change', { kind: 'session', resourceId: created.id, accountIds: affected });
+                        notifySessionAccessChanged(created.id, created.autoReadRecipients);
+                    }
+                    throw error;
+                }
+                if ('autoReadRecipients' in created && created.autoReadRecipients && created.autoReadRecipients.length > 0) {
+                    const affected = Array.from(new Set([actor.userId, ...created.autoReadRecipients]));
+                    sharingChanges.emit('change', { kind: 'session', resourceId: created.id, accountIds: affected });
+                    notifySessionAccessChanged(created.id, created.autoReadRecipients);
+                }
+            }
+            const run = await db.lmcDeviceRun.findUniqueOrThrow({ where: { sessionId: created.id } });
+            return { sessionId: created.id, state: run.state };
+        });
+
+        scope.post('/v1/lmc/runtime/:id/claim', { bodyLimit: 2048 }, async req => {
+            const host = await identity(req.headers.authorization, 'device');
+            const { id: sessionId } = idSchema.parse(req.params);
+            const { launchId } = z.object({ launchId: z.string().uuid() }).strict().parse(req.body);
+            return accessTransaction(async tx => {
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+                if (!run || run.hostOwnerId !== host.userId || run.launchId !== launchId || run.state !== 'pending') throw new AccessError(409, 'launch_unavailable', '启动请求已领取或已失效');
+                await authorizeDeviceRun(tx, sessionId);
+                const [session, memberAccount] = await Promise.all([
+                    tx.session.findUniqueOrThrow({ where: { id: sessionId } }),
+                    tx.account.findUnique({ where: { id: run.accountId }, select: { username: true } }),
+                ]);
+                const token = await lmcAuth.createSessionToken(tx, run.accountId, sessionId, run.machineId);
+                await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'claimed' } });
+                return lmcAuth.withResourceKey(tx, { accountId: run.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' }, async key => {
+                    const decryptedMeta = decryptResourceJson(key, session.metadata) as Record<string, unknown>;
+                    const launch = (decryptedMeta && typeof decryptedMeta.sharedLaunch === 'object' && decryptedMeta.sharedLaunch && !Array.isArray(decryptedMeta.sharedLaunch))
+                        ? decryptedMeta.sharedLaunch as Record<string, unknown>
+                        : {};
+                    const resolvedModelMode = typeof launch.modelMode === 'string' && launch.modelMode
+                        ? launch.modelMode
+                        : (typeof decryptedMeta.modelMode === 'string' && decryptedMeta.modelMode ? decryptedMeta.modelMode : undefined);
+                    const resolvedEffortLevel = typeof launch.effortLevel === 'string' && launch.effortLevel
+                        ? launch.effortLevel
+                        : (typeof decryptedMeta.effortLevel === 'string' && decryptedMeta.effortLevel ? decryptedMeta.effortLevel : undefined);
+                    const rawPermissionMode = typeof launch.permissionMode === 'string' && launch.permissionMode
+                        ? launch.permissionMode
+                        : (typeof decryptedMeta.permissionMode === 'string' && decryptedMeta.permissionMode ? decryptedMeta.permissionMode : undefined);
+                    const resolvedPermissionMode = rawPermissionMode && SHARED_PERMISSION_MODE_SET.has(rawPermissionMode)
+                        ? rawPermissionMode
+                        : undefined;
+                    const resolvedFastMode = launch.fastMode === true || decryptedMeta.fastMode === true;
+                    const provenance = transferProvenanceStore.getForTarget(sessionId, run.accountId);
+                    return SharedRuntimeSchema.parse({
+                        sessionId,
+                        machineId: run.machineId,
+                        accountId: run.accountId,
+                        ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                        engine: run.engine,
+                        ...(typeof launch.project === 'string' && launch.project ? { project: launch.project } : {}),
+                        ...(resolvedModelMode ? { modelMode: resolvedModelMode } : {}),
+                        ...(resolvedEffortLevel ? { effortLevel: resolvedEffortLevel } : {}),
+                        ...(resolvedPermissionMode ? { permissionMode: resolvedPermissionMode } : {}),
+                        ...(resolvedFastMode ? { fastMode: true } : {}),
+                        token,
+                        key: Buffer.from(key).toString('base64'),
+                        publicKey: await lmcAuth.resourcePublicKey(tx, run.accountId),
+                        resume: session.seq > 0,
+                        seq: session.seq,
+                        metadata: decryptedMeta,
+                        ...(provenance ? {
+                            transferProvenance: {
+                                sourceAccountId: provenance.sourceAccountId,
+                                sourceIsHostOwner: provenance.sourceIsHostOwner,
+                                sourceWorkspaceDir: provenance.sourceWorkspaceDir ?? null,
+                                agyConversationId: provenance.agyConversationId ?? null,
+                                claudeSessionId: provenance.claudeSessionId ?? null,
+                                codexThreadId: provenance.codexThreadId ?? null,
+                                transferredAt: provenance.transferredAt,
+                            },
+                        } : {}),
+                    });
+                });
+            });
+        });
+        scope.post('/v1/lmc/runtime/:id/resume', async req => {
+            const actor = await identity(req.headers.authorization, 'web');
+            const { id: sessionId } = idSchema.parse(req.params);
+            // A session shared by its existing owner keeps the owner's native
+            // runner. The caller receives neither the machine key nor token.
+            if (!await db.lmcDeviceRun.findUnique({ where: { sessionId } })) {
+                let delivery: Promise<unknown> | undefined;
+                const machine = await accessTransaction(async tx => {
+                    const { session } = await requireSessionAction(tx, actor.userId, sessionId, 'send');
+                    if (!session.dataEncryptionKey) throw new AccessError(409, 'legacy_key', '旧会话不支持协作恢复');
+                    const metadata = await lmcAuth.withResourceKey(tx, { accountId: session.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' }, key => decryptResourceJson(key, session.metadata)) as Record<string, unknown>;
+                    if (typeof metadata.machineId !== 'string') throw new AccessError(409, 'machine_missing', '此会话没有可恢复的设备');
+                    const host = await tx.machine.findUnique({ where: { id: metadata.machineId } });
+                    if (!host?.dataEncryptionKey || host.accountId !== session.accountId) throw new AccessError(403, 'host_mismatch', '会话与设备归属不匹配');
+                    const target = await sharedMachineTarget(host.accountId, host.id);
+                    const params = await lmcAuth.withResourceKey(tx, { accountId: host.accountId, ownerKey: host.dataEncryptionKey, keyMode: 'sealed' }, key => encryptResourceJson(key, { sessionId }));
+                    delivery = target.timeout(100_000).emitWithAck('rpc-request', { method: `${host.id}:resume-happy-session`, params });
+                    void delivery.catch(() => {});
+                    await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'session.resume' } });
+                    return host;
+                });
+                let result: unknown;
+                try { result = await delivery; } catch { throw new AccessError(504, 'resume_unconfirmed', '恢复结果尚未确认，请查看会话状态'); }
+                const response = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => decryptResourceJson(key, result as string))) as any;
+                if (response?.type !== 'success' || response.sessionId !== sessionId) {
+                    const limitInfo = extractConcurrencyLimitError(response?.errorMessage ?? response?.error);
+                    if (limitInfo) {
+                        throw new AccessError(
+                            409,
+                            'concurrency_limit',
+                            limitInfo.message,
+                            limitInfo.scope
+                                ? { concurrency: { scope: limitInfo.scope, current: limitInfo.current, limit: limitInfo.limit } }
+                                : undefined,
+                        );
+                    }
+                    const hostError = typeof (response?.errorMessage ?? response?.error) === 'string' && String(response?.errorMessage ?? response?.error).trim()
+                        ? String(response?.errorMessage ?? response?.error).trim().slice(0, 300)
+                        : null;
+                    throw new AccessError(409, 'resume_failed', hostError ?? '设备未能恢复此会话，请检查设备状态');
+                }
+                return { type: 'success', sessionId };
+            }
+            const fresh = await accessTransaction(async tx => {
+                await requireSessionAction(tx, actor.userId, sessionId, 'send');
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+                if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+                if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
+                if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
+                await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version } });
+                await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.resume' } });
+                return true;
+            });
+            if (fresh) await dispatchSharedDeviceRun(sessionId);
+            return { type: 'success', sessionId };
+        });
+        scope.post('/v1/lmc/runtime/:id/start', { bodyLimit: 2 * 1024 * 1024 }, async req => {
+            const runtime = await identity(req.headers.authorization, 'session');
+            const { id: sessionId } = idSchema.parse(req.params);
+            if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
+            const input = z.object({ metadata: z.string().max(1024 * 1024), agentState: z.string().nullable() }).strict().parse(req.body);
+            await accessTransaction(async tx => {
+                await authorizeDeviceRun(tx, sessionId);
+                await tx.session.update({ where: { id: sessionId }, data: { metadata: input.metadata, metadataVersion: { increment: 1 }, agentState: input.agentState, agentStateVersion: { increment: 1 }, active: true, lastActiveAt: new Date() } });
+                await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'active' } });
+            });
+            void notifySharedSession(runtime.userId, sessionId);
+            const session = await readableSession(runtime.userId, sessionId, runtime.kind);
+            return { session: sessionResponse(session!) };
+        });
+        scope.post('/v1/lmc/runtime/:id/authorize', async req => {
+            const runtime = await identity(req.headers.authorization, 'session');
+            const { id: sessionId } = idSchema.parse(req.params);
+            if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
+            await accessTransaction(tx => authorizeDeviceRun(tx, sessionId));
+            return { allowed: true };
+        });
+        // Authoritative server-side transfer provenance for Member -> Host return resumes.
+        scope.get('/v1/lmc/sessions/:id/transfer-provenance', async req => {
+            const header = req.headers.authorization;
+            const verified = await lmcAuth.verifyToken(header?.replace(/^Bearer /, '') ?? '');
+            if (!verified || (verified.kind !== 'device' && verified.kind !== 'session')) {
+                throw new AccessError(401, 'identity_required', '登录身份不匹配');
+            }
+            const { id: sessionId } = idSchema.parse(req.params);
+            if (verified.kind === 'session' && verified.extras?.sessionId !== sessionId) {
+                throw new AccessError(403, 'scope', '会话身份不匹配');
+            }
+            const session = await db.session.findUnique({ where: { id: sessionId }, select: { accountId: true } });
+            if (!session || session.accountId !== verified.userId) {
+                throw new AccessError(404, 'not_found', '会话不存在');
+            }
+            const provenance = transferProvenanceStore.getForTarget(sessionId, verified.userId);
+            return { provenance };
+        });
+
+        // Admin-only Member Cross-Machine Migration:
+        // Streams isolated SSH keys + LAN devices, local workspace files, and 3-engine native sessions
+        // in-memory from Source Daemon -> Target Daemon (zero server disk persistence),
+        // transfers machine/CLI grants, and rebinds all member device runs & session metadata.
+        scope.post('/v1/lmc/accounts/:id/migrate-machine', { bodyLimit: 16 * 1024 }, async req => {
+            const actor = await identity(req.headers.authorization, 'web');
+            const { id: targetAccountId } = idSchema.parse(req.params);
+            const body = z.object({
+                sourceMachineId: z.string().regex(/^[\w-]{1,191}$/),
+                targetMachineId: z.string().regex(/^[\w-]{1,191}$/),
+                includeSsh: z.boolean().optional().default(true),
+                includeWorkspace: z.boolean().optional().default(true),
+                includeSessions: z.boolean().optional().default(true),
+                revokeSourceMachine: z.boolean().optional().default(true),
+            }).strict().parse(req.body);
+
+            if (body.sourceMachineId === body.targetMachineId) {
+                throw new AccessError(400, 'invalid_input', '源机器与目标机器不能相同');
+            }
+
+            const [actorAccount, targetAccount, sourceMachine, targetMachine, existingRuns, sourcePolicy] = await Promise.all([
+                db.account.findUnique({ where: { id: actor.userId }, select: { id: true, role: true, enabled: true } }),
+                db.account.findUnique({ where: { id: targetAccountId }, select: { id: true, username: true, enabled: true } }),
+                db.machine.findUnique({ where: { id: body.sourceMachineId }, select: { id: true, accountId: true, dataEncryptionKey: true } }),
+                db.machine.findUnique({ where: { id: body.targetMachineId }, select: { id: true, accountId: true, dataEncryptionKey: true } }),
+                db.lmcDeviceRun.findMany({
+                    where: { accountId: targetAccountId, machineId: body.sourceMachineId },
+                    select: { sessionId: true, engine: true },
+                }),
+                db.lmcResourcePolicy.findUnique({
+                    where: { kind_resourceId: { kind: 'machine', resourceId: body.sourceMachineId } },
+                    include: { grants: { where: { accountId: targetAccountId } } },
+                }),
+            ]);
+            if (!actorAccount?.enabled) throw new AccessError(401, 'account_unavailable', '账号不可用');
+            if (actorAccount.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            if (!targetAccount || !targetAccount.enabled) {
+                throw new AccessError(404, 'not_found', '目标成员不存在或已停用');
+            }
+            if (!sourceMachine?.dataEncryptionKey || !targetMachine?.dataEncryptionKey) {
+                throw new AccessError(400, 'invalid_machine', '源机器或目标机器不存在，或密钥版本不支持共享迁移');
+            }
+            if (targetMachine.accountId === targetAccountId) {
+                throw new AccessError(400, 'invalid_machine', '目标机器本身属于该账号，无需以共享成员方式迁移');
+            }
+            const srcMachineRef = { id: sourceMachine.id, accountId: sourceMachine.accountId, dataEncryptionKey: sourceMachine.dataEncryptionKey };
+            const dstMachineRef = { id: targetMachine.id, accountId: targetMachine.accountId, dataEncryptionKey: targetMachine.dataEncryptionKey };
+
+            const sourceSocket = await sharedMachineTarget(srcMachineRef.accountId, srcMachineRef.id);
+            const targetSocket = await sharedMachineTarget(dstMachineRef.accountId, dstMachineRef.id);
+
+            const callMachineMigrateRpc = async (
+                machine: { id: string; accountId: string; dataEncryptionKey: Uint8Array },
+                socket: Awaited<ReturnType<typeof sharedMachineTarget>>,
+                payload: Record<string, unknown>,
+                timeoutMs = 45_000,
+            ): Promise<Record<string, unknown>> => {
+                const encryptedParams = await db.$transaction(tx => lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey, keyMode: 'sealed' },
+                    key => encryptResourceJson(key, payload),
+                ));
+                let raw: unknown;
+                try {
+                    raw = await socket.timeout(timeoutMs).emitWithAck('rpc-request', {
+                        method: `${machine.id}:shared-member-migrate`,
+                        params: encryptedParams,
+                    });
+                } catch {
+                    throw new AccessError(504, 'migrate_rpc_timeout', `设备 ${machine.id.slice(0, 8)} 响应超时，请确认两台机器均在线`);
+                }
+                if (typeof raw !== 'string') {
+                    throw new AccessError(409, 'agent_upgrade_required', '源机器或目标机器的 Agent 版本较旧，请先升级至最新版 Agent 后再执行换机迁移');
+                }
+                const decoded = await db.$transaction(tx => lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey, keyMode: 'sealed' },
+                    key => decryptResourceJson(key, raw),
+                )) as Record<string, unknown> | null;
+                if (!decoded || typeof decoded !== 'object') {
+                    throw new AccessError(502, 'migrate_rpc_invalid', '设备返回了无效的迁移响应');
+                }
+                if (typeof decoded.error === 'string' && decoded.ok !== true) {
+                    const msg = decoded.error.includes('not found') || decoded.error.includes('Unsupported')
+                        ? '源机器或目标机器的 Agent 版本较旧，请先升级至最新版 Agent 后再执行换机迁移'
+                        : decoded.error;
+                    throw new AccessError(409, 'migrate_rpc_error', msg);
+                }
+                return decoded;
+            };
+
+            const remapWorkspacePath = (
+                oldPath: unknown,
+                sourceUserRoot: string,
+                targetUserRoot: string,
+                targetPlatform: string,
+            ): string => {
+                const targetSep = targetPlatform === 'win32' ? '\\' : '/';
+                const targetBase = targetUserRoot.replace(/[\\/]+$/, '');
+                const defaultTarget = `${targetBase}${targetSep}default`;
+                if (typeof oldPath !== 'string' || !oldPath.trim()) return defaultTarget;
+                const normOld = oldPath.replace(/\\/g, '/').replace(/\/+$/, '');
+                const normSrc = sourceUserRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+                if (!normSrc) return defaultTarget;
+                if (normOld.toLowerCase() === normSrc.toLowerCase()) return targetUserRoot;
+                if (normOld.toLowerCase().startsWith(`${normSrc.toLowerCase()}/`)) {
+                    const suffix = normOld.slice(normSrc.length + 1);
+                    return `${targetBase}${targetSep}${suffix.split('/').join(targetSep)}`;
+                }
+                return defaultTarget;
+            };
+
+            const rawSourceActions = Array.isArray(sourcePolicy?.grants[0]?.actions)
+                ? (sourcePolicy!.grants[0].actions as unknown[]).filter((a): a is string => typeof a === 'string')
+                : [];
+            if (rawSourceActions.length === 0 || !rawSourceActions.includes('read')) {
+                throw new AccessError(400, 'invalid_grants', '该成员在源机器上暂无有效授权，无法执行换机迁移');
+            }
+            const grantedActions = Array.from(new Set(rawSourceActions));
+
+            // Immediately retire source runs in DB before exporting so late runner heartbeats/authorizes fail closed.
+            if (body.includeSessions && existingRuns.length > 0) {
+                await db.lmcDeviceRun.updateMany({
+                    where: { accountId: targetAccountId, machineId: sourceMachine.id },
+                    data: { state: 'inactive', launchId: randomUUID() },
+                });
+            }
+
+            // Step 1: Export bundle on source daemon and stream chunks directly to target daemon in memory
+            let exportId: string | null = null;
+            let importId: string | null = null;
+            let commitResult: Record<string, unknown>;
+            try {
+                const exportStart = await callMachineMigrateRpc(srcMachineRef, sourceSocket, {
+                    action: 'export-start',
+                    accountId: targetAccount.id,
+                    ...(targetAccount.username ? { accountUsername: targetAccount.username } : {}),
+                    includeSsh: body.includeSsh,
+                    includeWorkspace: body.includeWorkspace,
+                    includeSessions: body.includeSessions,
+                    activeSessionIds: existingRuns.map((r) => r.sessionId),
+                }, 60_000);
+
+                exportId = typeof exportStart.exportId === 'string' ? exportStart.exportId : null;
+                const totalChunks = typeof exportStart.totalChunks === 'number' ? exportStart.totalChunks : 0;
+                const sha256 = typeof exportStart.sha256 === 'string' ? exportStart.sha256 : '';
+                if (!exportId || totalChunks < 1 || !sha256) {
+                    throw new AccessError(502, 'migrate_rpc_invalid', '源机器未返回有效的迁移包信息');
+                }
+
+                const importStart = await callMachineMigrateRpc(dstMachineRef, targetSocket, {
+                    action: 'import-start',
+                    accountId: targetAccount.id,
+                    ...(targetAccount.username ? { accountUsername: targetAccount.username } : {}),
+                    totalChunks,
+                    sha256,
+                }, 30_000);
+                importId = typeof importStart.importId === 'string' ? importStart.importId : null;
+                if (!importId) {
+                    throw new AccessError(502, 'migrate_rpc_invalid', '目标机器未返回有效的导入会话 ID');
+                }
+
+                for (let idx = 0; idx < totalChunks; idx += 1) {
+                    const chunkRes = await callMachineMigrateRpc(srcMachineRef, sourceSocket, {
+                        action: 'export-chunk',
+                        exportId,
+                        index: idx,
+                    }, 30_000);
+                    if (typeof chunkRes.data !== 'string') {
+                        throw new AccessError(502, 'migrate_rpc_invalid', `源机器第 ${idx + 1}/${totalChunks} 分片读取失败`);
+                    }
+                    await callMachineMigrateRpc(dstMachineRef, targetSocket, {
+                        action: 'import-chunk',
+                        importId,
+                        index: idx,
+                        data: chunkRes.data,
+                    }, 30_000);
+                }
+                // Source auto-clears exportId after last chunk
+                exportId = null;
+
+                commitResult = await callMachineMigrateRpc(dstMachineRef, targetSocket, {
+                    action: 'import-commit',
+                    importId,
+                }, 60_000);
+                importId = null;
+            } catch (err) {
+                if (exportId) {
+                    void callMachineMigrateRpc(srcMachineRef, sourceSocket, { action: 'export-abort', exportId }, 5_000).catch(() => {});
+                }
+                if (importId) {
+                    void callMachineMigrateRpc(dstMachineRef, targetSocket, { action: 'import-abort', importId }, 5_000).catch(() => {});
+                }
+                throw err;
+            }
+
+            const sourceUserRoot = typeof commitResult.sourceUserRoot === 'string' ? commitResult.sourceUserRoot : '';
+            const targetUserRoot = typeof commitResult.targetUserRoot === 'string' ? commitResult.targetUserRoot : '';
+            const targetHostName = typeof commitResult.targetHostName === 'string' ? commitResult.targetHostName : '';
+            const targetPlatform = typeof commitResult.targetPlatform === 'string' ? commitResult.targetPlatform : 'darwin';
+
+            // Step 2: Atomically transfer machine grants and rebind member sessions & device runs
+            const affectedSessionIds: string[] = [];
+            let reboundSessions = 0;
+
+            await accessTransaction(async tx => {
+                // 2a. Upsert Target Machine policy + grant (preserving unaffected members' policyVersion)
+                const existingTargetPolicy = await tx.lmcResourcePolicy.findUnique({
+                    where: { kind_resourceId: { kind: 'machine', resourceId: targetMachine.id } },
+                });
+                const updatedTargetPolicy = await tx.lmcResourcePolicy.upsert({
+                    where: { kind_resourceId: { kind: 'machine', resourceId: targetMachine.id } },
+                    create: { kind: 'machine', resourceId: targetMachine.id, ownerAccountId: targetMachine.accountId, version: 1, adminManaged: false },
+                    update: { version: { increment: 1 } },
+                });
+                if (existingTargetPolicy && existingTargetPolicy.version > 0) {
+                    await tx.lmcDeviceRun.updateMany({
+                        where: {
+                            machineId: targetMachine.id,
+                            hostOwnerId: targetMachine.accountId,
+                            accountId: { not: targetAccountId },
+                            policyVersion: existingTargetPolicy.version,
+                        },
+                        data: { policyVersion: updatedTargetPolicy.version },
+                    });
+                }
+                await tx.lmcResourceGrant.upsert({
+                    where: { policyId_accountId: { policyId: updatedTargetPolicy.id, accountId: targetAccountId } },
+                    create: { policyId: updatedTargetPolicy.id, accountId: targetAccountId, actions: grantedActions },
+                    update: { actions: grantedActions },
+                });
+
+                // 2b. Optionally revoke Source Machine grant (preserving other members' policyVersion)
+                if (body.revokeSourceMachine) {
+                    const existingSrcPolicy = await tx.lmcResourcePolicy.findUnique({
+                        where: { kind_resourceId: { kind: 'machine', resourceId: sourceMachine.id } },
+                    });
+                    if (existingSrcPolicy) {
+                        const updatedSrcPolicy = await tx.lmcResourcePolicy.update({
+                            where: { id: existingSrcPolicy.id },
+                            data: { version: { increment: 1 } },
+                        });
+                        await tx.lmcDeviceRun.updateMany({
+                            where: {
+                                machineId: sourceMachine.id,
+                                hostOwnerId: sourceMachine.accountId,
+                                accountId: { not: targetAccountId },
+                                policyVersion: existingSrcPolicy.version,
+                            },
+                            data: { policyVersion: updatedSrcPolicy.version },
+                        });
+                        await tx.lmcResourceGrant.deleteMany({
+                            where: { policyId: existingSrcPolicy.id, accountId: targetAccountId },
+                        });
+                    }
+                }
+
+                // 2c. Rebind all member device runs & session metadata from Source -> Target
+                if (body.includeSessions && existingRuns.length > 0) {
+                    for (const run of existingRuns) {
+                        const session = await tx.session.findUnique({
+                            where: { id: run.sessionId },
+                            select: { id: true, accountId: true, metadata: true, metadataVersion: true, dataEncryptionKey: true },
+                        });
+                        if (!session || session.accountId !== targetAccountId) continue;
+
+                        await tx.lmcDeviceRun.update({
+                            where: { sessionId: run.sessionId },
+                            data: {
+                                machineId: targetMachine.id,
+                                hostOwnerId: targetMachine.accountId,
+                                policyVersion: updatedTargetPolicy.version,
+                                state: 'inactive',
+                                launchId: randomUUID(),
+                            },
+                        });
+
+                        if (session.dataEncryptionKey) {
+                            await lmcAuth.withResourceKey(
+                                tx,
+                                { accountId: session.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' },
+                                async key => {
+                                    let metaObj: Record<string, unknown> = {};
+                                    try {
+                                        const dec = decryptResourceJson(key, session.metadata);
+                                        if (dec && typeof dec === 'object' && !Array.isArray(dec)) {
+                                            metaObj = dec as Record<string, unknown>;
+                                        }
+                                    } catch {}
+                                    const remappedPath = remapWorkspacePath(metaObj.path, sourceUserRoot, targetUserRoot, targetPlatform);
+                                    const nextMeta: Record<string, unknown> = {
+                                        ...metaObj,
+                                        machineId: targetMachine.id,
+                                        ...(targetHostName ? { host: targetHostName } : {}),
+                                        path: remappedPath,
+                                    };
+                                    const encryptedMeta = encryptResourceJson(key, nextMeta);
+                                    const cas = await tx.session.updateMany({
+                                        where: { id: session.id, metadataVersion: session.metadataVersion },
+                                        data: {
+                                            metadata: encryptedMeta,
+                                            metadataVersion: session.metadataVersion + 1,
+                                            active: false,
+                                        },
+                                    });
+                                    if (cas.count === 0) {
+                                        await tx.session.update({
+                                            where: { id: session.id },
+                                            data: {
+                                                metadata: encryptedMeta,
+                                                metadataVersion: { increment: 1 },
+                                                active: false,
+                                            },
+                                        });
+                                    }
+                                },
+                            );
+                        }
+                        reboundSessions += 1;
+                        affectedSessionIds.push(session.id);
+                    }
+                }
+
+                await tx.lmcAccessAudit.create({
+                    data: {
+                        actorId: actor.userId,
+                        targetId: targetAccountId,
+                        kind: 'account',
+                        action: 'account.machine.migrate',
+                        after: {
+                            sourceMachineId: sourceMachine.id,
+                            targetMachineId: targetMachine.id,
+                            grantedActions,
+                            revokedSource: body.revokeSourceMachine,
+                            reboundSessions,
+                            imported: (commitResult.imported ?? {}) as Prisma.InputJsonValue,
+                        },
+                    },
+                });
+            });
+
+            sharingChanges.emit('change', {
+                kind: 'machine',
+                resourceId: targetMachine.id,
+                accountIds: [actor.userId, targetAccountId, targetMachine.accountId, sourceMachine.accountId],
+            });
+            notifyAccountAccessChanged([actor.userId, targetAccountId, targetMachine.accountId, sourceMachine.accountId]);
+            for (const sid of affectedSessionIds) {
+                void notifySharedSession(targetAccountId, sid);
+                notifySessionAccessChanged(sid, [targetAccountId, actor.userId]);
+            }
+
+            return {
+                ok: true,
+                accountId: targetAccountId,
+                sourceMachineId: sourceMachine.id,
+                targetMachineId: targetMachine.id,
+                grantedActions,
+                revokedSource: body.revokeSourceMachine,
+                reboundSessions,
+                imported: commitResult.imported ?? {},
+                warnings: Array.isArray(commitResult.warnings) ? commitResult.warnings : [],
+            };
+        });
+    });
+}

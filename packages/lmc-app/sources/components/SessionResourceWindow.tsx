@@ -68,10 +68,7 @@ export function SessionResourceWindow({ sessionId, onOpen, onBrowse, active = tr
         setReview(null); setSelectedChange(null); setReviewError('');
         if (!active) return;
         void readReview();
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            void readReview();
-        }, 15000);
+        const timer = setInterval(() => void readReview(), 15000);
         return () => { clearInterval(timer); reviewGeneration.current++; };
     }, [readReview, active]);
     const [busy, setBusy] = React.useState<string | null>(null);

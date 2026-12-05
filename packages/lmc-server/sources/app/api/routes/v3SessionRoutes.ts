@@ -1,3 +1,11 @@
+import { readableSession } from '@/lmc/access/sessions';
+import { authorizeDeviceRun } from '@/lmc/access/deviceRuns';
+import { accessTransaction } from '@/lmc/access/transaction';
+import { requireCollaborationAgent } from '@/lmc/access/execution';
+import { AccessError } from '@/lmc/access/policy';
+import { multiAccountEnabled } from '@/lmc/access/features';
+import { enforceEncryptedUserMessageGovernance } from '@/lmc/access/messageGovernance';
+import { recordAccountTraffic } from '@/lmc/access/userTelemetry';
 import { createMessagesAndReturn } from '@/lmc/mysqlCompatibility';
 import { buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
@@ -77,10 +85,7 @@ export function v3SessionRoutes(app: Fastify) {
         const { after_seq, before_seq, limit } = request.query;
 
         reply.header('Cache-Control', 'no-store');
-        const session = await db.session.findFirst({
-            where: { id: sessionId, accountId: userId },
-            select: { id: true }
-        });
+        const session = await readableSession(userId, sessionId, request.authKind);
 
         if (!session) {
             return reply.code(404).send({ error: 'Session not found' });
@@ -113,6 +118,7 @@ export function v3SessionRoutes(app: Fastify) {
         const hasMore = messages.length > limit;
         const page = hasMore ? messages.slice(0, limit) : messages;
 
+        if (session.shared && !(await readableSession(userId, sessionId, request.authKind))) return reply.code(404).send({ error: 'Session not found' });
         return reply.send({
             messages: page.map(toResponseMessage),
             hasMore
@@ -132,12 +138,22 @@ export function v3SessionRoutes(app: Fastify) {
         const { sessionId } = request.params;
         const { messages } = request.body;
 
+        if (request.authKind === 'web' && multiAccountEnabled() && await db.lmcDeviceRun.findUnique({ where: { sessionId } })) {
+            try {
+                await accessTransaction(tx => authorizeDeviceRun(tx, sessionId));
+                await requireCollaborationAgent(userId, sessionId);
+            } catch (error) {
+                if (error instanceof AccessError) return reply.code(error.status).send({ error: error.message });
+                throw error;
+            }
+        }
+
         const session = await db.session.findFirst({
             where: {
                 id: sessionId,
                 accountId: userId
             },
-            select: { id: true }
+            select: { id: true, metadata: true, dataEncryptionKey: true }
         });
 
         if (!session) {
@@ -152,6 +168,31 @@ export function v3SessionRoutes(app: Fastify) {
         }
 
         const uniqueMessages = Array.from(firstMessageByLocalId.values());
+        const totalPayloadBytes = uniqueMessages.reduce((sum, m) => sum + Buffer.byteLength(m.content, 'utf8'), 0);
+        recordAccountTraffic({
+            accountId: userId,
+            rxBytes: request.authKind === 'web' ? totalPayloadBytes : 0,
+            txBytes: request.authKind !== 'web' ? totalPayloadBytes : 0,
+            countRequest: request.authKind === 'web',
+        });
+
+        if (multiAccountEnabled()) {
+            try {
+                await enforceEncryptedUserMessageGovernance({
+                    accountId: userId,
+                    sessionId,
+                    sessionMetadata: session.metadata,
+                    sessionDataEncryptionKey: session.dataEncryptionKey,
+                    ciphertexts: uniqueMessages.map((m) => m.content),
+                    requireUserRole: request.authKind === 'web',
+                });
+            } catch (error) {
+                if (error instanceof AccessError) {
+                    return reply.code(error.status).send({ error: error.message, code: error.code });
+                }
+                throw error;
+            }
+        }
         const contentByLocalId = new Map(uniqueMessages.map((message) => [message.localId, message.content]));
 
         const txResult = await db.$transaction(async (tx) => {

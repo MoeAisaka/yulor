@@ -30,10 +30,7 @@ export const NewVersionNotice = React.memo(function NewVersionNotice() {
         if (!visible) return;
         const read = () => setUnsent(countAttachmentDrafts() + useNewSessionDraft.getState().attachments.length);
         read();
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            read();
-        }, 2000);
+        const timer = setInterval(read, 2000);
         return () => clearInterval(timer);
     }, [visible]);
     if (Platform.OS !== 'web' || !visible) return null;

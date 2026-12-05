@@ -108,7 +108,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 </table>
 
 > [!NOTE]
-> **Éditions** : Ce dépôt correspond à **Yulor Personal / Community Edition (MIT)** pour un usage individuel auto-hébergé. Les comptes multi-utilisateurs, l'isolation d'hôtes partagés, la gouvernance d'équipe et le coffre de secrets aveugles font partie de l'édition commerciale **Yulor Team &amp; Enterprise**. 
+> **Édition Open-Source complète (MIT)** : Yulor est distribué **intégralement et sans restriction** sous licence MIT, **sans mur de licence ni limite de sièges** — incluant le Hub 3-CLI multi-machines (routage adaptatif CLI / quotas / concurrence), les comptes multi-utilisateurs et l'isolation d'hôtes partagés, le Capability Marketplace à 4 rôles avec coffre de secrets aveugles, la configuration réseau/tunnel d'hôte, les déclencheurs Webhook, le Browser Design Mode, la revue de diffs en ligne, les moteurs CLI personnalisés et le SSH LAN sans mot de passe.
 
 <br />
 

@@ -671,6 +671,40 @@ export async function machineSetDefaultWorkspaceDir(
     }
 }
 
+export type MachineSetConcurrencyLimitsResult =
+    | { ok: true; limits: { sharedAccount: number; owner: number; machineTotal: number } }
+    | { ok: false; error: string };
+
+/**
+ * Update a machine's active-session concurrency limits (owner-only device RPC).
+ * Persists to shared-account-policies.json and updates machine metadata live.
+ */
+export async function machineSetConcurrencyLimits(
+    machineId: string,
+    params: { sharedAccount: number; owner: number; machineTotal: number },
+): Promise<MachineSetConcurrencyLimitsResult> {
+    try {
+        const result = await apiSocket.machineRPC<
+            MachineSetConcurrencyLimitsResult,
+            { sharedAccount: number; owner: number; machineTotal: number }
+        >(
+            machineId,
+            'set-concurrency-limits',
+            params,
+        );
+        if (result && typeof result === 'object' && 'ok' in result) {
+            return result;
+        }
+        return { ok: false, error: t('lmc.concurrency.settingsUpgradeRequired') };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (/method not found|unknown|unsupported/i.test(message)) {
+            return { ok: false, error: t('lmc.concurrency.settingsUpgradeRequired') };
+        }
+        return { ok: false, error: message || t('common.error') };
+    }
+}
+
 /**
  * Execute a bash command on a specific machine
  */

@@ -2,47 +2,64 @@ import { sync } from './sync';
 import { getServerUrl } from './serverConfig';
 import { t } from '@/text';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
+import type { OnboardingMachineAction, SharedMachineEngine } from '@/utils/lmc/machineEngineGrants';
 
+export type PromptReviewLevel = 'strict' | 'none';
+export type EffortLevelName = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type PolicyEngine = 'claude' | 'codex' | 'agy';
+export type MemberModelPolicy = {
+    allowedModels?: Partial<Record<PolicyEngine, string[]>>;
+    allowedEffortLevels?: EffortLevelName[];
+    allowFastMode?: boolean;
+};
+export type EffectiveMemberPolicy = {
+    promptReviewLevel: PromptReviewLevel;
+    modelPolicy: {
+        allowedModels: Partial<Record<PolicyEngine, string[]>>;
+        allowedEffortLevels: EffortLevelName[];
+        allowFastMode: boolean;
+    };
+    updatedAt: number | null;
+    updatedBy: string | null;
+};
+export type MemberGovernancePolicyPatch = {
+    promptReviewLevel?: PromptReviewLevel;
+    modelPolicy?: MemberModelPolicy;
+};
+export type MemberPolicyResponse = {
+    accountId: string;
+    role: 'admin' | 'member';
+    policy: EffectiveMemberPolicy;
+};
+export type MemberMachineGrantsResponse = {
+    accountId: string;
+    grants: OnboardingMachineGrantPreset[];
+};
 export type LmcAccount = {
     id: string;
     username: string | null;
-    role: 'admin';
+    role: 'admin' | 'member';
     enabled: boolean;
-    accessVersion?: number;
+    accessVersion: number;
+    effectivePolicy?: EffectiveMemberPolicy;
 };
-
-export type CurrentLmcAccountResponse = {
-    account: LmcAccount;
+export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device' } };
+export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
+export type OnboardingPreset = { machines: OnboardingMachineGrantPreset[]; extensions: string[] };
+export type OnboardingExtensionOption = { id: string; title: string };
+export type OnboardingDefaultsResponse = { preset: OnboardingPreset; availableExtensions: OnboardingExtensionOption[] };
+export type AccountInvitation = { id: string; createdById: string; expiresAt: string; consumedAt: string | null; revokedAt: string | null; token?: string; preset?: OnboardingPreset };
+export type SharingPolicy = { kind: string; resourceId: string; ownerAccountId: string; version: number; adminManaged: boolean; grants: Array<{ accountId: string; actions: string[] }>; canManage: boolean; sharingSupported: boolean; unavailableReason: string | null };
+export type ShareableResourceSummary = {
+    id: string;
+    kind: string;
+    createdAt: string;
+    updatedAt?: string;
+    active?: boolean;
+    size: number | null;
+    adminManaged?: boolean;
+    grants?: Array<{ accountId: string; actions: string[] }>;
 };
-
-export type LanSshDeviceOs = 'windows' | 'macos' | 'linux';
-export type LanSshDeviceEntry = {
-    alias: string;
-    host: string;
-    port: number;
-    username: string;
-    os: LanSshDeviceOs;
-    verifiedAt: string;
-    lastTestStatus: 'ok';
-};
-export type MachineLanSshStatus = {
-    publicKey: string;
-    fingerprint: string;
-    keyGenerated: boolean;
-    hostPlatform: string;
-    hostName: string;
-    sshConfigPath: string;
-    devices: LanSshDeviceEntry[];
-};
-export type MachineLanSshTestResponse = {
-    ok: boolean;
-    device?: LanSshDeviceEntry;
-    devices: LanSshDeviceEntry[];
-    error?: string;
-    detail?: string;
-    latencyMs: number;
-};
-
 function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
     if (!headers) return {};
     if (headers instanceof Headers) return Object.fromEntries(headers.entries());
@@ -73,19 +90,150 @@ export async function accountRequest<T>(path: string, options?: RequestInit): Pr
             status: response.status,
             code: body.code,
             rawError: typeof body.error === 'string' ? body.error : undefined,
+            concurrency: body.concurrency && typeof body.concurrency === 'object' ? body.concurrency : undefined,
         },
     );
     return body as T;
 }
-
-export const fetchCurrentLmcAccount = () =>
-    accountRequest<CurrentLmcAccountResponse>('/v1/lmc/accounts/me');
-
+export const accountMe = () => accountRequest<AccountCapabilities>('/v1/lmc/accounts/me');
+export const accountList = () => accountRequest<{ accounts: LmcAccount[] }>('/v1/lmc/accounts');
+export const accountDirectory = () => accountRequest<{ accounts: Array<Pick<LmcAccount, 'id' | 'username'>> }>('/v1/lmc/accounts/directory');
+export const accountUpdate = (account: LmcAccount, patch: Pick<LmcAccount, 'role' | 'enabled'>) => accountRequest('/v1/lmc/accounts/' + encodeURIComponent(account.id), { method: 'PATCH', body: JSON.stringify({ ...patch, version: account.accessVersion }) });
+export const getMemberPolicy = (accountId: string) =>
+    accountRequest<MemberPolicyResponse>('/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/policy');
+export const putMemberPolicy = async (accountId: string, patch: MemberGovernancePolicyPatch) => {
+    const result = await accountRequest<MemberPolicyResponse>(
+        '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/policy',
+        { method: 'PUT', body: JSON.stringify(patch) },
+    );
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+export const getMemberMachineGrants = (accountId: string) =>
+    accountRequest<MemberMachineGrantsResponse>('/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/machine-grants');
+export const putMemberMachineGrants = async (accountId: string, grants: OnboardingMachineGrantPreset[]) => {
+    const result = await accountRequest<MemberMachineGrantsResponse>(
+        '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/machine-grants',
+        { method: 'PUT', body: JSON.stringify({ grants }) },
+    );
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+export type MemberMachineMigrationRequest = {
+    sourceMachineId: string;
+    targetMachineId: string;
+    includeSsh?: boolean;
+    includeWorkspace?: boolean;
+    includeSessions?: boolean;
+    revokeSourceMachine?: boolean;
+};
+export type MemberMachineMigrationResult = {
+    ok: true;
+    accountId: string;
+    sourceMachineId: string;
+    targetMachineId: string;
+    grantedActions: string[];
+    revokedSource: boolean;
+    reboundSessions: number;
+    imported: {
+        sshKeyImported?: boolean;
+        sshDevicesCount?: number;
+        agyFiles?: number;
+        claudeFiles?: number;
+        codexFiles?: number;
+        workspaceFiles?: number;
+        skippedExisting?: number;
+    };
+    warnings: string[];
+};
+export const migrateMemberMachine = async (
+    accountId: string,
+    payload: MemberMachineMigrationRequest,
+) => {
+    const result = await accountRequest<MemberMachineMigrationResult>(
+        '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/migrate-machine',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(180_000),
+            body: JSON.stringify(payload),
+        },
+    );
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+export const getSharing = (kind: string, id: string) => accountRequest<SharingPolicy>('/v1/lmc/sharing/' + kind + '/' + encodeURIComponent(id));
+export const putSharing = async (policy: SharingPolicy) => {
+    const result = await accountRequest('/v1/lmc/sharing/' + policy.kind + '/' + encodeURIComponent(policy.resourceId), { method: 'PUT', body: JSON.stringify({ version: policy.version, adminManaged: policy.adminManaged, grants: policy.grants }) });
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+export const listManagedResources = (ownerId?: string) =>
+    accountRequest<{ resources: ShareableResourceSummary[] }>(
+        '/v1/lmc/sharing/resources' + (ownerId ? '?ownerId=' + encodeURIComponent(ownerId) : ''),
+    );
+export const getOnboardingDefaults = () => accountRequest<OnboardingDefaultsResponse>('/v1/lmc/onboarding/defaults');
+export const putOnboardingDefaults = (preset: OnboardingPreset) =>
+    accountRequest<OnboardingDefaultsResponse>('/v1/lmc/onboarding/defaults', {
+        method: 'PUT',
+        body: JSON.stringify({ preset }),
+    });
+export type SharedMachineSummary = {
+    id: string;
+    name: string;
+    host?: string;
+    displayName?: string;
+    platform: string;
+    active: boolean;
+    lastActiveAt?: number;
+    canExecute: boolean;
+    allowedEngines?: SharedMachineEngine[];
+    agentVersion?: string;
+    cliAvailability?: {
+        agy?: boolean;
+        codex?: boolean;
+        claude?: boolean;
+        detectedAt?: number;
+    };
+    modelCatalogs?: unknown;
+};
+export type SharedProjectEntry = { name: string; path: string; isDefault?: boolean };
+export type LanSshDeviceOs = 'windows' | 'macos' | 'linux';
+export type LanSshDeviceEntry = {
+    alias: string;
+    host: string;
+    port: number;
+    username: string;
+    os: LanSshDeviceOs;
+    verifiedAt: string;
+    lastTestStatus: 'ok';
+};
+export type MachineLanSshStatus = {
+    publicKey: string;
+    fingerprint: string;
+    keyGenerated: boolean;
+    hostPlatform: string;
+    hostName: string;
+    sshConfigPath: string;
+    devices: LanSshDeviceEntry[];
+};
+export type MachineLanSshTestResponse = {
+    ok: boolean;
+    device?: LanSshDeviceEntry;
+    devices: LanSshDeviceEntry[];
+    error?: string;
+    detail?: string;
+    latencyMs: number;
+};
+export const fetchSharedMachines = () =>
+    accountRequest<{ machines: SharedMachineSummary[] }>('/v1/lmc/shared-machines');
+export const fetchSharedMachineProjects = (machineId: string) =>
+    accountRequest<{ workspaceRoot: string; projects: SharedProjectEntry[] }>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/projects',
+    );
 export const fetchMachineLanSshStatus = (machineId: string) =>
     accountRequest<MachineLanSshStatus>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh',
     );
-
 export const testAndSaveMachineLanSsh = (
     machineId: string,
     payload: {
@@ -104,9 +252,48 @@ export const testAndSaveMachineLanSsh = (
             body: JSON.stringify(payload),
         },
     );
-
 export const removeMachineLanSsh = (machineId: string, alias: string) =>
     accountRequest<{ removed: boolean; devices: LanSshDeviceEntry[] }>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias),
         { method: 'DELETE' },
+    );
+export const createSharedDeviceSession = (
+    machineId: string,
+    payload: {
+        requestId: string;
+        engine: 'claude' | 'codex' | 'agy';
+        title?: string;
+        project?: string;
+        modelMode?: string;
+        effortLevel?: string;
+        permissionMode?: string;
+        fastMode?: boolean;
+    },
+) =>
+    accountRequest<{ sessionId: string; state: string }>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/runs',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(120_000),
+            body: JSON.stringify(payload),
+        },
+    );
+export const transferSessionOwnership = async (sessionId: string, targetAccountId: string) => {
+    const result = await accountRequest<{ sessionId: string; ownerAccountId: string; sharedDevice: boolean; autoResumed?: boolean }>(
+        '/v1/lmc/sessions/' + encodeURIComponent(sessionId) + '/transfer',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(120_000),
+            body: JSON.stringify({ targetAccountId }),
+        },
+    );
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+export const createInvitation = (preset?: OnboardingPreset) =>
+    accountRequest<AccountInvitation>(
+        '/v1/lmc/invitations',
+        preset
+            ? { method: 'POST', body: JSON.stringify({ preset }) }
+            : { method: 'POST' },
     );

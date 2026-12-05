@@ -1,7 +1,9 @@
 import { reconnectSocketIfIdle } from './reconnectSocket';
 import { validateCodexServiceTier, type CodexServiceTier } from '@/codex/serviceTier';
 import { spawnLogSummary, suppliedCredentialEngine } from '@/daemon/spawnCredentials';
-import { personalLanSshHandler } from '@/daemon/personalLanSsh';
+import { sharedProjectsHandler, sharedRuntimeHandler, sharedSshHandler } from '@/daemon/sharedRuntime';
+import { hostNetworkEnvHandler } from '@/daemon/hostNetworkEnv';
+import { sharedMemberMigrateHandler } from '@/daemon/memberMigrationBundle';
 import { validateCodexContextLimits } from '@/codex/contextLimits';
 import type { CodexContextLimits } from '@/codex/contextLimits';
 /**
@@ -98,6 +100,8 @@ interface DaemonToServerEvents {
 }
 
 type MachineRpcHandlers = {
+    isSessionRunning?: (sessionId: string) => Promise<boolean> | boolean;
+    getTotalLiveSessions?: () => Promise<number> | number;
     spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
     resumeSession?: (sessionId: string, options?: { model?: string; permissionMode?: string; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits }) => Promise<SpawnSessionResult>;
     stopSession: (sessionId: string) => boolean;
@@ -170,7 +174,7 @@ export class ApiMachineClient {
         spawnSession,
         resumeSession,
         stopSession,
-        requestShutdown
+        requestShutdown, isSessionRunning, getTotalLiveSessions
     }: MachineRpcHandlers) {
         this.resumeSessionHandler = resumeSession ?? null;
 
@@ -206,7 +210,11 @@ export class ApiMachineClient {
             }
         };
         this.rpcHandlerManager.registerHandler('spawn-lmc-session', spawnSessionHandler);
-        this.rpcHandlerManager.registerHandler('personal-ssh', personalLanSshHandler());
+        this.rpcHandlerManager.registerHandler('shared-runtime', sharedRuntimeHandler(this.machine.id, this.token, spawnSession, isSessionRunning, getTotalLiveSessions));
+        this.rpcHandlerManager.registerHandler('shared-projects', sharedProjectsHandler());
+        this.rpcHandlerManager.registerHandler('shared-ssh', sharedSshHandler());
+        this.rpcHandlerManager.registerHandler('host-network-env', hostNetworkEnvHandler());
+        this.rpcHandlerManager.registerHandler('shared-member-migrate', sharedMemberMigrateHandler(stopSession));
         this.rpcHandlerManager.registerHandler('spawn-happy-session', spawnSessionHandler);
 
         this.syncResumeSessionRpcRegistration();

@@ -4874,6 +4874,7 @@ describe('AgyBackend persistent ACP mode', () => {
   it('ACP spawn scrubs ambient HAPPY_HTTP_MCP_* vars while preserving explicit per-session MCP env vars', async () => {
     vi.stubEnv('HAPPY_HTTP_MCP_URL', 'http://127.0.0.1:99999');
     vi.stubEnv('HAPPY_HTTP_MCP_TOKEN', 'ambient-leaked-token');
+    vi.stubEnv('LMC_MCP_INCLUDE_ADMIN', '1');
     try {
       const capturedEnvs: Record<string, string | undefined>[] = [];
       const spawnFn = ((_cmd: string, _args: string[], opts: any) => {
@@ -4898,6 +4899,7 @@ describe('AgyBackend persistent ACP mode', () => {
         env: {
           HAPPY_HTTP_MCP_URL: 'http://127.0.0.1:42222',
           HAPPY_HTTP_MCP_TOKEN: 'explicit-acp-token',
+          LMC_MCP_INCLUDE_ADMIN: '0',
         },
         spawnFn,
       });
@@ -4905,6 +4907,7 @@ describe('AgyBackend persistent ACP mode', () => {
       await explicitBackend.sendPrompt('/work', 'hi');
       expect(capturedEnvs[0].HAPPY_HTTP_MCP_URL).toBe('http://127.0.0.1:42222');
       expect(capturedEnvs[0].HAPPY_HTTP_MCP_TOKEN).toBe('explicit-acp-token');
+      expect(capturedEnvs[0].LMC_MCP_INCLUDE_ADMIN).toBe('0');
       await explicitBackend.dispose();
 
       const ambientOnlyBackend = new AgyBackend({
@@ -4917,6 +4920,7 @@ describe('AgyBackend persistent ACP mode', () => {
       await ambientOnlyBackend.sendPrompt('/work', 'hi');
       expect(capturedEnvs[1].HAPPY_HTTP_MCP_URL).toBeUndefined();
       expect(capturedEnvs[1].HAPPY_HTTP_MCP_TOKEN).toBeUndefined();
+      expect(capturedEnvs[1].LMC_MCP_INCLUDE_ADMIN).toBeUndefined();
       await ambientOnlyBackend.dispose();
     } finally {
       vi.unstubAllEnvs();

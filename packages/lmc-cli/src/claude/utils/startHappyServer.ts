@@ -6,6 +6,7 @@
  * This is required by MCP SDK >=1.27 which rejects reuse of an already-connected transport.
  */
 
+import axios from 'axios';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { renderTranscript, type TranscriptEntry } from '@/utils/sessionTranscript';
 import { recallInteractiveBlock, type TranscriptReader } from '@/modules/interactive/interactiveBlocks';
@@ -14,6 +15,12 @@ import { boardUpdate } from '@/modules/orchestration/board';
 import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 import { assignTask, awaitReport, configureWorker, reportTask, reviewReport, spawnWorker, type OrchestrationPort } from '@/modules/orchestration/tools';
 import { resumeDaemonSessionWith, spawnDaemonSessionWith } from '@/daemon/controlClient';
+import { realpathSync } from 'node:fs';
+import { relative, resolve, sep } from 'node:path';
+import { isInsideRoot, resolveSharedAccountWorkspacePaths } from '@/daemon/sharedAccountWorkspace';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import { startSessionRoutineRunner } from '@/daemon/routineRunner';
+import { formatConcurrencyLimitError, isCanonicalSharedPermissionMode } from '@/daemon/concurrencyLimits';
 import type { TaskMeter } from '@/modules/orchestration/meter';
 import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -28,13 +35,19 @@ import type { ShareFileInput } from '@/modules/common/fileShares';
 import type { FilePublication } from '@/modules/common/filePublications';
 import { configuration } from '@/configuration';
 import {
+    getYulorToolNamesForActor,
+    YULOR_ACCOUNT_TOKEN_TOOL_NAMES,
+    YULOR_ADMIN_TOOL_NAMES,
     YULOR_PLATFORM_TOOL_DEFS,
     YULOR_PLATFORM_TOOL_NAMES,
+    type YulorActorRole,
 } from '@/modules/yulor/toolSchemas';
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { createWorkspaceSessionHub, type WorkspaceSessionHub } from '@/modules/workspace/workspaceHub';
 import {
     createHttpYulorPort,
+    runAdminManageMarketplace,
+    runAdminManageMembers,
     runGetQuotaStatus,
     runGetReflectRecap,
     runGetWorkspaceRecap,
@@ -93,6 +106,7 @@ export function createMcpServer(
     shareFile: ((input: ShareFileInput) => Promise<unknown>) | null = null,
     yulor: YulorToolPort | null = null,
     workspace: WorkspaceSessionHub | null = null,
+    actorOptions?: { role?: YulorActorRole; includeAdmin?: boolean; excludeAccountTools?: boolean },
 ): McpServer {
     const mcp = new McpServer({
         name: "Happy MCP",
@@ -295,6 +309,9 @@ export function createMcpServer(
     }
 
     if (yulor) {
+        const effectiveRole: YulorActorRole = actorOptions?.role ?? yulor.actorRole ?? (yulor.isSharedRuntime ? 'member' : 'admin');
+        const includeAdmin = effectiveRole === 'admin' && (actorOptions?.includeAdmin ?? true);
+        const excludeAccountTools = Boolean(actorOptions?.excludeAccountTools);
         const wrapYulor = (run: () => Promise<YulorToolResponse>) => async () => {
             try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
             catch (error) { return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true }; }
@@ -307,10 +324,16 @@ export function createMcpServer(
         mcp.registerTool('search_sessions', YULOR_PLATFORM_TOOL_DEFS.search_sessions, (args) => wrapYulor(() => runSearchSessions(yulor, args as any))());
         mcp.registerTool('list_published_files', YULOR_PLATFORM_TOOL_DEFS.list_published_files, (args) => wrapYulor(() => runListPublishedFiles(yulor, args as any))());
         mcp.registerTool('manage_routines', YULOR_PLATFORM_TOOL_DEFS.manage_routines, (args) => wrapYulor(() => runManageRoutines(yulor, args as any))());
-        mcp.registerTool('list_marketplace', YULOR_PLATFORM_TOOL_DEFS.list_marketplace, (args) => wrapYulor(() => runListMarketplace(yulor, args as any))());
-        mcp.registerTool('manage_extensions', YULOR_PLATFORM_TOOL_DEFS.manage_extensions, (args) => wrapYulor(() => runManageExtensions(yulor, args as any))());
-        mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
-        mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
+        if (!excludeAccountTools) {
+            mcp.registerTool('list_marketplace', YULOR_PLATFORM_TOOL_DEFS.list_marketplace, (args) => wrapYulor(() => runListMarketplace(yulor, args as any))());
+            mcp.registerTool('manage_extensions', YULOR_PLATFORM_TOOL_DEFS.manage_extensions, (args) => wrapYulor(() => runManageExtensions(yulor, args as any))());
+            mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
+            mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
+        }
+        if (includeAdmin) {
+            mcp.registerTool('admin_manage_marketplace', YULOR_PLATFORM_TOOL_DEFS.admin_manage_marketplace, (args) => wrapYulor(() => runAdminManageMarketplace(yulor, args as any))());
+            mcp.registerTool('admin_manage_members', YULOR_PLATFORM_TOOL_DEFS.admin_manage_members, (args) => wrapYulor(() => runAdminManageMembers(yulor, args as any))());
+        }
     }
 
     if (workspace) {
@@ -353,16 +376,28 @@ export interface OrchestrationHost {
     pollMail?: () => Promise<void>;
     consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => void;
     onReportDone?: () => void;
+    sharedTerminalEnv?: Record<string, string>;
+    actorRole?: YulorActorRole;
+    sharedProject?: string;
 }
 
 export async function startHappyServer(client: ApiSessionClient, mail: AgentMailClient | null = null, handoff: HandoffPort | null = null, host: OrchestrationHost | null = null) {
     logger.debug(`[happyMCP] server:start sessionId=${client.sessionId}`);
     const authToken = randomBytes(32).toString('hex');
 
+    const sharedRuntimeInfo = (() => {
+        try { return getSharedRuntime(); } catch { return null; }
+    })();
+    const isSharedRuntime = (() => {
+        try { return Boolean(getSharedRuntime()); } catch { return true; }
+    })();
+    const actorRole: YulorActorRole = (isSharedRuntime || host?.actorRole === 'member') ? 'member' : 'admin';
+    const isLegacyOverrideMember = actorRole === 'member' && !isSharedRuntime;
     const currentSessionTitle = () => {
         const m = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
         return m?.summary?.text?.trim() || m?.name?.trim() || '';
     };
+    const includeAdminTools = actorRole === 'admin';
 
     const handler = async (title: string) => {
         logger.debug('[happyMCP] Changing title to:', title);
@@ -379,15 +414,116 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         }
     };
 
+    const spawnSharedWorker: OrchestrationPort['spawnLocal'] = async (options) => {
+        if (!host) return { success: false, error: 'Orchestration host is unavailable.' };
+        const token = typeof (client as Partial<ApiSessionClient>).getAuthToken === 'function' ? client.getAuthToken() : '';
+        if (!token) return { success: false, error: 'Missing session authentication token.' };
+        const meta = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
+        const metaSharedLaunch = (meta as { sharedLaunch?: { project?: unknown } } | null)?.sharedLaunch;
+        const project = host.sharedProject
+            ?? sharedRuntimeInfo?.project
+            ?? (typeof metaSharedLaunch?.project === 'string' && metaSharedLaunch.project.trim() ? metaSharedLaunch.project.trim() : undefined);
+        const safePermissionMode = options.permissionMode && isCanonicalSharedPermissionMode(options.permissionMode)
+            ? options.permissionMode
+            : undefined;
+        let worktreeSubdir: string | undefined;
+        if (options.directory && resolve(options.directory) !== resolve(host.cwd)) {
+            const candidateRoot = sharedRuntimeInfo
+                ? resolveSharedAccountWorkspacePaths({
+                    accountId: sharedRuntimeInfo.accountId,
+                    accountUsername: sharedRuntimeInfo.accountUsername,
+                    project,
+                    lmcHomeDir: configuration.lmcHomeDir,
+                    ensureDirs: false,
+                }).userRoot
+                : (process.env.LMC_SHARED_WORKSPACE_ROOT?.trim() || '');
+            if (!candidateRoot || !isInsideRoot(options.directory, candidateRoot)) {
+                return { success: false, error: 'Requested worker worktree directory is outside the member isolated workspace.' };
+            }
+            const canonRoot = (() => { try { return realpathSync(resolve(candidateRoot)); } catch { return resolve(candidateRoot); } })();
+            const canonTarget = (() => { try { return realpathSync(resolve(options.directory)); } catch { return resolve(options.directory); } })();
+            const relPosix = relative(canonRoot, canonTarget).split(sep).join('/');
+            if (!relPosix || relPosix.startsWith('..') || relPosix.startsWith('/')) {
+                return { success: false, error: 'Invalid worker worktree relative path.' };
+            }
+            worktreeSubdir = relPosix;
+        }
+        try {
+            const res = await axios.post<{ sessionId?: string }>(
+                `${configuration.serverUrl.replace(/\/$/, '')}/v1/lmc/machines/${encodeURIComponent(host.machineId)}/runs`,
+                {
+                    requestId: randomUUID(),
+                    engine: options.agent,
+                    title: options.title,
+                    hubSessionId: options.hubSessionId,
+                    ...(project ? { project } : {}),
+                    ...(worktreeSubdir ? { worktreeSubdir } : {}),
+                    ...(options.modelMode ? { modelMode: options.modelMode } : {}),
+                    ...(options.effortLevel ? { effortLevel: options.effortLevel } : {}),
+                    ...(safePermissionMode ? { permissionMode: safePermissionMode } : {}),
+                },
+                {
+                    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                    timeout: 115_000,
+                },
+            );
+            const sid = res.data?.sessionId;
+            return sid
+                ? { success: true, sessionId: sid }
+                : { success: false, error: 'Server returned no worker sessionId.' };
+        } catch (error) {
+            if (axios.isAxiosError(error)) {
+                const data = error.response?.data as Record<string, any> | undefined;
+                if (
+                    data?.code === 'concurrency_limit'
+                    && data?.concurrency
+                    && typeof data.concurrency.scope === 'string'
+                    && typeof data.concurrency.current === 'number'
+                    && typeof data.concurrency.limit === 'number'
+                ) {
+                    const scope = data.concurrency.scope as 'account' | 'owner' | 'machine';
+                    return {
+                        success: false,
+                        error: formatConcurrencyLimitError(scope, data.concurrency.current, data.concurrency.limit),
+                    };
+                }
+                const msg = data?.error || error.message;
+                return { success: false, error: typeof msg === 'string' ? msg : String(msg) };
+            }
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+    };
+
+    const memberConfinedRoot = (() => {
+        if (!isSharedRuntime && !isLegacyOverrideMember) return undefined;
+        if (sharedRuntimeInfo) {
+            return resolveSharedAccountWorkspacePaths({
+                accountId: sharedRuntimeInfo.accountId,
+                accountUsername: sharedRuntimeInfo.accountUsername,
+                project: host?.sharedProject ?? sharedRuntimeInfo.project,
+                lmcHomeDir: configuration.lmcHomeDir,
+                ensureDirs: false,
+            }).userRoot;
+        }
+        return process.env.LMC_SHARED_WORKSPACE_ROOT?.trim() || host?.cwd || undefined;
+    })();
+
     const orchestration: OrchestrationPort | null = mail && host ? {
         selfId: client.sessionId,
         metadata: () => client.getMetadata(),
         updateMetadata: (update) => client.updateMetadata(update, { strict: true }),
         cwd: host.cwd,
+        ...(memberConfinedRoot ? { confinedRoot: memberConfinedRoot } : {}),
         machineId: host.machineId,
         machineName: () => { const m = client.getMetadata(); return m?.name || m?.host || host.machineId; },
-        spawnLocal: (options) => spawnDaemonSessionWith(options),
-        resumeLocal: (options) => resumeDaemonSessionWith(options),
+        spawnLocal: isSharedRuntime
+            ? spawnSharedWorker
+            : isLegacyOverrideMember
+                ? async () => ({ success: false, error: 'Legacy policy-override sessions cannot spawn host-owner daemon sessions.' })
+                : (options) => spawnDaemonSessionWith(options),
+        ...(!isSharedRuntime && !isLegacyOverrideMember
+            ? { resumeLocal: (options: Parameters<typeof resumeDaemonSessionWith>[0]) => resumeDaemonSessionWith(options) }
+            : {}),
         ...(host.onReportDone ? { onReportDone: host.onReportDone } : {}),
         sendMail: (sessionId, text) => mail.send(sessionId, text, 1),
         transcript: (opts) => client.readTranscript(opts),
@@ -396,7 +532,6 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         consumeQueuedReport: host.consumeQueuedReport,
         meter: host.meter,
     } : null;
-
     const sessionAuthToken = typeof (client as Partial<ApiSessionClient>).getAuthToken === 'function' ? client.getAuthToken() : '';
     const deliverSelfRoutine = typeof (client as Partial<ApiSessionClient>).sendUserTextMessage === 'function'
         ? (prompt: string, title: string) => {
@@ -404,6 +539,14 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             return true;
         }
         : undefined;
+    const stopSessionRoutines = isSharedRuntime && sessionAuthToken && deliverSelfRoutine && process.env.VITEST !== 'true'
+        ? startSessionRoutineRunner({
+            token: sessionAuthToken,
+            sessionId: client.sessionId,
+            deliverSelf: deliverSelfRoutine,
+            mail,
+        })
+        : null;
     const yulor: YulorToolPort = createHttpYulorPort({
         token: sessionAuthToken,
         sessionId: client.sessionId,
@@ -412,8 +555,14 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             const m = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
             return host?.machineId ?? m?.machineId ?? null;
         },
+        hubWorkerSessionIds: () => {
+            const m = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
+            return m?.orchestration?.role === 'hub' ? m.orchestration.workers.map((w) => w.sessionId) : [];
+        },
         mail,
         deliverSelf: deliverSelfRoutine,
+        actorRole,
+        isSharedRuntime,
     });
 
     const workspace: WorkspaceSessionHub = createWorkspaceSessionHub(
@@ -426,6 +575,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 const m = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
                 return host?.machineId ?? m?.machineId ?? null;
             },
+            sharedTerminalEnv: host?.sharedTerminalEnv,
         },
     );
 
@@ -447,6 +597,11 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             input => client.shareFile(input),
             yulor,
             workspace,
+            {
+                role: actorRole,
+                includeAdmin: includeAdminTools,
+                excludeAccountTools: isLegacyOverrideMember,
+            },
         );
         try {
             const transport = new StreamableHTTPServerTransport({
@@ -476,17 +631,32 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
 
     logger.debug(`[happyMCP] server:ready sessionId=${client.sessionId} url=${baseUrl.toString()}`);
 
+    const allowedYulorTools = new Set<string>(getYulorToolNamesForActor({
+        role: actorRole,
+        includeAdmin: includeAdminTools,
+        excludeAccountTools: isLegacyOverrideMember,
+    }));
     return {
         url: baseUrl.toString(),
         authToken,
+        actorRole,
+        includeAdminTools,
+        excludeAccountTools: isLegacyOverrideMember,
         toolNames: HAPPY_MCP_TOOL_NAMES.filter(name => {
             if (name === 'submit_handoff') return !!handoff;
             if (name === 'list_sessions' || name === 'send_to_session') return !!mail;
             if ((ORCHESTRATION_TOOL_NAMES as readonly string[]).includes(name)) return !!orchestration;
+            if (
+                (YULOR_ADMIN_TOOL_NAMES as readonly string[]).includes(name)
+                || (YULOR_ACCOUNT_TOKEN_TOOL_NAMES as readonly string[]).includes(name)
+            ) {
+                return allowedYulorTools.has(name);
+            }
             return true;
         }),
         stop: () => {
             logger.debug(`[happyMCP] server:stop sessionId=${client.sessionId}`);
+            stopSessionRoutines?.();
             workspace.dispose();
             server.close();
             server.closeAllConnections?.();

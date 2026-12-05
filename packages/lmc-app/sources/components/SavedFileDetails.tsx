@@ -15,6 +15,8 @@ import { useAllSessions } from '@/sync/storage';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { getFileAsset, downloadFileAsset, fileAssetBlob, deliverFileAsset, getFileDeliveries, decryptFileReceipt, createFileShare, getFileShares, revokeFileShare, FILE_PREVIEW_LIMIT, type OpenFileAsset } from '@/sync/apiFileAssets';
 import type { FileDelivery, FileShare } from 'lmc-wire';
+import { accountMe } from '@/sync/apiAccounts';
+import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
 import { t, getDateLocale } from '@/text';
 
 async function readPreview(file: OpenFileAsset, signal: AbortSignal) {
@@ -29,6 +31,8 @@ export function SavedFileDetails({ id }: { id: string }) {
     const { theme } = useUnistyles();
     const [tab, setTab] = React.useState<'preview' | 'share' | 'send'>('preview');
     const tabsId = React.useId();
+    const [accountSharing, setAccountSharing] = React.useState(false);
+    React.useEffect(() => { let active = true; void accountMe().then(v => { if (active) setAccountSharing(v.capabilities.fileSharing); }).catch(() => {}); return () => { active = false; }; }, []);
     const sessions = useAllSessions();
     const [file, setFile] = React.useState<OpenFileAsset | null>(null);
     const [error, setError] = React.useState('');
@@ -70,10 +74,7 @@ export function SavedFileDetails({ id }: { id: string }) {
         void getFileAsset(id).then(value => { if (alive.current && currentId.current === id) setFile(value); }).catch(error => { if (alive.current && currentId.current === id) setError(error.message); });
         void loadDeliveries();
         void loadShares().catch(() => {});
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            void loadDeliveries();
-        }, 15000);
+        const timer = setInterval(() => { void loadDeliveries(); }, 15000);
         return () => { alive.current = false; clearInterval(timer); controller.current?.abort(); };
     }, [id, loadDeliveries, loadShares]);
     React.useEffect(() => () => { if (preview && 'url' in preview) URL.revokeObjectURL(preview.url); }, [preview]);
@@ -118,6 +119,7 @@ export function SavedFileDetails({ id }: { id: string }) {
                     </View>
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                    {accountSharing && !file.shared && button(t('lmc.savedFiles.accountSharing'), () => openResourceSharing('file', id))}
                     {button(t('lmc.savedFiles.download'), () => void run(downloadingLabel, async () => {
                         controller.current = new AbortController(); setProgress(0);
                         await downloadFileAsset(file, bytes => { if (alive.current) setProgress(bytes); }, controller.current.signal);

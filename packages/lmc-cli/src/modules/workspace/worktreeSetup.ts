@@ -1,20 +1,7 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-
-function isInsideRoot(targetPath: string, rootPath: string): boolean {
-    const canon = (p: string) => {
-        try { return realpathSync(resolve(p)); } catch { return resolve(p); }
-    };
-    const root = canon(rootPath);
-    const target = canon(targetPath);
-    if (process.platform === 'win32') {
-        const r = root.toLowerCase();
-        const t = target.toLowerCase();
-        return t === r || t.startsWith(r.endsWith(sep) ? r : `${r}${sep}`);
-    }
-    return target === root || target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
-}
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { isInsideRoot } from '@/daemon/sharedAccountWorkspace';
 
 export const WORKTREE_CONFIG_FILENAMES = [
     'yulor.yaml',

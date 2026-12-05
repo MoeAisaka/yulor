@@ -1995,7 +1995,7 @@ export const de: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `Bei ~0,5 GB pro aktiver Sitzung benötigt Volllast (${total}) ca. ${gb} GB RAM.`,
             settingsRamUnlimitedNote: 'Das Gesamtlimit ist deaktiviert (unbegrenzt); behalten Sie den Arbeitsspeicher im Blick.',
             settingsTotalOrderWarning: 'Hinweis: Ein Kontolimit übersteigt das Gesamtlimit; das Gesamtlimit greift zuerst.',
-            settingsResetDefault: 'Standard (6/12/30)',
+            settingsResetDefault: 'Standard (Unbegrenzt)',
             settingsSaved: 'Sitzungslimits gespeichert und sofort aktiv',
             settingsUpgradeRequired: 'Aktualisieren Sie zuerst den Agent auf diesem Gerät, um Limits remote anzupassen',
         },

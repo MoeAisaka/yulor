@@ -2,6 +2,7 @@ import { AuthCredentials } from '@/auth/tokenStorage';
 import { backoff } from '@/utils/time';
 import { getServerUrl } from './serverConfig';
 import { getLmcClientId } from './apiSocket';
+import { accountRequest } from './apiAccounts';
 
 export interface UsageDataPoint {
     timestamp: number;
@@ -128,4 +129,61 @@ export function calculateTotals(usage: UsageDataPoint[]): {
     }
     
     return result;
+}
+
+
+export interface TeamUserUsageRow {
+    accountId: string;
+    username: string;
+    role: 'admin' | 'member';
+    enabled: boolean;
+    totals: {
+        input: number;
+        output: number;
+        cacheRead: number;
+        cacheWrite: number;
+        totalTokens: number;
+        requests: number;
+        sessions: number;
+    };
+    engines: Record<string, { tokens: number; requests: number }>;
+    models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
+    hourlyActivity: Array<{ hour: number; requests: number; tokens: number }>;
+    frequency: {
+        requestsPerHour: number;
+        peakRequestsPerHour: number;
+        requestsLastHour: number;
+    };
+    memory: {
+        activeSessions: number;
+        liveMemoryBytes: number;
+        peakMemoryBytes: number;
+    };
+    traffic: {
+        rxBytes: number;
+        txBytes: number;
+        attachmentBytes: number;
+        totalBytes: number;
+    };
+}
+
+export interface TeamUsageBreakdownResponse {
+    users: TeamUserUsageRow[];
+    range: { start: number; end: number };
+    generatedAt: number;
+    truncated?: boolean;
+}
+
+export async function fetchTeamUsageBreakdown(
+    start: number,
+    end: number,
+): Promise<TeamUsageBreakdownResponse> {
+    return accountRequest<TeamUsageBreakdownResponse>('/v2/usage/team-breakdown', {
+        method: 'POST',
+        body: JSON.stringify({
+            start,
+            end,
+            tzOffsetMinutes: new Date().getTimezoneOffset(),
+        }),
+    });
 }

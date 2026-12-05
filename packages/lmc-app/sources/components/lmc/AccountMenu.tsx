@@ -1,6 +1,6 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
 import * as React from 'react';
-import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Image, Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -15,6 +15,10 @@ import { openLmcSettings, type LmcSettingsSection } from './settings/LmcSettings
 import { t } from '@/text';
 import { AccountQuotaCards } from './AccountQuotaCards';
 import { useAccountQuota } from '@/sync/useAccountQuota';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { useProfile } from '@/sync/storage';
+import { getAvatarUrl, getDisplayName } from '@/sync/profile';
+import { lmcColors } from './lmcColors';
 
 export interface AccountMenuAnchor {
     x: number;
@@ -84,7 +88,14 @@ const AccountMenuQuotaSection = React.memo(function AccountMenuQuotaSection() {
  * the modal layer so the backdrop closes it; positioned just above the row.
  */
 export function AccountMenu({ anchor, onClose }: { anchor: AccountMenuAnchor; onClose?: () => void }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
     const auth = useAuth();
+    const profile = useProfile();
+    const currentAccount = useCurrentLmcAccount();
+    const showQuota = currentAccount.showQuota;
+    const displayName = getDisplayName(profile) || currentAccount.username || 'Yulor';
+    const avatarUrl = getAvatarUrl(profile);
     const { width: windowWidth, height } = useWindowDimensions();
     // Keep the bubble above its avatar, and cap long content at the available height.
     const gap = 8;
@@ -116,7 +127,25 @@ export function AccountMenu({ anchor, onClose }: { anchor: AccountMenuAnchor; on
                 {/* Keep content at its original 12px inset, with the overlay scrollbar
                     in the outer 8px lane instead of on top of quota cards. */}
                 <ScrollView testID="account-menu-scroll" showsVerticalScrollIndicator style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 2 }}>
-                <AccountMenuQuotaSection />
+                {showQuota ? (
+                    <AccountMenuQuotaSection />
+                ) : (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 8 }}>
+                        <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                            {avatarUrl
+                                ? <Image source={{ uri: avatarUrl }} style={{ width: 34, height: 34 }} />
+                                : <Text style={{ fontSize: 14, color: '#fff', ...Typography.default('semiBold') }}>{displayName.trim().charAt(0).toUpperCase()}</Text>}
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {displayName}
+                            </Text>
+                            <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                {[currentAccount.username ? `@${currentAccount.username}` : null, currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null].filter(Boolean).join(' · ') || t('lmc.menu.settings')}
+                            </Text>
+                        </View>
+                    </View>
+                )}
                 <View style={styles.divider} />
                 <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />

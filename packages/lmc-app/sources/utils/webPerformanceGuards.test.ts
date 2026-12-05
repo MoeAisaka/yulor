@@ -1,25 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isWebDocumentHidden } from './webVisibility';
+import { describe, expect, it } from 'vitest';
 
 const src = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8');
 const stripComments = (code: string) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 
-describe('Web GPU / CPU / background-tab performance guards', () => {
-    afterEach(() => {
-        vi.unstubAllGlobals();
-    });
+const legacyPageHiddenAttr = ['data-lmc-page', 'hidden'].join('-');
+const legacyWindowIdleAttr = ['data-lmc-window', 'idle'].join('-');
+const legacyPageHiddenKey = ['lmcPage', 'Hidden'].join('');
+const legacyWindowIdleKey = ['lmcWindow', 'Idle'].join('');
+const legacyBlurIdleConst = ['WINDOW_BLUR', 'IDLE_MS'].join('_');
+const legacyWebHiddenHelper = ['isWebDocument', 'Hidden'].join('');
 
-    it('detects document.hidden safely across web and non-DOM runtimes', () => {
-        expect(isWebDocumentHidden()).toBe(false);
-        vi.stubGlobal('document', { hidden: true });
-        expect(isWebDocumentHidden()).toBe(true);
-        vi.stubGlobal('document', { hidden: false });
-        expect(isWebDocumentHidden()).toBe(false);
-    });
-
-    it('keeps composer working rainbow perimeter-tracking, contour-masked bloom blur-free, uncapped on wide displays, and hidden-pausable', () => {
+describe('Web GPU / CPU performance guards without background/blur freeze', () => {
+    it('keeps composer working rainbow perimeter-tracking, contour-masked bloom blur-free, uncapped on wide displays, and never paused on blur/hide', () => {
         const rainbowCss = stripComments(src('utils/lmcRainbow.ts'));
         expect(rainbowCss).not.toContain('100vmax');
         expect(rainbowCss).not.toContain('min(1024px');
@@ -33,8 +27,10 @@ describe('Web GPU / CPU / background-tab performance guards', () => {
         expect(rainbowCss).toContain('@keyframes lmc-rainbow-orbit');
         expect(rainbowCss).toContain('@keyframes lmc-rainbow-breathe');
         expect(rainbowCss).toContain('data-lmc-bloom="true"');
-        expect(rainbowCss).toContain('data-lmc-page-hidden="true"');
         expect(rainbowCss).toContain('data-lmc-motion="off"');
+        expect(rainbowCss).not.toContain(legacyPageHiddenAttr);
+        expect(rainbowCss).not.toContain(legacyWindowIdleAttr);
+        expect(rainbowCss).not.toContain('animation-play-state: paused');
 
         const agentInput = src('components/AgentInput.tsx');
         const rainbowMounts = agentInput.match(/lmcRainbow:\s*'true'/g) ?? [];
@@ -69,18 +65,23 @@ describe('Web GPU / CPU / background-tab performance guards', () => {
         expect(src('components/lmc/SessionToolOverlay.tsx')).toContain('zIndex: 1080');
     });
 
-    it('defines compositor-only Web status animations and global hidden-tab animation pause', () => {
-        const themeCss = src('theme.css');
+    it('defines compositor-only Web status animations while keeping reduced-motion guards and removing hidden/blur freeze rules', () => {
+        const themeCss = stripComments(src('theme.css'));
         expect(themeCss).toContain('@keyframes lmc-ring-spin');
         expect(themeCss).toContain('@keyframes lmc-ring-pulse');
         expect(themeCss).toContain('@keyframes lmc-dot-pulse');
         expect(themeCss).toContain('@keyframes lmc-skeleton-pulse');
-        expect(themeCss).toContain('html[data-lmc-page-hidden="true"] *');
-        expect(themeCss).toContain('animation-play-state: paused !important');
+        expect(themeCss).toContain('html[data-lmc-motion="off"]');
+        expect(themeCss).toContain('@media (prefers-reduced-motion: reduce)');
+        expect(themeCss).not.toContain(legacyPageHiddenAttr);
+        expect(themeCss).not.toContain(legacyWindowIdleAttr);
+        expect(themeCss).not.toContain('animation-play-state: paused');
 
-        const runtime = src('components/lmc/PersonalizationRuntime.tsx');
-        expect(runtime).toContain('lmcPageHidden');
-        expect(runtime).toContain('visibilitychange');
+        const runtime = stripComments(src('components/lmc/PersonalizationRuntime.tsx'));
+        expect(runtime).toContain('root.dataset.lmcMotion = motion');
+        expect(runtime).not.toContain(legacyPageHiddenKey);
+        expect(runtime).not.toContain(legacyWindowIdleKey);
+        expect(runtime).not.toContain(legacyBlurIdleConst);
     });
 
     it('keeps Web status indicators off Reanimated rAF loops and avoids box-shadow animation repaints', () => {
@@ -105,18 +106,16 @@ describe('Web GPU / CPU / background-tab performance guards', () => {
         expect(indicator).toContain('ease-in-out');
     });
 
-    it('keeps foreground animations smooth while preserving unfocused idle freeze, zero-clone session switching, and retired /settings/usage', () => {
+    it('keeps animations smooth, zero-clone session switching, live 2s activity accumulator, and retired /settings/usage', () => {
         const themeCss = stripComments(src('theme.css'));
         expect(themeCss).toContain('lmc-ring-spin 1.05s linear infinite');
         expect(themeCss).toContain('lmc-ring-pulse 1.8s ease-in-out infinite');
         expect(themeCss).toContain('lmc-dot-pulse 2s ease-in-out infinite');
         expect(themeCss).not.toContain('steps(');
-        expect(themeCss).toContain('html[data-lmc-window-idle="true"] *');
         expect(themeCss).toContain('contain: layout style');
 
         const rainbowCss = stripComments(src('utils/lmcRainbow.ts'));
         expect(rainbowCss).not.toContain('steps(');
-        expect(rainbowCss).toContain('data-lmc-window-idle="true"');
 
         const usageRoute = stripComments(src('app/(app)/settings/usage.tsx'));
         expect(usageRoute).toContain("router.replace('/')");
@@ -125,10 +124,6 @@ describe('Web GPU / CPU / background-tab performance guards', () => {
 
         const usageDialog = stripComments(src('components/lmc/UsageDialog.tsx'));
         expect(usageDialog).not.toContain('@/app/(app)/settings/usage');
-
-        const runtime = src('components/lmc/PersonalizationRuntime.tsx');
-        expect(runtime).toContain('lmcWindowIdle');
-        expect(runtime).toContain('WINDOW_BLUR_IDLE_MS');
 
         const reveal = stripComments(src('components/lmc/useSessionReveal.ts'));
         expect(reveal).not.toContain('cloneNode');
@@ -141,7 +136,9 @@ describe('Web GPU / CPU / background-tab performance guards', () => {
         expect(markdownView).toContain('loading="lazy"');
         expect(markdownView).toContain('decoding="async"');
 
-        const syncSource = src('sync/sync.ts');
+        const syncSource = stripComments(src('sync/sync.ts'));
+        expect(syncSource).toContain('new ActivityUpdateAccumulator(this.flushActivityUpdates.bind(this), 2000)');
         expect(syncSource).toContain('this.encryptionCache.clearSessionCache(evicted)');
+        expect(syncSource).not.toContain(legacyWebHiddenHelper);
     });
 });

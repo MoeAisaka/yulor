@@ -2,6 +2,8 @@ import type { Metadata } from './storageTypes';
 import type { ModelMode } from '@/components/modelModeOptions';
 import { getAvailableModels } from '@/components/modelModeOptions';
 import type { SwitchableEngine } from './engineSwitch';
+import type { EffectiveMemberPolicy } from './apiAccounts';
+import { filterModelsByPolicy } from '@/utils/lmc/memberModelPolicy';
 
 export type EngineModelGroup = {
     engine: SwitchableEngine;
@@ -32,6 +34,7 @@ export function engineModelGroups(
     translate: (key: any) => string,
     selectedKey?: string | null,
     allowedEngines?: readonly SwitchableEngine[] | null,
+    modelPolicy?: EffectiveMemberPolicy | null,
 ): EngineModelGroup[] | null {
     if (flavor !== 'claude' && flavor !== 'codex' && flavor !== 'agy') return null;
     if (flavor === 'agy' && !metadata?.sessionCapabilities?.engineHandoff) return null;
@@ -42,16 +45,14 @@ export function engineModelGroups(
     if (!engines.includes(flavor)) engines.unshift(flavor);
     const filteredEngines = allowedSet ? engines.filter((engine) => allowedSet.has(engine)) : engines;
     return ([flavor, ...filteredEngines.filter(engine => engine !== flavor)] as SwitchableEngine[]).map(engine => ({
-        engine,
-        label: ENGINE_NAMES[engine],
-        current: engine === flavor,
-        models: getAvailableModels(
+        engine, label: ENGINE_NAMES[engine], current: engine === flavor,
+        models: filterModelsByPolicy(
             engine,
-            engine === flavor ? metadata : { ...metadata, models: undefined } as Metadata,
-            translate,
-            engine === flavor ? selectedKey : undefined,
+            getAvailableModels(engine, engine === flavor ? metadata : { ...metadata, models: undefined } as Metadata, translate, engine === flavor ? selectedKey : undefined),
+            modelPolicy,
         ),
     })).filter(group => group.models.length > 0);
+
 }
 
 /** The engine that would run a given model key, or null when no group claims it. */

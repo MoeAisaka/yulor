@@ -17,6 +17,7 @@ import { openExternalUrl } from '@/utils/openExternalUrl';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { useLocalSettingMutable, useSetting } from '@/sync/storage';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useMultiClick } from '@/hooks/useMultiClick';
 import { Modal } from '@/modal';
 import { useSettingsNavigation } from './settingsNavigation';
@@ -104,6 +105,7 @@ export function AboutPane({ onNavigate }: { onNavigate?: () => void }) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const settingsNav = useSettingsNavigation();
+    const currentAccount = useCurrentLmcAccount();
     const preferredLanguage = useSetting('preferredLanguage');
     const activeLanguage = typeof preferredLanguage === 'string' && preferredLanguage in SUPPORTED_LANGUAGES
         ? preferredLanguage
@@ -115,6 +117,7 @@ export function AboutPane({ onNavigate }: { onNavigate?: () => void }) {
     const [devModeEnabled, setDevModeEnabled] = useLocalSettingMutable('devModeEnabled');
     const [queryEnabled, setQueryEnabled] = React.useState(() => Platform.OS === 'web' && webInputProbeQueryEnabled());
     const enabled = devModeEnabled || queryEnabled;
+    const showDeveloperControls = currentAccount.isAdmin || enabled;
 
     const changeDeveloperMode = (next: boolean) => {
         if (Platform.OS === 'web') {
@@ -125,6 +128,7 @@ export function AboutPane({ onNavigate }: { onNavigate?: () => void }) {
         setDevModeEnabled(next);
     };
     const tapVersion = useMultiClick(() => {
+        if (!currentAccount.isAdmin && !enabled) return;
         const next = !enabled;
         changeDeveloperMode(next);
         Modal.alert(next ? t('lmc.about.devModeOn') : t('lmc.about.devModeOff'));
@@ -198,17 +202,19 @@ export function AboutPane({ onNavigate }: { onNavigate?: () => void }) {
                     detail={appVersion}
                     leftElement={<Ionicons name="code-slash-outline" size={18} color={theme.colors.textSecondary} />}
                     showChevron={false}
-                    showDivider={true}
+                    showDivider={showDeveloperControls}
                     onPress={tapVersion}
                 />
-                <Item
-                    title={t('lmc.about.developerMode')}
-                    subtitle={t('lmc.about.developerModeSubtitle')}
-                    rightElement={<Switch value={enabled} onValueChange={changeDeveloperMode} />}
-                    showChevron={false}
-                    showDivider={enabled}
-                />
-                {enabled && (
+                {showDeveloperControls && (
+                    <Item
+                        title={t('lmc.about.developerMode')}
+                        subtitle={t('lmc.about.developerModeSubtitle')}
+                        rightElement={<Switch value={enabled} onValueChange={changeDeveloperMode} />}
+                        showChevron={false}
+                        showDivider={enabled}
+                    />
+                )}
+                {showDeveloperControls && enabled && (
                     <Item
                         title={t('lmc.about.devTools')}
                         showDivider={false}

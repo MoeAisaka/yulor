@@ -1995,7 +1995,7 @@ export const fr: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `À ~0,5 Go par session active, la pleine charge (${total}) utilise ~${gb} Go de RAM.`,
             settingsRamUnlimitedNote: 'La limite totale de la machine est désactivée ; surveillez la mémoire vive.',
             settingsTotalOrderWarning: 'Remarque : une limite par compte dépasse le total machine, qui s’appliquera en premier.',
-            settingsResetDefault: 'Défaut (6/12/30)',
+            settingsResetDefault: 'Défaut (Illimité)',
             settingsSaved: 'Limites enregistrées et appliquées immédiatement',
             settingsUpgradeRequired: 'Mettez d’abord à jour l’Agent de cet appareil pour ajuster les limites à distance',
         },

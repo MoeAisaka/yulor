@@ -1,0 +1,354 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
+import {
+    prepareAgySharedAccountIsolation,
+    prepareCodexSharedAccountHome,
+} from './sharedAccountIsolation';
+import { startSharedAccountPolicyRuntime, type SharedAccountPolicyRuntime } from './sharedAccountPolicyProxy';
+import {
+    ALL_MEMBER_GLOBAL_RULES_MD,
+    buildIsolatedSshEnv,
+    computeSshPublicKeyFingerprint,
+    ensureSharedAccountSsh,
+    removeSharedLanDevice,
+    SHARED_LAN_DEVICES_BEGIN,
+    SHARED_RULES_BEGIN,
+    syncSharedUserRulesFiles,
+    validateLanSshTarget,
+} from './sharedUserEnv';
+
+describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
+    const tempDirs: string[] = [];
+    const runtimes: SharedAccountPolicyRuntime[] = [];
+    const cleanups: Array<() => void> = [];
+
+    const makeTempDir = (prefix: string): string => {
+        const dir = mkdtempSync(join(os.tmpdir(), prefix));
+        tempDirs.push(dir);
+        return dir;
+    };
+
+    afterEach(async () => {
+        while (runtimes.length > 0) {
+            await runtimes.pop()!.stop();
+        }
+        while (cleanups.length > 0) {
+            try {
+                cleanups.pop()!();
+            } catch {}
+        }
+        while (tempDirs.length > 0) {
+            rmSync(tempDirs.pop()!, { recursive: true, force: true });
+        }
+    });
+
+    it('generates dedicated per-user Ed25519 keypair, isolated SSH config, and blocking wrappers', () => {
+        const root = makeTempDir('lmc-ssh-iso-');
+        const lmcHome = join(root, 'lmc-home');
+        const hostHome = join(root, 'host-home');
+        const sharedRoot = join(root, 'SharedUsers');
+        mkdirSync(lmcHome, { recursive: true });
+        mkdirSync(join(hostHome, '.ssh'), { recursive: true });
+        writeFileSync(join(hostHome, '.ssh', 'id_ed25519'), 'HOST_OWNER_PRIVATE_KEY');
+        writeFileSync(
+            join(lmcHome, 'shared-account-policies.json'),
+            JSON.stringify({ schemaVersion: 2, defaultPolicy: { workspaceRoot: sharedRoot } }),
+        );
+
+        const first = ensureSharedAccountSsh({
+            accountId: 'acct_alice_01',
+            accountUsername: 'alice',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        });
+        expect(first.keyGenerated).toBe(true);
+        expect(first.publicKey).toMatch(/^ssh-ed25519\s+[A-Za-z0-9+/=]+\s+yulor-alice$/);
+        expect(first.fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]+$/);
+        expect(computeSshPublicKeyFingerprint(first.publicKey)).toBe(first.fingerprint);
+        expect(existsSync(first.privateKeyPath)).toBe(true);
+        expect(readFileSync(first.privateKeyPath, 'utf8')).not.toContain('HOST_OWNER_PRIVATE_KEY');
+
+        const cfg = readFileSync(first.configPath, 'utf8');
+        expect(cfg).toContain('IdentitiesOnly yes');
+        expect(cfg).toContain('IdentityAgent none');
+        expect(cfg).toContain('ForwardAgent no');
+        expect(cfg).toContain(first.privateKeyPath.replace(/\\/g, '/'));
+
+        // Idempotent second call keeps the same keypair.
+        const second = ensureSharedAccountSsh({
+            accountId: 'acct_alice_01',
+            accountUsername: 'alice',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        });
+        expect(second.keyGenerated).toBe(false);
+        expect(second.publicKey).toBe(first.publicKey);
+
+        // Isolated SSH env prepends wrapper binDir and clears SSH_AUTH_SOCK.
+        const sshEnv = buildIsolatedSshEnv(first, { basePath: '/usr/bin:/bin' });
+        expect(sshEnv.PATH.startsWith(first.binDir)).toBe(true);
+        expect(sshEnv.SSH_AUTH_SOCK).toBe('');
+        expect(sshEnv.GIT_SSH_COMMAND).toContain(first.binDir);
+
+        // POSIX wrapper actively refuses host ~/.ssh access and -A agent forwarding.
+        if (process.platform !== 'win32') {
+            const sshWrapper = join(first.binDir, 'ssh');
+            let blockedCode = 0;
+            let blockedErr = '';
+            try {
+                execFileSync(sshWrapper, ['-i', join(hostHome, '.ssh', 'id_ed25519'), 'user@192.0.2.10'], {
+                    stdio: 'pipe',
+                });
+            } catch (err: any) {
+                blockedCode = err.status;
+                blockedErr = String(err.stderr ?? '');
+            }
+            expect(blockedCode).toBe(126);
+            expect(blockedErr).toContain('Refused');
+
+            let agentCode = 0;
+            try {
+                execFileSync(sshWrapper, ['-A', 'user@192.0.2.10'], { stdio: 'pipe' });
+            } catch (err: any) {
+                agentCode = err.status;
+            }
+            expect(agentCode).toBe(126);
+
+            // Space-separated -o options, -J ProxyJump, and .. traversal must also be blocked (P1-C2).
+            for (const bypassArgs of [
+                ['-o', 'IdentityFile ~/.ssh/id_ed25519', 'user@192.0.2.10'],
+                ['-o', 'ProxyCommand sh -c id', 'user@192.0.2.10'],
+                ['-J', 'jump@192.0.2.20', 'user@192.0.2.10'],
+                ['-i', `${first.sshDir}/../../.ssh/id_ed25519`, 'user@192.0.2.10'],
+            ]) {
+                let code = 0;
+                try {
+                    execFileSync(sshWrapper, bypassArgs, { stdio: 'pipe' });
+                } catch (err: any) {
+                    code = err.status;
+                }
+                expect(code).toBe(126);
+            }
+        }
+    });
+
+    it('rejects loopback, link-local, and host-local targets in LAN SSH validation', async () => {
+        const ownIps = new Set(['127.0.0.1', '::1', '192.0.2.50', '198.51.100.12']);
+        for (const badHost of ['localhost', '127.0.0.1', '127.0.1.1', '::1', '0::1', '::0:1', '::ffff:7f00:1', '::127.0.0.1', '::ffff:192.0.2.50', 'fe80::1', '0.0.0.0', '169.254.1.2', '192.0.2.50', 'my-host', 'my-host.local']) {
+            const res = await validateLanSshTarget({
+                alias: 'my-pc',
+                host: badHost,
+                username: 'alice',
+                hostOwnIps: ownIps,
+                hostName: 'my-host',
+                skipDnsCheck: true,
+            });
+            expect(res.ok).toBe(false);
+        }
+
+        const okRes = await validateLanSshTarget({
+            alias: 'work-pc',
+            host: '192.0.2.99',
+            port: 2222,
+            username: 'alice',
+            os: 'windows',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            skipDnsCheck: true,
+        });
+        expect(okRes).toEqual({
+            ok: true,
+            alias: 'work-pc',
+            host: '192.0.2.99',
+            resolvedIp: '192.0.2.99',
+            port: 2222,
+            username: 'alice',
+            os: 'windows',
+        });
+    });
+
+    it('syncs clean all-member rules into AGENTS.md and CLAUDE.md while preserving user custom notes', () => {
+        const root = makeTempDir('lmc-rules-sync-');
+        const userRoot = join(root, 'alice-user');
+        mkdirSync(userRoot, { recursive: true });
+
+        const customFooter = '\n## My Custom Team Rule\nAlways use pnpm in my projects.\n';
+        writeFileSync(join(userRoot, 'AGENTS.md'), customFooter);
+
+        const synced = syncSharedUserRulesFiles({
+            userRoot,
+            spaceId: 'member-alice',
+            devices: [
+                {
+                    alias: 'alice-pc',
+                    host: '192.0.2.42',
+                    port: 22,
+                    username: 'alice',
+                    os: 'windows',
+                    verifiedAt: '2026-12-02T12:00:00.000Z',
+                    lastTestStatus: 'ok',
+                },
+            ],
+            sshConfigPath: join(userRoot, '.ssh', 'config'),
+        });
+
+        const agentsText = readFileSync(synced.agentsMdPath, 'utf8');
+        const claudeText = readFileSync(synced.claudeMdPath, 'utf8');
+        expect(agentsText).toContain(SHARED_RULES_BEGIN);
+        expect(agentsText).toContain(SHARED_LAN_DEVICES_BEGIN);
+        expect(agentsText).toContain('member-alice');
+        expect(agentsText).toContain('`alice-pc`');
+        expect(agentsText).toContain('Always use pnpm in my projects.');
+        expect(claudeText).toContain(ALL_MEMBER_GLOBAL_RULES_MD.slice(0, 40));
+        expect(claudeText).toContain('`alice-pc`');
+
+        // Re-sync with updated device list updates managed block without duplicating or dropping custom text.
+        syncSharedUserRulesFiles({
+            userRoot,
+            spaceId: 'member-alice',
+            devices: [],
+            sshConfigPath: join(userRoot, '.ssh', 'config'),
+        });
+        const updatedAgents = readFileSync(synced.agentsMdPath, 'utf8');
+        expect(updatedAgents.split(SHARED_RULES_BEGIN)).toHaveLength(2);
+        expect(updatedAgents).not.toContain('`alice-pc`');
+        expect(updatedAgents).toContain('Always use pnpm in my projects.');
+    });
+
+    it('isolates Codex CODEX_HOME (auth.json link only, clean AGENTS.md, sanitized config.toml) and Agy .ssh link', async () => {
+        const root = makeTempDir('lmc-3engine-iso-');
+        const lmcHome = join(root, 'lmc-home');
+        const hostHome = join(root, 'host-home');
+        const hostCodexHome = join(hostHome, '.codex');
+        const sharedRoot = join(root, 'SharedUsers');
+        mkdirSync(lmcHome, { recursive: true });
+        mkdirSync(hostCodexHome, { recursive: true });
+        mkdirSync(join(hostHome, '.gemini', 'antigravity-cli', 'bin'), { recursive: true });
+        mkdirSync(join(hostHome, '.gemini', 'antigravity-cli', 'builtin'), { recursive: true });
+
+        // Host private rules & secrets + unified host installation_id
+        writeFileSync(join(hostCodexHome, 'auth.json'), JSON.stringify({ access_token: 'LIVE_OAUTH_TOKEN' }));
+        writeFileSync(join(hostCodexHome, 'installation_id'), 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+        writeFileSync(join(hostHome, '.gemini', 'antigravity-cli', 'installation_id'), '99999999-8888-7777-6666-555555555555');
+        writeFileSync(join(hostCodexHome, 'AGENTS.md'), '# HOST OWNER PRIVATE RULES\nSECRET_OWNER_NOTE_DO_NOT_LEAK\n');
+        writeFileSync(
+            join(hostCodexHome, 'config.toml'),
+            [
+                'model = "gpt-6-astra"',
+                'model_reasoning_effort = "high"',
+                '',
+                '[mcp_servers.host_private]',
+                'url = "https://private.example.invalid/mcp"',
+                '',
+            ].join('\n'),
+        );
+        writeFileSync(join(hostHome, '.gemini', 'AGENTS.md'), '# HOST OWNER AGY PRIVATE RULES\nSECRET_OWNER_NOTE_DO_NOT_LEAK\n');
+        writeFileSync(
+            join(lmcHome, 'shared-account-policies.json'),
+            JSON.stringify({ schemaVersion: 2, defaultPolicy: { workspaceRoot: sharedRoot } }),
+        );
+
+        // Pre-seed a stale auto-generated installation_id inside isolated codex-home to prove strict replacement
+        const staleCodexDir = join(lmcHome, 'shared-profiles', 'acct_member_iso', 'codex-home');
+        mkdirSync(staleCodexDir, { recursive: true });
+        writeFileSync(join(staleCodexDir, 'installation_id'), 'stale-different-id');
+
+        const codexRt = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_member_iso',
+            accountUsername: 'member1',
+            workspaceDir: join(sharedRoot, 'member1-proj'),
+            engine: 'codex',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            codexHomeDir: hostCodexHome,
+        });
+        runtimes.push(codexRt);
+
+        expect(codexRt.env.CODEX_HOME).toBeTruthy();
+        expect(codexRt.env.CODEX_HOME).not.toBe(hostCodexHome);
+        expect(codexRt.env.SSH_AUTH_SOCK).toBe('');
+        expect(codexRt.env.GITHUB_TOKEN).toBe('');
+        expect(codexRt.env.NPM_TOKEN).toBe('');
+        expect(codexRt.env.PATH.startsWith(codexRt.env.LMC_USER_SSH_BIN_DIR)).toBe(true);
+
+        // Full local toolchain isolation (Git, TMP, XDG, npm, pip, gh, docker, port range)
+        expect(codexRt.env.GIT_CONFIG_GLOBAL).toBe(join(codexRt.userRoot!, '.gitconfig'));
+        expect(codexRt.env.GIT_CONFIG_NOSYSTEM).toBe('1');
+        expect(codexRt.env.TMPDIR).toBe(join(codexRt.userRoot!, 'tmp'));
+        expect(codexRt.env.NPM_CONFIG_USERCONFIG).toBe(join(codexRt.userRoot!, '.npmrc'));
+        expect(codexRt.env.XDG_CONFIG_HOME).toBe(join(codexRt.userRoot!, '.config'));
+        expect(codexRt.portRange).toBeTruthy();
+        expect(Number(codexRt.env.LMC_USER_PORT_START)).toBe(codexRt.portRange!.start);
+        expect(Number(codexRt.env.LMC_USER_PORT_END)).toBe(codexRt.portRange!.end);
+        const gitCfg = readFileSync(codexRt.env.GIT_CONFIG_GLOBAL, 'utf8');
+        expect(gitCfg).toContain('helper =');
+        expect(gitCfg).toContain('member1@local.yulor');
+
+        const isolatedAgents = readFileSync(join(codexRt.env.CODEX_HOME, 'AGENTS.md'), 'utf8');
+        expect(isolatedAgents).toContain(SHARED_RULES_BEGIN);
+        expect(isolatedAgents).toContain(`${codexRt.portRange!.start}`);
+        expect(isolatedAgents).not.toContain('SECRET_OWNER_NOTE_DO_NOT_LEAK');
+
+        const isolatedConfig = readFileSync(join(codexRt.env.CODEX_HOME, 'config.toml'), 'utf8');
+        expect(isolatedConfig).toContain('model = "gpt-6-astra"');
+        expect(isolatedConfig).not.toContain('host_private');
+        expect(isolatedConfig).toContain('plugins = false');
+
+        const authLinkStat = lstatSync(join(codexRt.env.CODEX_HOME, 'auth.json'));
+        expect(authLinkStat.isSymbolicLink() || authLinkStat.isFile()).toBe(true);
+        expect(readFileSync(join(codexRt.env.CODEX_HOME, 'auth.json'), 'utf8')).toContain('LIVE_OAUTH_TOKEN');
+        expect(readFileSync(join(codexRt.env.CODEX_HOME, 'installation_id'), 'utf8')).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+
+        // Agy profile gets clean .gemini/AGENTS.md, unified host installation_id, and .ssh link
+        const agyIso = prepareAgySharedAccountIsolation({
+            accountId: 'acct_member_iso',
+            workspaceDir: join(sharedRoot, 'member1-proj'),
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            userRoot: codexRt.userRoot,
+            userSshDir: codexRt.userSshDir,
+            sshConfigPath: codexRt.userSshConfigPath,
+            portRange: codexRt.portRange,
+        });
+        cleanups.push(() => agyIso.cleanupLinksForTesting?.());
+
+        expect(agyIso.installationIdLinked).toBe(true);
+        expect(readFileSync(join(agyIso.agyCliHomeDir, 'installation_id'), 'utf8')).toBe('99999999-8888-7777-6666-555555555555');
+        const agyRules = readFileSync(join(agyIso.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8');
+        expect(agyRules).toContain(SHARED_RULES_BEGIN);
+        expect(agyRules).toContain(`${codexRt.portRange!.start}`);
+        expect(agyRules).not.toContain('SECRET_OWNER_NOTE_DO_NOT_LEAK');
+        expect(lstatSync(join(agyIso.profileHomeDir, '.ssh')).isSymbolicLink()).toBe(true);
+
+        // Standalone prepareCodexSharedAccountHome works idempotently too.
+        const codexHome2 = prepareCodexSharedAccountHome({
+            accountId: 'acct_member_iso',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            hostCodexHomeDir: hostCodexHome,
+        });
+        expect(codexHome2.authLinked).toBe(true);
+        expect(codexHome2.installationIdLinked).toBe(true);
+
+        // removeSharedLanDevice cleanly handles absent alias.
+        const rem = removeSharedLanDevice({
+            accountId: 'acct_member_iso',
+            accountUsername: 'member1',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            alias: 'nonexistent',
+        });
+        expect(rem.removed).toBe(false);
+    });
+});

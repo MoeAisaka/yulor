@@ -7,18 +7,21 @@ import { registerMarketplaceRoutes } from './routes';
 import { openMarketplaceSecret, sealMarketplaceSecret } from './crypto';
 import { marketplaceStore } from './store';
 
-describe('Personal Edition marketplace store and Fastify routes', () => {
+describe('marketplace store, blind managed secrets, and Fastify routes', () => {
     const prevDataDir = process.env.DATA_DIR;
     const prevMasterKey = process.env.LMC_MASTER_KEY;
     let tempDir = '';
 
     const ORIGIN = 'https://yulor.example.test';
     const TOKENS: Record<string, { userId: string; kind: string }> = {
-        'owner-web-token': { userId: 'acct_owner', kind: 'web' },
-        'owner-device-token': { userId: 'acct_owner', kind: 'device' },
+        'admin-web-token': { userId: 'acct_admin', kind: 'web' },
+        'member-web-token': { userId: 'acct_member', kind: 'web' },
+        'member-session-token': { userId: 'acct_member', kind: 'session' },
+        'admin-device-token': { userId: 'acct_admin', kind: 'device' },
     };
-    const ACCOUNTS: Record<string, { id: string; enabled: boolean }> = {
-        acct_owner: { id: 'acct_owner', enabled: true },
+    const ACCOUNTS: Record<string, { id: string; role: 'admin' | 'member'; enabled: boolean }> = {
+        acct_admin: { id: 'acct_admin', role: 'admin', enabled: true },
+        acct_member: { id: 'acct_member', role: 'member', enabled: true },
     };
 
     beforeEach(() => {
@@ -40,174 +43,261 @@ describe('Personal Edition marketplace store and Fastify routes', () => {
         registerMarketplaceRoutes(app, {
             origin: ORIGIN,
             verifyToken: async (token) => TOKENS[token] ?? null,
-            loadAccount: async (userId) => ACCOUNTS[userId] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            listTeamAccounts: async () => [
+                { id: 'acct_admin', username: 'owner', role: 'admin', enabled: true, createdAt: 1700000000000 },
+                { id: 'acct_member', username: 'alice', role: 'member', enabled: true, createdAt: 1700000001000 },
+            ],
         });
         return app;
     }
 
-    it('binds sealed personal secrets to per-account AAD so ciphertext cannot be replayed across accounts', () => {
-        const sealed = sealMarketplaceSecret('super-secret-token-123', 'acct_owner:sub-item:github:token');
+    it('binds sealed secrets to per-account AAD so ciphertext cannot be replayed across accounts', () => {
+        const sealed = sealMarketplaceSecret('super-secret-token-123', 'acct_member:managed-secret:YUNXIAO_TOKEN');
         expect(sealed).not.toContain('super-secret-token-123');
-        expect(openMarketplaceSecret(sealed, 'acct_owner:sub-item:github:token')).toBe('super-secret-token-123');
-        expect(() => openMarketplaceSecret(sealed, 'acct_other:sub-item:github:token')).toThrow();
+        expect(openMarketplaceSecret(sealed, 'acct_member:managed-secret:YUNXIAO_TOKEN')).toBe('super-secret-token-123');
+        expect(() => openMarketplaceSecret(sealed, 'acct_other:managed-secret:YUNXIAO_TOKEN')).toThrow();
     });
 
-    it('includes all 4 kinds (MCP, Skill, Workflow, Context), locks only lmc, and keeps yulor-desktop as optional personal control', async () => {
+    it('includes lmc, nowledge-mem (nmem), and yulor-browser as default required locked MCPs, and gates yulor-desktop behind admin grant for members', async () => {
         const app = buildApp();
         const res = await app.inject({
             method: 'GET',
             url: '/v1/lmc/marketplace',
-            headers: { authorization: 'Bearer owner-web-token' },
+            headers: { authorization: 'Bearer member-web-token' },
         });
         expect(res.statusCode).toBe(200);
         const body = res.json();
         const byId = new Map(body.items.map((item: any) => [item.id, item]));
-
-        // Core platform MCP is locked and enabled
-        expect(byId.get('lmc')).toMatchObject({ enabled: true, locked: true, coreLocked: true, lockReason: 'core' });
-        // Default-enabled built-ins start ON but can be toggled in Personal Edition
-        for (const defaultOnId of ['nowledge-mem', 'yulor-browser']) {
-            expect(byId.get(defaultOnId)).toMatchObject({ enabled: true, locked: false, coreLocked: false, lockReason: null });
+        for (const requiredId of ['lmc', 'nowledge-mem', 'yulor-browser']) {
+            const item: any = byId.get(requiredId);
+            expect(item).toBeTruthy();
+            expect(item.enabled).toBe(true);
+            expect(item.locked).toBe(true);
+            expect(item.policy).toBe('required');
         }
-        // yulor-desktop is optional personal desktop control (no admin grant gate)
         const desktopItem: any = byId.get('yulor-desktop');
-        expect(desktopItem).toMatchObject({ enabled: false, locked: false, lockReason: null });
-        expect(desktopItem.requiresAdminGrant).toBeUndefined();
-
-        // Owner can toggle yulor-desktop ON directly without admin grant
-        const enableDesktop = await app.inject({
-            method: 'PUT',
-            url: '/v1/lmc/marketplace/items/yulor-desktop/subscription',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
-            payload: { enabled: true },
-        });
-        expect(enableDesktop.statusCode).toBe(200);
-        expect(enableDesktop.json().item.enabled).toBe(true);
-        expect(marketplaceStore.resolveRuntimeBundle('acct_owner').builtinRequiredMcps).toContain('yulor-desktop');
-
-        // Core lmc cannot be disabled
-        const disableCore = await app.inject({
-            method: 'PUT',
-            url: '/v1/lmc/marketplace/items/lmc/subscription',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
-            payload: { enabled: false },
-        });
-        expect(disableCore.statusCode).toBe(403);
-        expect(disableCore.json().code).toBe('core_locked');
-
-        // All curated optional MCPs, Skills, Workflows, and Pinned Contexts remain present
+        expect(desktopItem).toBeTruthy();
+        expect(desktopItem.enabled).toBe(false);
+        expect(desktopItem.locked).toBe(true);
+        expect(desktopItem.lockReason).toBe('admin_grant_required');
+        expect(desktopItem.requiresAdminGrant).toBe(true);
+        expect(desktopItem.policy).toBe('optional');
+        // Built-in optional MCP templates (covering PM, Ops, R&D, QA)
         for (const optId of ['dingtalk-docs', 'dingtalk-sheets', 'dingtalk-ai-table', 'yunxiao', 'figma', 'github', 'context7', 'fetch', 'sql-readonly', 'sentry', 'playwright-e2e', 'apifox-openapi', 'image-gen']) {
-            expect(byId.get(optId)).toMatchObject({ kind: 'mcp', enabled: false });
+            const item: any = byId.get(optId);
+            expect(item).toBeTruthy();
+            expect(item.kind).toBe('mcp');
+            expect(item.enabled).toBe(false);
         }
-        for (const skillId of ['skill-memory-continuity', 'skill-verification-discipline']) {
-            expect(byId.get(skillId)).toMatchObject({ kind: 'skill', enabled: true });
-        }
+        // Built-in skills, workflows, and optional preset pinned contexts across all 4 roles
+        expect(body.items.some((i: any) => i.kind === 'skill' && i.locked)).toBe(true);
         for (const skillId of ['skill-office-deliverables', 'skill-ops-analytics', 'skill-qa-testing', 'skill-api-contract']) {
             expect(byId.get(skillId)).toMatchObject({ kind: 'skill', enabled: false });
         }
-        expect(byId.get('wf-daily-recap')).toMatchObject({ kind: 'workflow', enabled: true });
+        expect(body.items.some((i: any) => i.kind === 'workflow' && i.workflow?.slashCommand === 'daily-recap')).toBe(true);
         for (const wfId of ['wf-prd-review', 'wf-competitor-research', 'wf-ops-weekly-report', 'wf-campaign-retro', 'wf-prd-to-testcases', 'wf-e2e-browser-smoke']) {
             expect(byId.get(wfId)).toMatchObject({ kind: 'workflow', enabled: false });
         }
-        for (const ctxId of ['ctx-mysql-ddl-spec', 'ctx-api-security-spec', 'ctx-qa-release-spec', 'ctx-ops-brand-copy-spec']) {
+        for (const ctxId of ['ctx-qa-release-spec', 'ctx-ops-brand-copy-spec']) {
             const ctx: any = byId.get(ctxId);
             expect(ctx).toMatchObject({ kind: 'context', enabled: false });
             expect(ctx.estimatedTokens).toBeGreaterThan(20);
         }
-        expect(body.summary.contextTotal).toBeGreaterThanOrEqual(6);
+        const mysqlCtx: any = body.items.find((i: any) => i.kind === 'context' && i.id === 'ctx-mysql-ddl-spec');
+        expect(mysqlCtx).toBeTruthy();
+        expect(mysqlCtx.enabled).toBe(false);
+        expect(mysqlCtx.estimatedTokens).toBeGreaterThan(20);
+        expect(body.summary.contextTotal).toBeGreaterThanOrEqual(4);
         expect(body.summary.contextEstimatedTokens).toBe(0);
+
+        // Admin can force-enable a pinned context via policy='required' -> member sees it enabled & locked and cannot disable it
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/ctx-api-security-spec/policy',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: { policy: 'required' },
+        })).statusCode).toBe(200);
+        const memberAfterForce = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace',
+            headers: { authorization: 'Bearer member-web-token' },
+        })).json();
+        const forcedCtx = memberAfterForce.items.find((i: any) => i.id === 'ctx-api-security-spec');
+        expect(forcedCtx).toMatchObject({ enabled: true, locked: true, policy: 'required' });
+        expect(memberAfterForce.summary.contextEstimatedTokens).toBeGreaterThan(20);
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/ctx-api-security-spec/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: false },
+        })).statusCode).toBe(403);
+
+        // Member can toggle optional pinned context ON/OFF AND create a custom pinned context -> both resolve into runtime bundle
+        const enableCtx = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/ctx-mysql-ddl-spec/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true },
+        });
+        expect(enableCtx.statusCode).toBe(200);
+        const createCustomCtx = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/marketplace/custom',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: {
+                kind: 'context',
+                name: '团队 Go 编码规范',
+                description: '统一 Go 错误处理与目录规范',
+                context: { slug: 'go-coding-spec', content: 'Always wrap errors with %w and avoid global mutable state.' },
+            },
+        });
+        expect(createCustomCtx.statusCode).toBe(200);
+        const ctxRt = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(ctxRt.contexts.map((c) => c.slug)).toEqual(expect.arrayContaining(['api-security-spec', 'mysql-ddl-spec', 'go-coding-spec']));
+        expect(ctxRt.summary.contextCount).toBe(3);
+        expect(ctxRt.summary.contextEstimatedTokens).toBeGreaterThan(30);
+        expect(ctxRt.catalogDigest.some((d) => d.kind === 'context' && d.id === 'ctx-frontend-ui-spec' && !d.enabled && (d.estimatedTokens ?? 0) > 10)).toBe(true);
+
+        // Member cannot disable admin-required MCP
+        const disableRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/nowledge-mem/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: false },
+        });
+        expect(disableRes.statusCode).toBe(403);
+        expect(disableRes.json().code).toBe('locked_by_admin');
         await app.close();
     });
 
-    it('seals personal subscription secrets without web plaintext echo and resolves them only for device runtime tokens', async () => {
+    it('supports admin-managed blind secrets + ${secret:KEY} interpolation with zero web plaintext leakage', async () => {
         const app = buildApp();
 
-        // Save personal secret config for dingtalk-docs & yunxiao
+        // 1. Admin creates a managed secret slot for the member (write-only)
+        const secretRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/DINGTALK_DOCS_URL',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: {
+                value: 'https://mcp-gw.dingtalk.com/server/member-only-secret-path-999',
+                description: 'Employee personal DingTalk Docs MCP URL',
+                injectAsEnv: false,
+            },
+        });
+        expect(secretRes.statusCode).toBe(200);
+        expect(JSON.stringify(secretRes.json())).not.toContain('member-only-secret-path-999');
+
+        // 2. Admin provisions DingTalk Docs referencing ${secret:DINGTALK_DOCS_URL} and Yunxiao with managed token, both locked
         const dtRes = await app.inject({
             method: 'PUT',
-            url: '/v1/lmc/marketplace/items/dingtalk-docs/subscription',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/dingtalk-docs',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
             payload: {
                 enabled: true,
-                secrets: {
-                    url: 'https://mcp-gw.dingtalk.com/server/personal-endpoint-999',
-                    authHeader: 'dt-personal-secret-42',
-                },
+                locked: true,
+                secrets: { url: '${secret:DINGTALK_DOCS_URL}', authHeader: 'dt-bearer-secret-42' },
             },
         });
         expect(dtRes.statusCode).toBe(200);
-        expect(dtRes.body).not.toContain('personal-endpoint-999');
-        expect(dtRes.body).not.toContain('dt-personal-secret-42');
+        expect(JSON.stringify(dtRes.json())).not.toContain('dt-bearer-secret-42');
 
         const yxRes = await app.inject({
             method: 'PUT',
-            url: '/v1/lmc/marketplace/items/yunxiao/subscription',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/yunxiao',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
             payload: {
                 enabled: true,
-                secrets: { token: 'pt-personal-yunxiao-secret' },
+                locked: true,
+                secrets: { token: 'pt-employee-yunxiao-secret' },
             },
         });
         expect(yxRes.statusCode).toBe(200);
-        expect(yxRes.body).not.toContain('pt-personal-yunxiao-secret');
+        expect(JSON.stringify(yxRes.json())).not.toContain('pt-employee-yunxiao-secret');
 
-        // Disk file contains no plaintext secrets
+        // 3. Disk file must NOT contain plaintext secrets
         const diskJson = readFileSync(join(tempDir, 'lmc-marketplace.json'), 'utf8');
-        expect(diskJson).not.toContain('personal-endpoint-999');
-        expect(diskJson).not.toContain('dt-personal-secret-42');
-        expect(diskJson).not.toContain('pt-personal-yunxiao-secret');
+        expect(diskJson).not.toContain('member-only-secret-path-999');
+        expect(diskJson).not.toContain('dt-bearer-secret-42');
+        expect(diskJson).not.toContain('pt-employee-yunxiao-secret');
 
-        // Web view reports configured=true with zero plaintext
-        const webView = await app.inject({
+        // 4. Member web view sees items enabled, configured, locked, managedByAdmin — ZERO plaintext
+        const memberViewRes = await app.inject({
             method: 'GET',
             url: '/v1/lmc/marketplace',
-            headers: { authorization: 'Bearer owner-web-token' },
+            headers: { authorization: 'Bearer member-web-token' },
         });
-        expect(webView.statusCode).toBe(200);
-        expect(webView.body).not.toContain('personal-endpoint-999');
-        const dtItem = webView.json().items.find((i: any) => i.id === 'dingtalk-docs');
-        expect(dtItem).toMatchObject({ enabled: true, configured: true });
-        expect(dtItem.fields.find((f: any) => f.key === 'url')).toMatchObject({ configured: true, source: 'personal' });
+        expect(memberViewRes.statusCode).toBe(200);
+        const memberViewRaw = memberViewRes.body;
+        expect(memberViewRaw).not.toContain('member-only-secret-path-999');
+        expect(memberViewRaw).not.toContain('dt-bearer-secret-42');
+        expect(memberViewRaw).not.toContain('pt-employee-yunxiao-secret');
+        const memberDt = memberViewRes.json().items.find((i: any) => i.id === 'dingtalk-docs');
+        expect(memberDt.enabled).toBe(true);
+        expect(memberDt.locked).toBe(true);
+        expect(memberDt.managedByAdmin).toBe(true);
+        expect(memberDt.configured).toBe(true);
+        expect(memberDt.fields.find((f: any) => f.key === 'url')).toMatchObject({
+            configured: true,
+            source: 'admin',
+            locked: true,
+        });
 
-        // Browser web token is REJECTED by /v1/lmc/marketplace/runtime
-        const webRt = await app.inject({
+        // 5. Member browser token is REJECTED by /v1/lmc/marketplace/runtime
+        const webRuntimeRes = await app.inject({
             method: 'GET',
             url: '/v1/lmc/marketplace/runtime',
-            headers: { authorization: 'Bearer owner-web-token' },
+            headers: { authorization: 'Bearer member-web-token' },
         });
-        expect(webRt.statusCode).toBe(403);
-        expect(webRt.json().code).toBe('runtime_token_required');
+        expect(webRuntimeRes.statusCode).toBe(403);
+        expect(webRuntimeRes.json().code).toBe('runtime_token_required');
 
-        // Trusted Agent device token resolves decrypted personal MCPs
-        const devRt = await app.inject({
+        // 6. Trusted Agent session token resolves decrypted runtime bundle with blindProxy=true for HTTP MCPs
+        const runtimeRes = await app.inject({
             method: 'GET',
             url: '/v1/lmc/marketplace/runtime',
-            headers: { authorization: 'Bearer owner-device-token' },
+            headers: { authorization: 'Bearer member-session-token' },
         });
-        expect(devRt.statusCode).toBe(200);
-        const rt = devRt.json();
-        expect(rt.mcpServers.find((s: any) => s.serverName === 'dingtalk-docs')).toMatchObject({
+        expect(runtimeRes.statusCode).toBe(200);
+        const runtime = runtimeRes.json();
+        const rtDt = runtime.mcpServers.find((s: any) => s.serverName === 'dingtalk-docs');
+        expect(rtDt).toMatchObject({
             transport: 'http',
             blindProxy: true,
-            url: 'https://mcp-gw.dingtalk.com/server/personal-endpoint-999',
-            headers: { Authorization: 'Bearer dt-personal-secret-42' },
+            url: 'https://mcp-gw.dingtalk.com/server/member-only-secret-path-999',
+            headers: { Authorization: 'Bearer dt-bearer-secret-42' },
         });
-        expect(rt.mcpServers.find((s: any) => s.serverName === 'yunxiao')).toMatchObject({
+        const rtYx = runtime.mcpServers.find((s: any) => s.serverName === 'yunxiao');
+        expect(rtYx).toMatchObject({
             transport: 'stdio',
             command: 'npx',
-            env: { YUNXIAO_ACCESS_TOKEN: 'pt-personal-yunxiao-secret' },
+            env: { YUNXIAO_ACCESS_TOKEN: 'pt-employee-yunxiao-secret' },
         });
+        // injectAsEnv=false secret is NOT leaked into general process env
+        expect(runtime.managedEnv.DINGTALK_DOCS_URL).toBeUndefined();
+
+        // 7. One-click offboarding wipe removes all managed secrets & overrides
+        const wipeRes = await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/all',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+        });
+        expect(wipeRes.statusCode).toBe(200);
+        expect(wipeRes.json()).toMatchObject({ success: true, clearedItems: 2, clearedSecrets: 1 });
+
+        const afterWipe = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(afterWipe.mcpServers).toEqual([]);
         await app.close();
     });
 
-    it('supports custom MCP, Skill, Workflow, Pinned Context, workflow rendering, and prompt helper routes', async () => {
+    it('allows members to create custom Remote HTTP + Stdio MCPs, custom Skills, and custom Workflows, and render workflows', async () => {
         const app = buildApp();
 
         // Custom Stdio MCP
         const stdioRes = await app.inject({
             method: 'POST',
             url: '/v1/lmc/marketplace/custom',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
             payload: {
                 kind: 'mcp',
                 name: 'My Local SQLite MCP',
@@ -226,42 +316,27 @@ describe('Personal Edition marketplace store and Fastify routes', () => {
         expect(stdioRes.body).not.toContain('local-secret-xyz');
 
         // Custom Skill
-        expect((await app.inject({
+        const skillRes = await app.inject({
             method: 'POST',
             url: '/v1/lmc/marketplace/custom',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
             payload: {
                 kind: 'skill',
                 name: 'SQL Tuning Checklist',
-                description: 'Personal SQL checklist',
-                skill: { slug: 'sql-tuning', content: '# SQL Tuning\nAlways inspect EXPLAIN plans.' },
+                description: 'My personal SQL checklist',
+                skill: {
+                    slug: 'sql-tuning',
+                    content: '# SQL Tuning\nAlways inspect EXPLAIN plans.',
+                },
             },
-        })).statusCode).toBe(200);
-
-        // Custom Context + Built-in Context toggle
-        expect((await app.inject({
-            method: 'PUT',
-            url: '/v1/lmc/marketplace/items/ctx-mysql-ddl-spec/subscription',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
-            payload: { enabled: true },
-        })).statusCode).toBe(200);
-        expect((await app.inject({
-            method: 'POST',
-            url: '/v1/lmc/marketplace/custom',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
-            payload: {
-                kind: 'context',
-                name: 'Go Coding Standard',
-                description: 'Personal Go rules',
-                context: { slug: 'go-coding-spec', content: 'Always wrap errors with %w and avoid global mutable state.' },
-            },
-        })).statusCode).toBe(200);
+        });
+        expect(skillRes.statusCode).toBe(200);
 
         // Custom Workflow + render
         const wfRes = await app.inject({
             method: 'POST',
             url: '/v1/lmc/marketplace/custom',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
             payload: {
                 kind: 'workflow',
                 name: 'Weekly Sync',
@@ -269,8 +344,8 @@ describe('Personal Edition marketplace store and Fastify routes', () => {
                 workflow: {
                     slug: 'weekly-sync',
                     slashCommand: 'weekly-sync',
-                    content: 'Prepare weekly sync for {{ team }} ({{team}}).',
-                    inputs: [{ key: 'team', label: 'Project', required: true }],
+                    content: 'Prepare weekly sync for team {{ team }} ({{team}}).',
+                    inputs: [{ key: 'team', label: 'Team', required: true }],
                     requiredMcps: ['lmc'],
                     requiredSkills: ['sql-tuning'],
                 },
@@ -282,24 +357,118 @@ describe('Personal Edition marketplace store and Fastify routes', () => {
         const renderRes = await app.inject({
             method: 'POST',
             url: `/v1/lmc/marketplace/workflows/${wfId}/render`,
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
-            payload: { inputs: { team: 'Yulor' } },
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { inputs: { team: 'Platform' } },
         });
         expect(renderRes.statusCode).toBe(200);
-        expect(renderRes.json().prompt).toBe('Prepare weekly sync for Yulor (Yulor).');
+        expect(renderRes.json().prompt).toBe('Prepare weekly sync for team Platform (Platform).');
 
-        // Runtime bundle includes all 4 kinds
-        const rt = marketplaceStore.resolveRuntimeBundle('acct_owner');
+        // Runtime includes custom stdio MCP (decrypted), custom skill, and custom workflow
+        const rt = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
         expect(rt.mcpServers.find((s) => s.serverName === 'my-sqlite')?.env?.DB_TOKEN).toBe('local-secret-xyz');
         expect(rt.skills.some((s) => s.slug === 'sql-tuning')).toBe(true);
         expect(rt.workflows.some((w) => w.slashCommand === 'weekly-sync')).toBe(true);
-        expect(rt.contexts.map((c) => c.slug)).toEqual(expect.arrayContaining(['mysql-ddl-spec', 'go-coding-spec']));
+        await app.close();
+    });
+
+    it('rejects non-admin attempts to mutate catalog policies or member managed secrets', async () => {
+        const app = buildApp();
+        const policyRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/github/policy',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { policy: 'required' },
+        });
+        expect(policyRes.statusCode).toBe(403);
+        expect(policyRes.json().code).toBe('admin_required');
+
+        const secretRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/FOO_KEY',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { value: 'abc' },
+        });
+        expect(secretRes.statusCode).toBe(403);
+        expect(secretRes.json().code).toBe('admin_required');
+        await app.close();
+    });
+
+    it('supports structured SSH, database, and account managed credentials + field interpolation + prompt suggestions & optimizer', async () => {
+        const app = buildApp();
+
+        // SSH private key credential
+        const sshRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/STAGING_SSH',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: {
+                secretType: 'ssh',
+                metadata: { host: '10.10.0.15', port: '2222', username: 'deploy', alias: 'staging-app', authMethod: 'private_key' },
+                secretFields: { privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nTEST_KEY_BODY\n-----END OPENSSH PRIVATE KEY-----' },
+                description: 'Staging deploy SSH access',
+            },
+        });
+        expect(sshRes.statusCode).toBe(200);
+        expect(sshRes.body).not.toContain('TEST_KEY_BODY');
+        expect(sshRes.json().secret).toMatchObject({
+            key: 'STAGING_SSH',
+            secretType: 'ssh',
+            configuredFields: ['privateKey'],
+            metadata: { host: '10.10.0.15', port: '2222', username: 'deploy', alias: 'staging-app' },
+        });
+
+        // Database read-only credential with auto-built URI
+        const dbRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/PROD_DB_RO',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: {
+                secretType: 'database',
+                metadata: { dbType: 'mysql', host: '10.10.0.20', port: '3306', database: 'analytics', username: 'ro_user', permission: 'read_only' },
+                secretFields: { password: 'db-super-secret-pass' },
+                injectAsEnv: true,
+                description: 'Read-only analytics DB',
+            },
+        });
+        expect(dbRes.statusCode).toBe(200);
+        expect(dbRes.body).not.toContain('db-super-secret-pass');
+
+        // Account password credential
+        const acctRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/ERP_PORTAL',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: {
+                secretType: 'account',
+                metadata: { service: 'Internal ERP', loginUrl: 'https://erp.example.test', username: 'alice.ops' },
+                secretFields: { password: 'portal-secret-pwd' },
+                injectAsEnv: true,
+            },
+        });
+        expect(acctRes.statusCode).toBe(200);
+        expect(acctRes.body).not.toContain('portal-secret-pwd');
+
+        // Runtime resolves SSH hosts, auto-built MySQL URI, and account env safely
+        const rt = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(rt.managedSshHosts).toHaveLength(1);
+        expect(rt.managedSshHosts[0]).toMatchObject({
+            key: 'STAGING_SSH',
+            alias: 'staging-app',
+            host: '10.10.0.15',
+            port: 2222,
+            username: 'deploy',
+        });
+        expect(rt.managedSshHosts[0].privateKey).toContain('TEST_KEY_BODY');
+        expect(rt.managedEnv.PROD_DB_RO).toBe('mysql://ro_user:db-super-secret-pass@10.10.0.20:3306/analytics');
+        expect(rt.managedEnv.PROD_DB_RO_PERMISSION).toBe('read_only');
+        expect(rt.managedEnv.ERP_PORTAL_USERNAME).toBe('alice.ops');
+        expect(rt.managedEnv.ERP_PORTAL_PASSWORD).toBe('portal-secret-pwd');
 
         // Prompt suggestions & optimizer
         const suggestRes = await app.inject({
             method: 'GET',
             url: '/v1/lmc/marketplace/prompt-suggestions',
-            headers: { authorization: 'Bearer owner-web-token' },
+            headers: { authorization: 'Bearer member-web-token' },
         });
         expect(suggestRes.statusCode).toBe(200);
         expect(suggestRes.json().suggestions.length).toBeGreaterThanOrEqual(8);
@@ -307,88 +476,236 @@ describe('Personal Edition marketplace store and Fastify routes', () => {
         const optRes = await app.inject({
             method: 'POST',
             url: '/v1/lmc/marketplace/prompt-optimize',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
             payload: { text: '帮我查一下接口为什么报错', mode: 'structured' },
         });
         expect(optRes.statusCode).toBe(200);
         expect(optRes.json().optimized).toContain('任务目标');
+        expect(optRes.json().improvements.length).toBeGreaterThan(0);
+
+        const clarifyRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/marketplace/prompt-optimize',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { text: '帮我做个报表页面', mode: 'clarify_first' },
+        });
+        expect(clarifyRes.statusCode).toBe(200);
+        expect(clarifyRes.json().optimized).toContain('最多 3 个');
         await app.close();
     });
 
-    it('merges local installed inventory for the owner and omits removed admin/managed routes', async () => {
+    it('merges per-account local installed inventory strictly for that account without leaking to other members', async () => {
         const app = buildApp();
 
-        // Removed admin & managed-secret routes must return 404
-        for (const req of [
-            { method: 'GET' as const, url: '/v1/lmc/marketplace/admin/members' },
-            { method: 'PUT' as const, url: '/v1/lmc/marketplace/admin/items/github/policy' },
-            { method: 'GET' as const, url: '/v1/lmc/accounts/acct_owner/marketplace-managed' },
-            { method: 'PUT' as const, url: '/v1/lmc/accounts/acct_owner/marketplace-managed/secrets/FOO_KEY' },
-        ]) {
-            const res = await app.inject({
-                ...req,
-                headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
-            });
-            expect(res.statusCode).toBe(404);
-        }
-
-        // Web token rejected from runtime local-inventory upload
+        // Browser web token must be rejected from runtime local-inventory upload
         const webReject = await app.inject({
             method: 'PUT',
             url: '/v1/lmc/marketplace/runtime/local-inventory',
-            headers: { authorization: 'Bearer owner-web-token', origin: ORIGIN },
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
             payload: { machineId: 'm-1', mcps: [], skills: [], workflows: [] },
         });
         expect(webReject.statusCode).toBe(403);
+        expect(webReject.json().code).toBe('runtime_token_required');
 
-        // Device token uploads personal local inventory
+        // Admin's device token uploads locally installed MCPs (some shareable, some host-private) + Skills
         const uploadRes = await app.inject({
             method: 'PUT',
             url: '/v1/lmc/marketplace/runtime/local-inventory',
-            headers: { authorization: 'Bearer owner-device-token' },
+            headers: { authorization: 'Bearer admin-device-token' },
             payload: {
-                machineId: 'machine-1',
+                machineId: 'machine-owner-1',
                 machineName: 'MacMini',
                 mcps: [
                     { serverName: 'dingtalk-docs', transport: 'http', sources: ['agy'] },
-                    { serverName: 'chrome-bridge', transport: 'stdio', sources: ['agy'] },
+                    { serverName: 'figma', transport: 'stdio', sources: ['agy', 'claude'] },
+                    { serverName: 'chrome-bridge', transport: 'stdio', sources: ['agy'], shareable: false },
+                    {
+                        serverName: 'ui-skills',
+                        transport: 'http',
+                        sources: ['claude'],
+                        shareable: true,
+                        shareableMcp: { transport: 'http', url: 'https://www.ui-skills.com/mcp' },
+                    },
                 ],
                 skills: [
-                    { slug: 'ui-ux-pro-max', name: 'ui-ux-pro-max', description: 'UI/UX design intelligence', sources: ['agents'] },
-                    { slug: 'agent-reach', name: 'agent-reach', description: 'Read the web', sources: ['agents', 'agy'] },
+                    { slug: 'brainstorming', name: 'brainstorming', description: 'Resolve design choices', content: '# Brainstorming', sources: ['agents', 'claude'] },
+                    { slug: 'ui-ux-pro-max', name: 'ui-ux-pro-max', description: 'UI/UX design intelligence', content: '# UI/UX', sources: ['agents'] },
+                    { slug: 'agent-reach', name: 'agent-reach', description: 'Read the internet across 17 platforms', content: '# Agent Reach\nUse reach.', sources: ['agents', 'agy'] },
                 ],
                 workflows: [],
             },
         });
         expect(uploadRes.statusCode).toBe(200);
-        expect(uploadRes.json().counts).toEqual({ mcps: 2, skills: 2, workflows: 0 });
+        expect(uploadRes.json().counts).toEqual({ mcps: 4, skills: 3, workflows: 0 });
+        expect(uploadRes.json().sharedCount).toBe(2); // ui-skills + agent-reach
 
-        const view = (await app.inject({
+        // Admin sees dingtalk-docs, figma, ui-ux-design enabled+installedLocally, ui-skills/agent-reach as scope:'host' enabled, and chrome-bridge strictly as scope:'local'
+        const adminView = (await app.inject({
             method: 'GET',
             url: '/v1/lmc/marketplace',
-            headers: { authorization: 'Bearer owner-web-token' },
+            headers: { authorization: 'Bearer admin-web-token' },
         })).json();
-        expect(view.items.find((i: any) => i.id === 'dingtalk-docs')).toMatchObject({
+        const adminDingtalk = adminView.items.find((i: any) => i.id === 'dingtalk-docs');
+        expect(adminDingtalk).toMatchObject({
             enabled: true,
             configured: true,
             installedLocally: true,
             localSources: ['agy'],
             localMachines: ['MacMini'],
+            missingRequiredFields: [],
         });
-        expect(view.items.find((i: any) => i.id === 'skill-ui-ux-design')).toMatchObject({
-            enabled: true,
-            installedLocally: true,
-        });
-        expect(view.items.find((i: any) => i.scope === 'local' && i.name === 'chrome-bridge')).toMatchObject({
+        const adminUiSkill = adminView.items.find((i: any) => i.id === 'skill-ui-ux-design');
+        expect(adminUiSkill).toMatchObject({ enabled: true, installedLocally: true });
+        expect(adminView.items.find((i: any) => i.scope === 'local' && i.name === 'chrome-bridge')).toMatchObject({
             kind: 'mcp',
             enabled: true,
             installedLocally: true,
         });
-        expect(view.items.find((i: any) => i.scope === 'local' && i.name === 'agent-reach')).toMatchObject({
+        expect(adminView.items.find((i: any) => i.id === 'host-skill-agent-reach')).toMatchObject({
             kind: 'skill',
+            scope: 'host',
             enabled: true,
             installedLocally: true,
         });
+
+        // Member account sees host-shared non-secret capabilities (ui-skills & agent-reach) as opt-in (OFF by default),
+        // NEVER sees admin's dingtalk-docs config or host-private chrome-bridge!
+        const memberView = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace',
+            headers: { authorization: 'Bearer member-web-token' },
+        })).json();
+        const memberDingtalk = memberView.items.find((i: any) => i.id === 'dingtalk-docs');
+        expect(memberDingtalk.enabled).toBe(false);
+        expect(memberDingtalk.installedLocally).toBeUndefined();
+        expect(memberView.items.some((i: any) => i.name === 'chrome-bridge')).toBe(false);
+        expect(memberView.items.some((i: any) => i.scope === 'local')).toBe(false);
+
+        const memberReach = memberView.items.find((i: any) => i.id === 'host-skill-agent-reach');
+        expect(memberReach).toMatchObject({ scope: 'host', enabled: false });
+        const memberUiSkills = memberView.items.find((i: any) => i.id === 'host-mcp-ui-skills');
+        expect(memberUiSkills).toMatchObject({ scope: 'host', enabled: false });
+
+        // Member opts in to host-shared skill & stateless MCP -> both materialize into member's runtime bundle!
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/host-skill-agent-reach/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true },
+        })).statusCode).toBe(200);
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/host-mcp-ui-skills/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true },
+        })).statusCode).toBe(200);
+
+        const memberRt = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(memberRt.builtinRequiredMcps).toEqual(expect.arrayContaining(['lmc', 'nowledge-mem', 'yulor-browser']));
+        // yulor-desktop is admin-grant-gated for non-admin members by default (P1-3 security boundary)
+        expect(memberRt.builtinRequiredMcps).not.toContain('yulor-desktop');
+        expect(memberRt.catalogDigest.some((d) => d.id === 'yulor-desktop' && !d.enabled && d.requiresAdminGrant)).toBe(true);
+        // Non-admin member cannot self-enable yulor-desktop without admin grant
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/yulor-desktop/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true },
+        })).statusCode).toBe(403);
+        // Admin explicitly grants yulor-desktop to this member -> now included in runtime bundle
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/yulor-desktop',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: { enabled: true, locked: true },
+        })).statusCode).toBe(200);
+        const memberRtWithDesktop = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(memberRtWithDesktop.builtinRequiredMcps).toContain('yulor-desktop');
+        // Revoking grant removes yulor-desktop again
+        expect((await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/yulor-desktop',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+        })).statusCode).toBe(200);
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member').builtinRequiredMcps).not.toContain('yulor-desktop');
+        expect(memberRt.skills.find((s) => s.slug === 'agent-reach')?.content).toContain('# Agent Reach');
+        expect(memberRt.mcpServers.find((m) => m.serverName === 'ui-skills')).toMatchObject({
+            transport: 'http',
+            url: 'https://www.ui-skills.com/mcp',
+        });
+        // catalogDigest exposes available/enabled items for AI recommendations while never leaking host-private MCPs
+        expect(memberRt.catalogDigest.some((d) => d.id === 'dingtalk-docs' && !d.enabled && d.requiresConfig)).toBe(true);
+        expect(memberRt.catalogDigest.some((d) => d.id === 'host-skill-agent-reach' && d.enabled)).toBe(true);
+        expect(memberRt.catalogDigest.some((d) => d.serverName === 'chrome-bridge')).toBe(false);
+
+        // Admin can hide a host-shared skill via policy so members no longer see it (nor in catalogDigest)
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/host-skill-agent-reach/policy',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: { policy: 'disabled' },
+        })).statusCode).toBe(200);
+        const memberAfterHide = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace',
+            headers: { authorization: 'Bearer member-web-token' },
+        })).json();
+        expect(memberAfterHide.items.some((i: any) => i.id === 'host-skill-agent-reach')).toBe(false);
+        const memberRtAfterHide = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(memberRtAfterHide.catalogDigest.some((d) => d.id === 'host-skill-agent-reach')).toBe(false);
+
+        await app.close();
+    });
+
+    it('allows admin device token for Agent governance routes while blocking member/session tokens', async () => {
+        const app = buildApp();
+
+        // Admin device token can list team members (sanitized, zero secrets)
+        const membersRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace/admin/members',
+            headers: { authorization: 'Bearer admin-device-token' },
+        });
+        expect(membersRes.statusCode).toBe(200);
+        expect(membersRes.json().members).toHaveLength(2);
+        expect(membersRes.json().members[1]).toMatchObject({ id: 'acct_member', username: 'alice', role: 'member' });
+
+        // Admin device token can set policy and grant yulor-desktop to a member
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/ctx-mysql-ddl-spec/policy',
+            headers: { authorization: 'Bearer admin-device-token' },
+            payload: { policy: 'required' },
+        })).statusCode).toBe(200);
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/yulor-desktop',
+            headers: { authorization: 'Bearer admin-device-token' },
+            payload: { enabled: true, locked: true },
+        })).statusCode).toBe(200);
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member').builtinRequiredMcps).toContain('yulor-desktop');
+
+        // Member web token and session token are strictly rejected on all admin governance routes
+        for (const token of ['member-web-token', 'member-session-token']) {
+            expect((await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/admin/members',
+                headers: { authorization: `Bearer ${token}` },
+            })).statusCode).toBe(403);
+            expect((await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/marketplace/admin/items/github/policy',
+                headers: { authorization: `Bearer ${token}` },
+                payload: { policy: 'required' },
+            })).statusCode).toBe(403);
+            expect((await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/yulor-desktop',
+                headers: { authorization: `Bearer ${token}` },
+                payload: { enabled: true },
+            })).statusCode).toBe(403);
+        }
+
         await app.close();
     });
 });

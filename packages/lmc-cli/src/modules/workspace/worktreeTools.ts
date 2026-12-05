@@ -3,13 +3,13 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { isInsideRoot } from '@/daemon/sharedAccountWorkspace';
 import {
     runWorktreeSetup,
     runWorktreeTeardown,
     type WorktreeSetupResult,
     type WorktreeTeardownResult,
 } from './worktreeSetup';
-import { isInsideRoot } from '@/utils/pathConfinement';
 
 const execFileAsync = promisify(execFile);
 

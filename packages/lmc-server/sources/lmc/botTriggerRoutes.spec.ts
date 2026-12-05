@@ -1,0 +1,189 @@
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import fastify from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+    normalizeWebhookPayload,
+    registerBotTriggerRoutes,
+    renderTriggerPrompt,
+    verifyWebhookSignature,
+} from './botTriggerRoutes';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        const dir = tempDirs.pop();
+        if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+describe('botTriggerRoutes', () => {
+    it('verifies DingTalk, GitHub, Yunxiao, and Generic webhook signatures accurately', () => {
+        const secret = 'super-secret-signing-key-123';
+        const now = 1_796_000_000_000;
+
+        // DingTalk valid & expired
+        const dtSign = createHmac('sha256', secret).update(`${now}\n${secret}`).digest('base64');
+        expect(verifyWebhookSignature({
+            provider: 'dingtalk',
+            secret,
+            rawBody: '{}',
+            headers: { timestamp: String(now), sign: dtSign },
+            nowMs: now + 1000,
+        }).ok).toBe(true);
+        expect(verifyWebhookSignature({
+            provider: 'dingtalk',
+            secret,
+            rawBody: '{}',
+            headers: { timestamp: String(now - 2 * 60 * 60 * 1000), sign: dtSign },
+            nowMs: now,
+        }).ok).toBe(false);
+
+        // GitHub valid & tampered
+        const body = JSON.stringify({ action: 'opened', issue: { title: 'Fix bug' } });
+        const ghSig = `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
+        expect(verifyWebhookSignature({
+            provider: 'github',
+            secret,
+            rawBody: body,
+            headers: { 'x-hub-signature-256': ghSig },
+        }).ok).toBe(true);
+        expect(verifyWebhookSignature({
+            provider: 'github',
+            secret,
+            rawBody: `${body} `,
+            headers: { 'x-hub-signature-256': ghSig },
+        }).ok).toBe(false);
+
+        // Yunxiao token
+        expect(verifyWebhookSignature({
+            provider: 'yunxiao',
+            secret,
+            rawBody: '{}',
+            headers: { 'x-yunxiao-token': secret },
+        }).ok).toBe(true);
+        expect(verifyWebhookSignature({
+            provider: 'yunxiao',
+            secret,
+            rawBody: '{}',
+            headers: { 'x-yunxiao-token': 'wrong' },
+        }).ok).toBe(false);
+
+        // Generic Bearer secret
+        expect(verifyWebhookSignature({
+            provider: 'generic',
+            secret,
+            rawBody: '{}',
+            headers: { authorization: `Bearer ${secret}` },
+        }).ok).toBe(true);
+    });
+
+    it('normalizes DingTalk & GitHub payloads and renders template variables', () => {
+        const dtEvent = normalizeWebhookPayload('dingtalk', {
+            conversationTitle: '研发值班群',
+            senderNick: '小铁',
+            text: { content: '线上登录页按钮错位，请排查修复' },
+        });
+        expect(dtEvent.sender).toBe('小铁');
+        expect(dtEvent.body).toContain('按钮错位');
+
+        const prompt = renderTriggerPrompt('事件={{event}} | 人={{sender}} | 内容={{body}}', dtEvent);
+        expect(prompt).toBe('事件=dingtalk.mention | 人=小铁 | 内容=线上登录页按钮错位，请排查修复');
+    });
+
+    it('supports admin CRUD with secret masking, inbound webhook dispatch, and DingTalk markdown reply', async () => {
+        const dataDir = mkdtempSync(join(tmpdir(), 'yulor-bot-triggers-'));
+        tempDirs.push(dataDir);
+
+        const dispatchSpy = vi.fn(async () => ({ ok: true, sessionId: 'sess_auto_123' }));
+        const app = fastify();
+        registerBotTriggerRoutes(app, {
+            origin: 'https://yulor.example.com',
+            dataDir,
+            verifyToken: async (tok) => (tok === 'admin-token' ? { userId: 'u_admin', kind: 'web' } : null),
+            loadAccount: async (id) => (id === 'u_admin' ? { id, role: 'admin', enabled: true } : null),
+            dispatchTrigger: dispatchSpy,
+        });
+
+        // Create DingTalk trigger
+        const createRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/bot-triggers',
+            headers: { authorization: 'Bearer admin-token' },
+            payload: {
+                name: '钉钉值班机器人',
+                provider: 'dingtalk',
+                machineId: 'm-1',
+                directory: '/work/demo',
+                agent: 'claude',
+                useWorktree: true,
+            },
+        });
+        expect(createRes.statusCode).toBe(201);
+        const createdBody = createRes.json();
+        expect(createdBody.trigger.webhookUrl).toContain(`/v1/lmc/hooks/${createdBody.trigger.id}`);
+        expect(createdBody.secret).toBeTruthy();
+
+        // List masks secret
+        const listRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/bot-triggers',
+            headers: { authorization: 'Bearer admin-token' },
+        });
+        expect(listRes.statusCode).toBe(200);
+        expect(listRes.json().triggers[0].secret).toBeUndefined();
+        expect(listRes.json().triggers[0].secretPreview).toContain('••••');
+
+        // Unsigned inbound webhook is rejected with 401
+        const badHook = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${createdBody.trigger.id}`,
+            payload: { text: { content: 'hack' } },
+        });
+        expect(badHook.statusCode).toBe(401);
+
+        // Signed DingTalk inbound webhook dispatches and returns markdown reply
+        const ts = Date.now();
+        const sign = createHmac('sha256', createdBody.secret).update(`${ts}\n${createdBody.secret}`).digest('base64');
+        const okHook = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${createdBody.trigger.id}`,
+            headers: { timestamp: String(ts), sign },
+            payload: {
+                conversationTitle: 'Core Engineering',
+                senderNick: 'Alice',
+                text: { content: '帮我查一下今天构建失败的日志' },
+            },
+        });
+        expect(okHook.statusCode).toBe(200);
+        const hookJson = okHook.json();
+        expect(hookJson.ok).toBe(true);
+        expect(hookJson.sessionId).toBe('sess_auto_123');
+        expect(hookJson.msgtype).toBe('markdown');
+        expect(hookJson.markdown.text).toContain('https://yulor.example.com/session/sess_auto_123');
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+        // Dry-run test endpoint works
+        const testRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/bot-triggers/${createdBody.trigger.id}/test`,
+            headers: { authorization: 'Bearer admin-token' },
+            payload: { dryRun: true },
+        });
+        expect(testRes.statusCode).toBe(200);
+        expect(testRes.json().dryRun).toBe(true);
+
+        // Delete trigger
+        const delRes = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/bot-triggers/${createdBody.trigger.id}`,
+            headers: { authorization: 'Bearer admin-token' },
+        });
+        expect(delRes.statusCode).toBe(200);
+
+        await app.close();
+    });
+});

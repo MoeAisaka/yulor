@@ -20,13 +20,18 @@ import { useWorkspaceBus } from '../workspaceBusStore';
 import { lmcColors } from '../lmcColors';
 import { SegmentedTabs } from '../SegmentedTabs';
 import {
+    deleteAdminMarketplaceItem,
     deletePersonalMarketplaceItem,
     estimateContextTokens,
+    setAdminMarketplacePolicy,
     updateMarketplaceSubscription,
     useMarketplaceStore,
     type LocalCapabilitySource,
+    type ManagedSecretSlotView,
     type MarketplaceItemView,
     type MarketplaceKind,
+    type MarketplacePolicy,
+    type SecretSlotType,
 } from '@/sync/apiMarketplace';
 import {
     CustomExtensionOverlay,
@@ -36,7 +41,7 @@ import {
 } from './MarketplaceOverlay';
 
 type KindTab = MarketplaceKind;
-type FilterPill = 'all' | 'enabled' | 'available';
+type FilterPill = 'all' | 'locked' | 'enabled' | 'available';
 
 function formatLocalSources(sources: LocalCapabilitySource[] | undefined, zh: boolean): string {
     if (!sources || sources.length === 0) return '';
@@ -47,6 +52,39 @@ function formatLocalSources(sources: LocalCapabilitySource[] | undefined, zh: bo
         agents: zh ? '共享目录' : 'Shared',
     };
     return sources.map((s) => map[s] ?? s).join(' / ');
+}
+
+function formatSecretTypeLabel(type: SecretSlotType | undefined, zh: boolean): string {
+    switch (type) {
+        case 'ssh': return 'SSH';
+        case 'account': return zh ? '账号密码' : 'Account';
+        case 'database': return zh ? '数据库' : 'Database';
+        case 'custom': return zh ? '其他密钥' : 'Custom';
+        default: return 'API Key';
+    }
+}
+
+function formatSecretMetaSummary(slot: ManagedSecretSlotView, zh: boolean): string {
+    const m = slot.metadata ?? {};
+    if (slot.secretType === 'ssh') {
+        const target = [m.username ? `${m.username}@` : '', m.host || '', m.port && m.port !== '22' ? `:${m.port}` : ''].join('');
+        const aliasPart = m.alias ? `ssh ${m.alias}` : '';
+        return [aliasPart, target].filter(Boolean).join(' · ') || slot.description;
+    }
+    if (slot.secretType === 'database') {
+        const perm = m.permission === 'read_only'
+            ? (zh ? '只读' : 'RO')
+            : m.permission === 'read_write'
+                ? (zh ? '读写' : 'RW')
+                : m.permission === 'admin'
+                    ? (zh ? '管理' : 'Admin')
+                    : '';
+        return [m.dbType?.toUpperCase(), m.host, m.database, perm].filter(Boolean).join(' · ') || slot.description;
+    }
+    if (slot.secretType === 'account') {
+        return [m.service, m.username].filter(Boolean).join(' · ') || slot.description;
+    }
+    return [m.service, slot.description].filter(Boolean).join(' · ');
 }
 
 export const MarketplacePane = React.memo(function MarketplacePane({
@@ -63,6 +101,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const [kindTab, setKindTab] = React.useState<KindTab>('mcp');
     const [filterPill, setFilterPill] = React.useState<FilterPill>('all');
     const [query, setQuery] = React.useState('');
+    const [adminMode, setAdminMode] = React.useState(false);
     const [busyItemId, setBusyItemId] = React.useState<string | null>(null);
     const [configItem, setConfigItem] = React.useState<MarketplaceItemView | null>(null);
     const [previewItem, setPreviewItem] = React.useState<MarketplaceItemView | null>(null);
@@ -70,9 +109,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const [showCustomCreator, setShowCustomCreator] = React.useState(false);
 
     const items = data?.items ?? [];
+    const managedSecrets = data?.managedSecrets ?? [];
+    const isAdmin = Boolean(data?.isAdmin);
     const summary = data?.summary;
     const activeContextStats = React.useMemo(() => {
-        const active = items.filter((i) => i.kind === 'context' && i.enabled);
+        const active = items.filter((i) => i.kind === 'context' && i.enabled && i.policy !== 'disabled');
         const tokens = active.reduce((sum, i) => sum + (i.estimatedTokens ?? estimateContextTokens(i.context?.content)), 0);
         return { count: active.length, tokens: summary?.contextEstimatedTokens ?? tokens };
     }, [items, summary?.contextEstimatedTokens]);
@@ -80,9 +121,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const filteredItems = React.useMemo(() => {
         const q = query.trim().toLowerCase();
         return items.filter((item) => {
+            if (!adminMode && item.policy === 'disabled') return false;
             if (item.kind !== kindTab) return false;
+            if (filterPill === 'locked' && !item.locked) return false;
             if (filterPill === 'enabled' && !item.enabled) return false;
-            if (filterPill === 'available' && item.enabled) return false;
+            if (filterPill === 'available' && (item.enabled || item.locked)) return false;
             if (!q) return true;
             const hay = [
                 item.id,
@@ -97,10 +140,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             ].filter(Boolean).join(' ').toLowerCase();
             return hay.includes(q);
         });
-    }, [items, kindTab, filterPill, query]);
+    }, [items, adminMode, kindTab, filterPill, query]);
 
     const handleToggle = async (item: MarketplaceItemView, nextEnabled: boolean) => {
-        if (item.coreLocked) return;
+        if (item.locked) return;
         // If enabling an MCP that has missing required fields, jump straight into Config overlay.
         if (nextEnabled && item.kind === 'mcp' && item.missingRequiredFields.length > 0) {
             setConfigItem(item);
@@ -117,6 +160,18 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         }
     };
 
+    const handlePolicyChange = async (item: MarketplaceItemView, policy: MarketplacePolicy) => {
+        setBusyItemId(item.id);
+        try {
+            await setAdminMarketplacePolicy(item.id, policy);
+            await refresh(true);
+        } catch (err) {
+            Modal.alert(zh ? '策略更新失败' : 'Policy update failed', err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyItemId(null);
+        }
+    };
+
     const handleDeleteCustom = async (item: MarketplaceItemView) => {
         const confirmed = await Modal.confirm(
             zh ? '删除自定义能力' : 'Delete Custom Capability',
@@ -126,7 +181,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         if (!confirmed) return;
         setBusyItemId(item.id);
         try {
-            await deletePersonalMarketplaceItem(item.id);
+            if (item.scope === 'team') await deleteAdminMarketplaceItem(item.id);
+            else await deletePersonalMarketplaceItem(item.id);
             await refresh(true);
         } catch (err) {
             Modal.alert(zh ? '删除失败' : 'Delete failed', err instanceof Error ? err.message : String(err));
@@ -154,7 +210,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         const hasFields = !isLocalDiscovered && (item.mcp?.fields?.length ?? 0) > 0;
         const canPreview = !isLocalDiscovered && (item.kind === 'skill' || item.kind === 'workflow' || item.kind === 'context');
         const canRun = !isLocalDiscovered && item.kind === 'workflow' && item.enabled;
-        const canDelete = item.scope === 'personal';
+        const canDelete = item.scope === 'personal' || (item.scope === 'team' && isAdmin && adminMode);
         const localSourceText = formatLocalSources(item.localSources, zh);
         const iconName = (item.icon || 'extension-puzzle-outline') as keyof typeof Ionicons.glyphMap;
         const displayTitle = zh ? item.name : item.nameEn;
@@ -172,9 +228,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             ? (item.estimatedTokens ?? estimateContextTokens(item.context?.content))
             : 0;
         const hasBadges = Boolean(
-            item.installedLocally
+            item.locked
+            || item.managedByAdmin
+            || item.installedLocally
+            || item.scope === 'host'
             || item.scope === 'local'
             || item.scope === 'personal'
+            || item.scope === 'team'
             || (item.enabled && item.missingRequiredFields.length > 0),
         );
         const hasActions = hasFields || canPreview || canRun || canDelete;
@@ -192,6 +252,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     borderColor: item.enabled ? `${colors.brand}42` : theme.colors.divider,
                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.026)' : theme.colors.surfaceHigh,
                     gap: 10,
+                    opacity: item.policy === 'disabled' ? 0.55 : 1,
                 }}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
@@ -268,13 +329,29 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 ) : null}
                             </View>
 
-                            {/* Right-Aligned Toggle / Core / Local-Installed Control */}
+                            {/* Right-Aligned Toggle / Lock / Local-Installed Control */}
                             <View style={{ flexShrink: 0, alignItems: 'flex-end', justifyContent: 'center', minWidth: 52 }}>
                                 {busy ? (
                                     <ActivityIndicator size="small" color={colors.brand} />
-                                ) : item.coreLocked ? (
+                                ) : item.lockReason === 'admin_grant_required' ? (
                                     <View
-                                        testID={`marketplace-core-badge-${item.id}`}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 3.5,
+                                            paddingHorizontal: 8,
+                                            paddingVertical: 4,
+                                            borderRadius: 8,
+                                            backgroundColor: theme.dark ? 'rgba(217,119,6,0.16)' : 'rgba(217,119,6,0.12)',
+                                        }}
+                                    >
+                                        <Ionicons name="shield-half-outline" size={12} color="#D97706" />
+                                        <Text style={{ fontSize: 11.5, color: '#D97706', ...Typography.default('semiBold') }}>
+                                            {zh ? '需管理员授权' : 'Admin Grant'}
+                                        </Text>
+                                    </View>
+                                ) : item.locked ? (
+                                    <View
                                         style={{
                                             flexDirection: 'row',
                                             alignItems: 'center',
@@ -285,9 +362,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                             backgroundColor: theme.dark ? 'rgba(34,197,94,0.14)' : 'rgba(22,163,74,0.1)',
                                         }}
                                     >
-                                        <Ionicons name="checkmark-circle" size={12.5} color="#16A34A" />
+                                        <Ionicons name="lock-closed" size={12} color="#16A34A" />
                                         <Text style={{ fontSize: 11.5, color: '#16A34A', ...Typography.default('semiBold') }}>
-                                            {zh ? '核心内置' : 'Core'}
+                                            {zh ? '已锁定' : 'Locked'}
                                         </Text>
                                     </View>
                                 ) : isLocalDiscovered ? (
@@ -313,7 +390,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         testID={`marketplace-toggle-${item.id}`}
                                         value={item.enabled}
                                         onValueChange={(v) => void handleToggle(item, v)}
-                                        disabled={busy}
+                                        disabled={busy || item.policy === 'disabled'}
                                     />
                                 )}
                             </View>
@@ -328,6 +405,26 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         {(hasBadges || hasActions) ? (
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingTop: 2 }}>
                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', flexShrink: 1 }}>
+                                    {item.locked ? (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7.5, paddingVertical: 2.5, borderRadius: 6, backgroundColor: theme.dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)' }}>
+                                            <Ionicons name="shield-outline" size={11.5} color={theme.colors.textSecondary} />
+                                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                                {item.lockReason === 'admin_grant_required'
+                                                    ? (zh ? '涉及宿主机桌面 · 需管理员授权开启' : 'Requires admin grant to enable')
+                                                    : item.lockReason === 'admin_managed'
+                                                        ? (zh ? '管理员托管锁定' : 'Admin Locked')
+                                                        : (zh ? '管理员统一启用 · 不可停用' : 'Admin Required')}
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                    {item.managedByAdmin ? (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7.5, paddingVertical: 2.5, borderRadius: 6, backgroundColor: theme.dark ? 'rgba(34,197,94,0.12)' : 'rgba(22,163,74,0.09)' }}>
+                                            <Ionicons name="key-outline" size={11.5} color="#16A34A" />
+                                            <Text style={{ fontSize: 11.5, color: '#16A34A' }}>
+                                                {zh ? '密钥已由管理员托管' : 'Admin Managed Secret'}
+                                            </Text>
+                                        </View>
+                                    ) : null}
                                     {item.installedLocally ? (
                                         <View
                                             style={{
@@ -348,15 +445,26 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                             </Text>
                                         </View>
                                     ) : null}
-                                    {item.scope === 'local' ? (
+                                    {item.scope === 'host' ? (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7.5, paddingVertical: 2.5, borderRadius: 6, backgroundColor: theme.dark ? 'rgba(99,102,241,0.16)' : 'rgba(79,70,229,0.1)' }}>
+                                            <Ionicons name="share-social-outline" size={11.5} color={theme.dark ? '#A5B4FC' : '#4F46E5'} />
+                                            <Text style={{ fontSize: 11.5, color: theme.dark ? '#A5B4FC' : '#4F46E5' }}>
+                                                {zh ? '主机共享 · 按需开启' : 'Host Shared'}
+                                            </Text>
+                                        </View>
+                                    ) : item.scope === 'local' ? (
                                         <View style={{ paddingHorizontal: 7.5, paddingVertical: 2.5, borderRadius: 6, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)' }}>
                                             <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
-                                                {zh ? '本机发现' : 'Local Discovered'}
+                                                {zh ? '仅宿主机本机' : 'Host Private'}
                                             </Text>
                                         </View>
                                     ) : item.scope === 'personal' ? (
                                         <View style={{ paddingHorizontal: 7.5, paddingVertical: 2.5, borderRadius: 6, backgroundColor: `${colors.brand}16` }}>
                                             <Text style={{ fontSize: 11.5, color: colors.brand }}>{zh ? '个人自定义' : 'Personal'}</Text>
+                                        </View>
+                                    ) : item.scope === 'team' ? (
+                                        <View style={{ paddingHorizontal: 7.5, paddingVertical: 2.5, borderRadius: 6, backgroundColor: theme.dark ? 'rgba(168,85,247,0.16)' : 'rgba(147,51,234,0.1)' }}>
+                                            <Text style={{ fontSize: 11.5, color: theme.dark ? '#C084FC' : '#7E22CE' }}>{zh ? '团队发布' : 'Team'}</Text>
                                         </View>
                                     ) : null}
                                     {item.enabled && item.missingRequiredFields.length > 0 ? (
@@ -455,6 +563,46 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         ) : null}
                     </View>
                 </View>
+
+                {/* Admin Policy Selector Row (only in Admin Mode for builtin/team items) */}
+                {isAdmin && adminMode && item.scope !== 'personal' && item.scope !== 'local' && !item.coreLocked ? (
+                    <View
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 6,
+                            paddingTop: 8,
+                            borderTopWidth: 1,
+                            borderTopColor: theme.colors.divider,
+                            flexWrap: 'wrap',
+                        }}
+                    >
+                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>{zh ? '全员策略：' : 'Policy:'}</Text>
+                        {(['required', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
+                            const active = item.policy === p;
+                            return (
+                                <Pressable
+                                    key={p}
+                                    interaction="none"
+                                    disabled={busy}
+                                    onPress={() => void handlePolicyChange(item, p)}
+                                    style={{
+                                        paddingHorizontal: 8.5,
+                                        paddingVertical: 3.5,
+                                        borderRadius: 7,
+                                        borderWidth: 1,
+                                        borderColor: active ? colors.brand : theme.colors.divider,
+                                        backgroundColor: active ? `${colors.brand}1A` : 'transparent',
+                                    }}
+                                >
+                                    <Text style={{ fontSize: 11.5, color: active ? colors.brand : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {p === 'required' ? (zh ? '全员强制' : 'Required') : p === 'optional' ? (zh ? '成员可选' : 'Optional') : (zh ? '隐藏停用' : 'Disabled')}
+                                    </Text>
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+                ) : null}
             </View>
         );
     };
@@ -525,8 +673,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
     const filterPillsItems: Array<{ key: FilterPill; label: string }> = [
         { key: 'all', label: zh ? '全部状态' : 'All Status' },
-        { key: 'enabled', label: zh ? '已开启' : 'Enabled' },
-        { key: 'available', label: zh ? '未开启' : 'Available' },
+        { key: 'locked', label: zh ? '管理员统一启用' : 'Admin Locked' },
+        { key: 'enabled', label: zh ? '我已开启' : 'Enabled' },
+        { key: 'available', label: zh ? '可探索' : 'Explore' },
     ];
 
     const summaryAndActionsNode = (
@@ -537,10 +686,35 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         {zh
                             ? `MCP ${summary.mcpActive}/${summary.mcpTotal} · Skills ${summary.skillActive}/${summary.skillTotal} · Workflows ${summary.workflowActive}/${summary.workflowTotal} · 上下文 ${summary.contextActive ?? 0}/${summary.contextTotal ?? 0}`
                             : `MCP ${summary.mcpActive}/${summary.mcpTotal} · Skills ${summary.skillActive}/${summary.skillTotal} · Workflows ${summary.workflowActive}/${summary.workflowTotal} · Contexts ${summary.contextActive ?? 0}/${summary.contextTotal ?? 0}`}
+                        {summary.managedSecretCount > 0
+                            ? (zh ? ` · 托管密钥 ${summary.managedSecretCount}` : ` · ${summary.managedSecretCount} Managed Secrets`)
+                            : ''}
                     </Text>
                 ) : null}
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {isAdmin ? (
+                    <Pressable
+                        testID="marketplace-admin-mode-toggle"
+                        onPress={() => setAdminMode((prev) => !prev)}
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4.5,
+                            paddingHorizontal: isCompact ? 9 : 10,
+                            paddingVertical: isCompact ? 4.5 : 5.5,
+                            borderRadius: 9,
+                            borderWidth: 1,
+                            borderColor: adminMode ? colors.brand : theme.colors.divider,
+                            backgroundColor: adminMode ? `${colors.brand}1A` : theme.colors.surface,
+                        }}
+                    >
+                        <Ionicons name="shield-checkmark-outline" size={13.5} color={adminMode ? colors.brand : theme.colors.textSecondary} />
+                        <Text style={{ fontSize: 12, color: adminMode ? colors.brand : theme.colors.text, ...Typography.default('semiBold') }}>
+                            {zh ? '策略管理' : 'Admin Policy'}
+                        </Text>
+                    </Pressable>
+                ) : null}
                 <Pressable
                     testID="marketplace-add-custom-button"
                     onPress={() => setShowCustomCreator(true)}
@@ -640,6 +814,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 keyboardShouldPersistTaps="handled"
             >
                 {isCompact ? (
+                    /* On narrow screens, search / filters / summary scroll naturally with the cards */
                     <View
                         testID="marketplace-scroll-controls"
                         style={{
@@ -689,9 +864,69 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         </View>
                         <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, lineHeight: 17 }}>
                             {zh
-                                ? '按需开关内置或自定义固定上下文，点击右上角「自定义添加」即可沉淀你的长期规则与背景信息。'
-                                : 'Toggle built-in or custom pinned contexts, or click Add Custom to save persistent rules and background context.'}
+                                ? '管理员可通过右上角「策略管理」将团队规范设为全员强制，成员可按需开关可选规范或点击「自定义添加」创建个人固定上下文。'
+                                : 'Admins can enforce required team specs via Admin Policy; members can toggle optional specs or create personal pinned contexts.'}
                         </Text>
+                    </View>
+                ) : null}
+
+                {managedSecrets.length > 0 ? (
+                    <View
+                        testID="marketplace-managed-secrets-strip"
+                        style={{
+                            borderRadius: 11,
+                            paddingHorizontal: 12,
+                            paddingVertical: 9,
+                            borderWidth: 1,
+                            borderColor: theme.dark ? 'rgba(34,197,94,0.28)' : 'rgba(22,163,74,0.22)',
+                            backgroundColor: theme.dark ? 'rgba(34,197,94,0.08)' : 'rgba(22,163,74,0.05)',
+                            gap: 6,
+                        }}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                <Ionicons name="key-outline" size={13.5} color="#16A34A" />
+                                <Text style={{ fontSize: 12, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                    {zh ? `管理员已托管凭据 (${managedSecrets.length})` : `Admin-Provisioned Credentials (${managedSecrets.length})`}
+                                </Text>
+                            </View>
+                            <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
+                                {zh ? '运行时自动加密注入 · 零明文可见' : 'Auto-injected securely at runtime'}
+                            </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {managedSecrets.map((slot) => {
+                                const detail = formatSecretMetaSummary(slot, zh);
+                                return (
+                                    <View
+                                        key={slot.key}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 5,
+                                            paddingHorizontal: 8,
+                                            paddingVertical: 3.5,
+                                            borderRadius: 7,
+                                            borderWidth: 1,
+                                            borderColor: theme.colors.divider,
+                                            backgroundColor: theme.colors.surface,
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 10.5, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                            {formatSecretTypeLabel(slot.secretType, zh)}
+                                        </Text>
+                                        <Text style={{ fontSize: 11.5, color: theme.colors.text, ...Typography.mono('semiBold') }}>
+                                            {slot.key}
+                                        </Text>
+                                        {detail ? (
+                                            <Text numberOfLines={1} style={{ fontSize: 11, color: theme.colors.textSecondary, maxWidth: 200 }}>
+                                                {detail}
+                                            </Text>
+                                        ) : null}
+                                    </View>
+                                );
+                            })}
+                        </View>
                     </View>
                 ) : null}
 
@@ -735,11 +970,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
             <ItemConfigOverlay
                 item={configItem}
+                managedSecrets={managedSecrets}
                 onClose={() => setConfigItem(null)}
                 onSaved={() => refresh(true)}
             />
             <CustomExtensionOverlay
                 visible={showCustomCreator}
+                isAdmin={isAdmin}
                 defaultKind={kindTab}
                 onClose={() => setShowCustomCreator(false)}
                 onCreated={() => refresh(true)}

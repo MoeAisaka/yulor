@@ -268,6 +268,29 @@ interface StorageState {
     pathProjectFiles: Record<string, ProjectFilesList | null>;  // keyed by "machineId:path"
     sessionFileCache: Record<string, Record<string, { content: string | null; diff: string | null; isBinary: boolean; cachedAt: number }>>;
     machines: Record<string, Machine>;
+    sharedMachines: Array<{
+        id: string;
+        name: string;
+        host?: string;
+        displayName?: string;
+        platform: string;
+        active: boolean;
+        lastActiveAt?: number;
+        canExecute: boolean;
+        allowedEngines?: Array<'agy' | 'codex' | 'claude'>;
+        agentVersion?: string;
+        cliAvailability?: {
+            agy?: boolean;
+            codex?: boolean;
+            claude?: boolean;
+            detectedAt?: number;
+        };
+        modelCatalogs?: unknown;
+        concurrencyLimits?: {
+            accountLimit: number;
+            machineTotalLimit: number;
+        };
+    }>;
     projects: Record<string, Project>;
     artifacts: Record<string, DecryptedArtifact>;  // New artifacts storage
     friends: Record<string, UserProfile>;  // All relationships (friends, pending, requested, etc.)
@@ -288,6 +311,7 @@ interface StorageState {
     nativeUpdateStatus: { available: boolean; updateUrl?: string } | null;
     applySessions: (sessions: (Omit<Session, 'presence'> & { presence?: "online" | number })[]) => void;
     applyMachines: (machines: Machine[], replace?: boolean) => void;
+    applySharedMachines: (machines: StorageState['sharedMachines']) => void;
     applyProjects: (projects: Project[], replace?: boolean) => void;
     applyProjectAvatar: (projectId: string, avatar: Project['avatar']) => void;
     deleteMachine: (machineId: string) => void;
@@ -470,6 +494,7 @@ export const storage = create<StorageState>()((set, get) => {
         profile,
         sessions: {},
         machines: {},
+        sharedMachines: [],
         projects: {},
         artifacts: {},  // Initialize artifacts
         friends: {},  // Initialize relationships cache
@@ -1422,6 +1447,10 @@ export const storage = create<StorageState>()((set, get) => {
                 sessionListViewData
             };
         }),
+        applySharedMachines: (sharedMachines) => set((state) => ({
+            ...state,
+            sharedMachines,
+        })),
         applyProjects: (projects: Project[], replace: boolean = false) => set((state) => {
             const mergedProjects: Record<string, Project> = replace ? {} : { ...state.projects };
             projects.forEach((project) => {
@@ -1820,6 +1849,15 @@ export function useAllMachines(options?: { includeOffline?: boolean }): Machine[
         if (!state.isDataReady) return [];
         const machines = Object.values(state.machines).sort((a, b) => b.createdAt - a.createdAt);
         return includeOffline ? machines : machines.filter((v) => v.active);
+    }));
+}
+
+export function useSharedMachines(options?: { includeOffline?: boolean; executableOnly?: boolean }): StorageState['sharedMachines'] {
+    const includeOffline = options?.includeOffline ?? false;
+    const executableOnly = options?.executableOnly ?? false;
+    return storage(useShallow((state) => {
+        if (!state.isDataReady) return [];
+        return state.sharedMachines.filter((m) => (includeOffline || m.active) && (!executableOnly || m.canExecute));
     }));
 }
 

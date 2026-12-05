@@ -19,6 +19,7 @@ import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { useSetting } from '@/sync/storage';
 import { openReflectDialog } from './ReflectDialog';
 import { useSessionDrawer } from './sessionDrawerStore';
+import { refreshAdminSharingOverviewIfStale } from '@/sync/adminSharingOverview';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { t } from '@/text';
 
@@ -103,6 +104,7 @@ export const FloatingSessionDrawer = React.memo(() => {
     React.useEffect(() => {
         if (open) {
             setMounted(true);
+            refreshAdminSharingOverviewIfStale(15_000);
             progress.value = withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) });
         } else {
             progress.value = withTiming(0, { duration: OPEN_MS - 40, easing: Easing.in(Easing.cubic) }, (finished) => {

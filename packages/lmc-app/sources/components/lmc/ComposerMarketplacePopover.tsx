@@ -24,10 +24,10 @@ export interface SessionMarketplaceSummaryProp {
     workflowCount: number;
     contextCount?: number;
     contextEstimatedTokens?: number;
-    activeMcps: Array<{ id: string; name: string; serverName: string }>;
-    activeSkills: Array<{ id: string; name: string; slug: string }>;
-    activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string }>;
-    activeContexts?: Array<{ id: string; name: string; slug: string; estimatedTokens?: number }>;
+    activeMcps: Array<{ id: string; name: string; serverName: string; locked: boolean; managedByAdmin: boolean }>;
+    activeSkills: Array<{ id: string; name: string; slug: string; locked: boolean }>;
+    activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string; locked: boolean }>;
+    activeContexts?: Array<{ id: string; name: string; slug: string; estimatedTokens?: number; locked: boolean }>;
 }
 
 /**
@@ -56,25 +56,25 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
 
     const activeMcps = React.useMemo(() => {
         if (data?.items) {
-            return data.items.filter((i) => i.kind === 'mcp' && i.enabled);
+            return data.items.filter((i) => i.kind === 'mcp' && i.enabled && i.policy !== 'disabled');
         }
         return [];
     }, [data]);
     const activeSkills = React.useMemo(() => {
         if (data?.items) {
-            return data.items.filter((i) => i.kind === 'skill' && i.enabled);
+            return data.items.filter((i) => i.kind === 'skill' && i.enabled && i.policy !== 'disabled');
         }
         return [];
     }, [data]);
     const activeWorkflows = React.useMemo(() => {
         if (data?.items) {
-            return data.items.filter((i) => i.kind === 'workflow' && i.enabled);
+            return data.items.filter((i) => i.kind === 'workflow' && i.enabled && i.policy !== 'disabled');
         }
         return [];
     }, [data]);
     const activeContexts = React.useMemo(() => {
         if (data?.items) {
-            return data.items.filter((i) => i.kind === 'context' && i.enabled);
+            return data.items.filter((i) => i.kind === 'context' && i.enabled && i.policy !== 'disabled');
         }
         return [];
     }, [data]);
@@ -224,6 +224,8 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                                         backgroundColor: theme.dark ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.03)',
                                     }}
                                 >
+                                    {m.locked ? <Ionicons name="lock-closed" size={10.5} color="#16A34A" /> : null}
+                                    {m.managedByAdmin ? <Ionicons name="key-outline" size={10.5} color="#16A34A" /> : null}
                                     <Text style={{ fontSize: 12, color: theme.colors.text }}>
                                         {zh ? m.name : m.nameEn}
                                     </Text>

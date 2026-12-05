@@ -216,8 +216,8 @@ html[data-lmc-motion="off"] [data-lmc-resource-window] { transition: none !impor
     color: transparent !important;
 }
 
-/* Compositor-only Web status animations: smooth when focused & visible, and
-   automatically paused when the tab is hidden or the window is unfocused. */
+/* Compositor-only Web status animations (replace Reanimated JS rAF loops on
+   the main thread while keeping continuous smooth motion). */
 @keyframes lmc-ring-spin {
     from { transform: rotate(0turn); }
     to { transform: rotate(1turn); }
@@ -264,17 +264,4 @@ html[data-lmc-motion="off"] :is([data-lmc-ring-anim], [data-lmc-dot-pulse="true"
     :is([data-lmc-ring-anim], [data-lmc-dot-pulse="true"], [data-lmc-skeleton-pulse="true"], [data-lmc-pane-enter="true"]) {
         animation: none !important;
     }
-}
-
-/* Pause every CSS animation (including react-native-web ActivityIndicator,
-   status rings, dots, title shimmers, and composer glow) whenever the page is
-   hidden/occluded OR the browser window has been unfocused for >3s so idle /
-   windowed-streaming / second-monitor Yulor windows submit 0 frames/sec. */
-html[data-lmc-page-hidden="true"] *,
-html[data-lmc-page-hidden="true"] *::before,
-html[data-lmc-page-hidden="true"] *::after,
-html[data-lmc-window-idle="true"] *,
-html[data-lmc-window-idle="true"] *::before,
-html[data-lmc-window-idle="true"] *::after {
-    animation-play-state: paused !important;
 }

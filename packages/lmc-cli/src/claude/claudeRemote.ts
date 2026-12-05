@@ -18,6 +18,9 @@ import type { UsageLimitWindow } from "@/api/types";
 import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
 import { readSharedUsage, usageAccountKey } from "./utils/sharedUsageCache";
 import { configuration } from "@/configuration";
+import { getSharedRuntime } from "@/daemon/sharedRuntime";
+import { resolveClaudeSharedAccountIsolation } from "@/daemon/sharedAccountIsolation";
+import { resolveSharedAccountOverrideForSession } from "@/daemon/sharedAccountPolicyProxy";
 
 export async function claudeRemote(opts: {
 
@@ -138,14 +141,28 @@ export async function claudeRemote(opts: {
 
     // Prepare SDK options
     let mode = initial.mode;
+    const sharedRuntime = getSharedRuntime();
+    const sessionOverrideAccountId = !sharedRuntime && opts.lmcSessionId
+        ? resolveSharedAccountOverrideForSession(opts.lmcSessionId)
+        : null;
+    const claudeIsolation = (sharedRuntime || sessionOverrideAccountId)
+        ? resolveClaudeSharedAccountIsolation(opts.path, {
+            ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId),
+            isolatedUserConfigDir: Boolean(process.env.CLAUDE_CONFIG_DIR),
+        })
+        : null;
     const effectiveSystemPrompt = opts.marketplaceCatalogPrompt?.trim()
         ? `${systemPrompt}\n\n${opts.marketplaceCatalogPrompt.trim()}`
         : systemPrompt;
     const sdkOptions: QueryOptions = {
         cwd: opts.path,
         resume: startFrom ?? undefined,
-        mcpServers: opts.mcpServers,
-        chrome: claudeChromeChoice(opts.claudeArgs),
+        mcpServers: claudeIsolation ? { ...claudeIsolation.mcpServers, ...opts.mcpServers } : opts.mcpServers,
+        strictMcpConfig: claudeIsolation ? true : undefined,
+        settingSources: claudeIsolation?.settingSources,
+        plugins: claudeIsolation?.plugins,
+        skills: claudeIsolation?.skills,
+        chrome: claudeIsolation ? false : claudeChromeChoice(opts.claudeArgs),
         permissionMode: mapToClaudeMode(initial.mode.permissionMode),
         allowDangerouslySkipPermissions: opts.allowWorkerPermissionControl
             || initial.mode.permissionMode === 'bypassPermissions' || initial.mode.permissionMode === 'yolo' || undefined,

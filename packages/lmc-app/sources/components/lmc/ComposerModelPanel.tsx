@@ -16,6 +16,7 @@ import { ENGINE_NAMES, engineForModelKey, engineModelGroups, type EngineModelGro
 import type { SwitchableEngine } from '@/sync/engineSwitch';
 import type { Metadata } from '@/sync/storageTypes';
 import { hapticsLight } from '@/components/haptics';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { t } from '@/text';
 
 /**
@@ -82,12 +83,13 @@ export type ComposerModelPanelProps = {
 
 export function ComposerModelPanel(props: ComposerModelPanelProps) {
     const { theme } = useUnistyles();
+    const currentAccount = useCurrentLmcAccount();
     const [showingModels, setShowingModels] = React.useState(false);
     const panelStyle = useDrillIn(-14, showingModels);
 
     const groups = React.useMemo(() => (
-        props.onEngineSwitch ? engineModelGroups(props.flavor, props.metadata, t, props.modelMode?.key, props.allowedEngines) : null
-    ), [props.allowedEngines, props.flavor, props.metadata, props.modelMode?.key, props.onEngineSwitch]);
+        props.onEngineSwitch ? engineModelGroups(props.flavor, props.metadata, t, props.modelMode?.key, props.allowedEngines, currentAccount.effectivePolicy) : null
+    ), [currentAccount.effectivePolicy, props.allowedEngines, props.flavor, props.metadata, props.modelMode?.key, props.onEngineSwitch]);
 
     const pickModel = React.useCallback((model: ModelMode, chosenEngine?: SwitchableEngine) => {
         hapticsLight();

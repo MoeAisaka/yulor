@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     sessionArchive: vi.fn(),
     alert: vi.fn(),
     confirm: vi.fn(),
+    openConcurrencyLimitDialog: vi.fn(),
     delay: vi.fn(),
     uuidCount: 0,
 }));
@@ -153,6 +154,10 @@ vi.mock('@/modal', () => ({
 
 vi.mock('@/text', () => ({
     t: (key: string) => key,
+}));
+
+vi.mock('@/components/lmc/ConcurrencyLimitDialog', () => ({
+    openConcurrencyLimitDialog: mocks.openConcurrencyLimitDialog,
 }));
 
 import { completeSpawnRequest } from '@/sync/spawnRequestId';
@@ -808,5 +813,57 @@ describe('useStartSessionFromDraft', () => {
         expect(mocks.draft.setAttachments).not.toHaveBeenCalled();
         expect(mocks.navigateToSession).not.toHaveBeenCalled();
         expect(mocks.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('blocks creation pre-flight and opens archive guidance when local active sessions reach the machine owner cap', async () => {
+        mocks.machines = [{
+            id: 'machine-1',
+            online: true,
+            metadata: {
+                homeDir: '/Users/dev',
+                host: 'MacMini',
+                concurrencyLimits: { sharedAccount: 6, owner: 2, machineTotal: 30 },
+            },
+        }];
+        mocks.sessions = [
+            { id: 's-1', active: true, updatedAt: 100, metadata: { machineId: 'machine-1', lifecycleState: 'running' } },
+            { id: 's-2', active: true, updatedAt: 200, metadata: { machineId: 'machine-1', lifecycleState: 'running' } },
+        ];
+
+        const { startSession } = useStartSessionFromDraft();
+
+        await expect(startSession()).resolves.toBe(false);
+        expect(mocks.machineSpawnNewSession).not.toHaveBeenCalled();
+        expect(mocks.alert).not.toHaveBeenCalled();
+        expect(mocks.openConcurrencyLimitDialog).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-1',
+            machineName: 'MacMini',
+            isSharedMachine: false,
+            actionKind: 'create',
+        }));
+        expect(mocks.draft.setInput).not.toHaveBeenCalled();
+    });
+
+    it('opens archive guidance instead of a plain error alert when daemon rejects with concurrency limit', async () => {
+        mocks.machineSpawnNewSession.mockResolvedValue({
+            type: 'error',
+            errorMessage: '[CONCURRENCY_LIMIT:machine:30/30] 当前设备的活跃会话总数已达并发上限（30/30）。请先归档不再使用的会话。',
+        });
+
+        const { startSession } = useStartSessionFromDraft();
+
+        await expect(startSession()).resolves.toBe(false);
+        expect(mocks.alert).not.toHaveBeenCalled();
+        expect(mocks.openConcurrencyLimitDialog).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-1',
+            isSharedMachine: false,
+            actionKind: 'create',
+            limitError: expect.objectContaining({
+                scope: 'machine',
+                current: 30,
+                limit: 30,
+            }),
+        }));
+        expect(mocks.draft.setInput).not.toHaveBeenCalled();
     });
 });

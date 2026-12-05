@@ -46,11 +46,7 @@ export function usePoeBalance() {
         };
         refreshRef.current = () => { void refresh(); };
         void refresh();
-        const timer = setInterval(() => {
-            if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) return;
-            setNow(Date.now());
-            void refresh();
-        }, 60_000);
+        const timer = setInterval(() => { setNow(Date.now()); void refresh(); }, 60_000);
         const subscription = AppState.addEventListener('change', state => { if (state === 'active') void refresh(); });
         const visible = () => { if (!document.hidden) void refresh(); };
         if (Platform.OS === 'web') document.addEventListener('visibilitychange', visible);

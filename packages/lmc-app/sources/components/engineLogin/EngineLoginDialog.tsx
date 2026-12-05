@@ -47,10 +47,7 @@ export function EngineLoginPanel({ engine, host, online, deviceMode = false, flo
     const codeInputRef = React.useRef<TextInput>(null);
 
     React.useEffect(() => {
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            setNow(Date.now());
-        }, 1000);
+        const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
     }, []);
     React.useEffect(() => {

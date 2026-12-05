@@ -38,6 +38,8 @@ import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { buildBranchContextPrompt } from '@/utils/lmc/messageBranch';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
+import { parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
+import { openConcurrencyLimitDialog } from './lmc/ConcurrencyLimitDialog';
 
 
 /**
@@ -303,7 +305,18 @@ function MessageBranchButton(props: { sessionId: string; messageId: string }) {
           useWorkspaceBus.getState().insertIntoComposer(result.sessionId, prompt);
           navigateToSession(result.sessionId);
         } else if (result.type === 'error') {
-          Modal.alert(t('common.error'), result.errorMessage);
+          const limitHit = parseConcurrencyLimitError(result.errorMessage, result.errorCode, result.rawErrorMessage);
+          if (limitHit) {
+            openConcurrencyLimitDialog({
+              machineId,
+              machineName: machine.metadata?.displayName || machine.metadata?.host || undefined,
+              isSharedMachine: Boolean(session.metadata?.sharedDevice),
+              limitError: limitHit,
+              actionKind: 'create',
+            });
+          } else {
+            Modal.alert(t('common.error'), result.errorMessage);
+          }
         }
       } finally {
         setBranching(false);

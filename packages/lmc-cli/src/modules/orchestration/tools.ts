@@ -14,7 +14,8 @@ import { formatConfigMail, hasConfig, type WorkerConfig } from './workerConfig';
 import { DELEGATION_LEDGER_LIMIT, type DelegationRecord } from 'lmc-wire';
 import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
 import { formatWorktreeSetupSummary } from '@/modules/workspace/worktreeSetup';
-import { isInsideRoot } from '@/utils/pathConfinement';
+import { parseConcurrencyLimitError } from '@/daemon/concurrencyLimits';
+import { isInsideRoot } from '@/daemon/sharedAccountWorkspace';
 
 /**
  * The hub-and-workers tools, behind a port so they can run in either engine's
@@ -157,8 +158,16 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
             (metadata?.orchestration?.role === 'hub' ? metadata.orchestration.workers : []).map((w) => [w.sessionId, w]),
         );
 
-        // 1. Live idle worker of the same duty on the target machine/directory -> reuse seamlessly.
-        const reusableLive = existingLive.find((w) => {
+        // Scope live reuse and the busy-worker guard to live workers matching the requested CLI
+        // so switching CLI (`claude` <-> `codex` <-> `agy`) for the same duty wakes/spawns
+        // a worker on the requested CLI instead of reusing or being blocked by a different CLI.
+        const matchingAgentLive = existingLive.filter((w) => {
+            const binding = bindingsById.get(w.sessionId);
+            return !binding?.agent || binding.agent === agent;
+        });
+
+        // 1. Live idle worker of the same duty & CLI on the target machine/directory -> reuse seamlessly.
+        const reusableLive = matchingAgentLive.find((w) => {
             if (busyWorkerIds.has(w.sessionId)) return false;
             const binding = bindingsById.get(w.sessionId);
             if (!bindingMatchesMachine(binding?.machine, isLocal, port, machine)) return false;
@@ -167,8 +176,8 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         });
         if (reusableLive) {
             const binding = bindingsById.get(reusableLive.sessionId);
-            const configChanged = (binding?.model && binding.model !== args.model)
-                || (binding?.effort && binding.effort !== args.effort)
+            const configChanged = binding?.model !== args.model
+                || binding?.effort !== args.effort
                 || Boolean(args.permission_mode);
             if (configChanged) {
                 await port.sendMail(
@@ -180,11 +189,27 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                     }),
                 ).catch(() => undefined);
             }
+            if (binding?.model !== args.model || binding?.effort !== args.effort || binding?.agent !== agent) {
+                await port.updateMetadata((m) => {
+                    const hub = becomeHub(m);
+                    const o = hub.orchestration!;
+                    if (o.role !== 'hub') return hub;
+                    return {
+                        ...hub,
+                        orchestration: {
+                            ...o,
+                            workers: o.workers.map((w) => w.sessionId === reusableLive.sessionId
+                                ? { ...w, agent, model: args.model, effort: args.effort }
+                                : w),
+                        },
+                    };
+                }).catch(() => undefined);
+            }
             return ok(`Reusing live 【${cleanDuty}】 worker ${reusableLive.sessionId} (${reusableLive.title}) — already online and bound to you. Dispatch immediately with assign_task.`);
         }
-        // If all live workers of this duty are busy, keep the clear guard unless `force: true` was passed.
-        if (existingLive.length > 0 && existingLive.every((w) => busyWorkerIds.has(w.sessionId))) {
-            return fail(`Your live 【${cleanDuty}】 worker (${existingLive.map((w) => `${w.sessionId} (${w.title})`).join(', ')}) is currently busy on an in-flight task. Wait for it to finish and reuse it, or pass force: true (with isolation: "worktree" for parallel code edits) to start an additional worker.`);
+        // If all live workers of this duty and requested CLI are busy, keep the clear guard unless `force: true` was passed.
+        if (matchingAgentLive.length > 0 && matchingAgentLive.every((w) => busyWorkerIds.has(w.sessionId))) {
+            return fail(`Your live 【${cleanDuty}】 (${agent}) worker (${matchingAgentLive.map((w) => `${w.sessionId} (${w.title})`).join(', ')}) is currently busy on an in-flight task. Wait for it to finish and reuse it, or pass force: true (with isolation: "worktree" for parallel code edits) to start an additional worker.`);
         }
 
         // 2. Dormant / auto-archived worker of the same duty -> wake and reuse with native context intact!
@@ -283,6 +308,14 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                 if (createdWorktree.branchCreated) {
                     await sh('git', ['branch', '-D', createdWorktree.branch], directory, 15_000).catch(() => undefined);
                 }
+            }
+            const limitHit = parseConcurrencyLimitError(result.error);
+            if (limitHit) {
+                return fail(
+                    `BLOCKED (concurrency_limit · ${limitHit.scope} ${limitHit.current}/${limitHit.limit}): ${limitHit.message} `
+                    + `Do NOT retry spawn_worker automatically. Inform the user clearly that the active session concurrency limit has been reached, `
+                    + `and guide them to archive unused sessions to free concurrency slots and host memory (or reuse an existing live worker via assign_task).`,
+                );
             }
             return fail(`Could not start the worker: ${result.error ?? 'the daemon gave no session id'}.`);
         }

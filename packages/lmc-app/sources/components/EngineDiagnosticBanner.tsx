@@ -22,10 +22,7 @@ export function EngineDiagnosticBanner({ sessionId, maxWidth, visible = true }: 
     React.useEffect(() => {
         if (!diagnostics?.noProgress) return;
         setNow(Date.now());
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            setNow(Date.now());
-        }, 15_000);
+        const timer = setInterval(() => setNow(Date.now()), 15_000);
         return () => clearInterval(timer);
     }, [diagnostics?.noProgress?.since]);
     const notice = engineDiagnosticNotice(diagnostics, now);

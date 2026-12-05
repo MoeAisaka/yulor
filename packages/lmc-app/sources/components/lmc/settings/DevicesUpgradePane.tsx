@@ -1,6 +1,8 @@
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
+import { formatConcurrencySummary, openConcurrencySettingsDialog } from '@/components/lmc/ConcurrencySettingsDialog';
 import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
+import { openHostNetworkEnvDialog } from '@/components/lmc/HostNetworkEnvDialog';
 import { DeviceCliAuthRows } from '@/components/lmc/DeviceCliAuthSection';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
@@ -16,6 +18,7 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { RuntimeUpdatesRows } from '@/components/RuntimeUpdatesPanel';
 import { Modal } from '@/modal';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useAllMachines } from '@/sync/storage';
 import { machineStopDaemon } from '@/sync/ops';
 import { sync } from '@/sync/sync';
@@ -26,7 +29,7 @@ import { machineAgentVersion, machineDisplayName } from '@/utils/lmc/deviceEngin
 import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { lmcColors } from '../lmcColors';
 import { useSettingsNavigation } from './settingsNavigation';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 
 /** Indent container for nested rows belonging to the device above them, keeping row hotspot padding symmetric. */
 const NESTED_GROUP = { paddingLeft: 16 } as const;
@@ -45,7 +48,14 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const settingsNav = useSettingsNavigation();
+    const currentAccount = useCurrentLmcAccount();
+    const canManageHostNetwork = currentAccount.isAdmin || currentAccount.showQuota;
+    const zh = isChineseLanguage(getCurrentLanguage());
     const machines = useAllMachines({ includeOffline: true });
+    const preferredMachineId = React.useMemo(
+        () => machines.find((m) => m.active)?.id ?? machines[0]?.id,
+        [machines],
+    );
     const { connectTerminal, isLoading: pairing } = useConnectTerminal();
     const [open, setOpen] = React.useState<string | null>(null);
 
@@ -169,8 +179,23 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                     <Item
                         title={t('lmc.lanSsh.title')}
                         subtitle={t('lmc.lanSsh.entrySubtitle')}
+                        showDivider={canManageHostNetwork}
                         onPress={() => (settingsNav ? settingsNav.openLanSshGuide() : openLanSshGuide())}
                     />
+                    {canManageHostNetwork && (
+                        <Item
+                            title={zh ? '宿主机网络与风控配置' : 'Host Network & Anti-Risk'}
+                            subtitle={zh
+                                ? '实时防封风控体检（出口 IP / 时区 / 定位 / DNS / IPv6）与 FRP / Tailscale / Cloudflare 一键脚本'
+                                : 'Live anti-risk audit (egress IP, timezone, location, DNS/IPv6) & FRP / Tailscale / Cloudflare scripts'}
+                            showDivider={false}
+                            onPress={() =>
+                                openHostNetworkEnvDialog({
+                                    initialMachineId: preferredMachineId,
+                                })
+                            }
+                        />
+                    )}
                 </ItemGroup>
             </View>
         </View>
@@ -264,6 +289,14 @@ function DeviceCard({ machine, expanded, onToggle, onNavigate }: {
                         disabled={!online}
                         showChevron={online}
                         onPress={online ? () => openWorkspaceDirDialog(machine.id) : undefined}
+                    />
+                    <Item
+                        title={t('lmc.concurrency.settingsTitle')}
+                        subtitle={formatConcurrencySummary(meta?.concurrencyLimits)}
+                        detail={online ? t('lmc.concurrency.settingsAdjust') : undefined}
+                        disabled={!online}
+                        showChevron={online}
+                        onPress={online ? () => openConcurrencySettingsDialog(machine.id) : undefined}
                     />
                     <DeviceCliAuthRows
                         machineId={machine.id}

@@ -1,0 +1,70 @@
+import { describe, it, expect } from 'vitest';
+import { allowsRuntimeHttp, allowsRuntimePacket, parseRuntimeScope } from './runtimeScope';
+
+describe('scoped runtime socket boundary', () => {
+    const scope = { sessionId: 'session-one', machineId: 'machine-one' };
+    it('only registers methods and writes in its own session', () => {
+        expect(allowsRuntimePacket(scope, ['rpc-register', { method: 'session-one:permission' }])).toBe(true);
+        expect(allowsRuntimePacket(scope, ['rpc-register', { method: 'machine-one:bash' }])).toBe(false);
+        expect(allowsRuntimePacket(scope, ['message', { sid: 'session-other', message: 'payload' }])).toBe(false);
+        expect(allowsRuntimePacket(scope, ['update-state', { sid: 'session-one' }])).toBe(true);
+        expect(allowsRuntimePacket(scope, ['rpc-call', { method: 'session-other:abort' }])).toBe(false);
+        expect(allowsRuntimePacket(scope, ['machine-alive', { machineId: 'machine-one' }])).toBe(false);
+    });
+    it('rejects path-shaped scope identifiers', () => {
+        expect(parseRuntimeScope({ ...scope, sessionId: '../sessions' })).toBeNull();
+        expect(parseRuntimeScope(scope)).toEqual(scope);
+    });
+    it('allows own marketplace, same-host worker spawn/SSH, and session-bound agent mail while denying cross-session/admin routes', async () => {
+        // Own-account marketplace (non-admin)
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/marketplace')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/marketplace/items/github/subscription')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/custom')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/workflows/daily-recap/render')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/marketplace/admin/members')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/marketplace/admin/items/github/policy')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/accounts/acct_1/marketplace-managed/items/yulor-desktop')).toBe(false);
+
+        // Same-host worker spawn & LAN SSH
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/shared-machines')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/runs', { hubSessionId: 'session-one' })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/runs', { hubSessionId: 'session-other' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-two/runs', { hubSessionId: 'session-one' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/machines/machine-one/ssh')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/ssh/test')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'DELETE', '/v1/lmc/machines/machine-one/ssh/my-pc')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/machines/machine-two/ssh')).toBe(false);
+
+        // Session-bound agent mail & own push notifications
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/agent/channel-key')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/agent/directory')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/agent/directory', { sessionId: 'session-one' })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/agent/directory', { sessionId: 'session-other' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/agent/mail', { fromSessionId: 'session-one', toSessionId: 'session-other' })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/agent/mail', { fromSessionId: 'session-other', toSessionId: 'session-one' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/agent/mail', undefined, new URLSearchParams('sessionId=session-one'))).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/agent/mail', undefined, new URLSearchParams('sessionId=session-other'))).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/agent/mail/ack', { sessionId: 'session-one' })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/agent/mail/ack', { sessionId: 'session-other' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/sessions/session-one/push-event')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/sessions/session-other/push-event')).toBe(false);
+
+        // Whitelisted own-account KV keys, aggregate usage query, and own runtime published-files metadata
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/kv/lmc%3Aroutines%3Av1')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/kv/lmc%3Areview-queue%3Av1')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/kv/lmc%3Aquota-snapshot%3Av1')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/kv/arbitrary-secret-key')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/kv', { mutations: [{ key: 'lmc:routines:v1', value: 'e30=', version: -1 }] })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/kv', { mutations: [{ key: 'lmc:review-queue:v1', value: 'e30=', version: -1 }] })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/kv', { mutations: [{ key: 'lmc:quota-snapshot:v1', value: 'e30=', version: -1 }] })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/kv', { mutations: [{ key: 'arbitrary-key', value: 'e30=', version: -1 }] })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/usage/query', { groupBy: 'day' })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/runtime/session-one/published-files')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/runtime/session-other/published-files')).toBe(false);
+
+        // Existing default-deny guarantees remain intact
+        for (const denied of ['/v1/sessions', '/v1/machines', '/v1/files', '/v1/lmc/accounts/me', '/v1/sessions/session-other']) {
+            expect(await allowsRuntimeHttp(scope, 'GET', denied)).toBe(false);
+        }
+    });
+});

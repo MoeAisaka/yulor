@@ -18,6 +18,8 @@ import { buildHandoffSummaryPrompt, evaluateContextHealth } from '@/utils/lmc/co
 import { UtilityDialog } from './UtilityDialog';
 import { lmcColors } from './lmcColors';
 import { useWorkspaceBus } from './workspaceBusStore';
+import { parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
+import { openConcurrencyLimitDialog } from './ConcurrencyLimitDialog';
 
 export interface ContextHealthDialogProps {
     sessionId: string;
@@ -118,7 +120,18 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                 } else if (result.type === 'error') {
                     await Clipboard.setStringAsync(prompt);
                     props.onClose?.();
-                    Modal.alert(t('common.error'), result.errorMessage);
+                    const limitHit = parseConcurrencyLimitError(result.errorMessage, result.errorCode, result.rawErrorMessage);
+                    if (limitHit) {
+                        openConcurrencyLimitDialog({
+                            machineId,
+                            machineName: machine.metadata?.displayName || machine.metadata?.host || undefined,
+                            isSharedMachine: Boolean(session.metadata?.sharedDevice),
+                            limitError: limitHit,
+                            actionKind: 'create',
+                        });
+                    } else {
+                        Modal.alert(t('common.error'), result.errorMessage);
+                    }
                 }
             } finally {
                 setBusy(null);

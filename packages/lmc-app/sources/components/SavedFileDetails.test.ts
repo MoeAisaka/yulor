@@ -18,6 +18,8 @@ vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: 'MarkdownVi
 vi.mock('@/components/lmc/SettingsSelect', () => ({ SettingsMenuHost: 'SettingsMenuHost', SettingsSelect: 'SettingsSelect' }));
 vi.mock('@/components/lmc/SegmentedTabs', () => ({ SegmentedTabs: 'SegmentedTabs' }));
 vi.mock('@/sync/storage', () => ({ useAllSessions: () => [] }));
+vi.mock('@/sync/apiAccounts', () => ({ accountMe: vi.fn(() => Promise.resolve({ capabilities: { fileSharing: false } })) }));
+vi.mock('@/components/lmc/ResourceSharingDialog', () => ({ openResourceSharing: vi.fn() }));
 
 import { SavedFileDetails } from './SavedFileDetails';
 

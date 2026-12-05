@@ -7,6 +7,14 @@ import { AsyncLock } from "@/utils/lock";
 import { log } from "@/utils/log";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { Socket } from "socket.io";
+import { lmcAuth } from "@/lmc/auth";
+import { multiAccountEnabled } from "@/lmc/access/features";
+import { notifySharedSession } from "@/lmc/access/sessionNotifications";
+import { decryptResourceJson } from "@/lmc/access/resourceCrypto";
+import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from "@/lmc/access/memberPolicies";
+import { enforceEncryptedUserMessageGovernance } from "@/lmc/access/messageGovernance";
+import { AccessError } from "@/lmc/access/policy";
+import { recordAccountTraffic, recordSessionMemorySample } from "@/lmc/access/userTelemetry";
 
 export function sessionUpdateHandler(userId: string, socket: Socket, connection: ClientConnection) {
     const labels = getMetricsLabelsFromSocket(socket);
@@ -37,6 +45,85 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 return null;
             }
 
+            // Enforce per-user model/effort/fastMode policy on direct user-scoped metadata writes (fail-closed)
+            if (connection.connectionType === 'user-scoped' && multiAccountEnabled()) {
+                const actorRecord = await db.account.findUnique({ where: { id: userId }, select: { role: true } });
+                const actorRole = actorRecord?.role ?? 'member';
+                if (actorRole !== 'admin') {
+                    const policy = resolveEffectiveMemberPolicy(userId, actorRole);
+                    const hasRestrictions =
+                        policy.modelPolicy.allowFastMode === false
+                        || policy.modelPolicy.allowedEffortLevels.length > 0
+                        || (policy.modelPolicy.allowedModels.claude?.length ?? 0) > 0
+                        || (policy.modelPolicy.allowedModels.codex?.length ?? 0) > 0
+                        || (policy.modelPolicy.allowedModels.agy?.length ?? 0) > 0;
+                    if (hasRestrictions && !session.dataEncryptionKey) {
+                        callback?.({ result: 'error', code: 'policy_unverifiable', error: '此旧会话使用账号级密钥，无法校验账号模型权限' });
+                        return;
+                    }
+                    if (session.dataEncryptionKey) {
+                        const deviceRun = await db.lmcDeviceRun.findUnique({
+                            where: { sessionId: sid },
+                            select: { engine: true },
+                        });
+                        try {
+                            await db.$transaction(tx => lmcAuth.withResourceKey(
+                                tx,
+                                { accountId: userId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                                key => {
+                                    let nextMeta: Record<string, unknown>;
+                                    try {
+                                        const parsedNext = decryptResourceJson(key, metadata);
+                                        if (!parsedNext || typeof parsedNext !== 'object' || Array.isArray(parsedNext)) {
+                                            throw new AccessError(400, 'invalid_message', '会话元数据格式无效');
+                                        }
+                                        nextMeta = parsedNext as Record<string, unknown>;
+                                    } catch (e) {
+                                        if (e instanceof AccessError) throw e;
+                                        throw new AccessError(400, 'invalid_message', '会话元数据解密失败，无法校验模型权限');
+                                    }
+                                    // Resolve authoritative engine from deviceRun or stored session metadata (never trust client-changed flavor).
+                                    let trustedFlavor: string | null = deviceRun?.engine ?? null;
+                                    if (!trustedFlavor) {
+                                        try {
+                                            const storedMeta = decryptResourceJson(key, session.metadata) as Record<string, unknown> | null;
+                                            if (storedMeta && typeof storedMeta.flavor === 'string') {
+                                                trustedFlavor = storedMeta.flavor;
+                                            }
+                                        } catch {
+                                            trustedFlavor = null;
+                                        }
+                                    }
+                                    const requestedModel = typeof nextMeta.modelMode === 'string' ? nextMeta.modelMode : null;
+                                    const hasModelAllowlist =
+                                        (policy.modelPolicy.allowedModels.claude?.length ?? 0) > 0
+                                        || (policy.modelPolicy.allowedModels.codex?.length ?? 0) > 0
+                                        || (policy.modelPolicy.allowedModels.agy?.length ?? 0) > 0;
+                                    if (requestedModel && hasModelAllowlist && !trustedFlavor) {
+                                        throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
+                                    }
+                                    assertModelSelectionAllowed({
+                                        role: actorRole,
+                                        policy,
+                                        engine: trustedFlavor,
+                                        modelMode: requestedModel,
+                                        effortLevel: typeof nextMeta.effortLevel === 'string' ? nextMeta.effortLevel : null,
+                                        fastMode: typeof nextMeta.fastMode === 'boolean' ? nextMeta.fastMode : null,
+                                    });
+                                },
+                            ));
+                        } catch (err) {
+                            if (err instanceof AccessError) {
+                                callback?.({ result: 'error', code: err.code, error: err.message });
+                                return;
+                            }
+                            callback?.({ result: 'error', code: 'policy_unverifiable', error: '无法校验账号模型权限' });
+                            return;
+                        }
+                    }
+                }
+            }
+
             // Update metadata
             const { count } = await db.session.updateMany({
                 where: { id: sid, metadataVersion: expectedVersion },
@@ -62,6 +149,7 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 payload: updatePayload,
                 recipientFilter: { type: 'all-interested-in-session', sessionId: sid }
             });
+            void notifySharedSession(userId, sid);
 
             // Send success response with new version via callback
             callback({ result: 'success', version: expectedVersion + 1, metadata: metadata });
@@ -172,6 +260,9 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
 
             // Queue database update (will only update if time difference is significant)
             activityCache.queueSessionUpdate(sid, t);
+            if (typeof data.rssBytes === 'number' && Number.isFinite(data.rssBytes) && data.rssBytes > 0) {
+                recordSessionMemorySample({ sessionId: sid, accountId: userId, rssBytes: data.rssBytes });
+            }
 
             // Emit session activity update
             const sessionActivity = buildSessionActivityEphemeral(sid, true, t, thinking || false);
@@ -200,6 +291,34 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 });
                 if (!session) {
                     return;
+                }
+                const payloadBytes = typeof message === 'string' ? Buffer.byteLength(message, 'utf8') : 0;
+                recordAccountTraffic({
+                    accountId: userId,
+                    rxBytes: connection.connectionType === 'user-scoped' ? payloadBytes : 0,
+                    txBytes: connection.connectionType === 'session-scoped' ? payloadBytes : 0,
+                    countRequest: connection.connectionType === 'user-scoped',
+                });
+
+                // Authoritative fail-closed server-side prompt guardrails & model policy check
+                if (connection.connectionType === 'user-scoped' && multiAccountEnabled() && typeof message === 'string') {
+                    try {
+                        await enforceEncryptedUserMessageGovernance({
+                            accountId: userId,
+                            sessionId: sid,
+                            sessionMetadata: session.metadata,
+                            sessionDataEncryptionKey: session.dataEncryptionKey,
+                            ciphertexts: [message],
+                            requireUserRole: true,
+                        });
+                    } catch (err) {
+                        if (err instanceof AccessError) {
+                            socket.emit('lmc-policy-blocked', { sid, code: err.code, error: err.message });
+                            return;
+                        }
+                        socket.emit('lmc-policy-blocked', { sid, code: 'policy_unverifiable', error: '无法完成消息合规校验，已阻止发送' });
+                        return;
+                    }
                 }
                 let useLocalId = typeof localId === 'string' ? localId : null;
 

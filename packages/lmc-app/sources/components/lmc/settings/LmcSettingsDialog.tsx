@@ -13,11 +13,14 @@ import AgentsSettingsScreen from '@/app/(app)/settings/agents';
 import AccountSettings from '@/app/(app)/settings/account';
 import { ChangelogDialog } from '../ChangelogDialog';
 import { MachineDialog } from '../MachineDialog';
+import { MembersDialog } from '../MembersDialog';
 import { LanSshGuideDialog } from '../LanSshGuideDialog';
+import { ResourceSharingDialog, ResourceSharingList } from '../ResourceSharingDialog';
 import { DevicesUpgradePane } from './DevicesUpgradePane';
 import { MarketplacePane } from './MarketplacePane';
 import { AboutPane } from './AboutPane';
 import { lmcColors } from '../lmcColors';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useSetting } from '@/sync/storage';
 import { lmcElevation, lmcSurfaceBorder } from '../elevation';
 import { FlatSettingsContext } from './flatSettings';
@@ -153,6 +156,7 @@ export function LmcSettingsDialog({
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const currentAccount = useCurrentLmcAccount();
     const preferredLanguage = useSetting('preferredLanguage');
     const activeLanguage = typeof preferredLanguage === 'string' && preferredLanguage in SUPPORTED_LANGUAGES
         ? preferredLanguage
@@ -193,12 +197,13 @@ export function LmcSettingsDialog({
             t('lmc.profile.section'),
             t('lmc.profile.name'),
             t('lmc.profile.changeAvatar'),
+            t('lmc.account.mySharing'),
+            ...(currentAccount.isAdmin ? [t('lmc.account.members')] : []),
             t('lmc.account.connectDevice'),
             t('lmc.menu.signOut'),
         ],
         about: [
-            t('lmc.about.developerMode'),
-            t('lmc.about.devTools'),
+            ...(currentAccount.isAdmin ? [t('lmc.about.developerMode'), t('lmc.about.devTools')] : []),
             t('lmc.about.webVersion'),
             t('lmc.about.changelog'),
             t('lmc.about.githubRepo'),
@@ -258,11 +263,40 @@ export function LmcSettingsDialog({
                 title: t('lmc.dialogs.machineDetails'),
                 render: () => <MachineDialog machineId={machineId} onClose={popSubpage} />,
             }),
+        openMembers: () =>
+            pushSubpage({
+                key: 'members',
+                title: t('lmc.sharing.membersTitle'),
+                render: () => <MembersDialog onClose={popSubpage} />,
+            }),
         openLanSshGuide: () =>
             pushSubpage({
                 key: 'lan-ssh-guide',
                 title: t('lmc.lanSsh.title'),
                 render: () => <LanSshGuideDialog onClose={popSubpage} />,
+            }),
+        openResourceSharingList: (ownerId?: string, ownerLabel?: string) =>
+            pushSubpage({
+                key: `sharing-list:${ownerId ?? 'self'}`,
+                title: ownerId
+                    ? ownerLabel
+                        ? `${ownerLabel} · ${t('lmc.sharing.sharedResources')}`
+                        : t('lmc.sharing.resourceSharingTitle')
+                    : t('lmc.account.mySharing'),
+                render: () => <ResourceSharingList ownerId={ownerId} onClose={popSubpage} />,
+            }),
+        openResourceSharing: (kind, id, options) =>
+            pushSubpage({
+                key: `sharing-item:${kind}:${id}`,
+                title: t('lmc.sharing.settingsTitle'),
+                render: () => (
+                    <ResourceSharingDialog
+                        kind={kind}
+                        id={id}
+                        onClose={popSubpage}
+                        onSaved={options?.onSaved}
+                    />
+                ),
             }),
     }), [close, popSubpage, popToIndex, pushSubpage, resetSubpages]);
 

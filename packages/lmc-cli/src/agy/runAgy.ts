@@ -45,6 +45,12 @@ import { normalizeRemotePermissionMode } from '@/claude/utils/permissionMode';
 import { AgyBackend } from './AgyBackend';
 import { inspectAgyCli } from './preflight';
 import { isAgyTurnCancelledError } from './stream';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import {
+  migrateAgyConversationIfAbsent,
+  prepareAgySharedAccountIsolation,
+} from '@/daemon/sharedAccountIsolation';
+import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
   applyManagedMarketplaceEnv,
   fetchMarketplaceRuntimeBundle,
@@ -53,6 +59,11 @@ import {
   renderMarketplaceSessionPromptBlocks,
   syncOwnerAgyMarketplaceMcpConfig,
 } from '@/modules/marketplace/marketplaceRuntime';
+import {
+  resolveSharedAccountOverrideForSession,
+  startSharedAccountPolicyRuntime,
+} from '@/daemon/sharedAccountPolicyProxy';
+import { configuration } from '@/configuration';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { projectPath } from '@/projectPath';
 import { readModelCatalogs } from '@/runtime/modelCatalogCache';
@@ -370,15 +381,47 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     configureQueue: request => applyQueueModeRequest(request, messageQueue, session),
     exit: () => { refreshHandoff = true; shouldExit = true; messageQueue.close(); abortController.abort(); notifyAutonomousTurnSettled(); },
   });
+  const sharedRuntime = getSharedRuntime();
   let activeConversationId: string | undefined =
     opts.resume ??
+    (sharedRuntime?.resume && typeof sharedRuntime.metadata.agyConversationId === 'string'
+      ? (sharedRuntime.metadata.agyConversationId as string)
+      : undefined) ??
     (reconnectId && typeof session.getMetadata()?.agyConversationId === 'string'
       ? session.getMetadata()!.agyConversationId
       : undefined);
-  const marketplaceBundle = await fetchMarketplaceRuntimeBundle(
-    typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
-  );
-  if (marketplaceBundle) {
+  const sessionOverrideAccountId = !sharedRuntime
+    ? resolveSharedAccountOverrideForSession(session.sessionId, configuration.lmcHomeDir)
+    : null;
+  const policyAccountId = sharedRuntime?.accountId ?? sessionOverrideAccountId;
+  // Server-authoritative transfer provenance: when migrating a transferred session,
+  // use ONLY the server-recorded native conversation ID (never fall back to client-writable metadata).
+  const transferProvenance = sharedRuntime
+    ? (sharedRuntime.transferProvenance ?? null)
+    : (!policyAccountId && typeof session.getMetadata()?.transferredFromAccountId === 'string'
+        ? await session.fetchTransferProvenance()
+        : null);
+  const authoritativeMigrationConversationId = sessionOverrideAccountId
+    ? activeConversationId
+    : (transferProvenance?.agyConversationId ?? undefined);
+  // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
+  // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
+  const marketplaceBundle = (policyAccountId && !sharedRuntime)
+    ? null
+    : await fetchMarketplaceRuntimeBundle(
+      typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
+    );
+  const sharedPolicyRuntime = policyAccountId
+    ? await startSharedAccountPolicyRuntime({
+        accountId: policyAccountId,
+        accountUsername: sharedRuntime?.accountUsername,
+        marketplaceBundle,
+        workspaceDir: sharedRuntime ? process.cwd() : undefined,
+        engine: 'agy',
+        lmcHomeDir: configuration.lmcHomeDir,
+      })
+    : null;
+  if (!policyAccountId && marketplaceBundle) {
     const hostAgyCliDir = join(os.homedir(), '.gemini', 'antigravity-cli');
     materializeMarketplaceSkillsAndWorkflows(marketplaceBundle, {
       skillDirs: [join(hostAgyCliDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
@@ -387,19 +430,61 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
   }
   void publishMarketplaceSummaryToSession(session, marketplaceBundle);
-  const ownerMarketplaceCatalogPrompt = marketplaceBundle
-    ? renderMarketplaceSessionPromptBlocks(marketplaceBundle)
+  const ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
+    ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, { actorRole: 'admin' })
     : '';
   let marketplaceCatalogInjected = Boolean(activeConversationId);
+  const agyIsolation = policyAccountId
+    ? prepareAgySharedAccountIsolation({
+        accountId: policyAccountId,
+        workspaceDir: process.cwd(),
+        lmcHomeDir: configuration.lmcHomeDir,
+        managedMcpServers: sharedPolicyRuntime?.mcpServers,
+        managedEnv: sharedPolicyRuntime?.env,
+        managedPluginLinks: sharedPolicyRuntime?.agyPluginLinks,
+        ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId),
+        preserveHostConversationId: authoritativeMigrationConversationId,
+        preserveConversationSourceAccountId: transferProvenance?.sourceAccountId,
+        preserveConversationAllowHostSource: Boolean(
+          sessionOverrideAccountId || transferProvenance?.sourceIsHostOwner === true,
+        ),
+        userRoot: sharedPolicyRuntime?.userRoot,
+        userSshDir: sharedPolicyRuntime?.userSshDir,
+        spaceId: sharedPolicyRuntime?.spaceId,
+        lanDevices: sharedPolicyRuntime?.lanDevices,
+        sshConfigPath: sharedPolicyRuntime?.userSshConfigPath,
+        portRange: sharedPolicyRuntime?.portRange,
+        marketplaceBundle,
+      })
+    : null;
+  if (!policyAccountId && transferProvenance && !transferProvenance.sourceIsHostOwner && transferProvenance.agyConversationId) {
+    const migrated = migrateAgyConversationIfAbsent({
+      conversationId: transferProvenance.agyConversationId,
+      targetAgyCliDir: join(os.homedir(), '.gemini', 'antigravity-cli'),
+      sourceAccountId: transferProvenance.sourceAccountId,
+      targetAccountId: null,
+      allowHostSource: false,
+      lmcHomeDir: configuration.lmcHomeDir,
+    });
+    if (migrated) {
+      logger.debug(`[agy] Migrated conversation ${transferProvenance.agyConversationId} from shared account ${transferProvenance.sourceAccountId} to host`);
+    }
+  }
+  if (sharedPolicyRuntime) {
+    applySharedRuntimeProcessEnv(sharedPolicyRuntime.env);
+  }
   const ownerAgyManagedEnv: Record<string, string> = {};
-  if (marketplaceBundle?.managedEnv) {
+  if (!policyAccountId && marketplaceBundle?.managedEnv) {
     applyManagedMarketplaceEnv(ownerAgyManagedEnv, marketplaceBundle.managedEnv);
   }
   const nativeEnvironment: NodeJS.ProcessEnv = {
     ...ownerAgyManagedEnv,
+    ...(agyIsolation?.env ?? {}),
     LMC_AGY_MCP_MODULE: join(projectPath(), 'dist', 'codex', 'happyMcpStdioBridge.mjs'),
   };
-  const contextUsage = new AgyContextUsageTracker();
+  const contextUsage = new AgyContextUsageTracker(
+    agyIsolation ? { agyHomeDir: agyIsolation.agyCliHomeDir } : undefined,
+  );
   const persistFallbackHandoff = async (
     conversationId: string,
     serializedHandoff: string | null,
@@ -434,6 +519,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     loadFallbackHandoff: (id) => session.getMetadata()?.agyUsageHandoffs?.[id] ?? null,
     persistFallbackHandoff,
     env: nativeEnvironment,
+    agyHomeDir: agyIsolation?.agyCliHomeDir,
     log,
   });
 
@@ -657,9 +743,18 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     pollMail: () => agentMail.pollNow(),
     consumeQueuedReport,
     onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+    sharedTerminalEnv: sharedPolicyRuntime?.env,
+    actorRole: policyAccountId ? 'member' : 'admin',
+    sharedProject: sharedRuntime?.project,
   });
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
+  nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;
+  nativeEnvironment.LMC_MCP_INCLUDE_ADMIN = happyServer.includeAdminTools ? '1' : '0';
+  if (happyServer.excludeAccountTools) {
+    nativeEnvironment.LMC_MCP_EXCLUDE_ACCOUNT_TOOLS = '1';
+  }
+  agyIsolation?.syncWorkspaceMcpConfig();
   session.keepAlive(thinking, 'remote');
 
   const keepAliveInterval = setInterval(() => {
@@ -766,6 +861,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       log(`Incoming prompt: ${batch.message.slice(0, 200)}`);
       sendEnvelopes(sessionManager.startTurn());
       try {
+        agyIsolation?.syncWorkspaceMcpConfig();
         const shouldPrependMarketplace = Boolean(!marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
         const promptToSend = shouldPrependMarketplace
           ? `<yulor-system>\n${ownerMarketplaceCatalogPrompt}\n</yulor-system>\n\n${batch.message}`
@@ -816,6 +912,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         afterSettledCleaned = true;
         reconnectionHandle?.cancel();
         happyServer.stop();
+        void sharedPolicyRuntime?.stop();
         if (process.stdin.isTTY) {
           try { process.stdin.setRawMode(false); } catch {}
         }

@@ -29,7 +29,15 @@ import { KeyboardAvoidingView, KeyboardStickyView } from 'react-native-keyboard-
 import Constants from 'expo-constants';
 import { useHeaderHeight } from '@/utils/responsive';
 import { t } from '@/text';
-import { useAllMachines, useSessions, useSetting } from '@/sync/storage';
+import { useAllMachines, useAllSessions, useSessions, useSetting, useSharedMachines, storage } from '@/sync/storage';
+import { createSharedDeviceSession } from '@/sync/apiAccounts';
+import { evaluateMachineConcurrency, parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
+import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDialog';
+import {
+    SHARED_MACHINE_ENGINES,
+    formatAllowedMachineEnginesSummary,
+} from '@/utils/lmc/machineEngineGrants';
+import type { Machine } from '@/sync/storageTypes';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
 import type { NewSessionAgentType } from '@/sync/persistence';
 import { sync } from '@/sync/sync';
@@ -75,6 +83,8 @@ import { supportsAntigravityProtocol, ANTIGRAVITY_UPGRADE_MESSAGE } from '@/sync
 import { isRunningOnMac } from '@/utils/platform';
 import { getNewSessionSidebarLayout } from '@/utils/newSessionSidebarLayout';
 import { useAccountQuota } from '@/sync/useAccountQuota';
+import { refreshAdminSharingOverview, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { filterEffortsByPolicy, filterModelsByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
 import { formatMachineQuotaHint, type QuotaProviderEngine } from '@/sync/quotaDisplay';
 import { getAgentPickerItems, getModePickerItems } from '@/utils/newSessionPickerItems';
 import {
@@ -541,12 +551,68 @@ function NewSessionScreen() {
     const navigation = useNavigation();
     const navigateToSession = useNavigateToSession();
 
+    // Refresh shared machine grants and member policy when entering New Session so
+    // recent admin permission changes take effect immediately without a manual reload.
     React.useEffect(() => {
         void sync.refreshMachines().catch(() => {});
+        refreshAdminSharingOverview(true);
     }, []);
 
-    // Real data sources
-    const allMachines = useAllMachines({ includeOffline: true });
+    // Real data sources (merge owned machines + executable shared devices so members get the identical New Session experience)
+    const ownMachines = useAllMachines({ includeOffline: true });
+    const ownMachineIds = React.useMemo(() => new Set(ownMachines.map((m) => m.id)), [ownMachines]);
+    const sharedMachines = useSharedMachines({ includeOffline: true, executableOnly: true });
+    const sharedMachineIds = React.useMemo(() => new Set(sharedMachines.map((m) => m.id)), [sharedMachines]);
+    const sharedMachineById = React.useMemo(() => new Map(sharedMachines.map((m) => [m.id, m])), [sharedMachines]);
+    const allMachines = React.useMemo<Machine[]>(() => {
+        const ownIds = new Set(ownMachines.map((m) => m.id));
+        const syntheticShared: Machine[] = sharedMachines
+            .filter((sm) => !ownIds.has(sm.id))
+            .map((sm) => {
+                const rawAvail = sm.cliAvailability;
+                const derivedCliAvailability = rawAvail
+                    ? {
+                        agy: rawAvail.agy === true,
+                        codex: rawAvail.codex === true,
+                        claude: rawAvail.claude === true,
+                        gemini: false,
+                        openclaw: false,
+                        detectedAt: typeof rawAvail.detectedAt === 'number' ? rawAvail.detectedAt : (sm.lastActiveAt ?? 0),
+                    }
+                    : (Array.isArray(sm.allowedEngines) && sm.allowedEngines.length > 0
+                        ? {
+                            agy: sm.allowedEngines.includes('agy'),
+                            codex: sm.allowedEngines.includes('codex'),
+                            claude: sm.allowedEngines.includes('claude'),
+                            gemini: false,
+                            openclaw: false,
+                            detectedAt: sm.lastActiveAt ?? 0,
+                        }
+                        : undefined);
+                return {
+                    id: sm.id,
+                    seq: 0,
+                    createdAt: sm.lastActiveAt ?? 0,
+                    updatedAt: sm.lastActiveAt ?? 0,
+                    active: sm.active,
+                    activeAt: sm.lastActiveAt ?? 0,
+                    metadata: {
+                        host: sm.host ?? sm.name,
+                        displayName: sm.displayName ?? sm.name,
+                        platform: sm.platform,
+                        happyCliVersion: sm.agentVersion ?? '',
+                        homeDir: '',
+                        happyHomeDir: '',
+                        ...(derivedCliAvailability ? { cliAvailability: derivedCliAvailability } : {}),
+                        ...(sm.modelCatalogs ? { modelDiscovery: true, modelCatalogs: sm.modelCatalogs as any } : {}),
+                    },
+                    metadataVersion: 1,
+                    daemonState: null,
+                    daemonStateVersion: 0,
+                };
+            });
+        return [...ownMachines, ...syntheticShared];
+    }, [ownMachines, sharedMachines]);
     // The draft and the send path have always carried attachments; only the
     // composer never offered a way to add any.
     const { selectedImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker();
@@ -557,7 +623,9 @@ function NewSessionScreen() {
     const setDraftAttachments = useNewSessionDraft((s) => s.setAttachments);
     React.useEffect(() => { setDraftAttachments(selectedImages); }, [selectedImages, setDraftAttachments]);
     const sessions = useSessions();
-    const accountQuota = useAccountQuota({ enabled: true });
+    const allSessionsList = useAllSessions();
+    const currentAccount = useCurrentLmcAccount();
+    const accountQuota = useAccountQuota({ enabled: currentAccount.showQuota });
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
     const fileDiffsSidebarEnabled = useSetting('fileDiffsSidebar');
@@ -712,7 +780,14 @@ function NewSessionScreen() {
                     online: choice.online,
                 })
                 : null;
-            const parts = [baseStatus, hint].filter(Boolean);
+            const isSharedChoice = !ownMachineIds.has(choice.id) && sharedMachineIds.has(choice.id);
+            const sharedSummary = isSharedChoice ? sharedMachineById.get(choice.id) : undefined;
+            const scopedCliHint = sharedSummary?.allowedEngines
+                && sharedSummary.allowedEngines.length > 0
+                && sharedSummary.allowedEngines.length < SHARED_MACHINE_ENGINES.length
+                ? formatAllowedMachineEnginesSummary(sharedSummary.allowedEngines, t('lmc.sharing.allClisLabel'))
+                : null;
+            const parts = [baseStatus, isSharedChoice ? t('lmc.sharing.sharedDevice') : null, scopedCliHint, hint].filter(Boolean);
             return {
                 key: choice.id,
                 label: choice.name,
@@ -720,7 +795,7 @@ function NewSessionScreen() {
                 dimmed: !choice.online,
             };
         });
-    }, [machineChoices, selectedAgent, accountQuota.byMachine, accountQuota.now]);
+    }, [machineChoices, selectedAgent, accountQuota.byMachine, accountQuota.now, ownMachineIds, sharedMachineById, sharedMachineIds]);
 
     // Both daemons on the computer contribute places, so choosing Happy Agent does not hide the
     // projects that LMC CLI sessions already established (or vice versa).
@@ -752,13 +827,19 @@ function NewSessionScreen() {
         }),
         [placeMachineIds, selectedProjectId, sessionList],
     );
+    const isSelectedSharedMachine = Boolean(selectedChoice && !ownMachineIds.has(selectedChoice.id) && sharedMachineIds.has(selectedChoice.id));
+    const selectedSharedMachine = isSelectedSharedMachine && selectedChoice
+        ? (sharedMachineById.get(selectedChoice.id) ?? null)
+        : null;
+
     // Each machine binds one unique default workspace path (edited only in device settings).
+    // Shared-device members always run in their default isolated workspace (`default`).
     React.useEffect(() => {
         if (selectedChoice) {
-            setSelectedPath(creationPath(selectedDefaultWorkspaceDir, selectedHomeDir));
+            setSelectedPath(isSelectedSharedMachine ? 'default' : creationPath(selectedDefaultWorkspaceDir, selectedHomeDir));
         }
         setWorktreeKey('__none__');
-    }, [selectedChoice?.id, selectedDefaultWorkspaceDir, selectedHomeDir, setSelectedPath]);
+    }, [isSelectedSharedMachine, selectedChoice?.id, selectedDefaultWorkspaceDir, selectedHomeDir, setSelectedPath]);
 
     const resolvedSelectedPath = React.useMemo(() => {
         return normalizePathForComparison(selectedPath, selectedHomeDir);
@@ -786,7 +867,7 @@ function NewSessionScreen() {
         && picksWorkspaces
         && rigCreation !== null;
     const worktreeMachine = selectedChoice?.lmcMachine ?? selectedMachine;
-    const canPickWorktree = supportsWorktree || picksWorkspaces;
+    const canPickWorktree = !isSelectedSharedMachine && (supportsWorktree || picksWorkspaces);
     const worktreeCreationMachine = React.useMemo(
         () => resolveWorktreeCreationMachine(selectedChoice, selectedAgent, supportsWorktree),
         [selectedAgent, selectedChoice, supportsWorktree],
@@ -800,7 +881,7 @@ function NewSessionScreen() {
     const gitWorktrees = useNewSessionWorktrees(
         worktreeMachine?.id ?? null,
         debouncedResolvedSelectedPath,
-        !picksWorkspaces && supportsWorktree && !!worktreeMachine && isMachineOnline(worktreeMachine),
+        !isSelectedSharedMachine && !picksWorkspaces && supportsWorktree && !!worktreeMachine && isMachineOnline(worktreeMachine),
     );
     const worktreeItems = React.useMemo<PickerItem[]>(() => picksWorkspaces
         ? agentWorkspaces.map(workspace => ({ key: workspace.key, label: workspace.name, subtitle: workspace.path }))
@@ -828,11 +909,17 @@ function NewSessionScreen() {
         { key: '__none__', label: picksWorkspaces ? t('localFeatures.mainWorkspace') : t('localFeatures.noWorktree') },
     ], [canCreateWorktree, picksWorkspaces]);
 
-    // Filter available agents based on the daemon that actually runs each harness on this computer.
-    const availableAgents = React.useMemo(
-        () => ALL_AGENTS.filter((agent) => machineChoiceAgentAvailable(selectedChoice, agent.key)),
-        [selectedChoice],
-    );
+    // Filter available agents based on the daemon that actually runs each harness on this
+    // computer, AND enforce per-CLI authorization on shared devices.
+    const availableAgents = React.useMemo(() => {
+        const base = ALL_AGENTS.filter((agent) => machineChoiceAgentAvailable(selectedChoice, agent.key));
+        if (!selectedSharedMachine) return base;
+        const allowed = Array.isArray(selectedSharedMachine.allowedEngines)
+            ? selectedSharedMachine.allowedEngines
+            : SHARED_MACHINE_ENGINES;
+        const allowedSet = new Set<string>(allowed);
+        return base.filter((agent) => allowedSet.has(agent.key));
+    }, [selectedChoice, selectedSharedMachine]);
 
     // If current agent not available on this machine, switch to first available
     React.useEffect(() => {
@@ -858,14 +945,19 @@ function NewSessionScreen() {
             effortLevel: rigCreation.defaultEffortForModel(rigCreation.defaultModelKey),
         }
         : resolveAgentDefaultConfig(agentDefaultOverrides, selectedAgent, happyCliVersion, machineModelMetadata(selectedChoice?.lmcMachine?.metadata).modelCatalogs), [agentDefaultOverrides, happyCliVersion, selectedAgent, rigCreation, selectedChoice]);
+    const memberPolicy = currentAccount.effectivePolicy;
     const modelModes = React.useMemo<ModelMode[]>(
-        () => rigCreation?.models ?? includeConfiguredModel(
+        () => rigCreation?.models ?? filterModelsByPolicy(
             selectedAgent,
-            getAvailableModels(selectedAgent, machineModelMetadata(selectedChoice?.lmcMachine?.metadata), t, draft.modelMode ?? effectiveAgentDefaults.modelMode),
-            effectiveAgentDefaults.modelMode,
-            t,
+            includeConfiguredModel(
+                selectedAgent,
+                getAvailableModels(selectedAgent, machineModelMetadata(selectedChoice?.lmcMachine?.metadata), t, draft.modelMode ?? effectiveAgentDefaults.modelMode),
+                effectiveAgentDefaults.modelMode,
+                t,
+            ),
+            memberPolicy,
         ),
-        [selectedAgent, effectiveAgentDefaults.modelMode, draft.modelMode, rigCreation, selectedChoice],
+        [selectedAgent, effectiveAgentDefaults.modelMode, draft.modelMode, rigCreation, selectedChoice, memberPolicy],
     );
 
     // Discovery may reorder the list between renders; selection belongs to an ID, not an index.
@@ -876,8 +968,11 @@ function NewSessionScreen() {
     const effortLevels = React.useMemo<EffortLevel[]>(
         () => rigCreation
             ? rigCreation.effortsForModel(currentModelKey).map((key) => ({ key, name: key }))
-            : getEffortLevelsForModel(selectedAgent, currentModelKey, machineModelMetadata(selectedChoice?.lmcMachine?.metadata), t),
-        [selectedAgent, currentModelKey, rigCreation, selectedChoice],
+            : filterEffortsByPolicy(
+                getEffortLevelsForModel(selectedAgent, currentModelKey, machineModelMetadata(selectedChoice?.lmcMachine?.metadata), t),
+                memberPolicy,
+            ),
+        [selectedAgent, currentModelKey, rigCreation, selectedChoice, memberPolicy],
     );
     const effectiveEffortDefault = rigCreation?.defaultEffortForModel(currentModelKey)
         ?? getCatalogDefaultEffort(selectedAgent, currentModelKey, selectedChoice?.lmcMachine?.metadata, effectiveAgentDefaults.effortLevel);
@@ -990,7 +1085,7 @@ function NewSessionScreen() {
         pickerOpenTimerRef.current = setTimeout(finishOpening, 420);
         composerInputRef.current?.blur();
         Keyboard.dismiss();
-    }, [activePicker, cancelPendingPickerOpen, closePicker, isDesktop]);
+    }, [activePicker, cancelPendingPickerOpen, closePicker, isDesktop, isSelectedSharedMachine]);
 
     const isOffline = selectedMachine ? !isMachineOnline(selectedMachine) : false;
     const agent = availableAgents.find(a => a.key === selectedAgent)
@@ -1009,12 +1104,12 @@ function NewSessionScreen() {
         ? permissionScaleIndex(creationPermissionScale, currentPermission?.key)
         : -1;
     const creationFastSupported = React.useMemo(
-        () => !rigCreation && supportsModelFastMode(
+        () => !rigCreation && isFastModeAllowedByPolicy(memberPolicy) && supportsModelFastMode(
             selectedAgent,
             currentModelKey,
             machineModelMetadata(selectedChoice?.lmcMachine?.metadata),
         ),
-        [rigCreation, selectedAgent, currentModelKey, selectedChoice],
+        [rigCreation, selectedAgent, currentModelKey, selectedChoice, memberPolicy],
     );
     const creationFastActive = Boolean(draft.fastMode) && creationFastSupported;
     const selectPermissionByKey = React.useCallback((modeKey: string) => {
@@ -1290,6 +1385,33 @@ function NewSessionScreen() {
             ? '__none__'
             : requestedWorktree;
 
+        const isSharedTarget = !ownMachineIds.has(machine.id) && sharedMachineIds.has(machine.id);
+        const targetMachineDisplayName = machine.metadata?.displayName
+            || machine.metadata?.host
+            || sharedMachineById.get(machine.id)?.name
+            || undefined;
+
+        if (!spawnRigCreation) {
+            const liveSessions = Object.values(storage.getState().sessions);
+            const preflightConcurrency = evaluateMachineConcurrency({
+                machineId: machine.id,
+                sessions: liveSessions,
+                isSharedMachine: isSharedTarget,
+                machineMetadata: isSharedTarget ? null : (machine.metadata ?? null),
+                sharedMachine: isSharedTarget ? (sharedMachineById.get(machine.id) ?? null) : null,
+            });
+            if (preflightConcurrency.atLimit) {
+                openConcurrencyLimitDialog({
+                    machineId: machine.id,
+                    machineName: targetMachineDisplayName,
+                    isSharedMachine: isSharedTarget,
+                    actionKind: 'create',
+                    onContinue: () => { void handleSend(approvedNewDirectoryCreation); },
+                });
+                return;
+            }
+        }
+
         setIsSpawning(true);
         try {
             const pathToUse = creationPath(machine.metadata?.defaultWorkspaceDir, machine.metadata?.homeDir);
@@ -1331,44 +1453,68 @@ function NewSessionScreen() {
                 spawnDirectory = worktreeSelection;
             }
 
-            const spawnOptions = spawnRigCreation
-                ? {
-                    machineId: machine.id,
-                    ...buildRigSpawnConfiguration(machine.metadata, {
-                        directory: spawnDirectory,
-                        clientRequestId,
-                        approvedNewDirectoryCreation: autoApproveDefaultDir,
-                        modelKey: currentModelKey,
-                        permissionMode: permissionKey,
-                        effort: currentEffort?.key,
-                    }),
-                    ...(happyAgentTarget ? { happyAgentTarget } : {}),
+            let result: Awaited<ReturnType<typeof machineSpawnNewSession>>;
+            if (isSharedTarget) {
+                if (agentType !== 'claude' && agentType !== 'codex' && agentType !== 'agy') {
+                    Modal.alert(t('common.error'), t('lmc.sharing.cliForbidden'));
+                    return;
                 }
-                : {
-                    machineId: machine.id,
-                    directory: spawnDirectory,
-                    approvedNewDirectoryCreation: autoApproveDefaultDir,
-                    agent: agentType,
-                    // For codex, 'default' is a concrete ask-first mode (the codex
-                    // launch default is yolo) — it must be forwarded. For other
-                    // agents 'default' is the ambient no-override value.
-                    permissionMode: permissionKey && (agentType === 'codex' || permissionKey !== 'default')
-                        ? permissionKey
-                        : undefined,
+                const sharedEngine: 'claude' | 'codex' | 'agy' = agentType;
+                const targetShared = sharedMachineById.get(machine.id);
+                if (Array.isArray(targetShared?.allowedEngines) && !targetShared.allowedEngines.includes(sharedEngine)) {
+                    Modal.alert(t('common.error'), t('lmc.sharing.cliForbidden'));
+                    return;
+                }
+                const created = await createSharedDeviceSession(machine.id, {
+                    requestId: clientRequestId,
+                    engine: sharedEngine,
+                    project: 'default',
                     modelMode: currentModelKey !== 'default' ? currentModelKey : undefined,
                     effortLevel: currentEffort?.key,
+                    permissionMode: permissionKey && (sharedEngine === 'codex' || permissionKey !== 'default') ? permissionKey : undefined,
                     ...(creationFastActive ? { fastMode: true } : {}),
-                };
-            let result = await machineSpawnNewSession(spawnOptions);
-            let pendingResults = 0;
-            while (result.type === 'pending' && pendingResults < MAX_RIG_PENDING_RESULTS) {
-                pendingResults += 1;
-                await delay(resolveRigPendingRetryDelayMs(
-                    result.retryAfterMs,
-                    spawnRigCreation?.pendingRetryAfterMs,
-                ));
-                if (!isMountedRef.current) return;
+                });
+                result = { type: 'success', sessionId: created.sessionId };
+            } else {
+                const spawnOptions = spawnRigCreation
+                    ? {
+                        machineId: machine.id,
+                        ...buildRigSpawnConfiguration(machine.metadata, {
+                            directory: spawnDirectory,
+                            clientRequestId,
+                            approvedNewDirectoryCreation: autoApproveDefaultDir,
+                            modelKey: currentModelKey,
+                            permissionMode: permissionKey,
+                            effort: currentEffort?.key,
+                        }),
+                        ...(happyAgentTarget ? { happyAgentTarget } : {}),
+                    }
+                    : {
+                        machineId: machine.id,
+                        directory: spawnDirectory,
+                        approvedNewDirectoryCreation: autoApproveDefaultDir,
+                        agent: agentType,
+                        // For codex, 'default' is a concrete ask-first mode (the codex
+                        // launch default is yolo) — it must be forwarded. For other
+                        // agents 'default' is the ambient no-override value.
+                        permissionMode: permissionKey && (agentType === 'codex' || permissionKey !== 'default')
+                            ? permissionKey
+                            : undefined,
+                        modelMode: currentModelKey !== 'default' ? currentModelKey : undefined,
+                        effortLevel: currentEffort?.key,
+                        ...(creationFastActive ? { fastMode: true } : {}),
+                    };
                 result = await machineSpawnNewSession(spawnOptions);
+                let pendingResults = 0;
+                while (result.type === 'pending' && pendingResults < MAX_RIG_PENDING_RESULTS) {
+                    pendingResults += 1;
+                    await delay(resolveRigPendingRetryDelayMs(
+                        result.retryAfterMs,
+                        spawnRigCreation?.pendingRetryAfterMs,
+                    ));
+                    if (!isMountedRef.current) return;
+                    result = await machineSpawnNewSession(spawnOptions);
+                }
             }
             if (!isMountedRef.current) return;
 
@@ -1424,7 +1570,19 @@ function NewSessionScreen() {
                     break;
                 }
                 case 'error': {
-                    Modal.alert(t('common.error'), result.errorMessage);
+                    const limitHit = parseConcurrencyLimitError(result.errorMessage, result.errorCode, result.rawErrorMessage, result.concurrency);
+                    if (limitHit) {
+                        openConcurrencyLimitDialog({
+                            machineId: machine.id,
+                            machineName: targetMachineDisplayName,
+                            isSharedMachine: isSharedTarget,
+                            limitError: limitHit,
+                            actionKind: 'create',
+                            onContinue: () => { void handleSend(approvedNewDirectoryCreation); },
+                        });
+                    } else {
+                        Modal.alert(t('common.error'), result.errorMessage);
+                    }
                     break;
                 }
                 case 'pending':
@@ -1438,14 +1596,35 @@ function NewSessionScreen() {
             const errorMessage = error instanceof Error
                 ? error.message
                 : 'Failed to start session';
-            Modal.alert(t('common.error'), errorMessage);
+            const errorCode = (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string')
+                ? (error as { code: string }).code
+                : undefined;
+            const rawError = (error && typeof error === 'object' && 'rawError' in error && typeof (error as { rawError?: unknown }).rawError === 'string')
+                ? (error as { rawError: string }).rawError
+                : undefined;
+            const structuredConcurrency = (error && typeof error === 'object' && 'concurrency' in error && (error as { concurrency?: unknown }).concurrency && typeof (error as { concurrency?: unknown }).concurrency === 'object')
+                ? (error as { concurrency: { scope?: 'account' | 'owner' | 'machine'; current?: number; limit?: number } }).concurrency
+                : undefined;
+            const limitHit = parseConcurrencyLimitError(errorMessage, errorCode, rawError, structuredConcurrency);
+            if (limitHit) {
+                openConcurrencyLimitDialog({
+                    machineId: machine.id,
+                    machineName: targetMachineDisplayName,
+                    isSharedMachine: isSharedTarget,
+                    limitError: limitHit,
+                    actionKind: 'create',
+                    onContinue: () => { void handleSend(approvedNewDirectoryCreation); },
+                });
+            } else {
+                Modal.alert(t('common.error'), errorMessage);
+            }
         } finally {
             if (isMountedRef.current) {
                 setUploadSessionId(undefined);
                 setIsSpawning(false);
             }
         }
-    }, [agentWorkspaces, clearImages, allMachines, selectedChoice, canPickWorktree, creationFastActive, currentEffort?.key, currentModelKey, currentPermission?.key, effectiveAgentDefaults.effortLevel, effectiveAgentDefaults.modelMode, effectiveAgentDefaults.permissionMode, navigateToSession, picksWorkspaces, router, selectedAgent, selectedMachineId, selectedPath, selectedProjectId, worktreeKey]);
+    }, [agentWorkspaces, clearImages, allMachines, ownMachineIds, sharedMachineById, sharedMachineIds, selectedChoice, canPickWorktree, creationFastActive, currentEffort?.key, currentModelKey, currentPermission?.key, effectiveAgentDefaults.effortLevel, effectiveAgentDefaults.modelMode, effectiveAgentDefaults.permissionMode, navigateToSession, picksWorkspaces, router, selectedAgent, selectedMachineId, selectedPath, selectedProjectId, worktreeKey]);
 
     const canSend = selectedMachineId && selectedMachine && isMachineOnline(selectedMachine) && !isSpawning;
     React.useEffect(() => {
@@ -1835,7 +2014,7 @@ function NewSessionScreen() {
             onModelModeChange={showModel ? handleCreationModelChange : undefined}
             fastMode={creationFastActive}
             fastModeSupported={creationFastSupported}
-            onFastModeChange={(selectedAgent === 'claude' || selectedAgent === 'codex') ? (enabled) => draft.setFastMode(enabled) : undefined}
+            onFastModeChange={isFastModeAllowedByPolicy(memberPolicy) && (selectedAgent === 'claude' || selectedAgent === 'codex') ? (enabled) => draft.setFastMode(enabled) : undefined}
             effortLevel={currentEffort ?? null}
             availableEffortLevels={effortLevels}
             onEffortLevelChange={effortLevels.length > 1 ? handleCreationEffortChange : undefined}
@@ -1880,12 +2059,13 @@ function NewSessionScreen() {
                 >
                     {sortedMachineChoices.map((choice) => {
                         const isSelected = choice.id === selectedMachineKey;
+                        const isSharedChoice = !ownMachineIds.has(choice.id) && sharedMachineIds.has(choice.id);
                         return (
                             <Pressable
                                 key={choice.id}
                                 testID={`new-session-device-${choice.id}`}
                                 accessibilityRole="tab"
-                                accessibilityLabel={choice.name}
+                                accessibilityLabel={`${choice.name}${isSharedChoice ? ` · ${t('lmc.sharing.sharedDevice')}` : ''}`}
                                 accessibilityState={{ selected: isSelected }}
                                 onPress={() => {
                                     if (!isSelected) {
@@ -1922,7 +2102,69 @@ function NewSessionScreen() {
                 </ScrollView>
             </View>
         );
-    }, [closePicker, selectedMachineKey, setSelectedMachineId, sortedMachineChoices, theme.colors.status.disconnected]);
+    }, [closePicker, ownMachineIds, selectedMachineKey, setSelectedMachineId, sharedMachineIds, sortedMachineChoices, theme.colors.status.disconnected]);
+
+    const isSelectedMachineShared = Boolean(
+        selectedMachine && !ownMachineIds.has(selectedMachine.id) && sharedMachineIds.has(selectedMachine.id),
+    );
+    const selectedMachineConcurrency = React.useMemo(() => {
+        if (!selectedMachine || selectedAgent === 'rig') return null;
+        return evaluateMachineConcurrency({
+            machineId: selectedMachine.id,
+            sessions: allSessionsList,
+            isSharedMachine: isSelectedMachineShared,
+            machineMetadata: isSelectedMachineShared ? null : (selectedMachine.metadata ?? null),
+            sharedMachine: isSelectedMachineShared ? (sharedMachineById.get(selectedMachine.id) ?? null) : null,
+        });
+    }, [allSessionsList, isSelectedMachineShared, selectedAgent, selectedMachine, sharedMachineById]);
+
+    const concurrencyBannerNode = !isOffline && selectedMachine && selectedMachineConcurrency?.atLimit ? (
+        <View style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            paddingHorizontal: 13,
+            paddingVertical: 10,
+            marginTop: 10,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: theme.dark ? 'rgba(251, 191, 36, 0.36)' : 'rgba(217, 119, 6, 0.28)',
+            backgroundColor: theme.dark ? 'rgba(245, 158, 11, 0.14)' : 'rgba(217, 119, 6, 0.08)',
+        }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                <Ionicons name="alert-circle-outline" size={16} color={theme.dark ? '#FBBF24' : '#D97706'} />
+                <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 18, color: theme.colors.text, ...Typography.default() }}>
+                    {t('lmc.concurrency.bannerAtLimit', {
+                        current: selectedMachineConcurrency.activeCount,
+                        limit: selectedMachineConcurrency.limit,
+                    })}
+                </Text>
+            </View>
+            <Pressable
+                accessibilityRole="button"
+                onPress={() => openConcurrencyLimitDialog({
+                    machineId: selectedMachine.id,
+                    machineName: selectedMachine.metadata?.displayName || selectedMachine.metadata?.host || sharedMachineById.get(selectedMachine.id)?.name || undefined,
+                    isSharedMachine: isSelectedMachineShared,
+                    actionKind: 'create',
+                })}
+                style={({ pressed }) => ({
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.dark ? 'rgba(251, 191, 36, 0.45)' : 'rgba(217, 119, 6, 0.38)',
+                    backgroundColor: theme.dark ? 'rgba(251, 191, 36, 0.16)' : 'rgba(217, 119, 6, 0.12)',
+                    opacity: pressed ? 0.72 : 1,
+                })}
+            >
+                <Text style={{ fontSize: 12, color: theme.dark ? '#FDE68A' : '#B45309', ...Typography.default('semiBold') }}>
+                    {t('lmc.concurrency.openArchiveGuide')}
+                </Text>
+            </Pressable>
+        </View>
+    ) : null;
 
     const offlineBannerNode = isOffline ? (
         <View style={styles.offlineHelp}>
@@ -2430,6 +2672,7 @@ function NewSessionScreen() {
                                 {composerNode}
                             </View>
                             {offlineBannerNode}
+                            {concurrencyBannerNode}
                         </View>
                     </ScrollView>
                     {Platform.OS === 'web' && activePicker === 'settings' && (
@@ -2489,6 +2732,7 @@ function NewSessionScreen() {
                                 style={[styles.inlineConfigWrap, styles.mobileInlineConfigWrap]}
                             >
                                 {offlineBannerNode}
+                                {concurrencyBannerNode}
                                 </View>
                         </Pressable>
                     </ScrollView>

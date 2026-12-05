@@ -84,6 +84,7 @@ describe('Yulor unified dialog button contract', () => {
             'components/lmc/LockedChatsPinModal.tsx',
             'components/lmc/ScheduledRoutinesDialog.tsx',
             'components/FileActionSheet.tsx',
+            'components/lmc/SharedDevicesDialog.tsx',
         ];
         for (const rel of files) {
             const src = readFileSync(resolve(sourcesDir, rel), 'utf8');

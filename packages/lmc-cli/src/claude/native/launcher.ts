@@ -30,6 +30,7 @@ import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
 import { isHub } from '@/modules/orchestration/hubGuard';
 import { publishEngineDiagnostic, startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { detectSystemPrompt, systemPromptHint } from '@/modules/diagnostics/systemDiagnostics';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
 
 // The native enqueue receipt and ordinary Enter path were verified on 2.1.286.
 // Unknown/older runtimes must not advertise a transport they cannot acknowledge.
@@ -61,6 +62,13 @@ function nativeRuntimeMode(mode: EnhancedMode): EnhancedMode {
 }
 
 export async function claudeNativeLauncher(session: Session): Promise<'switch' | 'exit' | 'restart' | 'refresh'> {
+    // Fail closed: shared member sessions (both native shared runtime and legacy override sessions)
+    // must NEVER run Claude's unlocked native computer-use launcher on the host desktop.
+    if (session.isSharedAccount || getSharedRuntime()) {
+        session.nativeComputer = false;
+        session.nativeFallback = true;
+        return 'switch';
+    }
     const resume = !!session.sessionId && !session.nativeUnwritten;
     session.nativeUnwritten = !resume;
     const id = session.sessionId ?? randomUUID();

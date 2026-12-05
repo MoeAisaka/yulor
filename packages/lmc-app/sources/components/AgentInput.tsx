@@ -63,6 +63,7 @@ import { shouldUseExpoNativeSettingsMenu } from './glassInteractionPolicy';
 import { ComposerModelPanel } from './lmc/ComposerModelPanel';
 import { ComposerMarketplacePill, type SessionMarketplaceSummaryProp } from './lmc/ComposerMarketplacePopover';
 import { ComposerPromptAssistant } from './lmc/ComposerPromptAssistant';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { engineForModelKey, engineModelGroups } from '@/sync/engineModelCatalog';
 import type { SwitchableEngine } from '@/sync/engineSwitch';
 
@@ -1467,6 +1468,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }];
     }, [availableModes, handleSettingsSelect, isCodex, isGemini, permissionModeKey, props.onPermissionModeChange, withSandboxSuffix]);
 
+    const currentAccount = useCurrentLmcAccount();
     const modelSettingsGroups = React.useMemo<NativeSettingsMenuGroup[]>(() => {
         const groups: NativeSettingsMenuGroup[] = [];
         // A native menu has no room for a panel, so it keeps flat lists — but it
@@ -1474,7 +1476,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         // The other engine's rows carry its name, standing in for the section
         // heading the panel draws.
         const engines = props.onEngineSwitch
-            ? engineModelGroups(props.metadata?.flavor ?? props.agentType ?? null, props.metadata, t, props.modelMode?.key, props.allowedEngines)
+            ? engineModelGroups(props.metadata?.flavor ?? props.agentType ?? null, props.metadata, t, props.modelMode?.key, props.allowedEngines, currentAccount.effectivePolicy)
             : null;
         const modelOptions: NativeSettingsMenuOption[] = engines
             ? engines.flatMap((group) => group.models.map((model) => ({
@@ -1539,7 +1541,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             });
         }
         return groups;
-    }, [availableEffortLevels, availableModels, fastActive, props.agentType, props.allowedEngines, props.effortLevel?.key, props.fastModeSupported, props.metadata, props.modelMode?.key, props.onEffortLevelChange, props.onEngineSwitch, props.onFastModeChange, props.onModelModeChange]);
+    }, [availableEffortLevels, availableModels, currentAccount.effectivePolicy, fastActive, props.agentType, props.allowedEngines, props.effortLevel?.key, props.fastModeSupported, props.metadata, props.modelMode?.key, props.onEffortLevelChange, props.onEngineSwitch, props.onFastModeChange, props.onModelModeChange]);
 
     const modelSettingsGroup = modelSettingsGroups.find((group) => group.key === 'model');
     const fastSettingsGroup = modelSettingsGroups.find((group) => group.key === 'fast');

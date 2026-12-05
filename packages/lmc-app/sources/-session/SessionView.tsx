@@ -9,7 +9,9 @@ import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/StyledText';
 import { resolveTurnElapsed } from '@/utils/turnElapsed';
 import { pendingQueuePrompts, visibleTranscriptMessages } from '@/sync/queuedMessageVisibility';
-import { useMachine } from '@/sync/storage';
+import { useAllSessions, useMachine, useSharedMachines } from '@/sync/storage';
+import { evaluateMachineConcurrency } from '@/utils/lmc/sessionConcurrency';
+import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDialog';
 import { withModelCatalogs } from '@/sync/modelCatalogMetadata';
 import { EngineAuthBanner } from '@/components/EngineAuthBanner';
 import { SessionResourceWindow } from '@/components/SessionResourceWindow';
@@ -94,6 +96,8 @@ import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
 import { formatPathRelativeToHome, getResumeCommandBlock, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { useSessionQuickActions } from '@/hooks/useSessionQuickActions';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { filterEffortsByPolicy, filterModelsByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -886,7 +890,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         isConnected={headerProps.isConnected}
                         backdropVisible={headerBackdropVisible}
                         rightSlot={
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
                                 <HubWorkersHeaderPill sessionId={sessionId} />
                                 {headerRight}
                                 {(!isTablet || Platform.OS === 'web') && paneActions}
@@ -1347,32 +1351,78 @@ export function SessionViewLoaded({
     const cliVersion = session.metadata?.version;
     const machineId = session.metadata?.machineId;
     const catalogMachine = useMachine(machineId ?? '');
+    const sharedMachines = useSharedMachines({ includeOffline: true });
+    const sharedMachineRecord = React.useMemo(() => {
+        if (catalogMachine || !machineId) return null;
+        return sharedMachines.find((m) => m.id === machineId) ?? null;
+    }, [catalogMachine, machineId, sharedMachines]);
+    const sharedAllowedEngines = sharedMachineRecord?.allowedEngines ?? null;
+    const sharedMachineFallbackMeta = React.useMemo(() => {
+        if (catalogMachine?.metadata || !machineId) return undefined;
+        const sm = sharedMachineRecord;
+        if (!sm?.modelCatalogs) return undefined;
+        return {
+            host: sm.host ?? sm.name,
+            platform: sm.platform,
+            happyCliVersion: sm.agentVersion ?? '',
+            homeDir: '',
+            happyHomeDir: '',
+            ...(sm.cliAvailability ? {
+                cliAvailability: {
+                    agy: sm.cliAvailability.agy === true,
+                    codex: sm.cliAvailability.codex === true,
+                    claude: sm.cliAvailability.claude === true,
+                    gemini: false,
+                    openclaw: false,
+                    detectedAt: typeof sm.cliAvailability.detectedAt === 'number' ? sm.cliAvailability.detectedAt : (sm.lastActiveAt ?? 0),
+                },
+            } : {}),
+            modelDiscovery: true,
+            modelCatalogs: sm.modelCatalogs as any,
+        };
+    }, [catalogMachine?.metadata, machineId, sharedMachineRecord]);
     const catalogMetadata = React.useMemo(
-        () => withModelCatalogs(session.metadata, catalogMachine?.metadata),
-        [session.metadata, catalogMachine?.metadata],
+        () => withModelCatalogs(session.metadata, catalogMachine?.metadata ?? sharedMachineFallbackMeta),
+        [session.metadata, catalogMachine?.metadata, sharedMachineFallbackMeta],
     );
     const isCliOutdated = cliVersion && !isVersionSupported(cliVersion, MINIMUM_CLI_VERSION);
     const isAcknowledged = machineId && acknowledgedCliVersions[machineId] === cliVersion;
     const shouldShowCliWarning = isCliOutdated && !isAcknowledged;
     const flavor = session.metadata?.flavor;
     const isRig = isRigMetadata(session.metadata);
+    const sharedCanSend = !session.shared || Boolean(session.accessActions?.includes('send'));
+    const sharedCanStop = !session.shared || Boolean(session.accessActions?.includes('stop'));
+    const sharedCanConfigure = !session.shared || Boolean(session.accessActions?.includes('configure'));
+    const isFlavorAuthorizedOnSharedMachine = !sharedAllowedEngines
+        || !isSwitchableEngine(flavor)
+        || sharedAllowedEngines.includes(flavor);
     // Only a live session on a switchable engine whose Agent can refresh itself:
     // anything else would offer a switch no runner is able to carry out.
     const canSwitchEngine = !isRig
+        && !session.shared
+        && !session.metadata?.sharedDevice
+        && (!sharedAllowedEngines || sharedAllowedEngines.length > 1)
+        && isFlavorAuthorizedOnSharedMachine
         && isSwitchableEngine(session.metadata?.flavor)
         && sessionCapabilities(session.metadata).refresh;
+    const currentAccount = useCurrentLmcAccount();
+    const memberPolicy = currentAccount.effectivePolicy;
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
     const effectiveAgentDefaults = React.useMemo(() => (
         resolveAgentDefaultConfig(agentDefaultOverrides, flavor, cliVersion, catalogMetadata?.modelCatalogs)
     ), [agentDefaultOverrides, cliVersion, flavor, catalogMetadata]);
     const availableModels = React.useMemo(() => (
-        getAvailableModels(
+        filterModelsByPolicy(
             flavor,
-            catalogMetadata,
-            t,
-            session.modelMode ?? (isRig ? null : effectiveAgentDefaults.modelMode),
+            getAvailableModels(
+                flavor,
+                catalogMetadata,
+                t,
+                session.modelMode ?? (isRig ? null : effectiveAgentDefaults.modelMode),
+            ),
+            memberPolicy,
         )
-    ), [flavor, catalogMetadata, session.modelMode, effectiveAgentDefaults.modelMode, isRig]);
+    ), [flavor, catalogMetadata, session.modelMode, effectiveAgentDefaults.modelMode, isRig, memberPolicy]);
     const availableModes = React.useMemo(() => (
         getAvailablePermissionModes(flavor, session.metadata, t, session.permissionMode)
     ), [flavor, session.metadata, session.permissionMode]);
@@ -1402,8 +1452,11 @@ export function SessionViewLoaded({
     // Effort level state
     const modelKey = modelMode?.key ?? 'default';
     const availableEffortLevels = React.useMemo<EffortLevel[]>(() => (
-        getEffortLevelsForModel(flavor, modelKey, catalogMetadata, t)
-    ), [flavor, modelKey, catalogMetadata]);
+        filterEffortsByPolicy(
+            getEffortLevelsForModel(flavor, modelKey, catalogMetadata, t),
+            memberPolicy,
+        )
+    ), [flavor, modelKey, catalogMetadata, memberPolicy]);
     const catalogEffortDefault = getCatalogDefaultEffort(flavor, flavor === 'agy' ? session.modelMode ?? modelKey : modelKey, catalogMetadata, effectiveAgentDefaults.effortLevel);
     const effortLevel = React.useMemo<EffortLevel | null>(() => (
         preserveCodexEffortSelection(
@@ -1423,7 +1476,31 @@ export function SessionViewLoaded({
     const experiments = useSetting('experiments');
     const { canResume, resumeSession, resumingSession } = useSessionQuickActions(session);
     const isDisconnected = !sessionStatus.isConnected;
-    const resumeCommandBlock = getResumeCommandBlock(session);
+    const allSessionsForConcurrency = useAllSessions();
+    const resumeConcurrency = React.useMemo(() => {
+        if (!isDisconnected || !canResume || session.shared || isRig || !machineId) return null;
+        const isSharedDevice = Boolean(session.metadata?.sharedDevice);
+        return evaluateMachineConcurrency({
+            machineId,
+            sessions: allSessionsForConcurrency,
+            isSharedMachine: isSharedDevice,
+            machineMetadata: isSharedDevice ? null : (catalogMachine?.metadata ?? null),
+            sharedMachine: isSharedDevice ? sharedMachineRecord : null,
+        });
+    }, [
+        isDisconnected,
+        canResume,
+        session.shared,
+        isRig,
+        machineId,
+        session.metadata?.sharedDevice,
+        allSessionsForConcurrency,
+        catalogMachine?.metadata,
+        sharedMachineRecord,
+    ]);
+    const resumeCommandBlock = (session.shared || session.metadata?.sharedDevice)
+        ? null
+        : getResumeCommandBlock(session);
 
     // Attachment availability is capability-driven by the active session.
     const { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker(sessionId);
@@ -1480,8 +1557,8 @@ export function SessionViewLoaded({
     }, [machineId, cliVersion, acknowledgedCliVersions]);
 
     const fastModeSupported = React.useMemo(
-        () => !isRig && supportsModelFastMode(flavor, modelKey, catalogMetadata),
-        [isRig, flavor, modelKey, catalogMetadata],
+        () => !isRig && isFastModeAllowedByPolicy(memberPolicy) && supportsModelFastMode(flavor, modelKey, catalogMetadata),
+        [isRig, flavor, modelKey, catalogMetadata, memberPolicy],
     );
     const fastMode = Boolean(session.fastMode) && fastModeSupported;
 
@@ -1558,10 +1635,11 @@ export function SessionViewLoaded({
     // need to re-create on every keystroke. `intent` says what a busy engine
     // should do with the message; see sync/turnQueue.ts.
     const sendComposer = React.useCallback((intent?: MessageIntent) => {
+        if (!sharedCanSend) return;
         const liveMessage = composerHandleRef.current?.getMessage() ?? '';
         if (liveMessage.trim() || selectedImages.length > 0) {
             try {
-                resolveMessageModeMeta(session, storage.getState().settings, catalogMachine?.metadata);
+                resolveMessageModeMeta(session, storage.getState().settings, catalogMachine?.metadata ?? sharedMachineFallbackMeta);
             } catch (error) {
                 if (error instanceof UnsupportedCodexEffortError || error instanceof UnsupportedPermissionModeError) {
                     Modal.alert(t('common.error'), error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : error.message);
@@ -1599,7 +1677,7 @@ export function SessionViewLoaded({
                 }
             })();
         }
-    }, [session, sessionId, selectedImages, clearImages, pendingCommunications, catalogMachine?.metadata]);
+    }, [session, sessionId, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta]);
 
     // Plain Send while the engine works is an explicit 'queue' so a CLI that
     // knows intents never steers it on its own; idle sends carry none.
@@ -1721,6 +1799,7 @@ export function SessionViewLoaded({
     ]);
     const [goalActionInFlight, setGoalActionInFlight] = React.useState<AgentGoalAction | null>(null);
     const handleGoalAction = React.useCallback(async (action: AgentGoalAction) => {
+        if (!sharedCanConfigure) return;
         await performAgentGoalAction({
             action,
             currentGoalText: visibleAgentGoal?.text ?? '',
@@ -1734,7 +1813,7 @@ export function SessionViewLoaded({
             setInFlight: setGoalActionInFlight,
             onError: (error) => console.error('Failed to perform goal action', error),
         });
-    }, [sessionId, visibleAgentGoal?.text]);
+    }, [sessionId, sharedCanConfigure, visibleAgentGoal?.text]);
 
     // Trigger session visibility and initialize git status sync
     React.useLayoutEffect(() => {
@@ -1804,30 +1883,31 @@ export function SessionViewLoaded({
         <View onLayout={usesFloatingMobileDock ? handleComposerLayout : undefined} {...({ dataSet: { lmcComposer: 'true' } } as object)}>
             <ChatComposer
                 composerHandleRef={composerHandleRef}
-                placeholder={t('session.inputPlaceholder')}
+                placeholder={!sharedCanSend ? t('lmc.sharing.sharedComposerReadOnlyHint') : t('session.inputPlaceholder')}
                 sessionId={sessionId}
                 marketplaceSummary={session.metadata?.marketplaceSummary ?? null}
                 permissionMode={permissionMode}
-                onPermissionModeChange={isRigPermissionSelectionEnabled(session.metadata) ? updatePermissionMode : undefined}
+                onPermissionModeChange={sharedCanConfigure && isRigPermissionSelectionEnabled(session.metadata) ? updatePermissionMode : undefined}
                 availableModes={availableModes}
                 modelMode={modelMode}
                 availableModels={availableModels}
-                onModelModeChange={isRigModelSelectionEnabled(session.metadata) ? updateModelMode : undefined}
+                onModelModeChange={sharedCanConfigure && isFlavorAuthorizedOnSharedMachine && isRigModelSelectionEnabled(session.metadata) ? updateModelMode : undefined}
                 fastMode={fastMode}
                 fastModeSupported={fastModeSupported}
-                onFastModeChange={!isRig ? updateFastMode : undefined}
+                onFastModeChange={sharedCanConfigure && isFlavorAuthorizedOnSharedMachine && !isRig && isFastModeAllowedByPolicy(memberPolicy) ? updateFastMode : undefined}
                 effortLevel={effortLevel}
                 availableEffortLevels={availableEffortLevels}
-                onEffortLevelChange={isRigReasoningSelectionEnabled(session.metadata) ? updateEffortLevel : undefined}
+                onEffortLevelChange={sharedCanConfigure && isFlavorAuthorizedOnSharedMachine && isRigReasoningSelectionEnabled(session.metadata) ? updateEffortLevel : undefined}
                 onEngineSwitch={canSwitchEngine ? switchEngine : undefined}
+                allowedEngines={sharedAllowedEngines}
                 metadata={catalogMetadata}
                 connectionStatus={connectionStatus}
-                isSendDisabled={false}
+                isSendDisabled={!sharedCanSend}
                 blockSend={isRig && session.thinking && session.metadata?.capabilities?.steering !== true}
                 onSend={handleSend}
-                queue={queueProps}
-                onAbort={isDisconnected || !rigCanAbort(session.metadata) ? undefined : handleAbort}
-                showAbortButton={rigCanAbort(session.metadata) && (
+                queue={sharedCanSend ? queueProps : undefined}
+                onAbort={isDisconnected || !sharedCanStop || !rigCanAbort(session.metadata) ? undefined : handleAbort}
+                showAbortButton={sharedCanStop && rigCanAbort(session.metadata) && (
                     sessionStatus.state === 'thinking'
                     // A pending selection or permission request parks the agent inside
                     // a tool call. Keep Stop reachable on every platform while either
@@ -1837,11 +1917,11 @@ export function SessionViewLoaded({
                     || (Platform.OS === 'web' && sessionStatus.state === 'waiting')
                 )}
                 onFileViewerPress={experiments && !isTablet && rigCanBrowseFiles(session.metadata) && rigCanReadFiles(session.metadata) ? handleFileViewerPress : undefined}
-                selectedImages={canUseAttachments ? selectedImages : undefined}
-                onPickImages={canUseAttachments ? pickImages : undefined}
-                onPickFiles={canSendFilesResolved ? pickFiles : undefined}
-                onRemoveImage={canUseAttachments ? removeImage : undefined}
-                onAddImages={canUseAttachments ? addImages : undefined}
+                selectedImages={sharedCanSend && canUseAttachments ? selectedImages : undefined}
+                onPickImages={sharedCanSend && canUseAttachments ? pickImages : undefined}
+                onPickFiles={sharedCanSend && canSendFilesResolved ? pickFiles : undefined}
+                onRemoveImage={sharedCanSend && canUseAttachments ? removeImage : undefined}
+                onAddImages={sharedCanSend && canUseAttachments ? addImages : undefined}
                 autocompletePrefixes={AGENT_INPUT_AUTOCOMPLETE_PREFIXES}
                 autocompleteSuggestions={handleAutocompleteSuggestions}
                 usageData={usageData}
@@ -1878,6 +1958,20 @@ export function SessionViewLoaded({
                     canResume={canResume}
                     resuming={resumingSession}
                     onResume={resumeSession}
+                    concurrencyWarning={resumeConcurrency?.atLimit ? {
+                        current: resumeConcurrency.activeCount,
+                        limit: resumeConcurrency.limit,
+                        onOpenGuide: () => openConcurrencyLimitDialog({
+                            machineId,
+                            machineName: catalogMachine?.metadata?.displayName
+                                || catalogMachine?.metadata?.host
+                                || sharedMachineRecord?.name
+                                || undefined,
+                            isSharedMachine: Boolean(session.metadata?.sharedDevice),
+                            actionKind: 'resume',
+                            onContinue: resumeSession,
+                        }),
+                    } : null}
                 />
             </CenteredInputWidth>
         </AnimatedFade>
@@ -1886,7 +1980,7 @@ export function SessionViewLoaded({
     const input = (
         <>
             {inactiveHint}
-            {visibleAgentGoal && (
+            {visibleAgentGoal && sharedCanConfigure && (
                 <AnimatedFade visible={showBottomDockDetails}>
                     <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
                         <AgentGoalBar
@@ -2013,6 +2107,11 @@ function InactiveArchivedHint(props: {
     canResume: boolean;
     resuming: boolean;
     onResume: () => void;
+    concurrencyWarning?: {
+        current: number;
+        limit: number;
+        onOpenGuide: () => void;
+    } | null;
 }) {
     const { theme } = useUnistyles();
     const hintTextStyle = {
@@ -2039,6 +2138,48 @@ function InactiveArchivedHint(props: {
                     </Text>
                 )}
             </View>
+            {props.canResume && props.concurrencyWarning && (
+                <View style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    marginHorizontal: 8,
+                    paddingHorizontal: 12,
+                    paddingVertical: 9,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: theme.dark ? 'rgba(251, 191, 36, 0.36)' : 'rgba(217, 119, 6, 0.28)',
+                    backgroundColor: theme.dark ? 'rgba(245, 158, 11, 0.14)' : 'rgba(217, 119, 6, 0.08)',
+                }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+                        <Ionicons name="alert-circle-outline" size={16} color={theme.dark ? '#FBBF24' : '#D97706'} />
+                        <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 17, color: theme.colors.text }}>
+                            {t('lmc.concurrency.bannerAtLimit', {
+                                current: props.concurrencyWarning.current,
+                                limit: props.concurrencyWarning.limit,
+                            })}
+                        </Text>
+                    </View>
+                    <Pressable
+                        accessibilityRole="button"
+                        onPress={props.concurrencyWarning.onOpenGuide}
+                        style={({ pressed }) => ({
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: theme.dark ? 'rgba(251, 191, 36, 0.45)' : 'rgba(217, 119, 6, 0.38)',
+                            backgroundColor: theme.dark ? 'rgba(251, 191, 36, 0.16)' : 'rgba(217, 119, 6, 0.12)',
+                            opacity: pressed ? 0.72 : 1,
+                        })}
+                    >
+                        <Text style={{ fontSize: 12, color: theme.dark ? '#FDE68A' : '#B45309', fontWeight: '600' }}>
+                            {t('lmc.concurrency.openArchiveGuide')}
+                        </Text>
+                    </Pressable>
+                </View>
+            )}
             {props.canResume ? (
                 <Pressable
                     onPress={props.onResume}

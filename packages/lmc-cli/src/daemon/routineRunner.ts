@@ -272,3 +272,86 @@ export function startQuotaSnapshotPublisher(opts: {
         clearInterval(interval);
     };
 }
+
+/**
+ * Lightweight session-scoped 24/7 routine scheduler for shared-member sessions.
+ * Uses the same KV CAS claim mechanism as the host daemon runner so multiple
+ * live member sessions and open browsers never double-fire a routine.
+ */
+export function startSessionRoutineRunner(opts: {
+    token: string;
+    sessionId: string;
+    deliverSelf: (prompt: string, title: string) => Promise<boolean> | boolean;
+    mail?: AgentMailClient | null;
+    serverUrl?: string;
+}): () => void {
+    const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
+    const kv = createHttpKvClient(opts.token, base);
+    let stopped = false;
+    let running = false;
+
+    const tick = async () => {
+        if (stopped || running) return;
+        running = true;
+        try {
+            const result = await runRoutineTick({
+                kv,
+                now: () => Date.now(),
+                hasLocalSession: (sid) => sid === opts.sessionId,
+                dispatchLocal: async (routine) => {
+                    const delivered = await opts.deliverSelf(
+                        `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
+                        routine.title,
+                    );
+                    return delivered
+                        ? { delivered: true }
+                        : { delivered: false, error: 'Failed to deliver scheduled routine to current session' };
+                },
+                dispatchRemote: opts.mail
+                    ? async (routine) => {
+                        const peers = await opts.mail!.list();
+                        if (!peers.some((p) => p.sessionId === routine.sessionId)) {
+                            return { delivered: false, error: 'Target member session is offline' };
+                        }
+                        const sent = await opts.mail!.send(
+                            routine.sessionId,
+                            `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
+                            1,
+                        );
+                        return sent.ok ? { delivered: true } : { delivered: false, error: sent.error };
+                    }
+                    : undefined,
+                notifyError: async (routine, errorMessage) => {
+                    await axios.post(
+                        `${base}/v1/sessions/${encodeURIComponent(opts.sessionId)}/push-event`,
+                        {
+                            kind: 'question',
+                            title: `定时巡检未触发：${routine.title}`,
+                            body: errorMessage.slice(0, 480),
+                            data: { source: 'session-routine-runner', routineId: routine.id },
+                        },
+                        { headers: { Authorization: `Bearer ${opts.token}`, 'Content-Type': 'application/json' }, timeout: 10_000 },
+                    ).catch(() => {});
+                },
+            });
+            if (result.claimed > 0) {
+                logger.debug(`[SESSION ROUTINES] sessionId=${opts.sessionId} claimed=${result.claimed} dispatched=${result.dispatched} errors=${result.errors}`);
+            }
+        } catch (error) {
+            logger.debug('[SESSION ROUTINES] tick failed', error);
+        } finally {
+            running = false;
+        }
+    };
+
+    const initialTimer = setTimeout(() => { void tick(); }, 12_000);
+    initialTimer.unref?.();
+    const interval = setInterval(() => { void tick(); }, 30_000);
+    interval.unref?.();
+
+    return () => {
+        stopped = true;
+        clearTimeout(initialTimer);
+        clearInterval(interval);
+    };
+}

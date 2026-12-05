@@ -1,7 +1,7 @@
 /**
- * Side-effect-free managed Markdown fence markers for Marketplace prompt blocks.
- * Keeping these constants free of logger/configuration imports avoids eager
- * initialization crashes in lightweight unit-test mocks.
+ * Side-effect-free managed Markdown fence markers shared between `sharedUserEnv`
+ * and `marketplaceRuntime`. Keeping these constants free of logger/configuration
+ * imports avoids eager initialization crashes in lightweight unit-test mocks.
  */
 export const MARKETPLACE_CATALOG_BEGIN = '<!-- YULOR-MARKETPLACE-CATALOG BEGIN -->';
 export const MARKETPLACE_CATALOG_END = '<!-- YULOR-MARKETPLACE-CATALOG END -->';

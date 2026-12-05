@@ -187,10 +187,6 @@ html[data-lmc-motion="off"] :is([data-lmc-bloom="true"], [data-lmc-bloom="true"]
 html[data-lmc-motion="off"] [data-lmc-glow="true"] {
     background: linear-gradient(90deg, rgba(139, 92, 246, 0.16), rgba(56, 189, 248, 0.34), rgba(59, 130, 246, 0.36));
 }
-html[data-lmc-page-hidden="true"] :is([data-lmc-bloom="true"], [data-lmc-bloom="true"]::before, [data-lmc-bloom="true"]::after, [data-lmc-glow="true"]::before, [data-lmc-glow="true"] > [data-lmc-rainbow="true"], [data-lmc-glow="true"]::after),
-html[data-lmc-window-idle="true"] :is([data-lmc-bloom="true"], [data-lmc-bloom="true"]::before, [data-lmc-bloom="true"]::after, [data-lmc-glow="true"]::before, [data-lmc-glow="true"] > [data-lmc-rainbow="true"], [data-lmc-glow="true"]::after) {
-    animation-play-state: paused !important;
-}
 @media (prefers-reduced-motion: reduce) {
     [data-lmc-bloom="true"],
     [data-lmc-bloom="true"]::before,

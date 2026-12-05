@@ -75,7 +75,6 @@ export const SharedTerminalPane = React.memo(function SharedTerminalPane({
         };
         void tick();
         const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
             if (terminal?.status !== 'exited') {
                 void tick();
             }

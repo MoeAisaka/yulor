@@ -297,8 +297,8 @@ describe('orchestration tools', () => {
         expect(p.mails).toEqual([]);
     });
 
-    it('allows spawning workers via spawnLocal with explicit model and effort', async () => {
-        const p = port({ path: '/repo' } as Metadata);
+    it('allows shared-device sessions to spawn workers via spawnLocal (including attempting worktree isolation in git repos)', async () => {
+        const p = port({ path: '/repo', sharedDevice: true } as unknown as Metadata);
         const r = await spawnWorker(p, { duty: '分析', model: 'gemini-4-neon', effort: 'medium', agent: 'agy' });
         expect(r.isError).toBe(false);
         expect(p.spawnLocal).toHaveBeenCalledTimes(1);
@@ -309,6 +309,19 @@ describe('orchestration tools', () => {
             hubSessionId: 'SELF',
             title: '【分析】repo',
         }));
+    });
+
+    it('surfaces explicit stop-retry archive guidance when spawn_worker hits concurrency limit', async () => {
+        const p = port({ path: '/repo' } as unknown as Metadata);
+        p.spawnLocal = vi.fn(async () => ({
+            success: false,
+            error: '[CONCURRENCY_LIMIT:owner:12/12] 本机主账号的活跃会话已达并发上限（12/12），为避免占用并发名额和宿主机内存，请先归档无用的旧会话后再试。',
+        }));
+        const r = await spawnWorker(p, { duty: '编码', model: 'claude-sonnet-5', effort: 'medium' });
+        expect(r.isError).toBe(true);
+        expect(r.text).toContain('BLOCKED (concurrency_limit');
+        expect(r.text).toContain('Do NOT retry spawn_worker');
+        expect(r.text).toContain('archive unused sessions');
     });
 
     it('queues a request for a worker on another machine instead of failing', async () => {
@@ -584,6 +597,69 @@ describe('standing team & wake-first reuse', () => {
         const orch = p.metadataNow().orchestration;
         const reqs = orch?.role === 'hub' ? orch.spawnRequests : [];
         expect(reqs?.[0]?.resumeSessionId).toBe('W-REMOTE');
+    });
+
+    it('enforces CLI-aware wake-first reuse, persists model/effort updates on live reuse, and scopes busy guard to the requested CLI', async () => {
+        const { spawnWorker } = await import('./tools');
+        // 1. Live idle claude worker must NOT be reused when requesting codex; instead wake archived codex worker
+        const resumeLocal = vi.fn(async () => ({ success: true, sessionId: 'W-CODEX-OLD' }));
+        const pSwitch = port({
+            orchestration: {
+                role: 'hub',
+                workers: [
+                    { sessionId: 'W-CLAUDE', boundAt: 200, by: 'auto', duty: '编码', title: '【编码】repo', directory: '/repo', machine: 'M1', agent: 'claude', model: 'claude-sonnet-5', effort: 'medium' },
+                    { sessionId: 'W-CODEX-OLD', boundAt: 100, by: 'auto', duty: '编码', title: '【编码】repo', directory: '/repo', machine: 'M1', agent: 'codex', model: 'gpt-5.4', effort: 'medium' },
+                ],
+            },
+        } as unknown as Metadata, {
+            listPeers: async () => [{ sessionId: 'W-CLAUDE', title: '【编码】repo' }],
+            resumeLocal,
+        });
+        const switched = await spawnWorker(pSwitch, { duty: '编码', agent: 'codex', model: 'gpt-5.4', effort: 'high' });
+        expect(switched.isError).toBe(false);
+        expect(switched.text).toContain('Woke and reused archived');
+        expect(switched.text).toContain('W-CODEX-OLD');
+        expect(resumeLocal).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'W-CODEX-OLD', engine: 'codex', model: 'gpt-5.4', effort: 'high' }));
+
+        // 2. Reusing a matching-CLI live worker with new model/effort sends config mail AND persists binding metadata
+        const pReuse = port({
+            orchestration: {
+                role: 'hub',
+                workers: [
+                    { sessionId: 'W-CLAUDE', boundAt: 200, by: 'auto', duty: '编码', title: '【编码】repo', directory: '/repo', machine: 'M1', agent: 'claude', model: 'claude-sonnet-5', effort: 'medium' },
+                ],
+            },
+        } as unknown as Metadata, {
+            listPeers: async () => [{ sessionId: 'W-CLAUDE', title: '【编码】repo' }],
+        });
+        const reused = await spawnWorker(pReuse, { duty: '编码', agent: 'claude', model: 'claude-opus-5', effort: 'high' });
+        expect(reused.isError).toBe(false);
+        expect(reused.text).toContain('Reusing live');
+        expect(pReuse.mails).toHaveLength(1);
+        expect(pReuse.mails[0].text).toMatch(/^model\s+claude-opus-5$/m);
+        expect(pReuse.mails[0].text).toMatch(/^effort\s+high$/m);
+        const reuseOrch = pReuse.metadataNow().orchestration;
+        const updatedWorker = reuseOrch?.role === 'hub'
+            ? reuseOrch.workers.find((w) => w.sessionId === 'W-CLAUDE')
+            : undefined;
+        expect(updatedWorker).toMatchObject({ agent: 'claude', model: 'claude-opus-5', effort: 'high' });
+
+        // 3. Busy claude worker blocks another claude spawn (without force), but does NOT block switching to agy/codex
+        const pBusyClaude = port({
+            orchestration: {
+                role: 'hub',
+                workers: [
+                    { sessionId: 'W-CLAUDE', boundAt: 200, by: 'auto', duty: '评审', title: '【评审】repo', directory: '/repo', machine: 'M1', agent: 'claude', model: 'claude-opus-5', effort: 'high' },
+                ],
+                board: [{ id: 't1', title: 'review', state: 'dispatched', attempt: 1, counterpart: 'W-CLAUDE', firstAt: 1, updatedAt: 2 }],
+            },
+        } as unknown as Metadata, {
+            listPeers: async () => [{ sessionId: 'W-CLAUDE', title: '【评审】repo' }],
+        });
+        expect((await spawnWorker(pBusyClaude, { duty: '评审', agent: 'claude', model: 'claude-opus-5', effort: 'high' })).isError).toBe(true);
+        const crossCli = await spawnWorker(pBusyClaude, { duty: '评审', agent: 'agy', model: 'gemini-3-pro', effort: 'high' });
+        expect(crossCli.isError).toBe(false);
+        expect(pBusyClaude.spawnLocal).toHaveBeenCalledWith(expect.objectContaining({ agent: 'agy', modelMode: 'gemini-3-pro', effortLevel: 'high' }));
     });
 });
 

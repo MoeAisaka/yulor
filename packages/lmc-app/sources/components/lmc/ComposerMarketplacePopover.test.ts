@@ -68,8 +68,10 @@ vi.mock('@/sync/apiMarketplace', () => ({
     useMarketplaceStore: () => ({
         data: {
             revision: 5,
+            isAdmin: true,
             items: [],
-            summary: { mcpActive: 13, mcpTotal: 16, skillActive: 37, skillTotal: 37, workflowActive: 1, workflowTotal: 5, contextActive: 2, contextTotal: 4 },
+            managedSecrets: [],
+            summary: { mcpActive: 13, mcpTotal: 16, skillActive: 37, skillTotal: 37, workflowActive: 1, workflowTotal: 5, contextActive: 2, contextTotal: 4, managedSecretCount: 0 },
         },
         refresh: vi.fn(),
     }),

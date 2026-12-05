@@ -26,6 +26,8 @@ export interface TrackedSession {
   error?: string;
   directoryCreated?: boolean;
   message?: string;
+  /** True when spawned via sharedRuntimeHandler for a shared-device member account. */
+  isSharedRuntime?: boolean;
   /** tmux session identifier (format: session:window) */
   tmuxSessionId?: string;
 }

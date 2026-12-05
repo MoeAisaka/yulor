@@ -1,5 +1,7 @@
 import { openSessionInfo } from '@/components/lmc/SessionInfoDialog';
 import { openMigrateMachineDialog } from '@/components/lmc/MigrateMachineDialog';
+import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDialog';
+import { evaluateMachineConcurrency, parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
 import { openClaudeNative } from '@/components/ClaudeNativeDialog';
 import { canMigrateSession } from '@/sync/machineMigration';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
@@ -73,6 +75,11 @@ function getResumeAvailability(session: Session, machine: Machine | null | undef
             subtitle: '',
             message: '',
         };
+    }
+
+    if (session.metadata?.sharedDevice || session.shared) {
+        const allowed = !session.shared || !!session.accessActions?.includes('send');
+        return { canResume: allowed, canShowResume: allowed, subtitle: t('lmc.sharing.resumeOnSharedDeviceSubtitle'), message: t('lmc.sharing.noResumePermission') };
     }
 
     const machineId = session.metadata?.machineId;
@@ -224,11 +231,48 @@ export function useSessionQuickActions(
             throw new LmcError(t('sessionInfo.resumeSessionMissingMachine'), false);
         }
 
+        const resumeState = storage.getState();
+        const isSharedDevice = Boolean(session.metadata?.sharedDevice);
+        const ownMachineRecord = resumeState.machines[machineId];
+        const sharedMachineRecord = resumeState.sharedMachines.find((m) => m.id === machineId);
+        const targetMachineName = ownMachineRecord?.metadata?.displayName
+            || ownMachineRecord?.metadata?.host
+            || sharedMachineRecord?.name
+            || undefined;
+
+        if (!session.shared && !isRigMetadata(session.metadata)) {
+            const preflightConcurrency = evaluateMachineConcurrency({
+                machineId,
+                sessions: Object.values(resumeState.sessions),
+                isSharedMachine: isSharedDevice,
+                machineMetadata: isSharedDevice ? null : (ownMachineRecord?.metadata ?? null),
+                sharedMachine: isSharedDevice ? (sharedMachineRecord ?? null) : null,
+            });
+            if (preflightConcurrency.atLimit) {
+                openConcurrencyLimitDialog({
+                    machineId,
+                    machineName: targetMachineName,
+                    isSharedMachine: isSharedDevice,
+                    actionKind: 'resume',
+                    onContinue: () => { performResume(); },
+                });
+                return;
+            }
+        }
+
         let modeMeta: ReturnType<typeof resolveMessageModeMeta>;
         try {
             const state = storage.getState();
             const ownMachineMeta = state.machines[session.metadata?.machineId ?? '']?.metadata;
-            modeMeta = resolveMessageModeMeta(session, state.settings, ownMachineMeta);
+            const sharedMachineFallback = !ownMachineMeta && session.metadata?.machineId
+                ? state.sharedMachines.find((m) => m.id === session.metadata?.machineId)
+                : undefined;
+            const effectiveMachineMeta = ownMachineMeta ?? (sharedMachineFallback?.modelCatalogs
+                ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion ?? '', homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
+                : undefined);
+            modeMeta = session.shared
+                ? {}
+                : resolveMessageModeMeta(session, state.settings, effectiveMachineMeta);
         } catch (error) {
             if (error instanceof UnsupportedPermissionModeError || error instanceof UnsupportedCodexEffortError) {
                 // Refuse loudly instead of substituting a mode: swapping in a
@@ -262,6 +306,18 @@ export function useSessionQuickActions(
             case 'requestToApproveDirectoryCreation':
                 throw new LmcError(t('sessionInfo.resumeSessionUnexpectedDirectoryPrompt'), false);
             case 'error': {
+                const limitHit = parseConcurrencyLimitError(result.errorMessage, result.errorCode, result.rawErrorMessage, result.concurrency);
+                if (limitHit) {
+                    openConcurrencyLimitDialog({
+                        machineId,
+                        machineName: targetMachineName,
+                        isSharedMachine: isSharedDevice,
+                        limitError: limitHit,
+                        actionKind: 'resume',
+                        onContinue: !session.shared ? () => { performResume(); } : undefined,
+                    });
+                    return;
+                }
                 throw new LmcError(result.errorMessage, false);
             }
         }
@@ -295,6 +351,20 @@ export function useSessionQuickActions(
         }
         const result = await forkAndSpawn(forkSource as ForkSource);
         if (result.type !== 'success') {
+            if (result.type === 'error') {
+                const limitHit = parseConcurrencyLimitError(result.errorMessage, result.errorCode, result.rawErrorMessage);
+                if (limitHit) {
+                    openConcurrencyLimitDialog({
+                        machineId: forkSource.machineId,
+                        machineName: machine?.metadata?.displayName || machine?.metadata?.host || undefined,
+                        isSharedMachine: false,
+                        limitError: limitHit,
+                        actionKind: 'create',
+                        onContinue: () => { performFork(); },
+                    });
+                    return;
+                }
+            }
             throw new LmcError(result.type === 'error' ? result.errorMessage : t('session.forkErrorGeneric'), false);
         }
         navigateToSession(result.sessionId);

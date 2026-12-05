@@ -8,6 +8,7 @@ import { ResourceReview } from '@/modules/common/resourceReview';
 import { searchSessionResources } from '@/modules/common/resourceSearch';
 import { join as joinResourcePath } from 'node:path';
 import { logger } from '@/ui/logger'
+import { getSharedRuntime, authorizeSharedRuntimeRpc, handleSharedRuntimeAuthError } from '@/daemon/sharedRuntime';
 import { EventEmitter } from 'node:events'
 import { io, Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, FileEventMessage, FileEventMessageSchema, Metadata, ServerToClientEvents, Session, Update, UserMessage, UserMessageSchema, Usage } from './types'
@@ -331,6 +332,7 @@ export class ApiSessionClient extends EventEmitter {
      * fetch's after_seq looked straight past seq 1.
      */
     private lastReceivedSeq = 0;
+    private recoverSharedCommands = true;
     private incomingPaused = false;
     private ownerMachineId: string | null = null;
     private ownershipLost = false;
@@ -344,6 +346,8 @@ export class ApiSessionClient extends EventEmitter {
         super()
         this.token = token;
         this.sessionId = session.id;
+        const runtime = getSharedRuntime();
+        if (runtime?.resume && runtime.sessionId === session.id) this.lastReceivedSeq = runtime.seq;
         this.metadata = session.metadata;
         this.metadataVersion = session.metadataVersion;
         this.metadataSyncedFromServer = session.metadataVersion >= 0;
@@ -378,6 +382,7 @@ export class ApiSessionClient extends EventEmitter {
             scopePrefix: this.sessionId,
             encryptionKey: this.encryptionKey,
             encryptionVariant: this.encryptionVariant,
+            beforeRequest: runtime ? authorizeSharedRuntimeRpc : undefined,
             logger: (msg, data) => logger.debug(msg, data)
         });
         this.rpcHandlerManager.registerHandler('publish-file', async (input: { path: string; requestId?: string }) => {
@@ -555,6 +560,7 @@ export class ApiSessionClient extends EventEmitter {
 
     onUserMessage(callback: (data: UserMessage) => void | Promise<void>) {
         this.pendingMessageCallback = (message) => {
+            if (getSharedRuntime()) message = { ...message, meta: { ...message.meta, intent: 'queue' } };
             const delivery = Promise.resolve(callback(message));
             this.incomingDeliveries.add(delivery);
             void delivery.finally(() => this.incomingDeliveries.delete(delivery)).catch(() => {
@@ -568,6 +574,30 @@ export class ApiSessionClient extends EventEmitter {
         while (this.pendingMessages.length > 0) {
             this.pendingMessageCallback(this.pendingMessages.shift()!);
         }
+    }
+
+    async claimSharedCommand(commandId: string): Promise<boolean> {
+        const runtime = getSharedRuntime();
+        if (runtime) {
+            try { await axios.post(`${configuration.serverUrl}/v1/lmc/runtime/${encodeURIComponent(this.sessionId)}/authorize`, {}, { headers: this.authHeaders(), timeout: 10000 }); }
+            catch (error) {
+                const revoked = handleSharedRuntimeAuthError(error);
+                this.sendSessionEvent({
+                    type: 'message',
+                    message: revoked
+                        ? '设备使用权限已变化，当前会话已自动停止并释放并发名额；请重新打开会话或新建会话。'
+                        : '设备使用权限已变化或暂时无法核实，这条消息未执行。',
+                });
+                return false;
+            }
+        }
+        if (!commandId.startsWith('lmc-shared:')) return true;
+        try {
+            const result = await axios.post(`${configuration.serverUrl}/v1/lmc/sessions/${encodeURIComponent(this.sessionId)}/commands/claim`, { commandId }, { headers: this.authHeaders(), timeout: 10000 });
+            if (result.data?.allowed === true) return true;
+        } catch { /* Unknown delivery or lost authority must never execute. */ }
+        this.sendSessionEvent({ type: 'message', message: '一条共享消息未执行：授权已撤销、已处理，或暂时无法核实权限。' });
+        return false;
     }
 
     onFileEvent(callback: (data: FileEventMessage) => void) {
@@ -890,6 +920,20 @@ export class ApiSessionClient extends EventEmitter {
         // before the first request made the remaining history executable after
         // a timeout, including on long sessions with many pages.
         if (skipRouting) this.skipInitialMessages = false;
+        if (this.recoverSharedCommands) {
+            try {
+                const response = await axios.get(`${configuration.serverUrl}/v1/lmc/sessions/${encodeURIComponent(this.sessionId)}/commands/pending`, { headers: this.authHeaders(), timeout: 15000 });
+                for (const message of response.data.messages ?? []) {
+                    if (message.content?.t !== 'encrypted') continue;
+                    this.routeIncomingMessage(decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(message.content.c)), message.localId);
+                }
+                this.recoverSharedCommands = false;
+            } catch (error) {
+                // Older centers / disabled collaboration have no recovery API.
+                if (axios.isAxiosError(error) && [401, 403, 404].includes(error.response?.status ?? 0)) this.recoverSharedCommands = false;
+                else throw error;
+            }
+        }
     }
 
     /**
@@ -1271,6 +1315,37 @@ export class ApiSessionClient extends EventEmitter {
             mode,
             rssBytes: process.memoryUsage().rss,
         });
+    }
+
+    /** Fetch server-authoritative transfer provenance (used for Member -> Host return migrations). */
+    async fetchTransferProvenance(): Promise<{
+        sourceAccountId: string;
+        sourceIsHostOwner: boolean;
+        sourceWorkspaceDir?: string | null;
+        agyConversationId?: string | null;
+        claudeSessionId?: string | null;
+        codexThreadId?: string | null;
+        transferredAt: number;
+    } | null> {
+        try {
+            const response = await axios.get<{ provenance?: any }>(
+                `${configuration.serverUrl}/v1/lmc/sessions/${encodeURIComponent(this.sessionId)}/transfer-provenance`,
+                { headers: this.authHeaders(), timeout: 8_000 },
+            );
+            const p = response.data?.provenance;
+            if (!p || typeof p !== 'object' || typeof p.sourceAccountId !== 'string') return null;
+            return {
+                sourceAccountId: p.sourceAccountId,
+                sourceIsHostOwner: p.sourceIsHostOwner === true,
+                sourceWorkspaceDir: typeof p.sourceWorkspaceDir === 'string' ? p.sourceWorkspaceDir : null,
+                agyConversationId: typeof p.agyConversationId === 'string' ? p.agyConversationId : null,
+                claudeSessionId: typeof p.claudeSessionId === 'string' ? p.claudeSessionId : null,
+                codexThreadId: typeof p.codexThreadId === 'string' ? p.codexThreadId : null,
+                transferredAt: typeof p.transferredAt === 'number' ? p.transferredAt : 0,
+            };
+        } catch {
+            return null;
+        }
     }
 
     /**

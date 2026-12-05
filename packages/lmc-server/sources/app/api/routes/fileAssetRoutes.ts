@@ -4,6 +4,7 @@ import type { Fastify } from '../types';
 import { db } from '@/storage/db';
 import { isLocalStorage, putLocalFile, readLocalFile, s3client, s3bucket } from '@/storage/files';
 import { FILE_ASSET_MAX_SIZE, FILE_ASSET_PART_SIZE, FILE_ASSET_CIPHER_OVERHEAD } from 'lmc-wire';
+import { readableFile, sharedFileIds } from '@/lmc/access/resources';
 
 const uuid = z.string().uuid();
 const binary = (max: number) => z.string().min(1).max(Math.ceil(max / 3) * 4).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/);
@@ -38,7 +39,7 @@ export function fileAssetRoutes(app: Fastify) {
         // Bound abandoned uploads; this is a backstop, not a subscription quota.
         if (await db.fileAsset.count({ where: { accountId: request.userId, state: 'uploading' } }) >= 32) return reply.code(429).send({ error: 'Too many unfinished uploads' });
         try {
-            await db.fileAsset.create({ data: { id, accountId: request.userId, runtimeSessionId: null, size: BigInt(size), partCount: Math.max(1, Math.ceil(size / FILE_ASSET_PART_SIZE)), keyMode, ownerKey: bytes } });
+            await db.fileAsset.create({ data: { id, accountId: request.userId, runtimeSessionId: (request as any).runtimeScope?.sessionId ?? null, size: BigInt(size), partCount: Math.max(1, Math.ceil(size / FILE_ASSET_PART_SIZE)), keyMode, ownerKey: bytes } });
         } catch (error) {
             if (!isConflict(error)) throw error;
             const winner = await db.fileAsset.findUnique({ where: { id } });
@@ -110,6 +111,10 @@ export function fileAssetRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'private, no-store');
+        const rtScope = (request as any).runtimeScope as { sessionId?: string } | undefined;
+        if (rtScope && rtScope.sessionId !== request.params.sessionId) {
+            return reply.code(403).send({ error: 'Session credential cannot list another session\'s files' });
+        }
         const rows = await db.fileAsset.findMany({
             where: { accountId: request.userId, state: 'ready' },
             select: {
@@ -140,27 +145,22 @@ export function fileAssetRoutes(app: Fastify) {
         preHandler: app.authenticate, schema: { querystring: z.object({ before: uuid.optional() }) },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'private, no-store');
-        const before = request.query.before
-            ? await db.fileAsset.findFirst({ where: { id: request.query.before, accountId: request.userId, state: 'ready' } })
-            : null;
+        const before = request.query.before ? await readableFile(request.userId, request.query.before, request.authKind) : null;
         if (request.query.before && !before) return reply.code(404).send({ error: 'File not found' });
         const files = await db.fileAsset.findMany({
-            where: {
-                accountId: request.userId,
-                state: 'ready',
-                ...(before ? { OR: [{ createdAt: { lt: before.createdAt } }, { createdAt: before.createdAt, id: { lt: before.id } }] } : {}),
-            },
+            where: { state: 'ready', AND: [{ OR: [{ accountId: request.userId }, { id: { in: await sharedFileIds(request.userId, request.authKind) } }] }, ...(before ? [{ OR: [{ createdAt: { lt: before.createdAt } }, { createdAt: before.createdAt, id: { lt: before.id } }] }] : [])] },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 31,
         });
-        return { files: files.slice(0, 30).map(f => ({ ...fileJson(f), shared: false })), next: files.length > 30 ? files[29].id : null };
+        const authorized = await Promise.all(files.slice(0, 30).map(file => readableFile(request.userId, file.id, request.authKind)));
+        return { files: authorized.filter((f): f is NonNullable<typeof f> => !!f).map(f => ({ ...fileJson(f), shared: f.accountId !== request.userId })), next: files.length > 30 ? files[29].id : null };
     });
     app.get('/v1/files/:id', { preHandler: app.authenticate, schema: { params: idParams } }, async (request, reply) => {
         reply.header('Cache-Control', 'private, no-store');
-        const file = await db.fileAsset.findFirst({ where: { id: request.params.id, accountId: request.userId, state: 'ready' } });
-        return file ? reply.send({ ...fileJson(file), shared: false }) : reply.code(404).send({ error: 'File not found' });
+        const file = await readableFile(request.userId, request.params.id, request.authKind);
+        return file ? reply.send({ ...fileJson(file), shared: file.accountId !== request.userId }) : reply.code(404).send({ error: 'File not found' });
     });
     app.get('/v1/files/:id/parts/:index', { preHandler: app.authenticate, schema: { params: partParams } }, async (request, reply) => {
-        const file = await db.fileAsset.findFirst({ where: { id: request.params.id, accountId: request.userId, state: 'ready' } });
+        const file = await readableFile(request.userId, request.params.id, request.authKind);
         if (!file) return reply.code(404).send({ error: 'File not found' });
         const part = await db.fileAssetPart.findUnique({ where: { assetId_index: { assetId: file.id, index: request.params.index } } });
         if (!part) return reply.code(404).send({ error: 'Part not found' });
@@ -180,6 +180,7 @@ export function fileAssetRoutes(app: Fastify) {
             bytes = Buffer.concat(chunks);
         }
         if (bytes.length !== part.size || createHash('sha256').update(bytes).digest('hex') !== part.sha256) return reply.code(503).send({ error: 'Stored part is damaged' });
+        if (file.accountId !== request.userId && !await readableFile(request.userId, file.id, request.authKind)) return reply.code(404).send({ error: 'File not found' });
         return reply.type('application/octet-stream').send(bytes);
     });
 

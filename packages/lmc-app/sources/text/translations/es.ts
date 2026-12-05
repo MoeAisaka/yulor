@@ -1995,7 +1995,7 @@ export const es: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `Con ~0.5 GB por sesión activa, a plena carga (${total}) consume ~${gb} GB de RAM.`,
             settingsRamUnlimitedNote: 'El límite total del equipo está desactivado; vigila la RAM bajo alta carga.',
             settingsTotalOrderWarning: 'Nota: un límite por cuenta supera el límite total, por lo que el total actuará primero.',
-            settingsResetDefault: 'Restablecer (6/12/30)',
+            settingsResetDefault: 'Restablecer (Sin límite)',
             settingsSaved: 'Límites guardados y aplicados al instante',
             settingsUpgradeRequired: 'Actualiza primero el Agent de este dispositivo para ajustar límites remotamente',
         },

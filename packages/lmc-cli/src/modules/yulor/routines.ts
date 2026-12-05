@@ -7,6 +7,7 @@ import { configuration } from '@/configuration';
 
 export const ROUTINES_KV_KEY = 'lmc:routines:v1';
 export const QUOTA_KV_KEY = 'lmc:quota-snapshot:v1';
+export const MACHINE_CAPABILITIES_KV_KEY = 'lmc:machine-capabilities:v1';
 
 export const ScheduledRoutineSchema = z.object({
     id: z.string().min(1).max(64),

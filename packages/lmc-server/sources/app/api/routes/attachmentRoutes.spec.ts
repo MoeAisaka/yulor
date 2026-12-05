@@ -43,6 +43,7 @@ const {
 
     const dbMock = {
         session: { findFirst: sessionFindFirst, findUnique: sessionFindUnique },
+        lmcResourcePolicy: { findMany: vi.fn(async () => []) },
     };
 
     const filesMock = {

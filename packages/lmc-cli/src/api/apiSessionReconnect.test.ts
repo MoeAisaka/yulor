@@ -191,6 +191,7 @@ describe('ApiSessionClient reconnect history safety', () => {
 
     it('keeps skipping history when a reconnect page fails and is retried', async () => {
         const client = new ApiSessionClient('fake-token', session);
+        (client as any).recoverSharedCommands = false;
         const handler = vi.fn();
         client.onUserMessage(handler);
         const page = (seq: number, hasMore: boolean) => ({ data: { messages: [{
@@ -217,6 +218,7 @@ describe('ApiSessionClient reconnect history safety', () => {
 
     it('does not route live socket history while reconnect catch-up is pending', async () => {
         const client = new ApiSessionClient('fake-token', session);
+        (client as any).recoverSharedCommands = false;
         const handler = vi.fn();
         client.onUserMessage(handler);
         let finish!: (value: unknown) => void;

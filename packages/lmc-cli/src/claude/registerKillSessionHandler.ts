@@ -1,4 +1,5 @@
 import { RpcHandlerManager } from "@/api/rpc/RpcHandlerManager";
+import { getSharedRuntime, registerSharedRuntimeShutdown } from "@/daemon/sharedRuntime";
 import { logger } from "@/lib";
 
 interface KillSessionRequest {
@@ -15,6 +16,13 @@ export function registerKillSessionHandler(
     rpcHandlerManager: RpcHandlerManager,
     killThisHappy: () => Promise<void>
 ) {
+    try {
+        if (getSharedRuntime()) {
+            registerSharedRuntimeShutdown(killThisHappy);
+        }
+    } catch {
+        // Ignore invalid shared runtime during setup; startup will abort separately.
+    }
     rpcHandlerManager.registerHandler<KillSessionRequest, KillSessionResponse>('killSession', async () => {
         logger.debug('Kill session request received');
 

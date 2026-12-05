@@ -42,10 +42,7 @@ export function EngineSwitchCard({ sessionId, message }: { sessionId: string; me
     const running = progress?.phase === 'running';
     React.useEffect(() => {
         if (!running) return;
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            setNow(Date.now());
-        }, 1000);
+        const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
     }, [running]);
 

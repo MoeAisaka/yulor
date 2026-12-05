@@ -1,8 +1,10 @@
 import { iconActionFrame } from '@/components/interactionGeometry';
 import { DetailSummary } from '@/components/lmc/DetailSummary';
+import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
 import { DeviceCliAuthGroup } from '@/components/lmc/DeviceCliAuthSection';
 import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
+import { accountMe } from '@/sync/apiAccounts';
 import { Text } from '@/components/StyledText';
 import { RuntimeUpdatesPanel } from '@/components/RuntimeUpdatesPanel';
 import React, { useState, useMemo } from 'react';
@@ -40,6 +42,8 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
     const [isStoppingDaemon, setIsStoppingDaemon] = useState(false);
     const [isRenamingMachine, setIsRenamingMachine] = useState(false);
     const [isDeletingMachine, setIsDeletingMachine] = useState(false);
+    const [sharingEnabled, setSharingEnabled] = useState(false);
+    React.useEffect(() => { let active = true; void accountMe().then(() => { if (active) setSharingEnabled(true); }).catch(() => {}); return () => { active = false; }; }, []);
 
     const machineSessions = useMemo(() => {
         if (!sessions || !machineId) return [];
@@ -231,6 +235,17 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
                 {!!suppliedId && <Item title={t('common.rename')} onPress={handleRenameMachine} disabled={isRenamingMachine} />}
                 {/* Daemon */}
                 <ItemGroup>
+                        {sharingEnabled && (
+                            <Item
+                                title={t('lmc.sharing.settingsTitle')}
+                                subtitle={t('lmc.sharing.machineSubtitle')}
+                                onPress={() =>
+                                    settingsNav
+                                        ? settingsNav.openResourceSharing('machine', machineId!)
+                                        : openResourceSharing('machine', machineId!)
+                                }
+                            />
+                        )}
                         <Item
                             title={t('localFeatures.workspaceDirTitle')}
                             subtitle={metadata?.defaultWorkspaceDir || metadata?.homeDir || '~'}

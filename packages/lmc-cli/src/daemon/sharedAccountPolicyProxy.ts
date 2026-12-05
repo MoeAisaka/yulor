@@ -1,0 +1,1779 @@
+import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import https from 'node:https';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
+import { parse as parseToml } from 'smol-toml';
+import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
+import {
+    assertSafeSharedAccountId,
+    ensureSharedSkillsDirLinks,
+    prepareCodexSharedAccountHome,
+} from './sharedAccountIsolation';
+import {
+    buildIsolatedSshEnv,
+    ensureSharedAccountSsh,
+    ensureSharedAccountToolchainEnv,
+    syncSharedUserRulesFiles,
+    type SharedAccountPortRange,
+    type SharedLanDeviceEntry,
+} from './sharedUserEnv';
+import {
+    isInsideRoot,
+    listSharedAccountProjects,
+    provisionSharedAccountBrowserProfile,
+    resolveSharedAccountWorkspacePaths,
+    sanitizeSharedProjectName,
+    type SharedAccountWorkspacePaths,
+} from './sharedAccountWorkspace';
+import {
+    applyManagedMarketplaceEnv,
+    materializeMarketplaceSkillsAndWorkflows,
+    renderMarketplaceCatalogPromptBlock,
+    renderPinnedContextsPromptBlock,
+    syncManagedSshCredentials,
+    type MarketplaceRuntimeBundle,
+} from '@/modules/marketplace/marketplaceRuntime';
+import {
+    buildManagedBrowserMcpServer,
+    discoverChromeDevtoolsMcpScript,
+    discoverChromeExecutable,
+    ensureIsolatedBrowser,
+} from './sharedBrowserManager';
+import { discoverHostDesktopMcpServer } from './sharedDesktopManager';
+
+export {
+    listSharedAccountProjects,
+    provisionSharedAccountBrowserProfile,
+    resolveSharedAccountWorkspacePaths,
+    sanitizeSharedProjectName,
+    type SharedAccountWorkspacePaths,
+};
+
+const SAFE_SPACE_ID = /^[a-zA-Z0-9._-]{1,128}$/;
+const SAFE_THREAD_ID = /^[a-zA-Z0-9._:@-]{1,191}$/;
+const SAFE_PLUGIN_NAME = /^[a-zA-Z0-9._-]{1,128}$/;
+const MAX_CAPTURE_BODY_BYTES = 10 * 1024 * 1024;
+const DEFAULT_INHERITED_AUTH_HEADERS = ['Authorization', 'X-NMEM-API-Key'];
+
+const ALWAYS_STRIPPED_MCP_HEADERS = new Set([
+    'host',
+    'connection',
+    'keep-alive',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'te',
+    'trailer',
+    'transfer-encoding',
+    'upgrade',
+    'content-length',
+    'authorization',
+    'x-nmem-api-key',
+    'x-mem-api-key',
+    'x-nmem-space-id',
+    'x-nmem-agent-id',
+    'x-nmem-space-protocol',
+    'x-nmem-host-agent-id',
+]);
+
+const FORWARDED_MCP_REQUEST_HEADERS = new Set([
+    'accept',
+    'content-type',
+    'mcp-session-id',
+    'mcp-protocol-version',
+    'last-event-id',
+    'app',
+]);
+
+export type SharedAccountEngine = 'claude' | 'codex' | 'agy';
+
+export interface SharedAccountMcpPolicyServer {
+    /** Upstream Streamable HTTP MCP endpoint URL. */
+    url: string;
+    /** Locked headers enforced on every upstream request. */
+    headers?: Record<string, string>;
+    /** Host MCP server name to inherit secret auth headers from in memory. */
+    inheritHostHeadersFrom?: string;
+    /** Specific header names allowed to be inherited from host MCP config. */
+    inheritHeaderNames?: string[];
+    /** Extra incoming request headers to strip before proxying (case-insensitive). */
+    stripRequestHeaders?: string[];
+}
+
+export interface SharedAccountScopedCapturePolicy {
+    /** Enable isolated conversation capture into a single locked Space. */
+    enabled: boolean;
+    /** Optional path to host capture plugin directory (default: `~/.gemini/config/plugins/nowledge-mem-capture`). */
+    pluginDir?: string;
+    /** Optional target plugin directory name inside isolated profile (default: `nowledge-mem-capture`). */
+    pluginName?: string;
+    /** Upstream base API URL (e.g. `http://127.0.0.1:14242`). */
+    apiUrl: string;
+    /** Locked target Space ID enforced on every capture REST call. */
+    spaceId: string;
+    /** Optional Agent Profile ID exposed via `NMEM_AGENT_ID` and `X-Nmem-Agent-Id`. */
+    agentId?: string;
+    /** Optional host MCP server name (or `nmem-config`) to inherit API key from in memory. */
+    inheritHostApiKeyFrom?: string;
+}
+
+export interface SharedAccountIsolatedBrowserConfig {
+    /** Enable per-account persistent isolated Chrome + `yulor-browser` MCP (default: true). */
+    enabled?: boolean;
+    /** Optional custom Chrome / Chromium executable path on this host. */
+    executablePath?: string;
+}
+
+export interface SharedAccountDesktopControlConfig {
+    /** Enable host-serialized `yulor-desktop` Computer Use MCP when allowed by Marketplace policy (default: true). */
+    enabled?: boolean;
+}
+
+export interface SharedAccountPolicyEntry {
+    /** Optional per-account workspace root directory override (e.g. data disk path). */
+    workspaceRoot?: string;
+    /** Locked environment variables passed to the shared account CLI process. */
+    env?: Record<string, string>;
+    /** Host-managed proxied HTTP MCP servers (override workspace `.mcp.json`). */
+    mcpServers?: Record<string, SharedAccountMcpPolicyServer>;
+    /** Optional isolated Antigravity conversation capture wiring. */
+    agyCapture?: SharedAccountScopedCapturePolicy;
+    /** Optional per-account persistent isolated browser settings. */
+    isolatedBrowser?: SharedAccountIsolatedBrowserConfig;
+    /** Optional host-level override for `yulor-desktop` Computer Use MCP. */
+    desktopControl?: SharedAccountDesktopControlConfig;
+}
+
+export interface SharedAccountNmemAutoProvisionConfig {
+    /** Enable automatic per-account isolated Space/Profile provisioning for new shared accounts. */
+    enabled: boolean;
+    /** Upstream Nowledge Mem base API URL (e.g. `http://127.0.0.1:14242`). */
+    apiUrl: string;
+    /** Upstream Streamable HTTP MCP endpoint URL (default: `${apiUrl}/mcp`). */
+    mcpUrl?: string;
+    /** Host MCP server name to inherit secret auth headers from in memory (default: `nowledge-mem`). */
+    inheritHostHeadersFrom?: string;
+    /** Specific header names allowed to be inherited from host MCP config. */
+    inheritHeaderNames?: string[];
+    /** Template for isolated Space ID (default: `member-{accountSlug}`). Never resolves to `default`. */
+    spaceIdTemplate?: string;
+    /** Template for dedicated Agent Profile ID (default: `{spaceId}-helper`). */
+    agentIdTemplate?: string;
+    /** Enable Antigravity scoped conversation capture proxy (default: true). */
+    agyCaptureEnabled?: boolean;
+    /** Optional host capture plugin directory override. */
+    agyCapturePluginDir?: string;
+    /** Optional capture plugin target name override. */
+    agyCapturePluginName?: string;
+    /** Create an active space-scoped boundary Guidance Rule on first provision (default: true). */
+    createSpaceBoundaryRule?: boolean;
+    /** Seed a clean starter `AGENTS.md` inside the shared account workspace if absent (default: true). */
+    initializeWorkspaceAgentsMd?: boolean;
+}
+
+export interface SharedAccountDefaultPolicy {
+    /** Optional host-level workspace root directory for shared users (e.g. data disk path). */
+    workspaceRoot?: string;
+    /** Optional baseline locked environment variables for newly onboarded shared accounts. */
+    env?: Record<string, string>;
+    /** Optional baseline host-managed proxied MCP servers. */
+    mcpServers?: Record<string, SharedAccountMcpPolicyServer>;
+    /** Automatic isolated Nowledge Mem Space + Agent Profile + proxy provisioning template. */
+    nmemAutoProvision?: SharedAccountNmemAutoProvisionConfig;
+    /** Optional per-account persistent isolated browser settings (enabled by default). */
+    isolatedBrowser?: SharedAccountIsolatedBrowserConfig;
+    /** Optional host-level default for `yulor-desktop` Computer Use MCP (enabled by default when allowed by Marketplace). */
+    desktopControl?: SharedAccountDesktopControlConfig;
+}
+
+export interface SharedAccountPoliciesFile {
+    schemaVersion?: number;
+    accounts?: Record<string, SharedAccountPolicyEntry>;
+    /** Optional mapping from legacy host-owned LMC session IDs to an account ID in `accounts`. */
+    sessionOverrides?: Record<string, string>;
+    /** Optional template applied automatically to newly onboarded shared accounts without an explicit entry in `accounts`. */
+    defaultPolicy?: SharedAccountDefaultPolicy;
+}
+
+export type ManagedSharedMcpServer =
+    | {
+        type: 'http';
+        url: string;
+        headers: Record<string, string>;
+    }
+    | {
+        command: string;
+        args: string[];
+        env?: Record<string, string>;
+    };
+
+export interface ManagedAgyPluginLink {
+    name: string;
+    targetDir: string;
+}
+
+export interface SharedAccountPolicyRuntime {
+    /** Proxied localhost MCP server descriptors safe to hand to isolated engines. */
+    mcpServers: Record<string, ManagedSharedMcpServer>;
+    /** Locked environment variables for the shared account CLI process. */
+    env: Record<string, string>;
+    /** Optional host plugin directories to link into the isolated Antigravity profile. */
+    agyPluginLinks: ManagedAgyPluginLink[];
+    /** Base URL of the local session proxy when active (`null` when no proxy server was needed). */
+    proxyBaseUrl: string | null;
+    /** Resolved per-user isolated workspace root (when active). */
+    userRoot?: string;
+    /** Resolved per-user isolated `.ssh` directory (when active). */
+    userSshDir?: string;
+    /** Resolved per-user isolated SSH config path (when active). */
+    userSshConfigPath?: string;
+    /** Resolved dedicated Nowledge Mem Space ID (when active). */
+    spaceId?: string;
+    /** Configured personal LAN devices for this account. */
+    lanDevices?: SharedLanDeviceEntry[];
+    /** Dedicated non-overlapping dev-server port range assigned to this account. */
+    portRange?: SharedAccountPortRange;
+    /** Gracefully closes the per-session localhost proxy. */
+    stop: () => Promise<void>;
+}
+
+export interface StartSharedAccountPolicyRuntimeOptions {
+    accountId: string;
+    /** Optional human-readable username used to derive a clean deterministic Space slug. */
+    accountUsername?: string;
+    /** Optional Marketplace runtime bundle resolved from server for this account. */
+    marketplaceBundle?: MarketplaceRuntimeBundle | null;
+    /** Shared account workspace directory (only for true shared-device runs, never host home). */
+    workspaceDir?: string;
+    engine: SharedAccountEngine;
+    lmcHomeDir?: string;
+    hostHomeDir?: string;
+    codexHomeDir?: string;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function expandLeadingTilde(rawPath: string, homeDir: string): string {
+    if (rawPath === '~') return homeDir;
+    if (rawPath.startsWith('~/') || rawPath.startsWith(`~${sep}`)) {
+        return join(homeDir, rawPath.slice(2));
+    }
+    return rawPath;
+}
+
+function parseHttpUrl(raw: string): URL | null {
+    try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+function safeTokenEqual(provided: string | undefined, expected: string): boolean {
+    if (!provided) return false;
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+}
+
+function extractBearerToken(req: IncomingMessage): string | undefined {
+    const raw = req.headers.authorization;
+    const header = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof header === 'string') {
+        const match = header.match(/^Bearer\s+(.+)$/i);
+        if (match) return match[1].trim();
+    }
+    return undefined;
+}
+
+function extractCaptureToken(req: IncomingMessage): string | undefined {
+    const bearer = extractBearerToken(req);
+    if (bearer) return bearer;
+    for (const key of ['x-nmem-api-key', 'x-mem-api-key']) {
+        const raw = req.headers[key];
+        const value = Array.isArray(raw) ? raw[0] : raw;
+        if (typeof value === 'string' && value.trim().length > 0) {
+            return value.trim();
+        }
+    }
+    return undefined;
+}
+
+function readJsonRecord(filePath: string): Record<string, unknown> | null {
+    if (!existsSync(filePath)) return null;
+    try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+        return isPlainRecord(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function readTomlRecord(filePath: string): Record<string, unknown> | null {
+    if (!existsSync(filePath)) return null;
+    try {
+        const parsed = parseToml(readFileSync(filePath, 'utf8'));
+        return isPlainRecord(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function extractStringHeaders(raw: unknown): Record<string, string> {
+    if (!isPlainRecord(raw)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'string' && v.trim().length > 0) {
+            out[k] = v;
+        }
+    }
+    return out;
+}
+
+/**
+ * Resolve host MCP headers strictly in memory without copying credentials onto disk.
+ * Checks host Antigravity, Claude, and Codex MCP configs in order.
+ */
+function readHostMcpHeaders(
+    serverName: string,
+    hostHomeDir: string,
+    codexHomeDir: string,
+): Record<string, string> {
+    const agyCfg = readJsonRecord(join(hostHomeDir, '.gemini', 'config', 'mcp_config.json'));
+    if (agyCfg && isPlainRecord(agyCfg.mcpServers) && Object.hasOwn(agyCfg.mcpServers, serverName)) {
+        const entry = agyCfg.mcpServers[serverName];
+        if (isPlainRecord(entry)) {
+            const headers = extractStringHeaders(entry.headers);
+            if (Object.keys(headers).length > 0) return headers;
+        }
+    }
+
+    const claudeCfg = readJsonRecord(join(hostHomeDir, '.claude.json'));
+    if (claudeCfg && isPlainRecord(claudeCfg.mcpServers) && Object.hasOwn(claudeCfg.mcpServers, serverName)) {
+        const entry = claudeCfg.mcpServers[serverName];
+        if (isPlainRecord(entry)) {
+            const headers = extractStringHeaders(entry.headers);
+            if (Object.keys(headers).length > 0) return headers;
+        }
+    }
+
+    const codexCfg = readTomlRecord(join(codexHomeDir, 'config.toml'));
+    if (codexCfg && isPlainRecord(codexCfg.mcp_servers) && Object.hasOwn(codexCfg.mcp_servers, serverName)) {
+        const entry = codexCfg.mcp_servers[serverName];
+        if (isPlainRecord(entry)) {
+            const headers = extractStringHeaders(entry.http_headers);
+            if (Object.keys(headers).length > 0) return headers;
+        }
+    }
+
+    return {};
+}
+
+function readHostNmemApiKey(
+    inheritFrom: string | undefined,
+    hostHomeDir: string,
+    codexHomeDir: string,
+): string | null {
+    if (inheritFrom && inheritFrom !== 'nmem-config') {
+        const headers = readHostMcpHeaders(inheritFrom, hostHomeDir, codexHomeDir);
+        for (const [k, v] of Object.entries(headers)) {
+            const lower = k.toLowerCase();
+            if (lower === 'x-nmem-api-key' || lower === 'x-mem-api-key') {
+                return v.trim();
+            }
+            if (lower === 'authorization') {
+                const match = v.match(/^Bearer\s+(.+)$/i);
+                if (match && match[1].trim().length > 0) return match[1].trim();
+            }
+        }
+    }
+
+    const candidatePaths = [
+        join(hostHomeDir, '.config', 'nowledge-mem', 'config.json'),
+        join(hostHomeDir, '.nowledge-mem', 'config.json'),
+    ];
+    for (const candidate of candidatePaths) {
+        const parsed = readJsonRecord(candidate);
+        if (!parsed) continue;
+        for (const keyName of ['apiKey', 'api_key']) {
+            const value = parsed[keyName];
+            if (typeof value === 'string' && value.trim().length > 0) {
+                return value.trim();
+            }
+        }
+    }
+    return null;
+}
+
+const SAFE_SESSION_ID = /^[\w-]{1,191}$/;
+
+/**
+ * Resolve an optional host-admin override mapping a legacy owner-created session ID
+ * to a managed shared-account policy ID in `shared-account-policies.json`.
+ * Returns `null` unless the mapped account ID is valid and exists under `accounts`.
+ */
+export function resolveSharedAccountOverrideForSession(
+    sessionId: string | null | undefined,
+    lmcHomeDir?: string,
+): string | null {
+    if (typeof sessionId !== 'string' || !SAFE_SESSION_ID.test(sessionId)) return null;
+    const resolvedLmcHome = resolve(lmcHomeDir ?? configuration.lmcHomeDir);
+    const policyPath = join(resolvedLmcHome, 'shared-account-policies.json');
+    const parsed = readJsonRecord(policyPath);
+    if (!parsed || !isPlainRecord(parsed.sessionOverrides) || !isPlainRecord(parsed.accounts)) return null;
+    if (!Object.hasOwn(parsed.sessionOverrides, sessionId)) return null;
+    const rawAccountId = parsed.sessionOverrides[sessionId];
+    if (typeof rawAccountId !== 'string') return null;
+    const trimmed = rawAccountId.trim();
+    try {
+        const safeAccountId = assertSafeSharedAccountId(trimmed);
+        return Object.hasOwn(parsed.accounts, safeAccountId) ? safeAccountId : null;
+    } catch {
+        return null;
+    }
+}
+
+function parsePolicyEnv(raw: unknown): Record<string, string> | undefined {
+    if (!isPlainRecord(raw)) return undefined;
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw)) {
+        if (k && typeof v === 'string') env[k] = v;
+    }
+    return Object.keys(env).length > 0 ? env : undefined;
+}
+
+function parsePolicyMcpServers(raw: unknown): Record<string, SharedAccountMcpPolicyServer> | undefined {
+    if (!isPlainRecord(raw)) return undefined;
+    const mcpServers: Record<string, SharedAccountMcpPolicyServer> = {};
+    for (const [name, rawServer] of Object.entries(raw)) {
+        if (!name || name === 'lmc' || name === 'happy' || !isPlainRecord(rawServer)) continue;
+        if (typeof rawServer.url !== 'string' || !parseHttpUrl(rawServer.url)) continue;
+        const server: SharedAccountMcpPolicyServer = {
+            url: rawServer.url.trim(),
+        };
+        if (isPlainRecord(rawServer.headers)) {
+            const headers = extractStringHeaders(rawServer.headers);
+            if (Object.keys(headers).length > 0) server.headers = headers;
+        }
+        if (typeof rawServer.inheritHostHeadersFrom === 'string' && rawServer.inheritHostHeadersFrom.trim().length > 0) {
+            server.inheritHostHeadersFrom = rawServer.inheritHostHeadersFrom.trim();
+        }
+        if (Array.isArray(rawServer.inheritHeaderNames)) {
+            const names = rawServer.inheritHeaderNames.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+            if (names.length > 0) server.inheritHeaderNames = names;
+        }
+        if (Array.isArray(rawServer.stripRequestHeaders)) {
+            const names = rawServer.stripRequestHeaders.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+            if (names.length > 0) server.stripRequestHeaders = names;
+        }
+        mcpServers[name] = server;
+    }
+    return Object.keys(mcpServers).length > 0 ? mcpServers : undefined;
+}
+
+export function loadSharedAccountPolicy(
+    accountId: string,
+    lmcHomeDir?: string,
+): SharedAccountPolicyEntry | null {
+    const safeAccountId = assertSafeSharedAccountId(accountId);
+    const resolvedLmcHome = resolve(lmcHomeDir ?? configuration.lmcHomeDir);
+    const policyPath = join(resolvedLmcHome, 'shared-account-policies.json');
+    const parsed = readJsonRecord(policyPath);
+    if (!parsed || !isPlainRecord(parsed.accounts)) return null;
+    if (!Object.hasOwn(parsed.accounts, safeAccountId)) return null;
+    const rawEntry = parsed.accounts[safeAccountId];
+    if (!isPlainRecord(rawEntry)) return null;
+
+    const entry: SharedAccountPolicyEntry = {};
+    if (typeof rawEntry.workspaceRoot === 'string' && rawEntry.workspaceRoot.trim().length > 0) {
+        entry.workspaceRoot = rawEntry.workspaceRoot.trim();
+    }
+    const env = parsePolicyEnv(rawEntry.env);
+    if (env) entry.env = env;
+
+    const mcpServers = parsePolicyMcpServers(rawEntry.mcpServers);
+    if (mcpServers) entry.mcpServers = mcpServers;
+
+    if (isPlainRecord(rawEntry.isolatedBrowser)) {
+        const ib: SharedAccountIsolatedBrowserConfig = {};
+        if (typeof rawEntry.isolatedBrowser.enabled === 'boolean') ib.enabled = rawEntry.isolatedBrowser.enabled;
+        if (typeof rawEntry.isolatedBrowser.executablePath === 'string' && rawEntry.isolatedBrowser.executablePath.trim().length > 0) {
+            ib.executablePath = rawEntry.isolatedBrowser.executablePath.trim();
+        }
+        entry.isolatedBrowser = ib;
+    }
+
+    if (isPlainRecord(rawEntry.desktopControl)) {
+        const dc: SharedAccountDesktopControlConfig = {};
+        if (typeof rawEntry.desktopControl.enabled === 'boolean') dc.enabled = rawEntry.desktopControl.enabled;
+        if (Object.keys(dc).length > 0) {
+            entry.desktopControl = dc;
+        }
+    }
+
+    if (isPlainRecord(rawEntry.agyCapture) && rawEntry.agyCapture.enabled === true) {
+        const rawCap = rawEntry.agyCapture;
+        const apiUrl = typeof rawCap.apiUrl === 'string' ? rawCap.apiUrl.trim().replace(/\/+$/, '') : '';
+        const spaceId = typeof rawCap.spaceId === 'string' ? rawCap.spaceId.trim() : '';
+        if (parseHttpUrl(apiUrl) && SAFE_SPACE_ID.test(spaceId)) {
+            const agyCapture: SharedAccountScopedCapturePolicy = {
+                enabled: true,
+                apiUrl,
+                spaceId,
+            };
+            if (typeof rawCap.pluginDir === 'string' && rawCap.pluginDir.trim().length > 0) {
+                agyCapture.pluginDir = rawCap.pluginDir.trim();
+            }
+            if (typeof rawCap.pluginName === 'string' && SAFE_PLUGIN_NAME.test(rawCap.pluginName.trim())) {
+                agyCapture.pluginName = rawCap.pluginName.trim();
+            }
+            if (typeof rawCap.agentId === 'string' && rawCap.agentId.trim().length > 0) {
+                agyCapture.agentId = rawCap.agentId.trim();
+            }
+            if (typeof rawCap.inheritHostApiKeyFrom === 'string' && rawCap.inheritHostApiKeyFrom.trim().length > 0) {
+                agyCapture.inheritHostApiKeyFrom = rawCap.inheritHostApiKeyFrom.trim();
+            }
+            entry.agyCapture = agyCapture;
+        }
+    }
+
+    return entry;
+}
+
+export function loadSharedAccountDefaultPolicy(lmcHomeDir?: string): SharedAccountDefaultPolicy | null {
+    const resolvedLmcHome = resolve(lmcHomeDir ?? configuration.lmcHomeDir);
+    const policyPath = join(resolvedLmcHome, 'shared-account-policies.json');
+    const parsed = readJsonRecord(policyPath);
+    if (!parsed || !isPlainRecord(parsed.defaultPolicy)) return null;
+    const raw = parsed.defaultPolicy;
+
+    const result: SharedAccountDefaultPolicy = {};
+    if (typeof raw.workspaceRoot === 'string' && raw.workspaceRoot.trim().length > 0) {
+        result.workspaceRoot = raw.workspaceRoot.trim();
+    }
+    const env = parsePolicyEnv(raw.env);
+    if (env) result.env = env;
+
+    const mcpServers = parsePolicyMcpServers(raw.mcpServers);
+    if (mcpServers) result.mcpServers = mcpServers;
+
+    if (isPlainRecord(raw.isolatedBrowser)) {
+        const ib: SharedAccountIsolatedBrowserConfig = {};
+        if (typeof raw.isolatedBrowser.enabled === 'boolean') ib.enabled = raw.isolatedBrowser.enabled;
+        if (typeof raw.isolatedBrowser.executablePath === 'string' && raw.isolatedBrowser.executablePath.trim().length > 0) {
+            ib.executablePath = raw.isolatedBrowser.executablePath.trim();
+        }
+        result.isolatedBrowser = ib;
+    }
+
+    if (isPlainRecord(raw.desktopControl)) {
+        const dc: SharedAccountDesktopControlConfig = {};
+        if (typeof raw.desktopControl.enabled === 'boolean') dc.enabled = raw.desktopControl.enabled;
+        if (Object.keys(dc).length > 0) {
+            result.desktopControl = dc;
+        }
+    }
+
+    if (isPlainRecord(raw.nmemAutoProvision) && raw.nmemAutoProvision.enabled === true) {
+        const cfg = raw.nmemAutoProvision;
+        const apiUrl = typeof cfg.apiUrl === 'string' ? cfg.apiUrl.trim().replace(/\/+$/, '') : '';
+        if (parseHttpUrl(apiUrl)) {
+            const mcpUrlRaw = typeof cfg.mcpUrl === 'string' && cfg.mcpUrl.trim().length > 0
+                ? cfg.mcpUrl.trim()
+                : `${apiUrl}/mcp`;
+            const auto: SharedAccountNmemAutoProvisionConfig = {
+                enabled: true,
+                apiUrl,
+                mcpUrl: parseHttpUrl(mcpUrlRaw) ? mcpUrlRaw : `${apiUrl}/mcp`,
+            };
+            if (typeof cfg.inheritHostHeadersFrom === 'string' && cfg.inheritHostHeadersFrom.trim().length > 0) {
+                auto.inheritHostHeadersFrom = cfg.inheritHostHeadersFrom.trim();
+            }
+            if (Array.isArray(cfg.inheritHeaderNames)) {
+                const names = cfg.inheritHeaderNames.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+                if (names.length > 0) auto.inheritHeaderNames = names;
+            }
+            if (typeof cfg.spaceIdTemplate === 'string' && cfg.spaceIdTemplate.trim().length > 0) {
+                auto.spaceIdTemplate = cfg.spaceIdTemplate.trim();
+            }
+            if (typeof cfg.agentIdTemplate === 'string' && cfg.agentIdTemplate.trim().length > 0) {
+                auto.agentIdTemplate = cfg.agentIdTemplate.trim();
+            }
+            if (typeof cfg.agyCaptureEnabled === 'boolean') auto.agyCaptureEnabled = cfg.agyCaptureEnabled;
+            if (typeof cfg.agyCapturePluginDir === 'string' && cfg.agyCapturePluginDir.trim().length > 0) {
+                auto.agyCapturePluginDir = cfg.agyCapturePluginDir.trim();
+            }
+            if (typeof cfg.agyCapturePluginName === 'string' && SAFE_PLUGIN_NAME.test(cfg.agyCapturePluginName.trim())) {
+                auto.agyCapturePluginName = cfg.agyCapturePluginName.trim();
+            }
+            if (typeof cfg.createSpaceBoundaryRule === 'boolean') auto.createSpaceBoundaryRule = cfg.createSpaceBoundaryRule;
+            if (typeof cfg.initializeWorkspaceAgentsMd === 'boolean') auto.initializeWorkspaceAgentsMd = cfg.initializeWorkspaceAgentsMd;
+            result.nmemAutoProvision = auto;
+        }
+    }
+
+    return result.workspaceRoot || result.env || result.mcpServers || result.nmemAutoProvision || result.isolatedBrowser || result.desktopControl ? result : null;
+}
+
+/**
+ * Derive a deterministic, safe, collision-resistant slug for a shared account.
+ * Clean ASCII usernames map directly (e.g. `alice` -> `alice`); non-ASCII or
+ * special usernames include a short accountId hash suffix to prevent collisions.
+ */
+export function deriveSharedAccountSlug(accountId: string, accountUsername?: string): string {
+    const safeId = assertSafeSharedAccountId(accountId);
+    const idHash = createHash('sha256').update(safeId).digest('hex').slice(0, 6);
+    const rawName = typeof accountUsername === 'string' ? accountUsername.trim() : '';
+    if (rawName) {
+        if (/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,40}$/.test(rawName)) {
+            const lower = rawName.toLowerCase();
+            return lower === 'default' ? `u-default-${idHash}` : lower;
+        }
+        const cleaned = rawName
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 28);
+        return cleaned ? `${cleaned}-${idHash}` : `u-${idHash}`;
+    }
+    const lowerId = safeId.toLowerCase().slice(0, 48);
+    return lowerId === 'default' ? `u-default-${idHash}` : lowerId;
+}
+
+function renderSafeAutoId(template: string, vars: Record<string, string>, label: string): string {
+    const rendered = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_m, key: string) => vars[key] ?? '');
+    if (!SAFE_SPACE_ID.test(rendered) || rendered.toLowerCase() === 'default') {
+        throw new Error(`Invalid auto-provisioned ${label}: ${JSON.stringify(rendered)}`);
+    }
+    return rendered;
+}
+
+function directJsonRequest(
+    baseUrl: URL,
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT',
+    path: string,
+    apiKey: string | null,
+    body?: unknown,
+    timeoutMs = 15_000,
+): Promise<{ status: number; body: unknown }> {
+    const targetUrl = new URL(path.replace(/^\//, ''), `${baseUrl.toString().replace(/\/+$/, '')}/`);
+    const isHttps = targetUrl.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+    const headers: Record<string, string> = {
+        Accept: 'application/json',
+        Host: targetUrl.host,
+    };
+    if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+        headers['X-NMEM-API-Key'] = apiKey;
+    }
+    if (payload) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = String(payload.length);
+    }
+
+    return new Promise((resolveReq, rejectReq) => {
+        const req = transport.request(
+            {
+                protocol: targetUrl.protocol,
+                hostname: targetUrl.hostname,
+                port: targetUrl.port || (isHttps ? 443 : 80),
+                method,
+                path: `${targetUrl.pathname}${targetUrl.search}`,
+                headers,
+                timeout: timeoutMs,
+            },
+            (res) => {
+                const chunks: Buffer[] = [];
+                res.on('data', (chunk: Buffer) => chunks.push(chunk));
+                res.on('end', () => {
+                    const text = Buffer.concat(chunks).toString('utf8');
+                    let parsed: unknown = text;
+                    try {
+                        parsed = text ? JSON.parse(text) : null;
+                    } catch {
+                        // Keep raw text for diagnostics.
+                    }
+                    resolveReq({ status: res.statusCode ?? 0, body: parsed });
+                });
+            },
+        );
+        req.on('timeout', () => {
+            req.destroy(new Error(`Timeout after ${timeoutMs}ms calling ${method} ${path}`));
+        });
+        req.on('error', rejectReq);
+        if (payload) req.write(payload);
+        req.end();
+    });
+}
+
+const autoProvisionedCache = new Set<string>();
+
+function starterSharedWorkspaceAgentsMd(spaceId: string): string {
+    return [
+        '# Workspace Memory & Session Guidelines',
+        '',
+        `This workspace is isolated to its own dedicated memory Space (\`${spaceId}\`).`,
+        '',
+        '- Use `memory_search` and `thread_search` when recalling prior notes, preferences, or earlier conversations.',
+        '- Use `memory_add` to save concise, verified outcomes, preferences, or reusable decisions.',
+        '- Keep all context strictly scoped to this account and workspace.',
+        '',
+    ].join('\n');
+}
+
+async function resolveAutoProvisionedPolicyEntry(
+    defaultPolicy: SharedAccountDefaultPolicy,
+    safeAccountId: string,
+    opts: StartSharedAccountPolicyRuntimeOptions,
+    lmcHomeDir: string,
+    hostHomeDir: string,
+    codexHomeDir: string,
+): Promise<SharedAccountPolicyEntry> {
+    const entry: SharedAccountPolicyEntry = {
+        ...(defaultPolicy.env ? { env: { ...defaultPolicy.env } } : {}),
+        ...(defaultPolicy.mcpServers ? { mcpServers: { ...defaultPolicy.mcpServers } } : {}),
+    };
+
+    const auto = defaultPolicy.nmemAutoProvision;
+    if (!auto?.enabled) return entry;
+
+    const baseUrl = parseHttpUrl(auto.apiUrl);
+    if (!baseUrl) {
+        throw new Error('共享账号自动记忆空间配置无效（apiUrl 不可解析），已拒绝启动以防越权回落默认空间');
+    }
+
+    const accountSlug = deriveSharedAccountSlug(safeAccountId, opts.accountUsername);
+    const spaceId = renderSafeAutoId(
+        auto.spaceIdTemplate ?? 'member-{accountSlug}',
+        { accountSlug, accountId: safeAccountId },
+        'spaceId',
+    );
+    const agentId = renderSafeAutoId(
+        auto.agentIdTemplate ?? '{spaceId}-helper',
+        { accountSlug, accountId: safeAccountId, spaceId },
+        'agentId',
+    );
+    const displayName = opts.accountUsername?.trim() || spaceId;
+    const inheritFrom = auto.inheritHostHeadersFrom ?? 'nowledge-mem';
+    const apiKey = readHostNmemApiKey(inheritFrom, hostHomeDir, codexHomeDir);
+
+    const cacheKey = `${auto.apiUrl}::${safeAccountId}::${spaceId}::${agentId}`;
+    const markerPath = join(lmcHomeDir, 'shared-accounts', safeAccountId, '.nmem-provisioned.json');
+    let alreadyProvisioned = autoProvisionedCache.has(cacheKey);
+    if (!alreadyProvisioned && existsSync(markerPath)) {
+        const marker = readJsonRecord(markerPath);
+        if (
+            marker &&
+            marker.apiUrl === auto.apiUrl &&
+            marker.spaceId === spaceId &&
+            marker.agentId === agentId
+        ) {
+            alreadyProvisioned = true;
+            autoProvisionedCache.add(cacheKey);
+        }
+    }
+
+    if (!alreadyProvisioned) {
+        try {
+            // 1. Ensure Space exists with strict isolation (`shared_space_ids: []`).
+            const spacesRes = await directJsonRequest(baseUrl, 'GET', '/spaces', apiKey);
+            if (spacesRes.status < 200 || spacesRes.status >= 300) {
+                throw new Error(`GET /spaces failed (HTTP ${spacesRes.status})`);
+            }
+            const spacesBody = isPlainRecord(spacesRes.body) ? spacesRes.body : {};
+            const spaces = Array.isArray(spacesBody.spaces) ? spacesBody.spaces : [];
+            const foundSpace = spaces.find(
+                (item) => isPlainRecord(item) && (item.id === spaceId || item.key === spaceId),
+            ) as Record<string, unknown> | undefined;
+            if (!foundSpace) {
+                const createSpace = await directJsonRequest(baseUrl, 'POST', '/spaces', apiKey, {
+                    id: spaceId,
+                    name: displayName,
+                    defaultRetrievalMode: 'strict',
+                    sharedSpaceIds: [],
+                    description: `Strict isolated memory space for ${displayName}`,
+                    instructions: `Operate strictly within Space ${spaceId}. Never reference or blend context from any other account or space.`,
+                });
+                if (createSpace.status !== 409 && (createSpace.status < 200 || createSpace.status >= 300)) {
+                    throw new Error(`POST /spaces failed (HTTP ${createSpace.status})`);
+                }
+            } else {
+                const mode = foundSpace.defaultRetrievalMode ?? foundSpace.default_retrieval_mode;
+                const shared = foundSpace.sharedSpaceIds ?? foundSpace.shared_space_ids ?? [];
+                if (mode !== 'strict' || (Array.isArray(shared) && shared.length > 0)) {
+                    const tighten = await directJsonRequest(
+                        baseUrl,
+                        'PATCH',
+                        `/spaces/${encodeURIComponent(spaceId)}`,
+                        apiKey,
+                        { defaultRetrievalMode: 'strict', sharedSpaceIds: [] },
+                    );
+                    if (tighten.status < 200 || tighten.status >= 300) {
+                        throw new Error(`PATCH /spaces/${spaceId} failed (HTTP ${tighten.status})`);
+                    }
+                }
+            }
+
+            // 2. Ensure dedicated Agent Profile exists.
+            const profilesRes = await directJsonRequest(baseUrl, 'GET', '/settings/agent-profiles', apiKey);
+            if (profilesRes.status < 200 || profilesRes.status >= 300) {
+                throw new Error(`GET /settings/agent-profiles failed (HTTP ${profilesRes.status})`);
+            }
+            const profilesBody = profilesRes.body;
+            const existingProfiles = Array.isArray(profilesBody)
+                ? profilesBody
+                : isPlainRecord(profilesBody)
+                    ? (Array.isArray(profilesBody.agentProfiles)
+                        ? profilesBody.agentProfiles
+                        : Array.isArray(profilesBody.agent_profiles)
+                            ? profilesBody.agent_profiles
+                            : Array.isArray(profilesBody.profiles)
+                                ? profilesBody.profiles
+                                : [])
+                    : [];
+            const foundProfile = existingProfiles.find(
+                (a) => isPlainRecord(a) && (a.id === agentId || a.agent_id === agentId || a.agentId === agentId),
+            );
+            if (!foundProfile) {
+                const createProfile = await directJsonRequest(baseUrl, 'POST', '/settings/agent-profiles', apiKey, {
+                    id: agentId,
+                    displayName: `${displayName} Assistant`,
+                    role: 'member-assistant',
+                    defaultSpaceId: spaceId,
+                    description: `Dedicated assistant scoped strictly to Space ${spaceId}.`,
+                    instructions: `Operate strictly within Space ${spaceId}. Never reference or assume context from other accounts or spaces.`,
+                });
+                if (createProfile.status !== 409 && (createProfile.status < 200 || createProfile.status >= 300)) {
+                    throw new Error(`POST /settings/agent-profiles failed (HTTP ${createProfile.status})`);
+                }
+            }
+
+            // 3. Ensure active space-scoped boundary Guidance Rule exists.
+            if (auto.createSpaceBoundaryRule !== false) {
+                const ruleId = `space-${spaceId}-boundary`;
+                const rulesRes = await directJsonRequest(baseUrl, 'GET', '/settings/rules', apiKey);
+                if (rulesRes.status >= 200 && rulesRes.status < 300) {
+                    const rulesBody = rulesRes.body;
+                    const existingRules = Array.isArray(rulesBody)
+                        ? rulesBody
+                        : isPlainRecord(rulesBody) && Array.isArray(rulesBody.rules)
+                            ? rulesBody.rules
+                            : [];
+                    const foundRule = existingRules.find((r) => isPlainRecord(r) && r.id === ruleId);
+                    if (!foundRule) {
+                        const createRule = await directJsonRequest(
+                            baseUrl,
+                            'POST',
+                            '/settings/rules',
+                            apiKey,
+                            {
+                                id: ruleId,
+                                scope: 'space',
+                                spaceId,
+                                priority: 95,
+                                status: 'active',
+                                title: `Strict Space Boundary (${spaceId})`,
+                                body: `Operate strictly inside Space "${spaceId}". Do not reference, query, or blend context from any other account or space.`,
+                            },
+                        );
+                        if (createRule.status !== 409 && (createRule.status < 200 || createRule.status >= 300)) {
+                            throw new Error(`POST /settings/rules (${ruleId}) failed (HTTP ${createRule.status})`);
+                        }
+                    }
+                }
+            }
+
+            // Persist non-secret provision marker (zero keys).
+            mkdirSync(dirname(markerPath), { recursive: true, mode: 0o700 });
+            writeFileSync(
+                markerPath,
+                JSON.stringify({ apiUrl: auto.apiUrl, spaceId, agentId, provisionedAt: new Date().toISOString() }, null, 2) + '\n',
+                { mode: 0o600 },
+            );
+            try {
+                chmodSync(markerPath, 0o600);
+            } catch {
+                // Ignore on platforms without POSIX chmod.
+            }
+            autoProvisionedCache.add(cacheKey);
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new Error(`无法自动初始化独立记忆空间（${spaceId}）：${detail}；已阻止启动以防越权回落默认空间`);
+        }
+    }
+
+    // Seed clean workspace AGENTS.md only inside a genuine shared workspace (never host home).
+    if (auto.initializeWorkspaceAgentsMd !== false && opts.workspaceDir) {
+        const wsDir = resolve(opts.workspaceDir);
+        if (wsDir !== hostHomeDir) {
+            const agentsMdPath = join(wsDir, 'AGENTS.md');
+            if (!existsSync(agentsMdPath)) {
+                try {
+                    mkdirSync(wsDir, { recursive: true, mode: 0o700 });
+                    writeFileSync(agentsMdPath, starterSharedWorkspaceAgentsMd(spaceId), { mode: 0o600 });
+                } catch (error) {
+                    logger.debug('[sharedAccountPolicyProxy] Failed to seed workspace AGENTS.md:', error);
+                }
+            }
+        }
+    }
+
+    entry.env = {
+        ...(entry.env ?? {}),
+        NMEM_SPACE: spaceId,
+        NMEM_AGENT_ID: agentId,
+    };
+    entry.mcpServers = {
+        ...(entry.mcpServers ?? {}),
+        'nowledge-mem': {
+            url: auto.mcpUrl ?? `${auto.apiUrl}/mcp`,
+            inheritHostHeadersFrom: inheritFrom,
+            ...(auto.inheritHeaderNames ? { inheritHeaderNames: auto.inheritHeaderNames } : {}),
+            headers: {
+                'X-Nmem-Space-Id': spaceId,
+                'X-Nmem-Agent-Id': agentId,
+                'x-nmem-space-protocol': 'exact-v1',
+                'X-Nmem-Tool-Set': 'external-agent',
+                'X-Nowledge-Tool-Schema-Profile': 'slim',
+            },
+        },
+    };
+    if (auto.agyCaptureEnabled !== false) {
+        entry.agyCapture = {
+            enabled: true,
+            apiUrl: auto.apiUrl,
+            spaceId,
+            agentId,
+            inheritHostApiKeyFrom: inheritFrom,
+            ...(auto.agyCapturePluginDir ? { pluginDir: auto.agyCapturePluginDir } : {}),
+            ...(auto.agyCapturePluginName ? { pluginName: auto.agyCapturePluginName } : {}),
+        };
+    }
+
+    return entry;
+}
+
+function defaultAppNameForEngine(engine: SharedAccountEngine): string {
+    switch (engine) {
+        case 'agy':
+            return 'Antigravity';
+        case 'claude':
+            return 'Claude Code';
+        case 'codex':
+            return 'Codex';
+    }
+}
+
+interface ResolvedUpstreamMcpTarget {
+    url: URL;
+    lockedHeaders: Record<string, string>;
+    strippedHeaderNames: Set<string>;
+}
+
+interface ResolvedCaptureTarget {
+    baseUrl: URL;
+    spaceId: string;
+    agentId?: string;
+    apiKey: string | null;
+}
+
+function sendJson(res: ServerResponse, status: number, payload: Record<string, unknown>): void {
+    if (res.headersSent) return;
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+    });
+    res.end(body);
+}
+
+async function readBodyLimited(req: IncomingMessage, limitBytes: number): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.length;
+        if (total > limitBytes) {
+            throw Object.assign(new Error('Request payload too large'), { statusCode: 413 });
+        }
+        chunks.push(buf);
+    }
+    return Buffer.concat(chunks);
+}
+
+function proxyMcpRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    target: ResolvedUpstreamMcpTarget,
+    engine: SharedAccountEngine,
+): void {
+    const method = (req.method ?? 'POST').toUpperCase();
+    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
+        sendJson(res, 405, { error: 'method_not_allowed' });
+        return;
+    }
+
+    const upstreamHeaders: Record<string, string> = {};
+    for (const [rawKey, rawValue] of Object.entries(req.headers)) {
+        const lower = rawKey.toLowerCase();
+        if (target.strippedHeaderNames.has(lower)) continue;
+        if (!FORWARDED_MCP_REQUEST_HEADERS.has(lower)) continue;
+        const value = Array.isArray(rawValue) ? rawValue.join(', ') : rawValue;
+        if (typeof value === 'string' && value.length > 0) {
+            upstreamHeaders[lower] = value;
+        }
+    }
+
+    // Apply inherited auth + locked policy headers (locked headers always win).
+    for (const [k, v] of Object.entries(target.lockedHeaders)) {
+        upstreamHeaders[k] = v;
+    }
+    const hasAppHeader = Object.keys(upstreamHeaders).some((k) => k.toLowerCase() === 'app');
+    if (!hasAppHeader) {
+        upstreamHeaders.APP = defaultAppNameForEngine(engine);
+    }
+
+    const transport = target.url.protocol === 'https:' ? https : http;
+    const upstreamReq = transport.request(
+        {
+            protocol: target.url.protocol,
+            hostname: target.url.hostname,
+            port: target.url.port || (target.url.protocol === 'https:' ? 443 : 80),
+            path: `${target.url.pathname}${target.url.search}`,
+            method,
+            headers: upstreamHeaders,
+            // Direct connection: ignore ambient HTTP_PROXY/HTTPS_PROXY environment variables.
+            agent: false,
+        },
+        (upstreamRes) => {
+            const responseHeaders: Record<string, string | string[]> = {};
+            for (const headerName of ['content-type', 'mcp-session-id', 'cache-control', 'x-accel-buffering']) {
+                const val = upstreamRes.headers[headerName];
+                if (val !== undefined) responseHeaders[headerName] = val;
+            }
+            res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+            upstreamRes.pipe(res);
+            upstreamRes.on('error', () => {
+                if (!res.writableEnded) res.end();
+            });
+        },
+    );
+
+    upstreamReq.on('error', (error) => {
+        logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', error);
+        sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
+    });
+
+    res.on('close', () => {
+        if (!res.writableEnded) {
+            upstreamReq.destroy();
+        }
+    });
+
+    req.pipe(upstreamReq);
+}
+
+function decodeThreadSegment(rawSegment: string): string | null {
+    let decoded: string;
+    try {
+        decoded = decodeURIComponent(rawSegment);
+    } catch {
+        return null;
+    }
+    if (!decoded || decoded.includes('/') || decoded.includes('\\') || decoded.includes('..')) {
+        return null;
+    }
+    if (!SAFE_THREAD_ID.test(decoded)) return null;
+    return decoded;
+}
+
+async function proxyScopedCaptureRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    subPath: string,
+    target: ResolvedCaptureTarget,
+): Promise<void> {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const normalizedPath = subPath.split('?')[0].replace(/\/+$/, '') || '/';
+
+    if (method === 'GET' && normalizedPath === '/spaces') {
+        sendJson(res, 200, {
+            spaces: [
+                {
+                    id: target.spaceId,
+                    name: target.spaceId,
+                    key: target.spaceId,
+                    default_retrieval_mode: 'strict',
+                },
+            ],
+        });
+        return;
+    }
+
+    let upstreamPath: string | null = null;
+    let bodyBuffer: Buffer | null = null;
+
+    if (method === 'GET' && normalizedPath === '/health') {
+        upstreamPath = '/health';
+    } else if (method === 'GET' && normalizedPath.startsWith('/threads/')) {
+        const rest = normalizedPath.slice('/threads/'.length);
+        if (!rest.includes('/')) {
+            const threadId = decodeThreadSegment(rest);
+            if (threadId) {
+                upstreamPath = `/threads/${encodeURIComponent(threadId)}?space_id=${encodeURIComponent(target.spaceId)}`;
+            }
+        }
+    } else if (method === 'POST' && (normalizedPath === '/threads' || normalizedPath === '/memories')) {
+        upstreamPath = normalizedPath;
+    } else if (method === 'POST' && normalizedPath.startsWith('/threads/')) {
+        const parts = normalizedPath.slice('/threads/'.length).split('/');
+        if (parts.length === 2 && (parts[1] === 'reconcile-tail' || parts[1] === 'append')) {
+            const threadId = decodeThreadSegment(parts[0]);
+            if (threadId) {
+                upstreamPath = `/threads/${encodeURIComponent(threadId)}/${parts[1]}`;
+            }
+        }
+    }
+
+    if (!upstreamPath) {
+        sendJson(res, 403, { error: 'route_forbidden_for_shared_capture' });
+        return;
+    }
+
+    if (method === 'POST') {
+        try {
+            const raw = await readBodyLimited(req, MAX_CAPTURE_BODY_BYTES);
+            const parsed = JSON.parse(raw.toString('utf8'));
+            if (!isPlainRecord(parsed)) {
+                sendJson(res, 400, { error: 'invalid_json_object' });
+                return;
+            }
+            // Force target Space regardless of what the client submitted.
+            delete parsed.space;
+            parsed.space_id = target.spaceId;
+            bodyBuffer = Buffer.from(JSON.stringify(parsed), 'utf8');
+        } catch (error) {
+            const statusCode = (error as { statusCode?: number } | null)?.statusCode;
+            sendJson(res, statusCode === 413 ? 413 : 400, { error: 'invalid_capture_payload' });
+            return;
+        }
+    }
+
+    const upstreamHeaders: Record<string, string> = {
+        Accept: 'application/json',
+        APP: 'Google Antigravity',
+        'X-Nmem-Space-Id': target.spaceId,
+    };
+    if (target.agentId) {
+        upstreamHeaders['X-Nmem-Agent-Id'] = target.agentId;
+    }
+    if (target.apiKey) {
+        upstreamHeaders.Authorization = `Bearer ${target.apiKey}`;
+        upstreamHeaders['X-NMEM-API-Key'] = target.apiKey;
+        upstreamHeaders['X-MEM-API-Key'] = target.apiKey;
+    }
+    if (bodyBuffer) {
+        upstreamHeaders['Content-Type'] = 'application/json; charset=utf-8';
+        upstreamHeaders['Content-Length'] = String(bodyBuffer.length);
+    }
+
+    const basePrefix = target.baseUrl.pathname.replace(/\/+$/, '');
+    const fullPath = `${basePrefix}${upstreamPath}`;
+    const transport = target.baseUrl.protocol === 'https:' ? https : http;
+
+    const upstreamReq = transport.request(
+        {
+            protocol: target.baseUrl.protocol,
+            hostname: target.baseUrl.hostname,
+            port: target.baseUrl.port || (target.baseUrl.protocol === 'https:' ? 443 : 80),
+            path: fullPath,
+            method,
+            headers: upstreamHeaders,
+            agent: false,
+        },
+        (upstreamRes) => {
+            const responseHeaders: Record<string, string | string[]> = {};
+            for (const headerName of ['content-type', 'cache-control']) {
+                const val = upstreamRes.headers[headerName];
+                if (val !== undefined) responseHeaders[headerName] = val;
+            }
+            res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+            upstreamRes.pipe(res);
+            upstreamRes.on('error', () => {
+                if (!res.writableEnded) res.end();
+            });
+        },
+    );
+
+    upstreamReq.on('error', (error) => {
+        logger.debug('[sharedAccountPolicyProxy] Upstream capture error:', error);
+        sendJson(res, 502, { error: 'upstream_capture_unreachable' });
+    });
+
+    if (bodyBuffer) {
+        upstreamReq.end(bodyBuffer);
+    } else {
+        upstreamReq.end();
+    }
+}
+
+/**
+ * Start per-session host-managed MCP/capture proxy and build locked environment
+ * variables for a non-owner shared account session.
+ *
+ * Security invariants:
+ * - Host API keys are read strictly in memory and never written to shared workspaces or profiles.
+ * - Client-supplied space/auth headers are stripped and replaced with host-locked values.
+ * - Direct `nmem` CLI access to host `~/.config/nowledge-mem` is disabled by default for all
+ *   non-owner shared sessions (fail-closed) unless routed through the scoped capture proxy.
+ */
+export async function startSharedAccountPolicyRuntime(
+    opts: StartSharedAccountPolicyRuntimeOptions,
+): Promise<SharedAccountPolicyRuntime> {
+    const safeAccountId = assertSafeSharedAccountId(opts.accountId);
+    const lmcHomeDir = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
+    const hostHomeDir = resolve(opts.hostHomeDir ?? os.homedir());
+    const codexHomeDir = resolve(
+        expandLeadingTilde(opts.codexHomeDir ?? process.env.CODEX_HOME ?? join(hostHomeDir, '.codex'), hostHomeDir),
+    );
+
+    const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
+    let policy = loadSharedAccountPolicy(safeAccountId, lmcHomeDir);
+    if (!policy) {
+        if (defaultPolicy) {
+            policy = await resolveAutoProvisionedPolicyEntry(
+                defaultPolicy,
+                safeAccountId,
+                opts,
+                lmcHomeDir,
+                hostHomeDir,
+                codexHomeDir,
+            );
+        }
+    }
+
+    // Baseline fail-closed guard so non-owner sessions cannot read host ~/.config/nowledge-mem via CLI.
+    const env: Record<string, string> = {
+        NMEM_IGNORE_HOST_CONFIG: '1',
+        NMEM_CONFIG_PATH: os.devNull,
+        NMEM_CLI_CONFIG_DIR: os.devNull,
+    };
+    let userRoot: string | undefined;
+    let userSshDir: string | undefined;
+    let userSshConfigPath: string | undefined;
+    let lanDevices: SharedLanDeviceEntry[] | undefined;
+    let portRange: SharedAccountPortRange | undefined;
+    const resolvedSpaceId = policy?.env?.NMEM_SPACE || policy?.agyCapture?.spaceId || undefined;
+
+    if (policy || opts.workspaceDir) {
+        env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
+        const wsPaths = resolveSharedAccountWorkspacePaths({
+            accountId: safeAccountId,
+            accountUsername: opts.accountUsername,
+            lmcHomeDir,
+            hostHomeDir,
+            ensureDirs: true,
+        });
+        userRoot = wsPaths.userRoot;
+        if (opts.workspaceDir) {
+            env.LMC_SHARED_WORKSPACE_ROOT = isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
+                ? wsPaths.userRoot
+                : resolve(opts.workspaceDir);
+        } else {
+            env.LMC_SHARED_WORKSPACE_ROOT = wsPaths.userRoot;
+        }
+
+        // Provision isolated per-user Git/npm/pip/uv/XDG/TMP/gh/docker/kube/aws env and dedicated port block.
+        try {
+            const toolchain = ensureSharedAccountToolchainEnv({
+                accountId: safeAccountId,
+                accountUsername: opts.accountUsername,
+                userRoot: wsPaths.userRoot,
+                lmcHomeDir,
+            });
+            portRange = toolchain.portRange;
+            Object.assign(env, toolchain.env);
+        } catch (toolchainErr) {
+            logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated toolchain environment:', toolchainErr);
+        }
+
+        // Provision isolated per-user SSH keypair + host ~/.ssh blocking wrappers.
+        try {
+            let sshInfo;
+            try {
+                sshInfo = ensureSharedAccountSsh({
+                    accountId: safeAccountId,
+                    accountUsername: opts.accountUsername,
+                    lmcHomeDir,
+                    hostHomeDir,
+                });
+            } catch (keygenErr) {
+                logger.debug('[sharedAccountPolicyProxy] SSH keygen unavailable, keeping host ~/.ssh block:', keygenErr);
+                sshInfo = ensureSharedAccountSsh({
+                    accountId: safeAccountId,
+                    accountUsername: opts.accountUsername,
+                    lmcHomeDir,
+                    hostHomeDir,
+                    skipKeygen: true,
+                });
+            }
+            userSshDir = sshInfo.sshDir;
+            userSshConfigPath = sshInfo.configPath;
+            lanDevices = sshInfo.devices;
+            if (opts.marketplaceBundle) {
+                syncManagedSshCredentials(opts.marketplaceBundle.managedSshHosts, {
+                    sshDir: userSshDir,
+                    sshConfigPath: userSshConfigPath,
+                });
+            }
+            Object.assign(env, buildIsolatedSshEnv(sshInfo));
+        } catch (sshErr) {
+            logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated SSH environment:', sshErr);
+            env.SSH_AUTH_SOCK = '';
+            env.SSH_AGENT_PID = '';
+        }
+
+        const pinnedContextsBlock = opts.marketplaceBundle
+            ? renderPinnedContextsPromptBlock(opts.marketplaceBundle)
+            : undefined;
+        const marketplaceCatalogBlock = opts.marketplaceBundle
+            ? renderMarketplaceCatalogPromptBlock(opts.marketplaceBundle, {
+                actorRole: 'member',
+                actorUsername: opts.accountUsername,
+            })
+            : undefined;
+
+        // Sync clean all-member global rules + LAN devices + Pinned Contexts + Marketplace catalog digest to `<userRoot>/AGENTS.md` and `CLAUDE.md`.
+        try {
+            const extraWorkspaceAgents =
+                opts.workspaceDir
+                && resolve(opts.workspaceDir) !== hostHomeDir
+                && !isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
+                && defaultPolicy?.nmemAutoProvision?.initializeWorkspaceAgentsMd !== false
+                    ? join(resolve(opts.workspaceDir), 'AGENTS.md')
+                    : undefined;
+            syncSharedUserRulesFiles({
+                userRoot: wsPaths.userRoot,
+                spaceId: resolvedSpaceId,
+                devices: lanDevices,
+                sshConfigPath: userSshConfigPath,
+                portRange,
+                pinnedContextsBlock,
+                marketplaceCatalogBlock,
+                workspaceAgentsPath: extraWorkspaceAgents,
+            });
+        } catch (rulesErr) {
+            logger.debug('[sharedAccountPolicyProxy] Failed to sync shared user rules:', rulesErr);
+        }
+
+        // Isolate Codex global rules & config via dedicated per-account `CODEX_HOME`
+        // (symlinks ONLY `auth.json` + host `installation_id`; zero host rules/MCPs/plugins/skills).
+        if (opts.engine === 'codex') {
+            try {
+                const codexHome = prepareCodexSharedAccountHome({
+                    accountId: safeAccountId,
+                    lmcHomeDir,
+                    hostHomeDir,
+                    hostCodexHomeDir: codexHomeDir,
+                    userRoot: wsPaths.userRoot,
+                    spaceId: resolvedSpaceId,
+                    lanDevices,
+                    sshConfigPath: userSshConfigPath,
+                    portRange,
+                    pinnedContextsBlock,
+                    marketplaceCatalogBlock,
+                });
+                env.CODEX_HOME = codexHome.codexHomeDir;
+                if (opts.marketplaceBundle) {
+                    materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
+                        skillDirs: [join(codexHome.codexHomeDir, 'skills'), join(wsPaths.userRoot, '.agents', 'skills')],
+                        workflowDirs: [join(codexHome.codexHomeDir, 'prompts')],
+                    });
+                }
+            } catch (codexErr) {
+                logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated CODEX_HOME:', codexErr);
+            }
+        }
+        // Isolate Claude Code config & transcripts via dedicated per-account `CLAUDE_CONFIG_DIR`
+        // (keeps per-member `projects/`, `sessions/`, `history.jsonl`, and `CLAUDE.md` strictly separated
+        // from host `~/.claude`; macOS Keychain auth works transparently and Linux/Windows `.credentials.json`
+        // is linked read-only if present).
+        if (opts.engine === 'claude') {
+            try {
+                const claudeHomeDir = join(lmcHomeDir, 'shared-profiles', safeAccountId, 'claude-home');
+                mkdirSync(join(claudeHomeDir, 'projects'), { recursive: true, mode: 0o700 });
+                mkdirSync(join(claudeHomeDir, 'sessions'), { recursive: true, mode: 0o700 });
+                const settingsFile = join(claudeHomeDir, 'settings.json');
+                if (!existsSync(settingsFile)) {
+                    writeFileSync(settingsFile, '{}\n', { mode: 0o600 });
+                }
+                const hostCredsFile = join(hostHomeDir, '.claude', '.credentials.json');
+                const userCredsFile = join(claudeHomeDir, '.credentials.json');
+                if (existsSync(hostCredsFile) && !existsSync(userCredsFile)) {
+                    try {
+                        symlinkSync(hostCredsFile, userCredsFile);
+                    } catch {
+                        // On Windows without symlink privilege, fall back to copying credentials file.
+                        try { copyFileSync(hostCredsFile, userCredsFile); } catch {}
+                    }
+                }
+                syncSharedUserRulesFiles({
+                    userRoot: wsPaths.userRoot,
+                    spaceId: resolvedSpaceId,
+                    devices: lanDevices,
+                    sshConfigPath: userSshConfigPath,
+                    portRange,
+                    pinnedContextsBlock,
+                    marketplaceCatalogBlock,
+                    extraManagedTargets: [join(claudeHomeDir, 'CLAUDE.md')],
+                });
+                ensureSharedSkillsDirLinks(
+                    [join(hostHomeDir, '.claude', 'skills'), join(hostHomeDir, '.agents', 'skills')],
+                    join(claudeHomeDir, 'skills'),
+                    process.platform,
+                );
+                if (resolve(wsPaths.userRoot) !== resolve(hostHomeDir)) {
+                    ensureSharedSkillsDirLinks(
+                        [join(hostHomeDir, '.agents', 'skills'), join(hostHomeDir, '.claude', 'skills')],
+                        join(wsPaths.userRoot, '.agents', 'skills'),
+                        process.platform,
+                    );
+                }
+                env.CLAUDE_CONFIG_DIR = claudeHomeDir;
+                if (opts.marketplaceBundle) {
+                    materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
+                        skillDirs: [
+                            join(claudeHomeDir, 'skills'),
+                            ...(resolve(wsPaths.userRoot) !== resolve(hostHomeDir) ? [join(wsPaths.userRoot, '.agents', 'skills')] : []),
+                        ],
+                        workflowDirs: [join(claudeHomeDir, 'commands')],
+                    });
+                }
+            } catch (claudeErr) {
+                logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated CLAUDE_CONFIG_DIR:', claudeErr);
+            }
+        }
+    }
+    const stdioMcpServers: Record<string, ManagedSharedMcpServer> = {};
+    const isolatedBrowserCfg = policy?.isolatedBrowser ?? defaultPolicy?.isolatedBrowser;
+    if ((policy || opts.workspaceDir || isolatedBrowserCfg?.enabled === true) && isolatedBrowserCfg?.enabled !== false) {
+        try {
+            const browserProfile = provisionSharedAccountBrowserProfile({
+                accountId: safeAccountId,
+                accountUsername: opts.accountUsername,
+                lmcHomeDir,
+                hostHomeDir,
+                executablePath: discoverChromeExecutable(isolatedBrowserCfg?.executablePath),
+                mcpScript: discoverChromeDevtoolsMcpScript(hostHomeDir),
+            });
+            env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
+            env.LMC_ISOLATED_BROWSER_PROFILE_DIR = browserProfile.profileDir;
+            env.LMC_ISOLATED_BROWSER_DOWNLOADS_DIR = browserProfile.downloadsDir;
+        } catch (error) {
+            logger.debug('[sharedAccountPolicyProxy] Browser profile initialization warning:', error);
+        }
+    }
+    const isTestEnv = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+    const browserAllowedByMarketplace = opts.marketplaceBundle
+        ? opts.marketplaceBundle.builtinRequiredMcps.includes('yulor-browser')
+        : isolatedBrowserCfg?.enabled === true;
+    const shouldInjectIsolatedBrowser = isolatedBrowserCfg?.enabled !== false
+        && browserAllowedByMarketplace
+        && (!isTestEnv || isolatedBrowserCfg?.enabled === true);
+    if (shouldInjectIsolatedBrowser) {
+        try {
+            const browserInst = await ensureIsolatedBrowser(safeAccountId, {
+                lmcHomeDir,
+                hostHomeDir,
+                accountUsername: opts.accountUsername,
+                executablePath: isolatedBrowserCfg?.executablePath,
+            });
+            env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
+            env.LMC_ISOLATED_BROWSER_URL = browserInst.browserUrl;
+            const mcpSpec = buildManagedBrowserMcpServer(browserInst.browserUrl, { hostHomeDir });
+            if (mcpSpec) {
+                stdioMcpServers['yulor-browser'] = mcpSpec;
+            }
+        } catch (error) {
+            logger.debug('[sharedAccountPolicyProxy] Isolated browser unavailable for session:', error);
+        }
+    }
+
+    // Inject host-serialized Computer Use (`yulor-desktop`) ONLY when permitted by Marketplace
+    // policy (fail-closed when bundle fetch fails unless host policy explicitly opts in) and
+    // never disabled at the host policy layer.
+    const desktopControlCfg = policy?.desktopControl ?? defaultPolicy?.desktopControl;
+    const desktopAllowedByMarketplace = opts.marketplaceBundle
+        ? opts.marketplaceBundle.builtinRequiredMcps.includes('yulor-desktop')
+        : desktopControlCfg?.enabled === true;
+    if (desktopControlCfg?.enabled !== false && desktopAllowedByMarketplace) {
+        try {
+            const desktopSpec = discoverHostDesktopMcpServer({ hostHomeDir, lmcHomeDir });
+            if (desktopSpec) {
+                stdioMcpServers['yulor-desktop'] = desktopSpec;
+            }
+        } catch (error) {
+            logger.debug('[sharedAccountPolicyProxy] Host desktop MCP unavailable for session:', error);
+        }
+    }
+
+    if (policy?.env) {
+        for (const [k, v] of Object.entries(policy.env)) {
+            if (k === 'HOME' || k === 'USERPROFILE') continue;
+            env[k] = v;
+        }
+    }
+    if (opts.marketplaceBundle?.managedEnv) {
+        applyManagedMarketplaceEnv(env, opts.marketplaceBundle.managedEnv);
+    }
+
+    const upstreamMcpTargets = new Map<string, ResolvedUpstreamMcpTarget>();
+    if (policy?.mcpServers) {
+        for (const [serverName, serverPolicy] of Object.entries(policy.mcpServers)) {
+            const parsedUrl = parseHttpUrl(serverPolicy.url);
+            if (!parsedUrl) continue;
+
+            const lockedHeaders: Record<string, string> = {};
+            if (serverPolicy.inheritHostHeadersFrom) {
+                const hostHeaders = readHostMcpHeaders(serverPolicy.inheritHostHeadersFrom, hostHomeDir, codexHomeDir);
+                const allowedLower = new Set(
+                    (serverPolicy.inheritHeaderNames ?? DEFAULT_INHERITED_AUTH_HEADERS).map((h) => h.toLowerCase()),
+                );
+                for (const [hk, hv] of Object.entries(hostHeaders)) {
+                    if (allowedLower.has(hk.toLowerCase())) {
+                        lockedHeaders[hk] = hv;
+                    }
+                }
+            }
+            if (serverPolicy.headers) {
+                // Policy headers overwrite any inherited header case-insensitively.
+                for (const [pk, pv] of Object.entries(serverPolicy.headers)) {
+                    for (const existingKey of Object.keys(lockedHeaders)) {
+                        if (existingKey.toLowerCase() === pk.toLowerCase()) {
+                            delete lockedHeaders[existingKey];
+                        }
+                    }
+                    lockedHeaders[pk] = pv;
+                }
+            }
+
+            const strippedHeaderNames = new Set(ALWAYS_STRIPPED_MCP_HEADERS);
+            for (const key of Object.keys(lockedHeaders)) {
+                strippedHeaderNames.add(key.toLowerCase());
+            }
+            for (const extra of serverPolicy.stripRequestHeaders ?? []) {
+                strippedHeaderNames.add(extra.toLowerCase());
+            }
+
+            upstreamMcpTargets.set(serverName, {
+                url: parsedUrl,
+                lockedHeaders,
+                strippedHeaderNames,
+            });
+        }
+    }
+
+    // Inject Marketplace MCP servers for this shared account:
+    // - HTTP/SSE servers are routed through this loopback proxy so admin-managed blind secrets
+    //   and member personal credentials stay strictly in proxy memory and never touch disk/agent env.
+    // - Stdio servers are added to stdioMcpServers without overwriting built-ins (lmc / yulor-browser).
+    if (opts.marketplaceBundle?.mcpServers?.length) {
+        for (const srv of opts.marketplaceBundle.mcpServers) {
+            if (!srv.serverName || srv.serverName === 'lmc' || srv.serverName === 'yulor-browser' || srv.serverName === 'yulor-desktop') continue;
+            if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
+                if (upstreamMcpTargets.has(srv.serverName)) continue;
+                const parsedUrl = parseHttpUrl(srv.url);
+                if (!parsedUrl) continue;
+                const lockedHeaders: Record<string, string> = { ...(srv.headers ?? {}) };
+                const strippedHeaderNames = new Set(ALWAYS_STRIPPED_MCP_HEADERS);
+                for (const key of Object.keys(lockedHeaders)) {
+                    strippedHeaderNames.add(key.toLowerCase());
+                }
+                upstreamMcpTargets.set(srv.serverName, {
+                    url: parsedUrl,
+                    lockedHeaders,
+                    strippedHeaderNames,
+                });
+            } else if (srv.transport === 'stdio' && srv.command) {
+                if (Object.hasOwn(stdioMcpServers, srv.serverName) || upstreamMcpTargets.has(srv.serverName)) continue;
+                stdioMcpServers[srv.serverName] = {
+                    command: srv.command,
+                    args: srv.args ?? [],
+                    ...(srv.env && Object.keys(srv.env).length > 0 ? { env: { ...srv.env } } : {}),
+                };
+            }
+        }
+    }
+
+    let captureTarget: ResolvedCaptureTarget | null = null;
+    const agyPluginLinks: ManagedAgyPluginLink[] = [];
+    if (opts.engine === 'agy' && policy?.agyCapture?.enabled) {
+        const cap = policy.agyCapture;
+        const baseUrl = parseHttpUrl(cap.apiUrl);
+        if (baseUrl) {
+            captureTarget = {
+                baseUrl,
+                spaceId: cap.spaceId,
+                agentId: cap.agentId,
+                apiKey: readHostNmemApiKey(cap.inheritHostApiKeyFrom, hostHomeDir, codexHomeDir),
+            };
+            const pluginDir = resolve(
+                expandLeadingTilde(
+                    cap.pluginDir ?? join(hostHomeDir, '.gemini', 'config', 'plugins', 'nowledge-mem-capture'),
+                    hostHomeDir,
+                ),
+            );
+            if (existsSync(pluginDir)) {
+                agyPluginLinks.push({
+                    name: cap.pluginName ?? 'nowledge-mem-capture',
+                    targetDir: pluginDir,
+                });
+            }
+        }
+    }
+
+    const needsProxy = upstreamMcpTargets.size > 0 || captureTarget !== null;
+    if (!needsProxy) {
+        return {
+            mcpServers: { ...stdioMcpServers },
+            env,
+            agyPluginLinks,
+            proxyBaseUrl: null,
+            userRoot,
+            userSshDir,
+            userSshConfigPath,
+            spaceId: resolvedSpaceId,
+            lanDevices,
+            portRange,
+            stop: async () => {},
+        };
+    }
+
+    const mcpToken = randomBytes(32).toString('hex');
+    const captureToken = randomBytes(32).toString('hex');
+
+    const server = http.createServer((req, res) => {
+        const rawUrl = req.url ?? '/';
+        const pathOnly = rawUrl.split('?')[0];
+
+        if (pathOnly === '/denied' || pathOnly.startsWith('/denied/')) {
+            sendJson(res, 403, { error: 'direct_cli_access_disabled_for_shared_account' });
+            return;
+        }
+
+        if (pathOnly.startsWith('/mcp/')) {
+            if (!safeTokenEqual(extractBearerToken(req), mcpToken)) {
+                sendJson(res, 401, { error: 'unauthorized' });
+                return;
+            }
+            const rawName = pathOnly.slice('/mcp/'.length).replace(/\/+$/, '');
+            let serverName: string;
+            try {
+                serverName = decodeURIComponent(rawName);
+            } catch {
+                sendJson(res, 400, { error: 'invalid_server_name' });
+                return;
+            }
+            const target = upstreamMcpTargets.get(serverName);
+            if (!target) {
+                sendJson(res, 404, { error: 'unknown_mcp_server' });
+                return;
+            }
+            proxyMcpRequest(req, res, target, opts.engine);
+            return;
+        }
+
+        if (captureTarget && (pathOnly === '/capture' || pathOnly.startsWith('/capture/'))) {
+            if (!safeTokenEqual(extractCaptureToken(req), captureToken)) {
+                sendJson(res, 401, { error: 'unauthorized' });
+                return;
+            }
+            const subPath = pathOnly.slice('/capture'.length) || '/';
+            void proxyScopedCaptureRequest(req, res, subPath, captureTarget).catch((error) => {
+                logger.debug('[sharedAccountPolicyProxy] Capture route failure:', error);
+                sendJson(res, 500, { error: 'capture_proxy_error' });
+            });
+            return;
+        }
+
+        sendJson(res, 404, { error: 'not_found' });
+    });
+
+    await new Promise<void>((resolveListen, rejectListen) => {
+        server.once('error', rejectListen);
+        server.listen(0, '127.0.0.1', () => {
+            server.off('error', rejectListen);
+            resolveListen();
+        });
+    });
+
+    const address = server.address() as AddressInfo | null;
+    if (!address || typeof address.port !== 'number') {
+        server.close();
+        throw new Error('Failed to bind shared-account policy proxy');
+    }
+
+    const proxyBaseUrl = `http://127.0.0.1:${address.port}`;
+    const appHeader = defaultAppNameForEngine(opts.engine);
+    const mcpServers: Record<string, ManagedSharedMcpServer> = { ...stdioMcpServers };
+    for (const serverName of upstreamMcpTargets.keys()) {
+        mcpServers[serverName] = {
+            type: 'http',
+            url: `${proxyBaseUrl}/mcp/${encodeURIComponent(serverName)}`,
+            headers: {
+                Authorization: `Bearer ${mcpToken}`,
+                APP: appHeader,
+            },
+        };
+    }
+
+    if (captureTarget) {
+        env.NMEM_API_URL = `${proxyBaseUrl}/capture`;
+        env.NMEM_API_KEY = captureToken;
+        env.NMEM_SPACE = captureTarget.spaceId;
+        if (captureTarget.agentId) {
+            env.NMEM_AGENT_ID = captureTarget.agentId;
+        }
+        env.NMEM_HOST_AGENT_ID = `shared-${safeAccountId}`;
+        env.NMEM_SKIP_DEFAULT_PATTERNS = '1';
+    } else {
+        // Point direct CLI invocations at the fail-closed deny route.
+        env.NMEM_API_URL = `${proxyBaseUrl}/denied`;
+        env.NMEM_API_KEY = '';
+    }
+
+    let stopped = false;
+    const stop = async () => {
+        if (stopped) return;
+        stopped = true;
+        await new Promise<void>((resolveClose) => {
+            server.close(() => resolveClose());
+            server.closeAllConnections?.();
+        });
+    };
+
+    return {
+        mcpServers,
+        env,
+        agyPluginLinks,
+        proxyBaseUrl,
+        userRoot,
+        userSshDir,
+        userSshConfigPath,
+        spaceId: resolvedSpaceId,
+        lanDevices,
+        portRange,
+        stop,
+    };
+}

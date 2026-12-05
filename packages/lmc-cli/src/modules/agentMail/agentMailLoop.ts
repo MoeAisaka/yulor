@@ -7,6 +7,7 @@ import { boardUpdate } from '@/modules/orchestration/board';
 import { formatReportEnvelope, parseEnvelope } from '@/modules/orchestration/envelope';
 import { applyWorkerConfig, configDirectives, hasConfig, isConfigMail, WorkerConfigValidationError, type WorkerConfig } from '@/modules/orchestration/workerConfig';
 import type { Metadata } from '@/api/types';
+import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecycleEvent } from './reliableInbox';
 import { createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
 import { configuration } from '@/configuration';
@@ -29,7 +30,29 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
     validateConfig?: (config: WorkerConfig, metadata: Metadata) => Promise<void>,
     autoArchiveOptions?: { isBusy?: () => boolean; onArchiveExit?: () => void }) {
     const mail = new AgentMailClient(token, session.sessionId);
-    const autoArchive: WorkerAutoArchiveController = createWorkerAutoArchive({
+    const noopAutoArchive: WorkerAutoArchiveController = {
+        scheduleAfterAccepted: () => {},
+        scheduleAfterReportDone: () => {},
+        cancel: () => {},
+        stop: () => {},
+        pendingKind: () => null,
+    };
+    let isSharedRuntime = false;
+    try {
+        isSharedRuntime = Boolean(getSharedRuntime());
+    } catch {
+        isSharedRuntime = true;
+    }
+    if (isSharedRuntime) {
+        logger.debug('[agent-mail] Disabled for shared-device session runtime');
+        return {
+            mail,
+            autoArchive: noopAutoArchive,
+            pollNow: async () => {},
+            stop: () => {},
+        };
+    }
+    const autoArchive = createWorkerAutoArchive({
         session,
         token,
         serverUrl: configuration.serverUrl,

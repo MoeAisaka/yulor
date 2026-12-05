@@ -7,6 +7,8 @@ import { startMachineSystemDiagnostics } from './machineSystemDiagnostics';
 import { startMachineResources } from './machineResources';
 import { startAiTraffic } from './aiTraffic';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
+import { getActiveSharedAccountIds, getInFlightSharedSessionCount } from './sharedRuntime';
+import { formatConcurrencyLimitError, readConcurrencyLimits, writeConcurrencyLimits } from './concurrencyLimits';
 import { startModelDiscovery } from '@/runtime/modelDiscovery';
 import { UpgradeManager } from '@/runtime/upgradeManager';
 import { stageRelease, activateRelease, latestVersion, rollbackRelease } from '@/runtime/releaseInstaller';
@@ -64,6 +66,7 @@ import {
   listCustomCliEnginesWithProbe,
   upsertCustomCliEngine,
 } from './customCliEngines';
+import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
 import {
   buildMigrationHandoffBriefing,
   probeSourceWorkspace,
@@ -88,6 +91,11 @@ import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './
 import { createAccountQuotaHandler, hasAccountQuotaSource, readCliAccountSlots } from './accountQuota';
 import { createPoeBalanceReader } from './poeBalance';
 import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
+import {
+  computeMachineConcurrencySnapshot,
+  startMachineCapabilitiesPublisher,
+  type MachineConcurrencySnapshot,
+} from './machineCapabilities';
 import { startLocalMarketplaceInventoryPublisher } from '@/modules/marketplace/localInventoryScanner';
 import { spawnLogSummary, suppliedCredentialEngine, withoutAmbientCredentials } from './spawnCredentials';
 
@@ -102,10 +110,16 @@ function shellescape(s: string): string {
 // is visually distinct from the stable one in the machine list (they otherwise
 // share the same hostname and look identical).
 const hostSuffix = process.env.HAPPY_VARIANT === 'dev' ? '-dev' : '';
+const initialConcurrencyLimits = readConcurrencyLimits(null, configuration.lmcHomeDir);
 export const initialMachineMetadata: MachineMetadata = {
   poeBalance: true,
   accountQuota: hasAccountQuotaSource(),
   ...(readCliAccountSlots() ? { cliAccounts: readCliAccountSlots() } : {}),
+  concurrencyLimits: {
+    owner: initialConcurrencyLimits.maxOwner,
+    sharedAccount: initialConcurrencyLimits.maxSharedAccount,
+    machineTotal: initialConcurrencyLimits.maxMachineTotal,
+  },
   sessionMigration: true,
   engineLogin: { claude: true, codex: true, agy: Boolean(findAgyBin()) },
   managedUpgrades: true,
@@ -313,6 +327,55 @@ export async function startDaemon(): Promise<void> {
 
     // Helper functions
     const getCurrentChildren = () => Array.from(pidToTrackedSession.values());
+    let inFlightOwnerSpawns = 0;
+    let notifyCapabilitiesChanged = () => {};
+    const pruneAndCountLiveSessions = () => {
+      let totalLive = 0;
+      let ownerLive = 0;
+      let sharedLive = 0;
+      for (const [pid, tracked] of Array.from(pidToTrackedSession.entries())) {
+        if (!isProcessAlive(pid)) {
+          pidToTrackedSession.delete(pid);
+          continue;
+        }
+        totalLive += 1;
+        if (tracked.isSharedRuntime || Boolean((tracked.happySessionMetadataFromLocalWebhook as any)?.sharedDevice)) {
+          sharedLive += 1;
+        } else {
+          ownerLive += 1;
+        }
+      }
+      return { totalLive, ownerLive, sharedLive };
+    };
+    const getLiveMachineConcurrency = (): MachineConcurrencySnapshot => {
+      const limits = readConcurrencyLimits(null, configuration.lmcHomeDir);
+      const { ownerLive, sharedLive } = pruneAndCountLiveSessions();
+      const inFlightShared = getInFlightSharedSessionCount();
+      return computeMachineConcurrencySnapshot(
+        {
+          activeOwner: ownerLive + inFlightOwnerSpawns,
+          activeShared: sharedLive + inFlightShared,
+        },
+        {
+          maxOwner: limits.maxOwner,
+          maxSharedAccount: limits.maxSharedAccount,
+          maxMachineTotal: limits.maxMachineTotal,
+        },
+      );
+    };
+    const checkOwnerConcurrencyLimit = (): string | null => {
+      const limits = readConcurrencyLimits(null, configuration.lmcHomeDir);
+      const { totalLive, ownerLive } = pruneAndCountLiveSessions();
+      const effectiveOwner = ownerLive + inFlightOwnerSpawns;
+      const effectiveTotal = totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount();
+      if (limits.maxOwner > 0 && effectiveOwner >= limits.maxOwner) {
+        return formatConcurrencyLimitError('owner', effectiveOwner, limits.maxOwner);
+      }
+      if (limits.maxMachineTotal > 0 && effectiveTotal >= limits.maxMachineTotal) {
+        return formatConcurrencyLimitError('machine', effectiveTotal, limits.maxMachineTotal);
+      }
+      return null;
+    };
 
     // Handle webhook from happy session reporting itself
     const onHappySessionWebhook = (sessionId: string, sessionMetadata: Metadata, encryption?: SessionEncryptionData) => {
@@ -368,12 +431,32 @@ export async function startDaemon(): Promise<void> {
         pidToTrackedSession.set(pid, trackedSession);
         logger.debug(`[DAEMON RUN] Registered externally-started session ${sessionId}`);
       }
+      notifyCapabilitiesChanged();
     };
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
     const spawnSession = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', spawnLogSummary(options));
 
+      const isSharedLaunch = Boolean(options.sharedRuntimeFile);
+      let reservedOwnerSlot = false;
+      const releaseOwnerSlot = () => {
+        if (reservedOwnerSlot) {
+          reservedOwnerSlot = false;
+          inFlightOwnerSpawns = Math.max(0, inFlightOwnerSpawns - 1);
+        }
+      };
+      if (!isSharedLaunch) {
+        const limitError = checkOwnerConcurrencyLimit();
+        if (limitError) {
+          logger.warn(`[DAEMON RUN] Concurrency limit blocked owner spawn: ${limitError}`);
+          return { type: 'error', errorMessage: limitError };
+        }
+        reservedOwnerSlot = true;
+        inFlightOwnerSpawns += 1;
+      }
+
+      try {
       let credentialEngine: 'claude' | 'codex' | null;
       try { credentialEngine = suppliedCredentialEngine(options); }
       catch (error) { return { type: 'error', errorMessage: (error as Error).message }; }
@@ -484,6 +567,11 @@ export async function startDaemon(): Promise<void> {
         extraEnv = expandEnvironmentVariables(extraEnv, spawnEnvironment);
         // Credentials are opaque values, never environment-variable templates.
         extraEnv = { ...extraEnv, ...authEnv };
+        if (options.sharedRuntimeFile) {
+          extraEnv.LMC_SESSION_RUNTIME_FILE = options.sharedRuntimeFile;
+          delete extraEnv.HAPPY_FORK_CLAUDE_SESSION_ID;
+          delete extraEnv.HAPPY_FORK_CODEX_THREAD_ID;
+        }
         logger.debug(`[DAEMON RUN] After variable expansion: ${Object.keys(extraEnv).join(', ')}`);
 
         // Fail fast if any passed-through environment variable still contains an
@@ -529,7 +617,7 @@ export async function startDaemon(): Promise<void> {
         // Note: Empty string is valid (means use current/most recent tmux session)
         // tmux -e puts credentials in process arguments and its persistent server
         // may retain old auth variables. A supplied login uses a direct child.
-        if (!tmuxAvailable || tmuxSessionName === undefined || credentialEngine) {
+        if (!tmuxAvailable || tmuxSessionName === undefined || credentialEngine || options.sharedRuntimeFile) {
           useTmux = false;
           if (credentialEngine && tmuxSessionName !== undefined) {
             logger.debug('[DAEMON RUN] Using a direct child for the selected model credential');
@@ -600,6 +688,7 @@ export async function startDaemon(): Promise<void> {
               startedBy: 'daemon',
               pid: tmuxResult.pid, // Real PID from tmux -P flag
               tmuxSessionId: tmuxResult.sessionId,
+              isSharedRuntime: isSharedLaunch,
               directoryCreated,
               message: directoryCreated
                 ? `The path '${directory}' did not exist. We created a new folder and spawned a new session in tmux session '${tmuxSessionName}'. Use 'tmux attach -t ${tmuxSessionName}' to view the session.`
@@ -608,6 +697,7 @@ export async function startDaemon(): Promise<void> {
 
             // Add to tracking map so webhook can find it later
             pidToTrackedSession.set(tmuxResult.pid, trackedSession);
+            releaseOwnerSlot();
 
             // Wait for webhook to populate session with happySessionId (exact same as regular flow)
             logger.debug(`[DAEMON RUN] Waiting for session webhook for PID ${tmuxResult.pid} (tmux)`);
@@ -671,6 +761,8 @@ export async function startDaemon(): Promise<void> {
             cwd: directory,
             env: buildSessionChildEnvironment(spawnEnvironment, extraEnv),
             directoryCreated,
+            isSharedRuntime: isSharedLaunch,
+            onPidTracked: releaseOwnerSlot,
             message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined,
           });
         }
@@ -688,6 +780,9 @@ export async function startDaemon(): Promise<void> {
           errorMessage: `Failed to spawn session: ${errorMessage}`
         };
       }
+      } finally {
+        releaseOwnerSlot();
+      }
     };
 
     const spawnTrackedLmcProcess = ({
@@ -695,12 +790,16 @@ export async function startDaemon(): Promise<void> {
       cwd,
       env,
       directoryCreated = false,
+      isSharedRuntime = false,
+      onPidTracked,
       message,
     }: {
       args: string[];
       cwd: string;
       env: NodeJS.ProcessEnv;
       directoryCreated?: boolean;
+      isSharedRuntime?: boolean;
+      onPidTracked?: () => void;
       message?: string;
     }): Promise<SpawnSessionResult> => {
       const happyProcess = spawnLmcCLI(args, {
@@ -724,11 +823,13 @@ export async function startDaemon(): Promise<void> {
         startedBy: 'daemon',
         pid: happyProcess.pid,
         childProcess: happyProcess,
+        isSharedRuntime,
         directoryCreated,
         message,
       };
 
       pidToTrackedSession.set(happyProcess.pid, trackedSession);
+      onPidTracked?.();
 
       happyProcess.on('exit', (code, signal) => {
         logger.debug(`[DAEMON RUN] Child PID ${happyProcess.pid} exited with code ${code}, signal ${signal}`);
@@ -770,7 +871,7 @@ export async function startDaemon(): Promise<void> {
     const fetchServerSessionMetadata = (sessionId: string, encryptionKey: Uint8Array, encryptionVariant: 'legacy' | 'dataKey') =>
       fetchSessionMetadata(sessionId, encryptionKey, encryptionVariant, credentials.token);
 
-    const resumeSession = async (happySessionId: string, options?: { model?: string; permissionMode?: string; receiveSeq?: number; effort?: string; fastMode?: boolean; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits; engine?: 'claude' | 'codex' | 'agy' }, canStart: () => boolean = () => true): Promise<SpawnSessionResult> => {
+    const resumeSession = async (happySessionId: string, options?: { model?: string; permissionMode?: string; receiveSeq?: number; effort?: string; fastMode?: boolean; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits; engine?: 'claude' | 'codex' | 'agy'; bypassConcurrencyLimit?: boolean }, canStart: () => boolean = () => true): Promise<SpawnSessionResult> => {
       // Resume is idempotent: one live process per session, always.
       const live = findLiveSession(happySessionId);
       if (live) {
@@ -820,7 +921,7 @@ export async function startDaemon(): Promise<void> {
       );
     };
 
-    const resumeSessionUnguarded = async (happySessionId: string, options?: SessionRefreshOptions, canStart: () => boolean = () => true): Promise<SpawnSessionResult> => {
+    const resumeSessionUnguarded = async (happySessionId: string, options?: SessionRefreshOptions & { bypassConcurrencyLimit?: boolean }, canStart: () => boolean = () => true): Promise<SpawnSessionResult> => {
       try {
         const tracked = findTrackedSessionById(happySessionId);
         if (!tracked) {
@@ -833,20 +934,24 @@ export async function startDaemon(): Promise<void> {
           return { type: 'error', errorMessage: `Session ${happySessionId} has no stored encryption data. It was likely started before this feature was available. Restart the daemon and start a new session to enable resume.` };
         }
 
-        // Webhook metadata may be stale (missing claudeSessionId/codexThreadId set after startup).
+        // Webhook metadata may be stale (missing claudeSessionId/codexThreadId set after startup,
+        // or stale sharedDevice=true after a shared session was transferred back to the host owner).
         // Fetch fresh metadata from server when needed.
         let metadata = tracked.happySessionMetadataFromLocalWebhook;
-        const needsFetch = (!metadata.claudeSessionId && (!metadata.flavor || metadata.flavor === 'claude'))
+        const wasTrackedShared = Boolean((metadata as any).sharedDevice);
+        const needsFetch = wasTrackedShared
+          || (!metadata.claudeSessionId && (!metadata.flavor || metadata.flavor === 'claude'))
           || (!metadata.codexThreadId && metadata.flavor === 'codex')
           || (!metadata.agyConversationId && metadata.flavor === 'agy');
         if (needsFetch) {
-          logger.debug(`[DAEMON RUN] Refreshing session ${happySessionId} metadata from server`);
+          logger.debug(`[DAEMON RUN] Refreshing session ${happySessionId} metadata from server (trackedShared=${wasTrackedShared})`);
           const serverMetadata = await fetchServerSessionMetadata(happySessionId, tracked.encryption.encryptionKey, tracked.encryption.encryptionVariant);
           if (serverMetadata) {
             metadata = serverMetadata;
             tracked.happySessionMetadataFromLocalWebhook = serverMetadata;
           }
         }
+        if ((metadata as any).sharedDevice) return { type: 'error', errorMessage: '共享设备会话须通过 LMC 重新核实权限后恢复' };
 
         // A switch relaunches as the other engine on a new native thread. The
         // stored flavor still names the engine that just exited; it is the new
@@ -876,24 +981,51 @@ export async function startDaemon(): Promise<void> {
         // are awaiting. This is the last synchronous gate before creating a PID.
         if (shuttingDown || !canStart()) return { type: 'error', errorMessage: 'Session resume cancelled' };
 
-        return await spawnTrackedLmcProcess({
-          args: launch.args,
-          cwd: launch.cwd,
-          env: buildSessionChildEnvironment(ambientEnvironment, {
-            ...(options?.receiveSeq !== undefined ? { HAPPY_REFRESH_RECEIVE_SEQ: String(options.receiveSeq) } : {}),
-            // A switch starts the engine on a thread it has never had. The
-            // replacement checks itself against its resume record after a
-            // refresh; there is nothing to check against here, and requiring
-            // one reports every completed switch as a failure.
-            ...(options?.engine !== undefined ? { HAPPY_REFRESH_ENGINE_SWITCH: '1' } : {}),
-            HAPPY_RECONNECT_SESSION_ID: happySessionId,
-            HAPPY_RECONNECT_ENCRYPTION_KEY: encodeBase64(tracked.encryption.encryptionKey),
-            HAPPY_RECONNECT_ENCRYPTION_VARIANT: tracked.encryption.encryptionVariant,
-            HAPPY_RECONNECT_SEQ: String(tracked.encryption.seq),
-            HAPPY_RECONNECT_METADATA_VERSION: String(tracked.encryption.metadataVersion),
-            HAPPY_RECONNECT_AGENT_STATE_VERSION: String(tracked.encryption.agentStateVersion),
-          }),
-        });
+        const skipConcurrencyCheck = Boolean(
+          options?.bypassConcurrencyLimit
+          || options?.receiveSeq !== undefined
+          || options?.engine !== undefined,
+        );
+        let reservedResumeSlot = false;
+        const releaseResumeSlot = () => {
+          if (reservedResumeSlot) {
+            reservedResumeSlot = false;
+            inFlightOwnerSpawns = Math.max(0, inFlightOwnerSpawns - 1);
+          }
+        };
+        if (!skipConcurrencyCheck) {
+          const limitError = checkOwnerConcurrencyLimit();
+          if (limitError) {
+            logger.warn(`[DAEMON RUN] Concurrency limit blocked resume of ${happySessionId}: ${limitError}`);
+            return { type: 'error', errorMessage: limitError };
+          }
+          reservedResumeSlot = true;
+          inFlightOwnerSpawns += 1;
+        }
+
+        try {
+          return await spawnTrackedLmcProcess({
+            args: launch.args,
+            cwd: launch.cwd,
+            onPidTracked: releaseResumeSlot,
+            env: buildSessionChildEnvironment(ambientEnvironment, {
+              ...(options?.receiveSeq !== undefined ? { HAPPY_REFRESH_RECEIVE_SEQ: String(options.receiveSeq) } : {}),
+              // A switch starts the engine on a thread it has never had. The
+              // replacement checks itself against its resume record after a
+              // refresh; there is nothing to check against here, and requiring
+              // one reports every completed switch as a failure.
+              ...(options?.engine !== undefined ? { HAPPY_REFRESH_ENGINE_SWITCH: '1' } : {}),
+              HAPPY_RECONNECT_SESSION_ID: happySessionId,
+              HAPPY_RECONNECT_ENCRYPTION_KEY: encodeBase64(tracked.encryption.encryptionKey),
+              HAPPY_RECONNECT_ENCRYPTION_VARIANT: tracked.encryption.encryptionVariant,
+              HAPPY_RECONNECT_SEQ: String(tracked.encryption.seq),
+              HAPPY_RECONNECT_METADATA_VERSION: String(tracked.encryption.metadataVersion),
+              HAPPY_RECONNECT_AGENT_STATE_VERSION: String(tracked.encryption.agentStateVersion),
+            }),
+          });
+        } finally {
+          releaseResumeSlot();
+        }
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : (error && typeof error === 'object' ? JSON.stringify(error) : String(error));
         logger.debug(`[DAEMON RUN] Failed to resume session: ${errorMessage}`, error instanceof Error ? error.stack : undefined);
@@ -957,6 +1089,7 @@ export async function startDaemon(): Promise<void> {
 
           pidToTrackedSession.delete(pid);
           logger.debug(`[DAEMON RUN] Removed session ${sessionId} from tracking`);
+          notifyCapabilitiesChanged();
           return true;
         }
       }
@@ -977,6 +1110,7 @@ export async function startDaemon(): Promise<void> {
         logger.debug(`[DAEMON RUN] Removing exited process PID ${pid} from tracking`);
       }
       pidToTrackedSession.delete(pid);
+      notifyCapabilitiesChanged();
     };
 
     const refreshJobs = new Map<string, RefreshJob>();
@@ -1147,11 +1281,13 @@ export async function startDaemon(): Promise<void> {
     const apiMachine = api.machineSyncClient(machine);
     // Live detections keep their own refresh path; everything else is declared here.
     const { cliAvailability: _cli, resumeSupport: _resume, ...initialDeclaredMetadata } = startupMachineMetadata;
-    apiMachine.declareMetadata(initialDeclaredMetadata);
-    // Daemon-scoped browser handoff fallback for sessions that predate session-level browser RPCs or are idle.
-    const daemonBrowserManager = new WorkspaceBrowserHandoffManager({
-      lmcHomeDir: configuration.lmcHomeDir,
-    });
+    let declaredMachineMetadata: Partial<MachineMetadata> = { ...initialDeclaredMetadata };
+    apiMachine.declareMetadata(declaredMachineMetadata);
+    // Daemon-scoped browser handoff fallback for owner sessions that predate session-level browser RPCs or are idle.
+    const daemonBrowserManager = new WorkspaceBrowserHandoffManager(
+      () => '__owner__',
+      { lmcHomeDir: configuration.lmcHomeDir },
+    );
     apiMachine.registerDeviceHandler('browser-handoff-start', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as {
         url?: string;
@@ -1220,6 +1356,66 @@ export async function startDaemon(): Promise<void> {
       }
       return deleteCustomCliEngine(configuration.lmcHomeDir, req.id);
     });
+    apiMachine.registerDeviceHandler('bot-trigger-dispatch', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as {
+        directory?: string;
+        agent?: 'claude' | 'codex' | 'agy';
+        modelMode?: string;
+        effortLevel?: string;
+        useWorktree?: boolean;
+        title?: string;
+        prompt?: string;
+        triggerName?: string;
+      };
+      const baseDir = typeof req.directory === 'string' ? req.directory.trim() : '';
+      if (!baseDir) return { ok: false, error: 'Trigger directory is required.' };
+      let targetDir = baseDir;
+      if (req.useWorktree) {
+        try {
+          const wt = await createManagedWorktree({
+            repoDir: baseDir,
+            name: req.triggerName || 'bot-trigger',
+          });
+          targetDir = wt.worktreePath;
+        } catch (err) {
+          logger.debug('[DAEMON RUN] bot-trigger worktree fallback to baseDir:', err);
+        }
+      }
+      const spawned = await spawnSession({
+        directory: targetDir,
+        agent: req.agent ?? 'claude',
+        modelMode: req.modelMode,
+        effortLevel: req.effortLevel,
+        title: req.title,
+      });
+      if (spawned.type !== 'success') {
+        return {
+          ok: false,
+          error: spawned.type === 'error' ? spawned.errorMessage : 'Directory creation requires confirmation',
+        };
+      }
+      const sessionId = spawned.sessionId;
+      if (req.prompt && req.prompt.trim()) {
+        // Best-effort initial message delivery via Agent Mail to wake the spawned session
+        try {
+          const url = `${configuration.serverUrl.replace(/\/+$/, '')}/v1/agent-mail/send`;
+          await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${credentials.token}`,
+            },
+            body: JSON.stringify({
+              toSessionId: sessionId,
+              body: req.prompt.trim(),
+            }),
+          });
+        } catch (mailErr) {
+          logger.debug('[DAEMON RUN] bot-trigger initial mail delivery failed:', mailErr);
+        }
+      }
+      return { ok: true, sessionId, directory: targetDir };
+    });
     apiMachine.registerDeviceHandler('set-default-workspace-dir', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
       const targetPath = typeof req.path === 'string' ? req.path : '';
@@ -1259,6 +1455,47 @@ export async function startDaemon(): Promise<void> {
         defaultWorkspaceDir: result.path,
       }));
       return result;
+    });
+    let concurrencyWriteChain: Promise<unknown> = Promise.resolve();
+    apiMachine.registerDeviceHandler('set-concurrency-limits', async (params: unknown) => {
+      const task = concurrencyWriteChain.catch(() => undefined).then(async () => {
+        const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
+        const sharedAccount = typeof req.sharedAccount === 'number' ? req.sharedAccount : NaN;
+        const owner = typeof req.owner === 'number' ? req.owner : NaN;
+        const machineTotal = typeof req.machineTotal === 'number' ? req.machineTotal : NaN;
+        const saved = writeConcurrencyLimits(configuration.lmcHomeDir, {
+          sharedAccount,
+          owner,
+          machineTotal,
+        });
+        if (!saved.ok) {
+          return saved;
+        }
+        const nextLimits = {
+          sharedAccount: saved.limits.sharedAccount,
+          owner: saved.limits.owner,
+          machineTotal: saved.limits.machineTotal,
+        };
+        // Keep declared metadata synchronized so future reconnects never revert
+        // to startup concurrencyLimits.
+        declaredMachineMetadata = {
+          ...declaredMachineMetadata,
+          concurrencyLimits: nextLimits,
+        };
+        apiMachine.declareMetadata(declaredMachineMetadata);
+        try {
+          await apiMachine.updateMachineMetadata((m) => ({
+            ...m!,
+            concurrencyLimits: nextLimits,
+          }));
+        } catch (error) {
+          logger.warn('[DAEMON RUN] Saved concurrency limits to disk, but live metadata publish failed (will sync on reconnect):', error);
+        }
+        notifyCapabilitiesChanged();
+        return saved;
+      });
+      concurrencyWriteChain = task;
+      return task;
     });
     apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler());
     apiMachine.registerDeviceHandler('poe-balance', createPoeBalanceReader());
@@ -1306,6 +1543,9 @@ export async function startDaemon(): Promise<void> {
         const flavor = req.flavor === 'claude' || req.flavor === 'codex' || req.flavor === 'agy' ? req.flavor : null;
         if (!sessionId || !encryptionKey || !encryptionVariant || !flavor) {
           return { ok: false, error: 'Invalid session adoption payload' };
+        }
+        if (req.sharedDevice === true) {
+          return { ok: false, error: '共享设备会话暂不支持跨机直接迁移' };
         }
         if (flavor === 'agy' && !findAgyBin()) {
           return { ok: false, error: '目标设备未安装 Antigravity CLI (agy)' };
@@ -1444,6 +1684,8 @@ export async function startDaemon(): Promise<void> {
 
     // Set RPC handlers
     apiMachine.setRPCHandlers({
+      isSessionRunning: async id => { const tracked = findTrackedSessionById(id); return !!findLiveSession(id) || !!(tracked && await findOrphanedSessionPid(tracked, listSessionProcesses, sessionBoot(id))); },
+      getTotalLiveSessions: () => pruneAndCountLiveSessions().totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount(),
       spawnSession,
       resumeSession,
       stopSession,
@@ -1478,7 +1720,7 @@ export async function startDaemon(): Promise<void> {
         const tracked = findTrackedSessionById(id);
         if (!tracked || shuttingDown) throw new Error('Session recovery unavailable');
         tracked.happySessionMetadataFromLocalWebhook = metadata;
-        const result = await resumeSession(id, options, canStart);
+        const result = await resumeSession(id, { ...options, bypassConcurrencyLimit: true }, canStart);
         if (result.type !== 'success') throw new Error(result.type === 'error' ? result.errorMessage : 'Saved directory unavailable');
         logger.debug(`[DAEMON] Automatically reconnected session ${id}`);
       },
@@ -1501,6 +1743,12 @@ export async function startDaemon(): Promise<void> {
       token: credentials.token,
       machineId,
     });
+    const machineCapabilitiesPublisher = startMachineCapabilitiesPublisher({
+      token: credentials.token,
+      machineId,
+      getConcurrency: getLiveMachineConcurrency,
+    });
+    notifyCapabilitiesChanged = () => { machineCapabilitiesPublisher.schedulePublish(); };
     const stopMarketplaceInventoryPublisher = startLocalMarketplaceInventoryPublisher({
       token: credentials.token,
       machineId,
@@ -1508,10 +1756,12 @@ export async function startDaemon(): Promise<void> {
     });
     const stopIsolatedBrowserReaper = startIsolatedBrowserIdleReaper({
       lmcHomeDir: configuration.lmcHomeDir,
+      getActiveAccountIds: () => getActiveSharedAccountIds(),
     });
     const stopSystemDiagnostics = startMachineSystemDiagnostics(fullDiskAccess => apiMachine.updateMachineMetadata(metadata => ({ ...metadata!, systemDiagnostics: { fullDiskAccess } })));
     const stopModelDiscovery = startModelDiscovery(async modelCatalogs => {
       await apiMachine.updateMachineMetadata(metadata => ({ ...metadata!, modelDiscovery: true, modelCatalogs }));
+      void machineCapabilitiesPublisher.publishNow(modelCatalogs);
     }, () => getCurrentChildren()
       .filter(session => session.pid > 0 && session.happySessionMetadataFromLocalWebhook?.flavor === 'claude')
       .map(session => `${session.happySessionId ?? ''}:${session.pid}`));
@@ -1691,6 +1941,7 @@ export async function startDaemon(): Promise<void> {
       stopAiTraffic();
       stopRoutineRunner();
       stopQuotaSnapshotPublisher();
+      machineCapabilitiesPublisher.stop();
       stopMarketplaceInventoryPublisher();
       daemonBrowserManager.dispose();
       stopIsolatedBrowserReaper();
@@ -1740,6 +1991,7 @@ export async function startDaemon(): Promise<void> {
       }
 
       // Prune stale sessions
+      let prunedAnySession = false;
       for (const [pid, tracked] of pidToTrackedSession.entries()) {
         try {
           // Check if process is still alive (signal 0 doesn't kill, just checks)
@@ -1749,8 +2001,10 @@ export async function startDaemon(): Promise<void> {
           logger.debug(`[DAEMON RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           if (!shuttingDown && tracked.happySessionId) forgetActiveSession(tracked.happySessionId, pid);
           pidToTrackedSession.delete(pid);
+          prunedAnySession = true;
         }
       }
+      if (prunedAnySession) notifyCapabilitiesChanged();
 
       // Check if daemon needs update by detecting whether `dist/index.mjs` was
       // replaced on disk since the daemon started (npm install rewrites the file).
@@ -1822,6 +2076,7 @@ export async function startDaemon(): Promise<void> {
       stopAiTraffic();
       stopRoutineRunner();
       stopQuotaSnapshotPublisher();
+      machineCapabilitiesPublisher.stop();
       stopMarketplaceInventoryPublisher();
       daemonBrowserManager.dispose();
       stopIsolatedBrowserReaper();

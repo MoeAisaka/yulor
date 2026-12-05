@@ -95,11 +95,7 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
 
         refreshRef.current = () => { void refresh(true); };
         void refresh();
-        const timer = setInterval(() => {
-            if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) return;
-            setNow(Date.now());
-            void refresh();
-        }, 30_000);
+        const timer = setInterval(() => { setNow(Date.now()); void refresh(); }, 30_000);
         const subscription = AppState.addEventListener('change', next => { if (next === 'active') void refresh(); });
         const visible = () => { if (!document.hidden) void refresh(); };
         if (Platform.OS === 'web') document.addEventListener('visibilitychange', visible);

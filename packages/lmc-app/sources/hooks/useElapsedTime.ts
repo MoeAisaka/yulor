@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { isWebDocumentHidden } from '@/utils/webVisibility';
 
 export function useElapsedTime(date: Date | number | null | undefined): number {
     const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -24,24 +23,12 @@ export function useElapsedTime(date: Date | number | null | undefined): number {
         // Initial update
         updateElapsed();
 
-        // Skip background 1s ticks while the web tab is hidden; catch up immediately on return.
-        const interval = setInterval(() => {
-            if (isWebDocumentHidden()) return;
-            updateElapsed();
-        }, 1000);
-        const onVisibility = () => {
-            if (!isWebDocumentHidden()) updateElapsed();
-        };
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', onVisibility);
-        }
+        // Set up interval to update every second
+        const interval = setInterval(updateElapsed, 1000);
 
         // Cleanup
         return () => {
             clearInterval(interval);
-            if (typeof document !== 'undefined') {
-                document.removeEventListener('visibilitychange', onVisibility);
-            }
         };
     }, [date]);
 

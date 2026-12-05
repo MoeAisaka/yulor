@@ -1,17 +1,10 @@
 import { z } from 'zod';
 
-export class MarketplaceError extends Error {
-    constructor(
-        readonly status: number,
-        readonly code: string,
-        message: string,
-    ) {
-        super(message);
-    }
-}
-
 export const MARKETPLACE_KINDS = ['mcp', 'skill', 'workflow', 'context'] as const;
 export type MarketplaceKind = (typeof MARKETPLACE_KINDS)[number];
+
+export const MARKETPLACE_POLICIES = ['required', 'optional', 'disabled'] as const;
+export type MarketplacePolicy = (typeof MARKETPLACE_POLICIES)[number];
 
 export const MARKETPLACE_CATEGORIES = [
     'core',
@@ -32,6 +25,7 @@ export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
 export const SAFE_ITEM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+export const SAFE_SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 export const SAFE_ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,191}$/;
 export const SAFE_FIELD_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
@@ -96,7 +90,7 @@ export const WorkflowSpecSchema = z.object({
 }).strict();
 export type WorkflowSpec = z.infer<typeof WorkflowSpecSchema>;
 
-const FORBIDDEN_CONTEXT_MARKER_RE = /<!--\s*YULOR-(?:PINNED-CONTEXTS|MARKETPLACE-CATALOG)-/i;
+const FORBIDDEN_CONTEXT_MARKER_RE = /<!--\s*YULOR-(?:PINNED-CONTEXTS|MARKETPLACE-CATALOG|SHARED-)/i;
 
 export const ContextSpecSchema = z.object({
     slug: z.string().regex(SAFE_SLUG_RE),
@@ -117,10 +111,11 @@ export interface BuiltinCatalogItem {
     descriptionEn: string;
     category: MarketplaceCategory;
     icon: string;
-    /** Whether this built-in item starts enabled out of the box. */
-    defaultEnabled: boolean;
-    /** True only for `lmc` itself — always enabled as the core platform MCP. */
+    defaultPolicy: MarketplacePolicy;
+    /** True only for `lmc` itself — cannot be disabled even via admin policy override. */
     coreLocked?: boolean;
+    /** True for privileged host-level capabilities (e.g. `yulor-desktop`) that non-admin members cannot self-enable without admin grant or required policy. */
+    requiresAdminGrant?: boolean;
     docsUrl?: string;
     mcp?: McpSpec;
     skill?: SkillSpec;
@@ -138,6 +133,7 @@ export const CustomItemInputSchema = z.object({
     category: z.enum(MARKETPLACE_CATEGORIES).default('custom'),
     icon: z.string().trim().max(64).optional(),
     docsUrl: z.string().trim().max(512).optional(),
+    policy: z.enum(MARKETPLACE_POLICIES).optional(),
     enabled: z.boolean().optional(),
     mcp: McpSpecSchema.optional(),
     skill: SkillSpecSchema.optional(),
@@ -154,16 +150,91 @@ export type CustomItemPatch = z.infer<typeof CustomItemPatchSchema>;
 export const SubscriptionPatchSchema = z.object({
     enabled: z.boolean().optional(),
     config: z.record(z.string().regex(SAFE_FIELD_KEY_RE), z.string().max(2048)).optional(),
-    /** Write-only secret field updates; empty string clears the saved secret value for that key. */
+    /** Write-only secret field updates; empty string clears the member's own secret value for that key. */
     secrets: z.record(z.string().regex(SAFE_FIELD_KEY_RE), z.string().max(4096)).optional(),
 }).strict();
 export type SubscriptionPatch = z.infer<typeof SubscriptionPatchSchema>;
+
+export const AdminPolicyPatchSchema = z.object({
+    policy: z.enum(MARKETPLACE_POLICIES),
+}).strict();
+
+export const ManagedItemOverridePatchSchema = z.object({
+    enabled: z.boolean().optional(),
+    locked: z.boolean().optional(),
+    config: z.record(z.string().regex(SAFE_FIELD_KEY_RE), z.string().max(2048)).optional(),
+    /** Write-only admin-managed secret values; empty string clears that managed secret field. */
+    secrets: z.record(z.string().regex(SAFE_FIELD_KEY_RE), z.string().max(4096)).optional(),
+}).strict();
+export type ManagedItemOverridePatch = z.infer<typeof ManagedItemOverridePatchSchema>;
+
+export const SECRET_SLOT_TYPES = ['api_key', 'ssh', 'account', 'database', 'custom'] as const;
+export type SecretSlotType = (typeof SECRET_SLOT_TYPES)[number];
+
+export const DATABASE_TYPES = ['mysql', 'postgresql', 'redis', 'mongodb', 'clickhouse'] as const;
+export type DatabaseType = (typeof DATABASE_TYPES)[number];
+
+export const DATABASE_PERMISSIONS = ['read_only', 'read_write', 'admin'] as const;
+export type DatabasePermission = (typeof DATABASE_PERMISSIONS)[number];
+
+export const ManagedSecretMetadataSchema = z.object({
+    service: z.string().trim().max(120).optional(),
+    // SSH fields
+    host: z.string().trim().max(255).optional(),
+    port: z.string().trim().max(16).optional(),
+    username: z.string().trim().max(128).optional(),
+    alias: z.string().trim().max(64).optional(),
+    authMethod: z.enum(['private_key', 'password']).optional(),
+    // Account fields
+    loginUrl: z.string().trim().max(512).optional(),
+    // Database fields
+    dbType: z.enum(DATABASE_TYPES).optional(),
+    database: z.string().trim().max(128).optional(),
+    permission: z.enum(DATABASE_PERMISSIONS).optional(),
+    // Custom format
+    format: z.enum(['text', 'json', 'pem']).optional(),
+}).strict();
+export type ManagedSecretMetadata = z.infer<typeof ManagedSecretMetadataSchema>;
+
+export const ManagedSecretUpsertSchema = z.object({
+    secretType: z.enum(SECRET_SLOT_TYPES).optional(),
+    /** Primary secret value (for api_key / custom, or shorthand single value). */
+    value: z.string().min(1).max(32_768).optional(),
+    /** Structured write-only secret fields (e.g. privateKey, password, passphrase, totpSecret, connectionUri). */
+    secretFields: z.record(z.string().regex(SAFE_FIELD_KEY_RE), z.string().max(32_768)).optional(),
+    /** Non-secret display/connection metadata (host, port, username, dbType, database, permission, service, loginUrl, alias). */
+    metadata: ManagedSecretMetadataSchema.optional(),
+    description: z.string().trim().max(240).optional(),
+    injectAsEnv: z.boolean().optional(),
+}).strict();
+export type ManagedSecretUpsert = z.infer<typeof ManagedSecretUpsertSchema>;
 
 export const WorkflowRenderInputSchema = z.object({
     inputs: z.record(z.string().regex(SAFE_FIELD_KEY_RE), z.string().max(4096)).optional(),
 }).strict();
 
-export interface StoredPersonalCustomItem {
+export interface StoredCatalogItem {
+    id: string;
+    kind: MarketplaceKind;
+    name: string;
+    nameEn?: string;
+    description: string;
+    descriptionEn?: string;
+    category: MarketplaceCategory;
+    icon?: string;
+    docsUrl?: string;
+    policy: MarketplacePolicy;
+    mcp?: McpSpec;
+    skill?: SkillSpec;
+    workflow?: WorkflowSpec;
+    context?: ContextSpec;
+    sealedSecretFields?: Record<string, string>;
+    createdAt: number;
+    updatedAt: number;
+    createdBy: string;
+}
+
+export interface StoredMemberCustomItem {
     id: string;
     kind: MarketplaceKind;
     name: string;
@@ -190,14 +261,49 @@ export interface StoredSubscription {
     updatedAt: number;
 }
 
+export interface StoredManagedItemOverride {
+    enabled: boolean;
+    locked: boolean;
+    config: Record<string, string>;
+    sealedSecrets: Record<string, string>;
+    updatedAt: number;
+    updatedBy: string;
+}
+
+export interface StoredManagedSecretSlot {
+    key: string;
+    secretType?: SecretSlotType;
+    description: string;
+    injectAsEnv: boolean;
+    /** Legacy single-value ciphertext (still supported for backward compatibility). */
+    sealedValue?: string;
+    /** Structured per-field ciphertexts (e.g. value, privateKey, password, passphrase, totpSecret, connectionUri). */
+    sealedFields?: Record<string, string>;
+    metadata?: ManagedSecretMetadata;
+    createdAt: number;
+    updatedAt: number;
+    updatedBy: string;
+}
+
 export const LOCAL_CAPABILITY_SOURCES = ['agy', 'claude', 'codex', 'agents'] as const;
 export type LocalCapabilitySource = (typeof LOCAL_CAPABILITY_SOURCES)[number];
+
+export const ShareableMcpSpecSchema = z.object({
+    transport: z.enum(['http', 'sse', 'stdio']),
+    url: z.string().trim().max(512).optional(),
+    command: z.string().trim().max(256).optional(),
+    args: z.array(z.string().max(256)).max(32).optional(),
+}).strict();
+export type ShareableMcpSpec = z.infer<typeof ShareableMcpSpecSchema>;
 
 export const LocalInstalledMcpSchema = z.object({
     serverName: z.string().trim().min(1).max(128),
     transport: z.enum(['http', 'sse', 'stdio', 'unknown']).default('unknown'),
     sources: z.array(z.enum(LOCAL_CAPABILITY_SOURCES)).max(8).default([]),
-});
+    /** Populated ONLY when the MCP is stateless/public (zero env, zero headers, non-privileged). */
+    shareable: z.boolean().optional(),
+    shareableMcp: ShareableMcpSpecSchema.optional(),
+}).strict();
 export type LocalInstalledMcp = z.infer<typeof LocalInstalledMcpSchema>;
 
 export const LocalInstalledSkillSchema = z.object({
@@ -206,7 +312,7 @@ export const LocalInstalledSkillSchema = z.object({
     description: z.string().trim().max(320).optional(),
     content: z.string().max(32_768).optional(),
     sources: z.array(z.enum(LOCAL_CAPABILITY_SOURCES)).max(8).default([]),
-});
+}).strict();
 export type LocalInstalledSkill = z.infer<typeof LocalInstalledSkillSchema>;
 
 export const LocalInstalledWorkflowSchema = z.object({
@@ -216,7 +322,7 @@ export const LocalInstalledWorkflowSchema = z.object({
     description: z.string().trim().max(320).optional(),
     content: z.string().max(32_768).optional(),
     sources: z.array(z.enum(LOCAL_CAPABILITY_SOURCES)).max(8).default([]),
-});
+}).strict();
 export type LocalInstalledWorkflow = z.infer<typeof LocalInstalledWorkflowSchema>;
 
 export const LocalInventoryReportSchema = z.object({
@@ -239,21 +345,42 @@ export interface StoredLocalInventory {
 
 export interface StoredAccountMarketplaceState {
     subscriptions: Record<string, StoredSubscription>;
-    customItems: Record<string, StoredPersonalCustomItem>;
-    /** Sanitized per-machine installed capabilities discovered locally for this account (zero secrets). */
+    customItems: Record<string, StoredMemberCustomItem>;
+    managedItemOverrides: Record<string, StoredManagedItemOverride>;
+    managedSecrets: Record<string, StoredManagedSecretSlot>;
+    /** Sanitized per-machine installed capabilities discovered locally for THIS account only (zero secrets). */
     localInventories?: Record<string, StoredLocalInventory>;
+}
+
+export interface StoredHostSharedItem {
+    id: string;
+    kind: MarketplaceKind;
+    name: string;
+    description: string;
+    icon: string;
+    sourceMachineId: string;
+    sourceMachineName: string;
+    mcp?: McpSpec;
+    skill?: SkillSpec;
+    workflow?: WorkflowSpec;
+    updatedAt: number;
 }
 
 export interface StoredMarketplaceFile {
     schemaVersion: 1;
     revision: number;
+    catalogPolicies: Record<string, MarketplacePolicy>;
+    adminItems: Record<string, StoredCatalogItem>;
+    /** Non-secret host-discovered Skills, Workflows, and stateless MCPs published from admin hosts for all members to opt into. */
+    sharedHostCatalog?: Record<string, StoredHostSharedItem>;
     accounts: Record<string, StoredAccountMarketplaceState>;
 }
 
 export interface FieldConfigurationStatus {
     key: string;
     configured: boolean;
-    source: 'none' | 'personal' | 'default';
+    source: 'none' | 'member' | 'admin' | 'default';
+    locked: boolean;
     /** Non-secret current value only; ALWAYS undefined when field.secret === true. */
     value?: string;
 }
@@ -261,7 +388,7 @@ export interface FieldConfigurationStatus {
 export interface ResolvedMarketplaceItemView {
     id: string;
     kind: MarketplaceKind;
-    scope: 'builtin' | 'personal' | 'local';
+    scope: 'builtin' | 'team' | 'host' | 'personal' | 'local';
     name: string;
     nameEn: string;
     description: string;
@@ -269,10 +396,13 @@ export interface ResolvedMarketplaceItemView {
     category: MarketplaceCategory;
     icon: string;
     docsUrl?: string;
+    policy: MarketplacePolicy;
     coreLocked: boolean;
+    requiresAdminGrant?: boolean;
     enabled: boolean;
     locked: boolean;
-    lockReason: 'core' | null;
+    lockReason: 'core' | 'required' | 'admin_managed' | 'admin_grant_required' | null;
+    managedByAdmin: boolean;
     installedLocally?: boolean;
     localSources?: LocalCapabilitySource[];
     localMachines?: string[];
@@ -287,9 +417,23 @@ export interface ResolvedMarketplaceItemView {
     updatedAt: number | null;
 }
 
+export interface ManagedSecretSlotView {
+    key: string;
+    secretType: SecretSlotType;
+    description: string;
+    injectAsEnv: boolean;
+    metadata: ManagedSecretMetadata;
+    configuredFields: string[];
+    configured: true;
+    updatedAt: number;
+    updatedBy: string;
+}
+
 export interface MarketplaceViewResponse {
     revision: number;
+    isAdmin: boolean;
     items: ResolvedMarketplaceItemView[];
+    managedSecrets: ManagedSecretSlotView[];
     summary: {
         mcpActive: number;
         mcpTotal: number;
@@ -300,6 +444,7 @@ export interface MarketplaceViewResponse {
         contextActive: number;
         contextTotal: number;
         contextEstimatedTokens: number;
+        managedSecretCount: number;
     };
 }
 
@@ -340,6 +485,17 @@ export interface RuntimeWorkflowSpec {
     locked: boolean;
 }
 
+export interface RuntimeManagedSshHost {
+    key: string;
+    alias: string;
+    host: string;
+    port: number;
+    username: string;
+    authMethod: 'private_key' | 'password';
+    privateKey?: string;
+    passphrase?: string;
+}
+
 export interface RuntimeContextSpec {
     itemId: string;
     name: string;
@@ -359,6 +515,7 @@ export interface MarketplaceCatalogDigestItem {
     category: MarketplaceCategory;
     enabled: boolean;
     requiresConfig: boolean;
+    requiresAdminGrant?: boolean;
     serverName?: string;
     skillSlug?: string;
     slashCommand?: string;
@@ -374,6 +531,8 @@ export interface MarketplaceRuntimeBundle {
     skills: RuntimeSkillSpec[];
     workflows: RuntimeWorkflowSpec[];
     contexts: RuntimeContextSpec[];
+    managedEnv: Record<string, string>;
+    managedSshHosts: RuntimeManagedSshHost[];
     catalogDigest: MarketplaceCatalogDigestItem[];
     summary: {
         revision: number;
@@ -382,7 +541,7 @@ export interface MarketplaceRuntimeBundle {
         workflowCount: number;
         contextCount: number;
         contextEstimatedTokens: number;
-        activeMcps: Array<{ id: string; name: string; serverName: string; locked: boolean }>;
+        activeMcps: Array<{ id: string; name: string; serverName: string; locked: boolean; managedByAdmin: boolean }>;
         activeSkills: Array<{ id: string; name: string; slug: string; locked: boolean }>;
         activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string; locked: boolean }>;
         activeContexts: Array<{ id: string; name: string; slug: string; estimatedTokens: number; locked: boolean }>;

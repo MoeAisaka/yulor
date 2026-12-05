@@ -10,7 +10,6 @@ import { notifyUnreadMessage } from '@/sync/webTabTitle';
 import { AuthCredentials } from '@/auth/tokenStorage';
 import { Encryption } from '@/sync/encryption/encryption';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { isWebDocumentHidden } from '@/utils/webVisibility';
 import { storage, reloadAccountPersistence } from './storage';
 // Circular at module level (ops.ts imports sync) but safe: both sides only
 // touch each other's exports at runtime, never during module initialization.
@@ -251,9 +250,7 @@ class Sync {
             await this.registerPushToken();
         }
         this.pushTokenSync = new InvalidateSync(registerPushToken);
-        // State flips (active / thinking) flush immediately or via the 2.5s stop-settle window;
-        // pure keepAlive timestamp heartbeats coalesce at 15s to prevent continuous sidebar churn.
-        this.activityAccumulator = new ActivityUpdateAccumulator(this.flushActivityUpdates.bind(this), 15_000);
+        this.activityAccumulator = new ActivityUpdateAccumulator(this.flushActivityUpdates.bind(this), 2000);
 
         // Listen for app state changes to refresh purchases
         AppState.addEventListener('change', (nextAppState) => {
@@ -428,6 +425,7 @@ class Sync {
         // Subscribe to updates
         this.subscribeToUpdates();
         this.ensureForegroundViewingWatchdog();
+        void import('./adminSharingOverview').then((m) => m.refreshAdminSharingOverview(true)).catch(() => {});
 
         // Sync initial PostHog opt-out state with stored settings
         if (tracking) {
@@ -890,7 +888,13 @@ class Sync {
             if (canConfigure) {
                 try {
                     const state = storage.getState();
-                    const effectiveMachineMeta = state.machines[session.metadata?.machineId ?? '']?.metadata;
+                    const ownMachineMeta = state.machines[session.metadata?.machineId ?? '']?.metadata;
+                    const sharedMachineFallback = !ownMachineMeta && session.metadata?.machineId
+                        ? state.sharedMachines.find((m) => m.id === session.metadata?.machineId)
+                        : undefined;
+                    const effectiveMachineMeta = ownMachineMeta ?? (sharedMachineFallback?.modelCatalogs
+                        ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion ?? '', homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
+                        : undefined);
                     const resolved = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta);
                     const intent = resolveSessionSendIntent(session, options?.nativeQuestionAnswer ? 'native-answer' : (options?.source ?? 'chat'), options?.intent);
                     sharedMeta = {
@@ -933,7 +937,13 @@ class Sync {
         let modeMeta: ReturnType<typeof resolveMessageModeMeta>;
         try {
             const state = storage.getState();
-            const effectiveMachineMeta = state.machines[session.metadata?.machineId ?? '']?.metadata;
+            const ownMachineMeta = state.machines[session.metadata?.machineId ?? '']?.metadata;
+            const sharedMachineFallback = !ownMachineMeta && session.metadata?.machineId
+                ? state.sharedMachines.find((m) => m.id === session.metadata?.machineId)
+                : undefined;
+            const effectiveMachineMeta = ownMachineMeta ?? (sharedMachineFallback?.modelCatalogs
+                ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion ?? '', homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
+                : undefined);
             modeMeta = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta);
         } catch (error) {
             if (error instanceof UnsupportedPermissionModeError || error instanceof UnsupportedCodexEffortError) {
@@ -1993,6 +2003,23 @@ class Sync {
             }
         }
 
+        // Also fetch shared machines granted to this account so members see online
+        // shared hosts in the sidebar count and main New Session selector.
+        try {
+            const sharedRes = await apiSocket.request('/v1/lmc/shared-machines', {
+                method: 'GET',
+                signal: AbortSignal.timeout(10_000),
+            });
+            if (sharedRes.ok) {
+                const sharedData = await sharedRes.json() as { machines?: ReturnType<typeof storage.getState>['sharedMachines'] };
+                if (Array.isArray(sharedData?.machines)) {
+                    storage.getState().applySharedMachines(sharedData.machines);
+                }
+            }
+        } catch {
+            // Non-fatal: single-account servers or offline states cleanly keep existing sharedMachines.
+        }
+
         // Replace entire machine state with fetched machines — but never wipe
         // a populated store with an empty result. An empty list here almost
         // always means a transient fetch/decrypt problem, not "user has no
@@ -2878,9 +2905,11 @@ class Sync {
             if (storage.getState().sessions[hint.sessionId]?.shared) this.forgetSession(hint.sessionId);
             this.sessionsSync.invalidate();
             this.invalidateSharedSession(hint.sessionId);
+            void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
         });
         apiSocket.onMessage('lmc-access-changed', () => {
             this.machinesSync.invalidate();
+            void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
         });
         apiSocket.onMessage('lmc-policy-blocked', (payload: { sid?: string; code?: string; error?: string }) => {
             const msg = translateLmcServerMessage(payload?.error, payload?.code) || payload?.error || t('lmc.sharing.actionFailed');
@@ -2907,6 +2936,7 @@ class Sync {
             this.settingsSync.invalidate();
             this.sessionsSync.invalidate();
             this.machinesSync.invalidate();
+            void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
             log.log('🔌 Socket reconnected: Invalidating artifacts sync');
             this.artifactsSync.invalidate();
             this.friendsSync.invalidate();
@@ -3454,23 +3484,15 @@ class Sync {
 
 
         const sessions: Session[] = [];
-        const hidden = isWebDocumentHidden();
 
         for (const [sessionId, update] of updates) {
             const session = storage.getState().sessions[sessionId];
             if (session) {
-                const nextThinking = update.thinking ?? false;
-                const stateUnchanged = session.active === update.active && session.thinking === nextThinking;
-                if (stateUnchanged) {
-                    const ageMs = update.activeAt - session.activeAt;
-                    if (hidden && ageMs < 60_000) continue;
-                    if (session.active && ageMs < 30_000) continue;
-                }
                 sessions.push({
                     ...session,
                     active: update.active,
                     activeAt: update.activeAt,
-                    thinking: nextThinking,
+                    thinking: update.thinking ?? false,
                     thinkingAt: update.activeAt // Always use activeAt for consistency
                 });
             }
@@ -3505,12 +3527,6 @@ class Sync {
             // Update machine's active status and lastActiveAt
             const machine = storage.getState().machines[updateData.id];
             if (machine) {
-                const sameActive = machine.active === updateData.active;
-                // Skip no-op online heartbeats while hidden or within 60s so periodic
-                // keepalives do not force full machine/sidebar re-renders every ~5s.
-                if (sameActive && (isWebDocumentHidden() || (machine.active && (updateData.activeAt - machine.activeAt) < 60_000))) {
-                    return;
-                }
                 const updatedMachine: Machine = {
                     ...machine,
                     active: updateData.active,

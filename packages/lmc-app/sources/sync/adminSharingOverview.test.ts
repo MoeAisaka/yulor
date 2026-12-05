@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const accountMeMock = vi.fn();
+const accountDirectoryMock = vi.fn();
+const listManagedResourcesMock = vi.fn();
+const getCredentialsMock = vi.fn();
+
+vi.mock('./apiAccounts', () => ({
+    accountMe: (...args: unknown[]) => accountMeMock(...args),
+    accountDirectory: (...args: unknown[]) => accountDirectoryMock(...args),
+    listManagedResources: (...args: unknown[]) => listManagedResourcesMock(...args),
+}));
+
+vi.mock('./sync', () => ({
+    sync: {
+        getCredentials: () => getCredentialsMock(),
+    },
+}));
+
+import {
+    __resetAdminSharingOverviewForTest,
+    getAdminSharingOverviewSnapshot,
+    refreshAdminSharingOverview,
+    refreshAdminSharingOverviewIfStale,
+} from './adminSharingOverview';
+
+const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+    }
+};
+
+describe('adminSharingOverview', () => {
+    beforeEach(() => {
+        __resetAdminSharingOverviewForTest();
+        accountMeMock.mockReset();
+        accountDirectoryMock.mockReset();
+        listManagedResourcesMock.mockReset();
+        getCredentialsMock.mockReturnValue({ token: 'tok-admin', secret: 'sec' });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('recovers after a transient network error instead of locking into non-admin state', async () => {
+        accountMeMock.mockRejectedValueOnce(new Error('network abort during mobile background wake'));
+        accountDirectoryMock.mockResolvedValue({ accounts: [{ id: 'admin-1', username: 'owner' }, { id: 'member-1', username: 'alice' }] });
+
+        refreshAdminSharingOverview(false);
+        await flushMicrotasks();
+
+        // Must NOT poison state as loaded single-account fallback
+        expect(getAdminSharingOverviewSnapshot().loaded).toBe(false);
+
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'admin-1', username: 'owner', role: 'admin', enabled: true, accessVersion: 1 },
+        });
+        listManagedResourcesMock.mockResolvedValueOnce({
+            resources: [
+                {
+                    id: 'sess-1',
+                    kind: 'session',
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    size: null,
+                    grants: [{ accountId: 'member-1', actions: ['read', 'send'] }],
+                },
+            ],
+        });
+
+        refreshAdminSharingOverview(false);
+        await flushMicrotasks();
+
+        const snap = getAdminSharingOverviewSnapshot();
+        expect(snap.loaded).toBe(true);
+        expect(snap.isAdmin).toBe(true);
+        expect(snap.memberNameById['member-1']).toBe('alice');
+        expect(snap.outboundGrantsBySessionId['sess-1']).toEqual([{ accountId: 'member-1', actions: ['read', 'send'] }]);
+    });
+
+    it('retries listManagedResources on drawer open when an earlier resource fetch failed', async () => {
+        accountMeMock.mockResolvedValue({
+            account: { id: 'admin-1', username: 'owner', role: 'admin', enabled: true, accessVersion: 1 },
+        });
+        accountDirectoryMock.mockResolvedValue({
+            accounts: [{ id: 'admin-1', username: 'owner' }, { id: 'member-2', username: 'bob' }],
+        });
+        listManagedResourcesMock.mockRejectedValueOnce(Object.assign(new Error('502'), { status: 502 }));
+
+        refreshAdminSharingOverview(false);
+        await flushMicrotasks();
+
+        expect(getAdminSharingOverviewSnapshot().isAdmin).toBe(true);
+        expect(getAdminSharingOverviewSnapshot().outboundGrantsBySessionId).toEqual({});
+
+        listManagedResourcesMock.mockResolvedValueOnce({
+            resources: [
+                {
+                    id: 'sess-2',
+                    kind: 'session',
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    size: null,
+                    grants: [{ accountId: 'member-2', actions: ['read'] }],
+                },
+            ],
+        });
+
+        // Opening the mobile drawer calls refreshAdminSharingOverviewIfStale()
+        refreshAdminSharingOverviewIfStale(60_000);
+        await flushMicrotasks();
+
+        expect(getAdminSharingOverviewSnapshot().outboundGrantsBySessionId['sess-2']).toEqual([{ accountId: 'member-2', actions: ['read'] }]);
+    });
+
+    it('treats explicit HTTP 404 as single-account server without refetch spam', async () => {
+        accountMeMock.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
+        accountDirectoryMock.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
+
+        refreshAdminSharingOverview(false);
+        await flushMicrotasks();
+
+        const snap = getAdminSharingOverviewSnapshot();
+        expect(snap.loaded).toBe(true);
+        expect(snap.accountId).toBeNull();
+        expect(snap.isAdmin).toBe(false);
+
+        refreshAdminSharingOverview(false);
+        await flushMicrotasks();
+        expect(accountMeMock).toHaveBeenCalledTimes(1);
+    });
+});

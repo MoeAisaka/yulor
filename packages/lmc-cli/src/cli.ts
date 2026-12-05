@@ -38,6 +38,23 @@ import { ensureDaemonRunning } from './daemon/ensureDaemonRunning'
 import { handleCodexCommand } from './commands/codexCommand'
 import { handleAgyCommand } from './commands/agyCommand'
 import { sanitizeSessionEnvironment } from './daemon/sessionEnvironment'
+import {
+  auditHostNetworkEnv,
+  generateHostHardeningScript,
+  mergeHostNetworkProfileUpdate,
+  normalizeTargetPlatform,
+  readHostNetworkProfile,
+  resetHostNetworkProfile,
+  sanitizeProfileForResponse,
+  saveHostNetworkProfile,
+  validateHostNetworkProfile,
+  writeHostFrpcConfig,
+  type HostDnsMode,
+  type HostNetworkProfile,
+  type HostNetworkRegionPreset,
+  type HostTunnelProvider,
+} from './daemon/hostNetworkEnv'
+import { writeFileSync as fsWriteFileSync, chmodSync as fsChmodSync } from 'node:fs'
 
 
 export async function runCli() {
@@ -122,6 +139,17 @@ Conversation history is preserved on the server, but in-flight tool calls are in
   } else if (subcommand === 'sandbox') {
     try {
       await handleSandboxCommand(args.slice(1));
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
+      if (process.env.DEBUG) {
+        console.error(error)
+      }
+      process.exit(1)
+    }
+    return;
+  } else if (subcommand === 'host-env') {
+    try {
+      await handleHostEnvCommand(args.slice(1));
     } catch (error) {
       console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
       if (process.env.DEBUG) {
@@ -722,6 +750,7 @@ ${chalk.bold('Usage:')}
   lmc acp               Start a generic ACP-compatible agent
   lmc connect           Connect AI vendor API keys
   lmc sandbox           Configure and manage OS-level sandboxing
+  lmc host-env          Audit host network anti-risk env & generate OS hardening script
   lmc notify            Send push notification
   lmc daemon            Manage background service that allows
                             to spawn new sessions away from your computer
@@ -881,4 +910,220 @@ ${chalk.bold('Examples:')}
     console.error(chalk.red('✗ Failed to send push notification'))
     throw error
   }
+}
+
+/**
+ * Handle host network & anti-risk environment command:
+ *   yulor host-env [check|script|reset]
+ */
+async function handleHostEnvCommand(args: string[]): Promise<void> {
+  const first = args[0]
+  if (first === '-h' || first === '--help' || first === 'help') {
+    console.log(`
+${chalk.bold('yulor host-env')} - Host network & anti-risk environment diagnostics and hardening
+
+${chalk.bold('Usage:')}
+  yulor host-env [check] [--json]               Run real-time host network & anti-risk audit
+  yulor host-env script [options]               Generate cross-platform OS hardening script
+  yulor host-env reset                          Remove saved host network profile & frpc.toml
+
+${chalk.bold('Script Options:')}
+  --os <macos|linux|windows>                    Target OS (default: current OS)
+  --region <auto|us-west|us-east|sg|jp|gb|de|custom>
+  --timezone <iana-tz>                          Override IANA timezone (e.g. America/Los_Angeles)
+  --locale <locale>                             Override OS locale (e.g. en_US.UTF-8)
+  --browser-lang <lang>                         Override browser language (e.g. en-US)
+  --dns-mode <proxy_local|encrypted_public|custom>
+  --dns <ip1,ip2>                               Comma-separated DNS server IPs
+  --proxy <url>                                 Proxy URL (http/https/socks5/socks5h)
+  --no-proxy <list>                             Comma-separated NO_PROXY list
+  --disable-ipv6 / --keep-ipv6                  Toggle IPv6 hardening
+  --tunnel <none|frp|tailscale|cloudflared>     Tunnel provider
+  --frp-server <host>                           FRP server address
+  --frp-port <port>                             FRP server port (default: 7000)
+  --frp-remote-port <port>                      FRP remote port (default: 14193)
+  --frp-local-port <port>                       FRP local port (default: 4193)
+  --frp-name <name>                             FRP proxy name (default: yulor-host)
+  --tailscale-exit-node <node>                  Tailscale exit node
+  --cloudflared-hostname <host>                 Cloudflare Tunnel hostname
+  --cloudflared-service <url>                   Cloudflare Tunnel service URL
+  --out, -o <file>                              Write script to file instead of stdout
+  --save                                        Persist profile to host-network/profile.json
+
+${chalk.bold('Examples:')}
+  yulor host-env check
+  yulor host-env script --os macos --region us-west --tunnel frp --frp-server frp.example.com
+  yulor host-env script --os linux --region sg --tunnel tailscale -o setup.sh
+  yulor host-env reset
+`)
+    return
+  }
+
+  const action = !first || first.startsWith('-') ? 'check' : first
+  const rest = !first || first.startsWith('-') ? args : args.slice(1)
+
+  if (action === 'check') {
+    const asJson = rest.includes('--json')
+    const profile = readHostNetworkProfile()
+    const audit = await auditHostNetworkEnv({ profile })
+    if (asJson) {
+      console.log(JSON.stringify({ ok: true, profile: sanitizeProfileForResponse(profile), audit }, null, 2))
+      return
+    }
+
+    const scoreColor = audit.score >= 85 ? chalk.green : audit.score >= 60 ? chalk.yellow : chalk.red
+    console.log('')
+    console.log(chalk.bold(`Yulor Host Network & Anti-Risk Audit — ${audit.hostname} (${audit.platform})`))
+    console.log(
+      `Score: ${scoreColor.bold(`${audit.score}/100`)}  ` +
+      `${chalk.green(`PASS ${audit.summary.pass}`)}  ` +
+      `${chalk.yellow(`WARN ${audit.summary.warn}`)}  ` +
+      `${chalk.red(`FAIL ${audit.summary.fail}`)}`
+    )
+    console.log('')
+    for (const item of audit.checks) {
+      const badge =
+        item.status === 'pass'
+          ? chalk.green('[PASS]')
+          : item.status === 'warn'
+            ? chalk.yellow('[WARN]')
+            : chalk.red('[FAIL]')
+      console.log(`${badge} ${chalk.bold(item.label)}: ${item.value}`)
+      console.log(`       ${chalk.gray(item.detail)}`)
+      if (item.recommendation) {
+        console.log(`       ${chalk.cyan('→ ' + item.recommendation)}`)
+      }
+    }
+    console.log('')
+    return
+  }
+
+  if (action === 'reset') {
+    resetHostNetworkProfile()
+    console.log(chalk.green('✓ Reset host network profile and removed saved frpc.toml'))
+    return
+  }
+
+  if (action === 'script') {
+    let targetOs: string | undefined
+    let outPath: string | undefined
+    let shouldSave = false
+    const patch: Partial<HostNetworkProfile> = {}
+    const frpPatch: Partial<NonNullable<HostNetworkProfile['frp']>> = {}
+    const tsPatch: Partial<NonNullable<HostNetworkProfile['tailscale']>> = {}
+    const cfPatch: Partial<NonNullable<HostNetworkProfile['cloudflared']>> = {}
+    let hasFrp = false
+    let hasTs = false
+    let hasCf = false
+
+    const requireNext = (flag: string, idx: number): string => {
+      const val = rest[idx + 1]
+      if (!val || val.startsWith('--')) {
+        throw new Error(`Missing value for ${flag}`)
+      }
+      return val
+    }
+
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i]
+      if (arg === '--os') {
+        targetOs = requireNext(arg, i++)
+      } else if (arg === '--region') {
+        patch.regionPreset = requireNext(arg, i++) as HostNetworkRegionPreset
+      } else if (arg === '--timezone') {
+        patch.timezone = requireNext(arg, i++)
+      } else if (arg === '--locale') {
+        patch.locale = requireNext(arg, i++)
+      } else if (arg === '--browser-lang') {
+        patch.browserLang = requireNext(arg, i++)
+      } else if (arg === '--dns-mode') {
+        patch.dnsMode = requireNext(arg, i++) as HostDnsMode
+      } else if (arg === '--dns') {
+        patch.dnsServers = requireNext(arg, i++).split(',').map(s => s.trim()).filter(Boolean)
+      } else if (arg === '--proxy') {
+        patch.proxyUrl = requireNext(arg, i++)
+      } else if (arg === '--no-proxy') {
+        patch.noProxy = requireNext(arg, i++)
+      } else if (arg === '--disable-ipv6') {
+        patch.disableIpv6 = true
+      } else if (arg === '--keep-ipv6') {
+        patch.disableIpv6 = false
+      } else if (arg === '--tunnel') {
+        patch.tunnelProvider = requireNext(arg, i++) as HostTunnelProvider
+      } else if (arg === '--frp-server') {
+        frpPatch.serverAddr = requireNext(arg, i++)
+        hasFrp = true
+      } else if (arg === '--frp-port') {
+        frpPatch.serverPort = Number(requireNext(arg, i++))
+        hasFrp = true
+      } else if (arg === '--frp-remote-port') {
+        frpPatch.remotePort = Number(requireNext(arg, i++))
+        hasFrp = true
+      } else if (arg === '--frp-local-port') {
+        frpPatch.localPort = Number(requireNext(arg, i++))
+        hasFrp = true
+      } else if (arg === '--frp-name') {
+        frpPatch.proxyName = requireNext(arg, i++)
+        hasFrp = true
+      } else if (arg === '--tailscale-exit-node') {
+        tsPatch.exitNode = requireNext(arg, i++)
+        hasTs = true
+      } else if (arg === '--cloudflared-hostname') {
+        cfPatch.hostname = requireNext(arg, i++)
+        hasCf = true
+      } else if (arg === '--cloudflared-service') {
+        cfPatch.serviceUrl = requireNext(arg, i++)
+        hasCf = true
+      } else if (arg === '--out' || arg === '-o') {
+        outPath = requireNext(arg, i++)
+      } else if (arg === '--save') {
+        shouldSave = true
+      } else if (arg === '-h' || arg === '--help') {
+        await handleHostEnvCommand(['--help'])
+        return
+      } else {
+        throw new Error(`Unknown option for host-env script: ${arg}`)
+      }
+    }
+
+    if (hasFrp) {
+      patch.frp = {
+        serverAddr: frpPatch.serverAddr ?? '',
+        serverPort: frpPatch.serverPort ?? 7000,
+        ...frpPatch,
+      }
+    }
+    if (hasTs) patch.tailscale = tsPatch
+    if (hasCf) patch.cloudflared = cfPatch
+
+    const existing = readHostNetworkProfile()
+    const merged = mergeHostNetworkProfileUpdate(existing, patch, null)
+    validateHostNetworkProfile(merged)
+
+    if (shouldSave) {
+      saveHostNetworkProfile(merged)
+      if (merged.tunnelProvider === 'frp' && merged.frp?.serverAddr) {
+        writeHostFrpcConfig(merged.frp)
+      }
+    }
+
+    const generated = generateHostHardeningScript({
+      profile: sanitizeProfileForResponse(merged),
+      targetPlatform: normalizeTargetPlatform(targetOs),
+      includeSecrets: false,
+    })
+
+    if (outPath) {
+      fsWriteFileSync(outPath, generated.content, 'utf8')
+      if (generated.shell === 'bash' && process.platform !== 'win32') {
+        try { fsChmodSync(outPath, 0o700) } catch {}
+      }
+      console.log(chalk.green(`✓ Wrote ${generated.filename} (${generated.targetPlatform}) to ${outPath}`))
+    } else {
+      process.stdout.write(generated.content)
+    }
+    return
+  }
+
+  throw new Error(`Unknown host-env subcommand: ${action}. Run "yulor host-env --help" for usage.`)
 }

@@ -84,10 +84,7 @@ export function RuntimeUpdatesRows({ machineId, supported, online, polling = tru
     React.useEffect(() => {
         if (!polling) return;
         void load();
-        const timer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            void load();
-        }, 5000);
+        const timer = setInterval(() => void load(), 5000);
         return () => clearInterval(timer);
     }, [load, polling]);
 

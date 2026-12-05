@@ -3,6 +3,7 @@ import { accountRequest } from './apiAccounts';
 import { sync } from './sync';
 
 export type MarketplaceKind = 'mcp' | 'skill' | 'workflow' | 'context';
+export type MarketplacePolicy = 'required' | 'optional' | 'disabled';
 export type MarketplaceCategory =
     | 'core'
     | 'collaboration'
@@ -89,7 +90,8 @@ export function estimateContextTokens(content: string | null | undefined): numbe
 export interface MarketplaceFieldStatus {
     key: string;
     configured: boolean;
-    source: 'none' | 'personal' | 'member' | 'default';
+    source: 'none' | 'member' | 'admin' | 'default';
+    locked: boolean;
     value?: string;
 }
 
@@ -98,7 +100,7 @@ export type LocalCapabilitySource = 'agy' | 'claude' | 'codex' | 'agents';
 export interface MarketplaceItemView {
     id: string;
     kind: MarketplaceKind;
-    scope: 'builtin' | 'personal' | 'local';
+    scope: 'builtin' | 'team' | 'host' | 'personal' | 'local';
     name: string;
     nameEn: string;
     description: string;
@@ -106,8 +108,13 @@ export interface MarketplaceItemView {
     category: MarketplaceCategory;
     icon: string;
     docsUrl?: string;
-    coreLocked?: boolean;
+    policy: MarketplacePolicy;
+    coreLocked: boolean;
+    requiresAdminGrant?: boolean;
     enabled: boolean;
+    locked: boolean;
+    lockReason: 'core' | 'required' | 'admin_managed' | 'admin_grant_required' | null;
+    managedByAdmin: boolean;
     installedLocally?: boolean;
     localSources?: LocalCapabilitySource[];
     localMachines?: string[];
@@ -120,6 +127,36 @@ export interface MarketplaceItemView {
     context?: MarketplaceContextSpec;
     estimatedTokens?: number;
     updatedAt: number | null;
+}
+
+export type SecretSlotType = 'api_key' | 'ssh' | 'account' | 'database' | 'custom';
+export type DatabaseType = 'mysql' | 'postgresql' | 'redis' | 'mongodb' | 'clickhouse';
+export type DatabasePermission = 'read_only' | 'read_write' | 'admin';
+
+export interface ManagedSecretMetadata {
+    service?: string;
+    host?: string;
+    port?: string;
+    username?: string;
+    alias?: string;
+    authMethod?: 'private_key' | 'password';
+    loginUrl?: string;
+    dbType?: DatabaseType;
+    database?: string;
+    permission?: DatabasePermission;
+    format?: 'text' | 'json' | 'pem';
+}
+
+export interface ManagedSecretSlotView {
+    key: string;
+    secretType?: SecretSlotType;
+    description: string;
+    injectAsEnv: boolean;
+    metadata?: ManagedSecretMetadata;
+    configuredFields?: string[];
+    configured: true;
+    updatedAt: number;
+    updatedBy: string;
 }
 
 export type PromptOptimizeMode = 'structured' | 'concise' | 'clarify_first';
@@ -156,12 +193,23 @@ export interface MarketplaceSummary {
     contextActive?: number;
     contextTotal?: number;
     contextEstimatedTokens?: number;
+    managedSecretCount: number;
 }
 
 export interface MarketplaceViewResponse {
     revision: number;
+    isAdmin: boolean;
     items: MarketplaceItemView[];
+    managedSecrets: ManagedSecretSlotView[];
     summary: MarketplaceSummary;
+}
+
+export interface MemberManagedMarketplaceResponse {
+    accountId: string;
+    revision: number;
+    items: MarketplaceItemView[];
+    managedItemIds: string[];
+    managedSecrets: ManagedSecretSlotView[];
 }
 
 export interface WorkflowRenderResponse {
@@ -184,6 +232,7 @@ export interface CustomItemPayload {
     category?: MarketplaceCategory;
     icon?: string;
     docsUrl?: string;
+    policy?: MarketplacePolicy;
     enabled?: boolean;
     mcp?: MarketplaceMcpSpec;
     skill?: MarketplaceSkillSpec;
@@ -234,6 +283,67 @@ export const renderMarketplaceWorkflow = (itemIdOrSlug: string, inputs: Record<s
         { method: 'POST', body: JSON.stringify({ inputs }) },
     );
 
+export const setAdminMarketplacePolicy = (itemId: string, policy: MarketplacePolicy) =>
+    accountRequest<{ itemId: string; policy: MarketplacePolicy; revision: number }>(
+        `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}/policy`,
+        { method: 'PUT', body: JSON.stringify({ policy }) },
+    );
+
+export const createAdminMarketplaceItem = (payload: CustomItemPayload) =>
+    accountRequest<{ item: MarketplaceItemView }>('/v1/lmc/marketplace/admin/items', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+
+export const deleteAdminMarketplaceItem = (itemId: string) =>
+    accountRequest<{ success: boolean }>(
+        `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}`,
+        { method: 'DELETE' },
+    );
+
+export const getMemberManagedMarketplace = (accountId: string) =>
+    accountRequest<MemberManagedMarketplaceResponse>(
+        `/v1/lmc/accounts/${encodeURIComponent(accountId)}/marketplace-managed`,
+    );
+
+export const upsertMemberManagedItem = (
+    accountId: string,
+    itemId: string,
+    patch: {
+        enabled?: boolean;
+        locked?: boolean;
+        config?: Record<string, string>;
+        secrets?: Record<string, string>;
+    },
+) =>
+    accountRequest<{ item: MarketplaceItemView }>(
+        `/v1/lmc/accounts/${encodeURIComponent(accountId)}/marketplace-managed/items/${encodeURIComponent(itemId)}`,
+        { method: 'PUT', body: JSON.stringify(patch) },
+    );
+
+export const revokeMemberManagedItem = (accountId: string, itemId: string) =>
+    accountRequest<{ success: boolean; removed: boolean }>(
+        `/v1/lmc/accounts/${encodeURIComponent(accountId)}/marketplace-managed/items/${encodeURIComponent(itemId)}`,
+        { method: 'DELETE' },
+    );
+
+export const upsertMemberManagedSecret = (
+    accountId: string,
+    key: string,
+    body: {
+        secretType?: SecretSlotType;
+        value?: string;
+        secretFields?: Record<string, string>;
+        metadata?: ManagedSecretMetadata;
+        description?: string;
+        injectAsEnv?: boolean;
+    },
+) =>
+    accountRequest<{ secret: ManagedSecretSlotView }>(
+        `/v1/lmc/accounts/${encodeURIComponent(accountId)}/marketplace-managed/secrets/${encodeURIComponent(key)}`,
+        { method: 'PUT', body: JSON.stringify(body) },
+    );
+
 export const fetchPromptSuggestions = () =>
     accountRequest<{ suggestions: PromptSuggestionItem[] }>('/v1/lmc/marketplace/prompt-suggestions');
 
@@ -248,6 +358,18 @@ export const optimizePromptApi = (body: {
         method: 'POST',
         body: JSON.stringify(body),
     });
+
+export const revokeMemberManagedSecret = (accountId: string, key: string) =>
+    accountRequest<{ success: boolean; removed: boolean }>(
+        `/v1/lmc/accounts/${encodeURIComponent(accountId)}/marketplace-managed/secrets/${encodeURIComponent(key)}`,
+        { method: 'DELETE' },
+    );
+
+export const wipeAllMemberManagedSecrets = (accountId: string) =>
+    accountRequest<{ success: boolean; clearedItems: number; clearedSecrets: number }>(
+        `/v1/lmc/accounts/${encodeURIComponent(accountId)}/marketplace-managed/all`,
+        { method: 'DELETE' },
+    );
 
 // ── Reactive Store for MarketplacePane & Composer Quick Pill ─────────────────
 

@@ -1,10 +1,6 @@
 import { z } from 'zod';
 
-/**
- * Yulor platform, routine, marketplace, and personal LAN SSH MCP tools.
- * Shared identically by the HTTP Happy MCP server and the Codex/Agy STDIO bridge.
- */
-export const YULOR_PLATFORM_TOOL_NAMES = [
+export const YULOR_COMMON_TOOL_NAMES = [
     'get_quota_status',
     'list_machines',
     'send_notification',
@@ -19,7 +15,48 @@ export const YULOR_PLATFORM_TOOL_NAMES = [
     'manage_lan_ssh',
 ] as const;
 
+export const YULOR_ADMIN_TOOL_NAMES = [
+    'admin_manage_marketplace',
+    'admin_manage_members',
+] as const;
+
+/**
+ * Yulor platform, routine, and admin-governance MCP tools.
+ * Shared identically by the HTTP Happy MCP server and the Codex/Agy STDIO bridge.
+ */
+export const YULOR_PLATFORM_TOOL_NAMES = [
+    ...YULOR_COMMON_TOOL_NAMES,
+    ...YULOR_ADMIN_TOOL_NAMES,
+] as const;
+
 export type YulorPlatformToolName = typeof YULOR_PLATFORM_TOOL_NAMES[number];
+
+export type YulorActorRole = 'admin' | 'member';
+
+export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
+    'list_marketplace',
+    'manage_extensions',
+    'run_workflow',
+    'manage_lan_ssh',
+] as const;
+
+/**
+ * Return the exact subset of Yulor MCP tool names visible to the current session role.
+ * Team members (shared-device sessions) never see admin governance tools.
+ */
+export function getYulorToolNamesForActor(opts: {
+    role: YulorActorRole;
+    includeAdmin?: boolean;
+    excludeAccountTools?: boolean;
+}): YulorPlatformToolName[] {
+    const excluded = opts.excludeAccountTools ? new Set<string>(YULOR_ACCOUNT_TOKEN_TOOL_NAMES) : null;
+    const names: YulorPlatformToolName[] = YULOR_COMMON_TOOL_NAMES.filter((name) => !excluded?.has(name));
+    const allowAdmin = opts.role === 'admin' && (opts.includeAdmin ?? true);
+    if (allowAdmin) {
+        names.push(...YULOR_ADMIN_TOOL_NAMES);
+    }
+    return names;
+}
 
 export const getQuotaStatusSchema = {
     include_usage_hours: z.number().int().min(1).max(720).optional()
@@ -72,7 +109,7 @@ export const listMarketplaceSchema = {
 
 export const manageExtensionsSchema = {
     action: z.enum(['enable', 'disable', 'configure', 'create_custom', 'update_custom', 'delete_custom'])
-        .describe('Manage Marketplace subscriptions or personal custom MCPs (HTTP/SSE or Stdio), Skills, Workflows, and Pinned Contexts (`kind: "context"`). Prefer offering to run this for the user upon confirmation rather than asking them to configure manually.'),
+        .describe('Manage this account\'s Marketplace subscriptions or personal custom MCPs (HTTP/SSE or Stdio), Skills, Workflows, and Pinned Contexts (`kind: "context"`). Prefer offering to run this for the user upon confirmation rather than asking them to configure manually. Admin-locked items cannot be disabled.'),
     item_id: z.string().min(1).max(64).optional()
         .describe('Marketplace item ID (required for enable/disable/configure/update_custom/delete_custom).'),
     config: z.record(z.string(), z.string()).optional()
@@ -92,7 +129,7 @@ export const runWorkflowSchema = {
 
 export const manageLanSshSchema = {
     action: z.enum(['status', 'get_setup_command', 'test_and_save', 'remove'])
-        .describe('Manage personal multi-PC passwordless SSH devices bound to this host\'s Yulor SSH keypair: status (show public key, fingerprint, saved aliases), get_setup_command (generate copy-paste Windows/macOS/Linux one-click setup script), test_and_save (verify SSH connectivity and save alias), remove (delete an alias).'),
+        .describe('Manage personal multi-PC passwordless SSH devices bound to this account\'s isolated SSH keypair on the host: status (show public key, fingerprint, saved aliases), get_setup_command (generate copy-paste Windows/macOS/Linux one-click setup script), test_and_save (verify SSH connectivity and save alias), remove (delete an alias).'),
     machine_id: z.string().regex(/^[\w-]{1,191}$/).optional()
         .describe('Optional host machine ID (defaults to the current session\'s host machine).'),
     os: z.enum(['windows', 'macos', 'linux']).optional()
@@ -105,6 +142,44 @@ export const manageLanSshSchema = {
         .describe('SSH port (default: 22).'),
     username: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/).optional()
         .describe('Login username on the personal computer (required for test_and_save).'),
+};
+
+export const adminManageMarketplaceSchema = {
+    action: z.enum(['set_policy', 'create_team_item', 'update_team_item', 'delete_team_item'])
+        .describe('Admin-only governance over the shared Team Capability Marketplace (MCPs, Skills, Workflows, Pinned Contexts): enforce required/optional/disabled policies or create/update/delete team catalog items.'),
+    item_id: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional()
+        .describe('Marketplace item ID (required for set_policy, update_team_item, delete_team_item).'),
+    policy: z.enum(['required', 'optional', 'disabled']).optional()
+        .describe('Policy level for set_policy: required (forced on & locked for all members), optional, or disabled.'),
+    payload: z.record(z.string(), z.unknown()).optional()
+        .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, and spec).'),
+};
+
+export const adminManageMembersSchema = {
+    action: z.enum([
+        'list_members',
+        'get_member_marketplace',
+        'grant_member_item',
+        'revoke_member_item',
+        'set_member_secret',
+        'revoke_member_secret',
+    ]).describe('Admin-only member capability and blind managed secret provisioning: list team members, inspect a member\'s managed overrides, grant/revoke specific capabilities (e.g. yulor-desktop, dingtalk-docs, yunxiao), or write/revoke blind encrypted secrets (zero plaintext ever returned).'),
+    member_id: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/).optional()
+        .describe('Target member account ID (from list_members; required for all actions except list_members).'),
+    item_id: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional()
+        .describe('Marketplace item ID (required for grant_member_item / revoke_member_item, e.g. "yulor-desktop").'),
+    enabled: z.boolean().optional()
+        .describe('Whether the granted item is enabled for the member (default true for grant_member_item).'),
+    locked: z.boolean().optional()
+        .describe('Lock the granted item so the member cannot toggle it off.'),
+    config: z.record(z.string(), z.string()).optional()
+        .describe('Optional non-secret configuration fields for grant_member_item.'),
+    secrets: z.record(z.string(), z.string()).optional()
+        .describe('Optional write-only secret fields for grant_member_item (sealed at rest; never returned in plaintext).'),
+    secret_key: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/).optional()
+        .describe('Managed secret slot key (uppercase letters/digits/underscores, required for set_member_secret / revoke_member_secret).'),
+    secret_payload: z.record(z.string(), z.unknown()).optional()
+        .describe('Write-only managed secret payload for set_member_secret ({ value?, secretType?, metadata?, secretFields?, description?, injectAsEnv? }).'),
 };
 
 export const listPublishedFilesSchema = {
@@ -138,13 +213,13 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     { title: string; description: string; inputSchema: Record<string, z.ZodTypeAny> }
 > = {
     get_quota_status: {
-        title: 'Get Yulor AI Quota And Usage Status',
-        description: 'Inspect current AI provider quotas (Antigravity, Codex, Claude 5h/weekly remaining %, reset times, Poe balance) and recent token/cost usage totals. Call before spawning workers or choosing models when quota headroom matters.',
+        title: 'Get Yulor AI Quota, Concurrency, CLI Capabilities And Usage Status',
+        description: 'Inspect merged cross-machine AI provider quotas (Claude, Codex, Antigravity 5h/7d remaining %, reset times, Codex usageCredits, Poe balance), live `currentAccountConcurrency` and per-machine host concurrency headroom (active sessions, limits, remaining slots), per-machine CLI availability and exact model/effort catalogs (`cliCapabilitiesByMachine`), operator/DeepSeek balances when available, and recent token/cost usage totals. Call before spawning or switching workers so you can choose the healthiest machine, CLI, model, and effort without wasting concurrency slots.',
         inputSchema: getQuotaStatusSchema,
     },
     list_machines: {
-        title: 'List Account Machines',
-        description: 'List all machines registered to this Yulor account with online/offline state, last active time, and live session counts per machine. Useful before calling spawn_worker with a target machine.',
+        title: 'List Account Machines, Concurrency, CLI Catalogs And Quota Summary',
+        description: 'List all machines registered to this Yulor account with online/offline state, hostname, platform, agentVersion, per-machine live `concurrency` (host active total/owner/shared, limits, remaining slots, currentAccountActive), `cliAvailability` (`claude`/`codex`/`agy`), `cliAccounts`/`claudeProvider`, exact `modelCatalogs` (model IDs + supported effort levels), live sessions, top-level `currentAccountConcurrency`, AND a concise `quotaSummary` (5h/7d remaining %, resetsAt, Codex usageCredits, Poe points). Call before `spawn_worker` to evaluate target machine, concurrency headroom, CLI health, model/effort options, and quota headroom in one step.',
         inputSchema: listMachinesSchema,
     },
     send_notification: {
@@ -169,12 +244,12 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     list_marketplace: {
         title: 'List Yulor Marketplace (MCP / Skills / Workflows / Pinned Contexts)',
-        description: 'Inspect available and active MCP servers, Skills, Workflows, Pinned Contexts, and configured secret slot names (never returns plaintext secret values).',
+        description: 'Inspect available and active MCP servers, Skills, Workflows, Pinned Contexts, lock/policy status, and configured admin-managed secret slot names (never returns plaintext secret values).',
         inputSchema: listMarketplaceSchema,
     },
     manage_extensions: {
         title: 'Manage Marketplace Extensions & Pinned Contexts',
-        description: 'Enable, disable, configure Marketplace MCPs/Skills/Workflows/Pinned Contexts, or create/update/delete personal custom MCPs (Remote HTTP/SSE or Stdio), Skills, Workflows, and Pinned Contexts. Proactively offer to configure items for the user after confirmation rather than directing them to manual UI steps.',
+        description: 'Enable, disable, configure optional Marketplace MCPs/Skills/Workflows/Pinned Contexts, or create/update/delete personal custom MCPs (Remote HTTP/SSE or Stdio), Skills, Workflows, and Pinned Contexts for this account. Proactively offer to configure items for the user after confirmation rather than directing them to manual UI steps.',
         inputSchema: manageExtensionsSchema,
     },
     run_workflow: {
@@ -184,8 +259,18 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     manage_lan_ssh: {
         title: 'Manage Personal Multi-PC Passwordless SSH',
-        description: 'Inspect this machine\'s Yulor LAN SSH public key and saved personal LAN computers, generate copy-paste Windows/macOS/Linux one-click OpenSSH setup scripts, test and save multiple personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.), or remove an alias.',
+        description: 'Inspect this account\'s isolated SSH public key and saved personal LAN computers, generate copy-paste Windows/macOS/Linux one-click OpenSSH setup scripts, test and save multiple personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.), or remove an alias. Use proactively whenever a user needs local software installation or heavy tooling instead of modifying the shared host.',
         inputSchema: manageLanSshSchema,
+    },
+    admin_manage_marketplace: {
+        title: 'Admin: Manage Team Capability Marketplace',
+        description: 'Administrator-only tool to govern team-wide Capability Marketplace policies (force-enable/optional/disable MCPs, Skills, Workflows, or Pinned Contexts) and create, update, or delete team catalog items.',
+        inputSchema: adminManageMarketplaceSchema,
+    },
+    admin_manage_members: {
+        title: 'Admin: Manage Team Member Capabilities & Blind Secrets',
+        description: 'Administrator-only tool to list team members, inspect per-member managed capabilities/secret slots, grant or revoke admin-gated capabilities (such as host desktop control `yulor-desktop` or enterprise MCPs), and provision write-only blind encrypted secrets (never echoes plaintext).',
+        inputSchema: adminManageMembersSchema,
     },
     list_published_files: {
         title: 'List Published Saved Files',

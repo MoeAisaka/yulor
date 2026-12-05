@@ -131,4 +131,15 @@ describe('workspaceHub', () => {
             h.cleanup();
         }
     });
+
+    it('blocks manage_worktree on sharedDevice sessions', async () => {
+        const h = makeHarness({ sharedDevice: true });
+        try {
+            const res = await h.hub.manageWorktree({ action: 'list' });
+            expect(res.isError).toBe(true);
+            expect(res.text).toContain('shared device');
+        } finally {
+            h.cleanup();
+        }
+    });
 });

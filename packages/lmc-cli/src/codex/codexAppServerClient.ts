@@ -1,5 +1,6 @@
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 import { codexExecutable } from '@/runtime/managedRuntime';
+import { resolveCodexSharedAccountIsolation } from '@/daemon/sharedAccountIsolation';
 import { validateCodexServiceTier, type CodexServiceTier } from './serviceTier';
 import { validateCodexContextLimits, type CodexContextLimits } from './contextLimits';
 import { assertCodexModelEffort } from './modelEffort';
@@ -288,6 +289,13 @@ export class CodexAppServerClient {
         contextLimits?: CodexContextLimits,
         serviceTier?: CodexServiceTier,
         private discoveryExecutable?: string,
+        private isolationOptions?: {
+            isolatedSharedAccount?: boolean;
+            workspaceDir?: string;
+            ignoreWorkspaceConfig?: boolean;
+            managedMcpServers?: Record<string, Record<string, unknown>>;
+            extraEnv?: Record<string, string>;
+        },
     ) {
         this.serviceTier = validateCodexServiceTier(serviceTier);
         this.contextLimits = validateCodexContextLimits(contextLimits);
@@ -717,14 +725,19 @@ export class CodexAppServerClient {
             );
         }
 
+        const startupIsolationArgs = this.isolationOptions?.isolatedSharedAccount
+            ? resolveCodexSharedAccountIsolation({
+                workspaceDir: this.isolationOptions.workspaceDir ?? process.cwd(),
+            }).startupCliArgs
+            : [];
         let command = executable;
-        let args = ['app-server', '--listen', 'stdio://'];
+        let args = ['app-server', ...startupIsolationArgs, '--listen', 'stdio://'];
         this.sandboxEnabled = false;
 
         if (this.sandboxConfig?.enabled && process.platform !== 'win32') {
             try {
                 this.sandboxCleanup = await initializeSandbox(this.sandboxConfig, process.cwd());
-                const wrapped = await wrapForMcpTransport(executable, ['app-server', '--listen', 'stdio://']);
+                const wrapped = await wrapForMcpTransport(executable, ['app-server', ...startupIsolationArgs, '--listen', 'stdio://']);
                 command = wrapped.command;
                 args = wrapped.args;
                 this.sandboxEnabled = true;
@@ -749,6 +762,11 @@ export class CodexAppServerClient {
         }
         if (this.sandboxEnabled) {
             env.CODEX_SANDBOX = 'seatbelt';
+        }
+        if (this.isolationOptions?.extraEnv) {
+            for (const [k, v] of Object.entries(this.isolationOptions.extraEnv)) {
+                if (typeof v === 'string') env[k] = v;
+            }
         }
 
         logger.debug(`[CodexAppServer] Spawning: ${command} ${args.join(' ')}`);
@@ -960,7 +978,16 @@ export class CodexAppServerClient {
     }
 
     private buildThreadConfig(mcpServers?: Record<string, unknown>): Record<string, unknown> | null {
-        const config: Record<string, unknown> = mcpServers ? { mcp_servers: mcpServers } : {};
+        const config: Record<string, unknown> = this.isolationOptions?.isolatedSharedAccount
+            ? {
+                ...resolveCodexSharedAccountIsolation({
+                    workspaceDir: this.isolationOptions.workspaceDir ?? this.threadDefaults?.cwd ?? process.cwd(),
+                    ignoreWorkspaceConfig: this.isolationOptions.ignoreWorkspaceConfig,
+                    managedMcpServers: this.isolationOptions.managedMcpServers,
+                    sessionMcpServers: mcpServers,
+                }).threadConfig,
+            }
+            : (mcpServers ? { mcp_servers: mcpServers } : {});
         if (this.serviceTier !== undefined) config.service_tier = this.serviceTier;
         if (this.serviceTier === 'fast') config['features.fast_mode'] = true;
         if (this.contextLimits.contextWindow !== undefined) config.model_context_window = this.contextLimits.contextWindow;

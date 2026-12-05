@@ -3,14 +3,15 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { authState, fetchCurrentLmcAccountMock } = vi.hoisted(() => ({
+const { authState, accountMeMock, accountListMock } = vi.hoisted(() => ({
     authState: {
         current: null as null | {
             isAuthenticated: boolean;
             credentials: { token: string; secret: string } | null;
         },
     },
-    fetchCurrentLmcAccountMock: vi.fn(),
+    accountMeMock: vi.fn(),
+    accountListMock: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -26,10 +27,11 @@ vi.mock('@/auth/AuthContext', () => ({
 }));
 
 vi.mock('@/sync/apiAccounts', () => ({
-    fetchCurrentLmcAccount: (...args: unknown[]) => fetchCurrentLmcAccountMock(...args),
+    accountMe: (...args: unknown[]) => accountMeMock(...args),
+    accountList: (...args: unknown[]) => accountListMock(...args),
 }));
 
-import { ModuleSwitcher } from './ModuleSwitcher';
+import { ModuleSwitcher, isPrimaryOwnerAccount } from './ModuleSwitcher';
 import type { LmcAccount } from '@/sync/apiAccounts';
 
 class FakeElement {
@@ -98,14 +100,45 @@ const flush = async () => {
     });
 };
 
-describe('ModuleSwitcher (Personal Edition)', () => {
+describe('ModuleSwitcher owner-only access gate', () => {
     beforeEach(() => {
         authState.current = null;
-        fetchCurrentLmcAccountMock.mockReset();
+        accountMeMock.mockReset();
+        accountListMock.mockReset();
     });
 
     afterEach(() => {
         vi.unstubAllGlobals();
+    });
+
+    it('identifies only the earliest enabled admin as the primary owner', () => {
+        const owner: LmcAccount = {
+            id: 'acc-owner',
+            username: 'owner',
+            role: 'admin',
+            enabled: true,
+            accessVersion: 1,
+        };
+        const secondAdmin: LmcAccount = {
+            id: 'acc-admin-2',
+            username: 'co-admin',
+            role: 'admin',
+            enabled: true,
+            accessVersion: 1,
+        };
+        const member: LmcAccount = {
+            id: 'acc-member',
+            username: 'teammate',
+            role: 'member',
+            enabled: true,
+            accessVersion: 1,
+        };
+        const accounts = [owner, secondAdmin, member];
+
+        expect(isPrimaryOwnerAccount(owner, accounts)).toBe(true);
+        expect(isPrimaryOwnerAccount(secondAdmin, accounts)).toBe(false);
+        expect(isPrimaryOwnerAccount(member, accounts)).toBe(false);
+        expect(isPrimaryOwnerAccount({ ...owner, enabled: false }, accounts)).toBe(false);
     });
 
     it('never mounts the floating ball or loads hub-shell-script when signed out', async () => {
@@ -117,12 +150,88 @@ describe('ModuleSwitcher (Personal Edition)', () => {
         });
         await flush();
 
-        expect(fetchCurrentLmcAccountMock).not.toHaveBeenCalled();
+        expect(accountMeMock).not.toHaveBeenCalled();
+        expect(accountListMock).not.toHaveBeenCalled();
         expect(dom.querySelectorAll('hub-module-switcher')).toHaveLength(0);
         expect(dom.getElementById('hub-shell-script')).toBeNull();
     });
 
-    it('mounts the floating ball for the enabled owner account and removes it immediately on sign-out', async () => {
+    it('keeps the floating ball hidden for invited member accounts without querying admin list', async () => {
+        const dom = installFakeDom();
+        authState.current = {
+            isAuthenticated: true,
+            credentials: { token: 'member-token', secret: 's' },
+        };
+        accountMeMock.mockResolvedValue({
+            account: {
+                id: 'acc-member',
+                username: 'teammate',
+                role: 'member',
+                enabled: true,
+                accessVersion: 1,
+            },
+            capabilities: {
+                version: 1,
+                fileSharing: true,
+                sessionSharing: true,
+                sharedExecution: true,
+            },
+        });
+
+        await act(async () => {
+            create(React.createElement(ModuleSwitcher));
+        });
+        await flush();
+
+        expect(accountMeMock).toHaveBeenCalledTimes(1);
+        expect(accountListMock).not.toHaveBeenCalled();
+        expect(dom.querySelectorAll('hub-module-switcher')).toHaveLength(0);
+        expect(dom.getElementById('hub-shell-script')).toBeNull();
+    });
+
+    it('keeps the floating ball hidden for secondary admin accounts', async () => {
+        const dom = installFakeDom();
+        authState.current = {
+            isAuthenticated: true,
+            credentials: { token: 'admin2-token', secret: 's' },
+        };
+        const owner: LmcAccount = {
+            id: 'acc-owner',
+            username: 'owner',
+            role: 'admin',
+            enabled: true,
+            accessVersion: 1,
+        };
+        const secondAdmin: LmcAccount = {
+            id: 'acc-admin-2',
+            username: 'co-admin',
+            role: 'admin',
+            enabled: true,
+            accessVersion: 1,
+        };
+        accountMeMock.mockResolvedValue({
+            account: secondAdmin,
+            capabilities: {
+                version: 1,
+                fileSharing: true,
+                sessionSharing: true,
+                sharedExecution: true,
+            },
+        });
+        accountListMock.mockResolvedValue({ accounts: [owner, secondAdmin] });
+
+        await act(async () => {
+            create(React.createElement(ModuleSwitcher));
+        });
+        await flush();
+
+        expect(accountMeMock).toHaveBeenCalledTimes(1);
+        expect(accountListMock).toHaveBeenCalledTimes(1);
+        expect(dom.querySelectorAll('hub-module-switcher')).toHaveLength(0);
+        expect(dom.getElementById('hub-shell-script')).toBeNull();
+    });
+
+    it('mounts the floating ball for the primary owner and removes it immediately on sign-out', async () => {
         const dom = installFakeDom();
         const owner: LmcAccount = {
             id: 'acc-owner',
@@ -135,7 +244,16 @@ describe('ModuleSwitcher (Personal Edition)', () => {
             isAuthenticated: true,
             credentials: { token: 'owner-token', secret: 's' },
         };
-        fetchCurrentLmcAccountMock.mockResolvedValue({ account: owner });
+        accountMeMock.mockResolvedValue({
+            account: owner,
+            capabilities: {
+                version: 1,
+                fileSharing: true,
+                sessionSharing: true,
+                sharedExecution: true,
+            },
+        });
+        accountListMock.mockResolvedValue({ accounts: [owner] });
 
         let renderer!: ReturnType<typeof create>;
         await act(async () => {

@@ -7,10 +7,18 @@ import { dirname, join, resolve } from 'node:path';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
-import { isInsideRoot } from '@/utils/pathConfinement';
+import {
+    provisionSharedAccountBrowserProfile,
+    resolveSharedAccountBrowserPaths,
+} from './sharedAccountWorkspace';
+import { deriveSharedAccountPortRange } from './sharedUserEnv';
+import {
+    applyChromeProfileAntiRiskPreferences,
+    resolveHostNetworkBrowserOptions,
+} from './hostNetworkEnv';
 
 export interface IsolatedBrowserInstance {
-    profileId: string;
+    accountId: string;
     port: number;
     browserUrl: string;
     wsEndpoint: string;
@@ -28,8 +36,7 @@ interface StoredBrowserState {
     handoffUntil?: number;
 }
 
-export const DEFAULT_BROWSER_PROFILE_ID = 'default';
-const SAFE_PROFILE_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const OWNER_BROWSER_KEY = '__owner__';
 const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_BROWSER_REAP_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_HANDOFF_LEASE_MS = 16 * 60 * 1000; // Covers 900s manual sign-in wait + margin
@@ -37,21 +44,6 @@ const TOUCH_THROTTLE_MS = 30_000;
 const inFlightLaunches = new Map<string, Promise<IsolatedBrowserInstance>>();
 const activeHandoffCounts = new Map<string, number>();
 const lastTouchWriteMs = new Map<string, number>();
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-function normalizeProfileId(profileId?: string): string {
-    const trimmed = typeof profileId === 'string' ? profileId.trim() : '';
-    if (!trimmed || trimmed === DEFAULT_BROWSER_PROFILE_ID) {
-        return DEFAULT_BROWSER_PROFILE_ID;
-    }
-    if (!SAFE_PROFILE_ID_RE.test(trimmed) || trimmed === '.' || trimmed === '..') {
-        throw new Error(`Invalid isolated browser profile id: ${trimmed}`);
-    }
-    return trimmed;
-}
 
 function writeBrowserStateAtomic(statePath: string, state: StoredBrowserState): void {
     mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
@@ -75,7 +67,7 @@ export function resolveIsolatedBrowserIdleTimeoutMs(overrideMs?: number): number
     if (typeof overrideMs === 'number' && Number.isFinite(overrideMs)) {
         return Math.max(0, Math.floor(overrideMs));
     }
-    const raw = process.env.LMC_ISOLATED_BROWSER_IDLE_MS ?? process.env.LMC_SHARED_BROWSER_IDLE_MS;
+    const raw = process.env.LMC_SHARED_BROWSER_IDLE_MS;
     if (raw !== undefined && raw.trim() !== '') {
         const parsed = Number(raw);
         if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
@@ -83,51 +75,25 @@ export function resolveIsolatedBrowserIdleTimeoutMs(overrideMs?: number): number
     return DEFAULT_BROWSER_IDLE_TIMEOUT_MS;
 }
 
-export function getIsolatedBrowserPaths(
-    opts: { lmcHomeDir?: string; profileId?: string } = {},
-): {
-    profileId: string;
-    rootDir: string;
-    profileDir: string;
-    downloadsDir: string;
-    configPath: string;
-    statePath: string;
-} {
-    const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
-    const profilesBase = join(resolvedLmcHome, 'browser-profiles');
-    const profileId = normalizeProfileId(opts.profileId);
-    const rootDir = join(profilesBase, profileId);
-    if (!isInsideRoot(rootDir, profilesBase)) {
-        throw new Error('Isolated browser profile path escapes browser-profiles root');
-    }
-    return {
-        profileId,
-        rootDir,
-        profileDir: join(rootDir, 'chrome-profile'),
-        downloadsDir: join(rootDir, 'downloads'),
-        configPath: join(rootDir, 'browser-config.json'),
-        statePath: join(rootDir, 'browser-instance.json'),
-    };
-}
-
 export function setIsolatedBrowserHandoffActive(
+    accountId: string,
     active: boolean,
-    opts: { lmcHomeDir?: string; profileId?: string; now?: number; leaseMs?: number } = {},
+    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; now?: number; leaseMs?: number } = {},
 ): void {
-    const profileId = normalizeProfileId(opts.profileId);
-    const prev = activeHandoffCounts.get(profileId) ?? 0;
+    const prev = activeHandoffCounts.get(accountId) ?? 0;
     if (active) {
-        activeHandoffCounts.set(profileId, prev + 1);
+        activeHandoffCounts.set(accountId, prev + 1);
     } else if (prev <= 1) {
-        activeHandoffCounts.delete(profileId);
+        activeHandoffCounts.delete(accountId);
     } else {
-        activeHandoffCounts.set(profileId, prev - 1);
+        activeHandoffCounts.set(accountId, prev - 1);
     }
 
     // Persist handoff lease to disk so the daemon-side idle reaper sees active sign-ins
     // happening inside separate session runner processes.
     const now = opts.now ?? Date.now();
-    const { statePath } = getIsolatedBrowserPaths({ lmcHomeDir: opts.lmcHomeDir, profileId });
+    const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
+    const { statePath } = getIsolatedBrowserPaths(accountId, resolvedLmcHome, opts.accountUsername, opts.hostHomeDir);
     if (!existsSync(statePath)) return;
     try {
         const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<StoredBrowserState>;
@@ -149,16 +115,16 @@ export function setIsolatedBrowserHandoffActive(
 }
 
 export function touchIsolatedBrowser(
-    opts: { lmcHomeDir?: string; profileId?: string; now?: number; force?: boolean; renewHandoff?: boolean } = {},
+    accountId: string,
+    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; now?: number; force?: boolean; renewHandoff?: boolean } = {},
 ): void {
     const now = opts.now ?? Date.now();
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
-    const profileId = normalizeProfileId(opts.profileId);
-    const cacheKey = `${resolvedLmcHome}::${profileId}`;
+    const cacheKey = `${resolvedLmcHome}::${accountId}`;
     if (!opts.force && (now - (lastTouchWriteMs.get(cacheKey) ?? 0)) < TOUCH_THROTTLE_MS) {
         return;
     }
-    const { statePath } = getIsolatedBrowserPaths({ lmcHomeDir: resolvedLmcHome, profileId });
+    const { statePath } = getIsolatedBrowserPaths(accountId, resolvedLmcHome, opts.accountUsername, opts.hostHomeDir);
     if (!existsSync(statePath)) return;
     try {
         const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<StoredBrowserState>;
@@ -211,8 +177,8 @@ function terminateBrowserProcess(pid: number): void {
 
 /**
  * Cleanly sleep (terminate) idle isolated Chrome processes whose `lastActivityAt`
- * exceeds `idleTimeoutMs`, freeing RAM while preserving the disk `chrome-profile`
- * (cookies, logins, localStorage) for transparent relaunch.
+ * exceeds `idleTimeoutMs`, freeing RAM while preserving each member's disk
+ * `browser-profile` (cookies, logins, localStorage) for transparent relaunch.
  */
 export async function reapIdleIsolatedBrowsers(opts: {
     lmcHomeDir?: string;
@@ -220,42 +186,46 @@ export async function reapIdleIsolatedBrowsers(opts: {
     now?: number;
     probePort?: (port: number) => Promise<string | null>;
     killPid?: (pid: number) => void;
-    getActiveProfileIds?: () => Set<string> | Iterable<string>;
-} = {}): Promise<{ reapedProfiles: string[]; cleanedStaleProfiles: string[] }> {
+    getActiveAccountIds?: () => Set<string> | Iterable<string>;
+} = {}): Promise<{ reapedAccountIds: string[]; cleanedStaleIds: string[] }> {
     const idleTimeoutMs = resolveIsolatedBrowserIdleTimeoutMs(opts.idleTimeoutMs);
     if (idleTimeoutMs <= 0) {
-        return { reapedProfiles: [], cleanedStaleProfiles: [] };
+        return { reapedAccountIds: [], cleanedStaleIds: [] };
     }
     const now = opts.now ?? Date.now();
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
     const probe = opts.probePort ?? probeRunningBrowser;
     const kill = opts.killPid ?? terminateBrowserProcess;
-    const activeProfiles = opts.getActiveProfileIds ? new Set(opts.getActiveProfileIds()) : null;
+    const activeAccounts = opts.getActiveAccountIds ? new Set(opts.getActiveAccountIds()) : null;
 
-    const candidates: Array<{ profileId: string; statePath: string }> = [];
-    const profilesRoot = join(resolvedLmcHome, 'browser-profiles');
-    if (existsSync(profilesRoot)) {
+    const candidates: Array<{ accountId: string; statePath: string }> = [];
+    const sharedProfilesRoot = join(resolvedLmcHome, 'shared-profiles');
+    if (existsSync(sharedProfilesRoot)) {
         try {
-            for (const entry of readdirSync(profilesRoot, { withFileTypes: true })) {
+            for (const entry of readdirSync(sharedProfilesRoot, { withFileTypes: true })) {
                 if (!entry.isDirectory()) continue;
-                const statePath = join(profilesRoot, entry.name, 'browser-instance.json');
+                const statePath = join(sharedProfilesRoot, entry.name, 'browser-instance.json');
                 if (existsSync(statePath)) {
-                    candidates.push({ profileId: entry.name, statePath });
+                    candidates.push({ accountId: entry.name, statePath });
                 }
             }
         } catch {
             // Ignore unreadable directory.
         }
     }
+    const ownerState = join(resolvedLmcHome, 'browser-profiles', 'owner-default', 'browser-instance.json');
+    if (existsSync(ownerState)) {
+        candidates.push({ accountId: OWNER_BROWSER_KEY, statePath: ownerState });
+    }
 
-    const reapedProfiles: string[] = [];
-    const cleanedStaleProfiles: string[] = [];
+    const reapedAccountIds: string[] = [];
+    const cleanedStaleIds: string[] = [];
 
-    for (const { profileId, statePath } of candidates) {
-        const launchKey = `${resolvedLmcHome}::${profileId}`;
+    for (const { accountId, statePath } of candidates) {
+        const launchKey = `${resolvedLmcHome}::${accountId}`;
         if (inFlightLaunches.has(launchKey)) continue;
-        if ((activeHandoffCounts.get(profileId) ?? 0) > 0) continue;
-        if (activeProfiles && activeProfiles.has(profileId)) continue;
+        if ((activeHandoffCounts.get(accountId) ?? 0) > 0) continue;
+        if (activeAccounts && activeAccounts.has(accountId)) continue;
         let state: Partial<StoredBrowserState>;
         try {
             const parsed = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -278,32 +248,32 @@ export async function reapIdleIsolatedBrowsers(opts: {
             : null;
         if (!liveWs) {
             try { unlinkSync(statePath); } catch {}
-            cleanedStaleProfiles.push(profileId);
+            cleanedStaleIds.push(accountId);
             continue;
         }
         // Guard against PID reuse or port re-binding by another browser instance:
         // only kill state.pid when the live wsEndpoint matches the recorded instance.
         if (typeof state.wsEndpoint === 'string' && state.wsEndpoint && liveWs !== state.wsEndpoint) {
             try { unlinkSync(statePath); } catch {}
-            cleanedStaleProfiles.push(profileId);
+            cleanedStaleIds.push(accountId);
             continue;
         }
         if (typeof state.pid === 'number' && state.pid > 0) {
             kill(state.pid);
         }
         try { unlinkSync(statePath); } catch {}
-        reapedProfiles.push(profileId);
-        logger.debug(`[sharedBrowserManager] Reaped idle isolated browser profile "${profileId}" (idle ${Math.round((now - lastActive) / 60000)}m; profile preserved)`);
+        reapedAccountIds.push(accountId);
+        logger.debug(`[sharedBrowserManager] Reaped idle isolated browser for ${accountId} (idle ${Math.round((now - lastActive) / 60000)}m; profile preserved)`);
     }
 
-    return { reapedProfiles, cleanedStaleProfiles };
+    return { reapedAccountIds, cleanedStaleIds };
 }
 
 export function startIsolatedBrowserIdleReaper(opts: {
     lmcHomeDir?: string;
     idleTimeoutMs?: number;
     intervalMs?: number;
-    getActiveProfileIds?: () => Set<string> | Iterable<string>;
+    getActiveAccountIds?: () => Set<string> | Iterable<string>;
 } = {}): () => void {
     const idleTimeoutMs = resolveIsolatedBrowserIdleTimeoutMs(opts.idleTimeoutMs);
     if (idleTimeoutMs <= 0) return () => {};
@@ -312,7 +282,7 @@ export function startIsolatedBrowserIdleReaper(opts: {
         void reapIdleIsolatedBrowsers({
             lmcHomeDir: opts.lmcHomeDir,
             idleTimeoutMs,
-            getActiveProfileIds: opts.getActiveProfileIds,
+            getActiveAccountIds: opts.getActiveAccountIds,
         }).catch((error) => {
             logger.debug('[sharedBrowserManager] Idle browser reaper tick error:', error);
         });
@@ -320,6 +290,48 @@ export function startIsolatedBrowserIdleReaper(opts: {
     timer.unref();
     return () => {
         clearInterval(timer);
+    };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+export function getIsolatedBrowserPaths(
+    accountId: string,
+    lmcHomeDir?: string,
+    accountUsername?: string,
+    hostHomeDir?: string,
+): {
+    rootDir: string;
+    profileDir: string;
+    downloadsDir: string;
+    configPath: string;
+    statePath: string;
+} {
+    const resolvedLmcHome = resolve(lmcHomeDir ?? configuration.lmcHomeDir);
+    if (accountId === OWNER_BROWSER_KEY) {
+        const rootDir = join(resolvedLmcHome, 'browser-profiles', 'owner-default');
+        return {
+            rootDir,
+            profileDir: join(rootDir, 'chrome-profile'),
+            downloadsDir: join(rootDir, 'downloads'),
+            configPath: join(rootDir, 'browser-config.json'),
+            statePath: join(rootDir, 'browser-instance.json'),
+        };
+    }
+    const resolved = resolveSharedAccountBrowserPaths({
+        accountId,
+        accountUsername,
+        lmcHomeDir: resolvedLmcHome,
+        hostHomeDir,
+    });
+    return {
+        rootDir: resolved.userRoot,
+        profileDir: resolved.profileDir,
+        downloadsDir: resolved.downloadsDir,
+        configPath: resolved.configPath,
+        statePath: resolved.statePath,
     };
 }
 
@@ -464,32 +476,40 @@ async function probeRunningBrowser(port: number): Promise<string | null> {
     return info.webSocketDebuggerUrl;
 }
 
-async function launchIsolatedBrowser(opts: {
-    lmcHomeDir?: string;
-    profileId?: string;
-    executablePath?: string;
-    preferredPort?: number;
-} = {}): Promise<IsolatedBrowserInstance> {
+async function launchIsolatedBrowser(
+    accountId: string,
+    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string } = {},
+): Promise<IsolatedBrowserInstance> {
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
     const executable = discoverChromeExecutable(opts.executablePath);
-    const { profileId, profileDir, downloadsDir, statePath } = getIsolatedBrowserPaths({
-        lmcHomeDir: resolvedLmcHome,
-        profileId: opts.profileId,
-    });
+    const mcpScript = discoverChromeDevtoolsMcpScript(opts.hostHomeDir);
+    const { profileDir, statePath } = accountId === OWNER_BROWSER_KEY
+        ? getIsolatedBrowserPaths(accountId, resolvedLmcHome, opts.accountUsername, opts.hostHomeDir)
+        : provisionSharedAccountBrowserProfile({
+            accountId,
+            accountUsername: opts.accountUsername,
+            lmcHomeDir: resolvedLmcHome,
+            hostHomeDir: opts.hostHomeDir,
+            executablePath: executable,
+            mcpScript,
+        });
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-    mkdirSync(downloadsDir, { recursive: true, mode: 0o700 });
 
-    // Reuse an already-running persistent browser so concurrent sessions share
-    // the exact same profile cleanly without SingletonLock conflicts.
+    // Reuse an already-running persistent browser for this account so concurrent
+    // sessions share the exact same profile cleanly without SingletonLock conflicts.
     if (existsSync(statePath)) {
         try {
             const raw = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<StoredBrowserState>;
             if (typeof raw.port === 'number' && raw.port > 0 && (!raw.profileDir || resolve(raw.profileDir) === resolve(profileDir))) {
                 const ws = await probeRunningBrowser(raw.port);
                 if (ws) {
-                    touchIsolatedBrowser({ lmcHomeDir: resolvedLmcHome, profileId });
+                    touchIsolatedBrowser(accountId, {
+                        lmcHomeDir: resolvedLmcHome,
+                        hostHomeDir: opts.hostHomeDir,
+                        accountUsername: opts.accountUsername,
+                    });
                     return {
-                        profileId,
+                        accountId,
                         port: raw.port,
                         browserUrl: `http://127.0.0.1:${raw.port}`,
                         wsEndpoint: ws,
@@ -504,12 +524,15 @@ async function launchIsolatedBrowser(opts: {
     }
 
     if (!executable) {
-        throw new Error('未在本机找到可用的 Chrome / Chromium 浏览器，无法启动隔离浏览器');
+        throw new Error('未在宿主机找到可用的 Chrome / Chromium 浏览器，无法启动隔离浏览器');
     }
 
-    const envPortRaw = Number(process.env.LMC_ISOLATED_BROWSER_PORT ?? '');
-    const preferredPort = opts.preferredPort ?? (Number.isInteger(envPortRaw) && envPortRaw >= 1024 && envPortRaw <= 65535 ? envPortRaw : undefined);
+    const preferredPort = accountId === OWNER_BROWSER_KEY
+        ? undefined
+        : deriveSharedAccountPortRange(accountId, resolvedLmcHome).end;
     const port = await allocatePreferredOrFreeLocalPort(preferredPort);
+    const hostBrowserAntiRisk = resolveHostNetworkBrowserOptions(resolvedLmcHome);
+    applyChromeProfileAntiRiskPreferences(profileDir, hostBrowserAntiRisk.blockGeolocation);
     const args = [
         `--user-data-dir=${profileDir}`,
         '--remote-debugging-address=127.0.0.1',
@@ -522,6 +545,7 @@ async function launchIsolatedBrowser(opts: {
         '--disable-renderer-backgrounding',
         '--disable-dev-shm-usage',
         '--disable-file-system',
+        ...hostBrowserAntiRisk.extraArgs,
         'about:blank',
     ];
 
@@ -529,6 +553,9 @@ async function launchIsolatedBrowser(opts: {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
+        ...(Object.keys(hostBrowserAntiRisk.env).length > 0
+            ? { env: { ...process.env, ...hostBrowserAntiRisk.env } }
+            : {}),
     });
     child.unref();
 
@@ -557,9 +584,9 @@ async function launchIsolatedBrowser(opts: {
     };
     writeBrowserStateAtomic(statePath, state);
 
-    logger.debug(`[sharedBrowserManager] Isolated browser ready (${profileId}) on 127.0.0.1:${port}`);
+    logger.debug(`[sharedBrowserManager] Isolated browser ready for ${accountId} on 127.0.0.1:${port}`);
     return {
-        profileId,
+        accountId,
         port,
         browserUrl: `http://127.0.0.1:${port}`,
         wsEndpoint,
@@ -569,20 +596,17 @@ async function launchIsolatedBrowser(opts: {
 }
 
 /**
- * Ensure a persistent isolated Chrome instance is running locally.
- * Concurrent calls for the same profile coalesce onto a single launch promise.
+ * Ensure a persistent, per-account isolated Chrome instance is running locally.
+ * Concurrent calls for the same account coalesce onto a single launch promise.
  */
-export async function ensureIsolatedBrowser(opts: {
-    lmcHomeDir?: string;
-    profileId?: string;
-    executablePath?: string;
-    preferredPort?: number;
-} = {}): Promise<IsolatedBrowserInstance> {
-    const profileId = normalizeProfileId(opts.profileId);
-    const key = `${resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir)}::${profileId}`;
+export async function ensureIsolatedBrowser(
+    accountId: string,
+    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string } = {},
+): Promise<IsolatedBrowserInstance> {
+    const key = `${resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir)}::${accountId}`;
     const existing = inFlightLaunches.get(key);
     if (existing) return existing;
-    const promise = launchIsolatedBrowser({ ...opts, profileId }).finally(() => {
+    const promise = launchIsolatedBrowser(accountId, opts).finally(() => {
         inFlightLaunches.delete(key);
     });
     inFlightLaunches.set(key, promise);

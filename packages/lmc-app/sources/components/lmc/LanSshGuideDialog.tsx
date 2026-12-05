@@ -8,11 +8,13 @@ import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
 import {
     fetchMachineLanSshStatus,
+    fetchSharedMachines,
     removeMachineLanSsh,
     testAndSaveMachineLanSsh,
     type LanSshDeviceEntry,
     type LanSshDeviceOs,
     type MachineLanSshStatus,
+    type SharedMachineSummary,
 } from '@/sync/apiAccounts';
 import { useAllMachines } from '@/sync/storage';
 import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
@@ -27,6 +29,7 @@ interface HostOption {
     label: string;
     platform: string;
     active: boolean;
+    shared: boolean;
 }
 
 interface LanSshDraftRow {
@@ -82,6 +85,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     const zh = isChineseLanguage(getCurrentLanguage());
     const ownedMachines = useAllMachines({ includeOffline: true });
 
+    const [sharedMachines, setSharedMachines] = React.useState<SharedMachineSummary[]>([]);
+    const [loadingHosts, setLoadingHosts] = React.useState(true);
     const [selectedHostId, setSelectedHostId] = React.useState<string>('');
     const [sshStatus, setSshStatus] = React.useState<MachineLanSshStatus | null>(null);
     const [loadingStatus, setLoadingStatus] = React.useState(false);
@@ -105,16 +110,46 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         detail?: string;
     } | null>(null);
 
+    React.useEffect(() => {
+        let active = true;
+        setLoadingHosts(true);
+        void fetchSharedMachines()
+            .then((res) => {
+                if (active) setSharedMachines(res.machines.filter((m) => m.canExecute));
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (active) setLoadingHosts(false);
+            });
+        return () => {
+            active = false;
+        };
+    }, []);
+
     const hostOptions = React.useMemo<HostOption[]>(() => {
-        return ownedMachines
-            .map((m) => ({
+        const byId = new Map<string, HostOption>();
+        for (const m of ownedMachines) {
+            byId.set(m.id, {
                 id: m.id,
                 label: machineDisplayName(m, m.id),
                 platform: m.metadata?.platform ?? '',
                 active: Boolean(m.active),
-            }))
-            .sort((a, b) => Number(b.active) - Number(a.active) || a.label.localeCompare(b.label));
-    }, [ownedMachines]);
+                shared: false,
+            });
+        }
+        for (const sm of sharedMachines) {
+            if (!byId.has(sm.id)) {
+                byId.set(sm.id, {
+                    id: sm.id,
+                    label: sm.displayName || sm.name || sm.host || sm.id,
+                    platform: sm.platform || '',
+                    active: Boolean(sm.active),
+                    shared: true,
+                });
+            }
+        }
+        return Array.from(byId.values()).sort((a, b) => Number(b.active) - Number(a.active) || a.label.localeCompare(b.label));
+    }, [ownedMachines, sharedMachines]);
 
     React.useEffect(() => {
         if (hostOptions.length === 0) return;
@@ -514,7 +549,11 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 {/* Step 1: Select Host & Copy Dedicated Public Key */}
                 <View style={cardStyle}>
                     {renderStepBadge(1, t('lmc.lanSsh.step1Title'))}
-                    {hostOptions.length === 0 ? (
+                    {loadingHosts && hostOptions.length === 0 ? (
+                        <View style={{ paddingVertical: 12, alignItems: 'center' }}>
+                            <ActivityIndicator size="small" color={brandInk} />
+                        </View>
+                    ) : hostOptions.length === 0 ? (
                         <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
                             {t('lmc.lanSsh.noHosts')}
                         </Text>

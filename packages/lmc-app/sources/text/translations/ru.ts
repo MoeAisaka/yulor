@@ -1995,7 +1995,7 @@ export const ru: TranslationStructure = {
             settingsRamEstimate: ({ gb, total }: { gb: string; total: number }) => `При ~0,5 ГБ на сессию полная нагрузка (${total}) займёт около ${gb} ГБ ОЗУ.`,
             settingsRamUnlimitedNote: 'Общий лимит машины отключён; следите за свободной ОЗУ при высокой нагрузке.',
             settingsTotalOrderWarning: 'Примечание: лимит аккаунта выше общего лимита машины — сначала сработает общий лимит.',
-            settingsResetDefault: 'Сбросить (6/12/30)',
+            settingsResetDefault: 'Сбросить (Без лимита)',
             settingsSaved: 'Лимиты сохранены и сразу применены',
             settingsUpgradeRequired: 'Сначала обновите Agent на этом устройстве для удалённой настройки лимитов',
         },

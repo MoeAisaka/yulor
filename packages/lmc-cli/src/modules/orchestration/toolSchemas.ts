@@ -13,9 +13,9 @@ export const spawnWorkerSchema = {
     duty: z.string().min(1).max(12).describe('The worker\'s job in a word or two, shown as the 【…】 prefix of its title: 编码, 评审, 回归部署 …'),
     name: z.string().max(60).optional().describe('The rest of the title after the duty. Defaults to the directory name.'),
     directory: z.string().optional().describe('Working directory for the worker. Defaults to this session\'s own directory. On another machine, give a path that exists there.'),
-    agent: z.enum(['claude', 'codex', 'agy']).optional().describe('Engine: claude (Claude Code, default), codex, or agy (Antigravity).'),
-    model: z.string().trim().min(1).describe('Explicit execution model; no inherited/default model. DIRECT is the default route.'),
-    effort: z.string().trim().min(1).describe('Explicit reasoning effort for this executor.'),
+    agent: z.enum(['claude', 'codex', 'agy']).optional().describe('Engine: claude (Claude Code, default), codex, or agy (Antigravity). Check list_machines / get_quota_status first to pick a healthy CLI with quota headroom.'),
+    model: z.string().trim().min(1).describe('Explicit execution model ID from the target machine\'s modelCatalogs (via list_machines / get_quota_status); no inherited/default model. DIRECT is the default route.'),
+    effort: z.string().trim().min(1).describe('Explicit reasoning effort supported by the chosen model (from modelCatalogs / effortsByModel).'),
     permission_mode: z.string().optional().describe('Permission mode for the worker, e.g. bypassPermissions (Claude) or yolo (Codex). Default: the engine\'s own default, which will stop to ask.'),
     machine: z.string().optional().describe('Machine id or machine name (as list_sessions shows it). Omit for this machine. Another machine\'s worker is started by an app on the account; expect a short delay and a message when it is up.'),
     isolation: z.enum(['shared', 'worktree']).optional().describe('Directory isolation mode: "shared" (default, reuses directory) or "worktree" (creates an isolated Git worktree branch automatically so parallel workers never collide on uncommitted files).'),
@@ -81,7 +81,7 @@ export const reviewReportSchema = {
 export const ORCHESTRATION_TOOL_DEFS: Record<OrchestrationToolName, { title: string; description: string; inputSchema: Record<string, z.ZodTypeAny> }> = {
     spawn_worker: {
         title: 'Start Or Wake A Worker Session',
-        description: 'Get a bound worker session for the given duty (titled 【duty】name). Every user session is a Hub by default. Wake-first reuse: automatically reuses an idle live 【duty】 worker or wakes an auto-archived 【duty】 worker (preserving its native context) before spawning a new one. Workers auto-archive 45s after review_report(accepted) (or 3m idle after report_task). Pass force: true only when you intentionally need an additional parallel worker of the same duty.',
+        description: 'Get a bound worker session for the given duty (titled 【duty】name). Every user session is a Hub by default. Inspect `list_machines` / `get_quota_status` first to check current account & host concurrency headroom alongside CLI availability (`claude`/`codex`/`agy`), exact catalog `model`, supported `effort`, and quota headroom. Prefer reusing/waking existing workers, avoid spawning redundant parallel workers when concurrency slots or host headroom are tight, and close completed tasks promptly with `review_report(accepted)` so workers auto-archive (45s after accepted review, or 3m idle after report_task) and release concurrency slots/RAM. CLI-aware wake-first reuse matches the requested `agent`; switching CLI for the same duty wakes or spawns a worker on the requested CLI instead of reusing a different-CLI live worker. Pass force: true only when you intentionally need an additional parallel worker of the same duty and CLI.',
         inputSchema: spawnWorkerSchema,
     },
     assign_task: {

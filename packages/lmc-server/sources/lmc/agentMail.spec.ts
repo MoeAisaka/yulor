@@ -111,30 +111,44 @@ describe('v3 recipient acknowledgements', () => {
         expect((await ack(Array.from({ length: 21 }, (_, i) => 'id-' + i))).statusCode).toBe(400);
         expect((await ack(['id'], 'missing')).statusCode).toBe(404);
     });
-    it('rejects non-device credentials on agent mail endpoints', async () => {
-        verifyTokenMock.mockImplementation(async (token: string) => token === 'web-tok'
-            ? { kind: 'web', userId: 'account' }
-            : token === 'sess-tok'
-                ? { kind: 'session', userId: 'account', extras: { sessionId: 'worker', machineId: 'mach-1' } }
-                : { kind: 'device', userId: 'account' });
+    it('supports session-scoped tokens strictly bound to their own sessionId', async () => {
+        verifyTokenMock.mockImplementation(async (token: string) => token === 'sess-worker'
+            ? { kind: 'session', userId: 'account', extras: { sessionId: 'worker', machineId: 'mach-1' } }
+            : { kind: 'device', userId: 'account' });
+        const workerHeaders = { authorization: 'Bearer sess-worker' };
 
-        for (const token of ['web-tok', 'sess-tok']) {
-            const headers = { authorization: `Bearer ${token}` };
-            expect((await app.inject({ method: 'GET', url: '/v1/lmc/agent/channel-key', headers })).statusCode).toBe(401);
-            expect((await app.inject({
-                method: 'POST',
-                url: '/v1/lmc/agent/mail',
-                headers,
-                payload: { fromSessionId: 'worker', toSessionId: 'hub', body: 'hi', hop: 1 },
-            })).statusCode).toBe(401);
-            expect((await app.inject({ method: 'GET', url: '/v1/lmc/agent/mail?sessionId=hub', headers })).statusCode).toBe(401);
-            expect((await app.inject({
-                method: 'POST',
-                url: '/v1/lmc/agent/mail/ack',
-                headers,
-                payload: { sessionId: 'hub', ids: ['id-1'] },
-            })).statusCode).toBe(401);
-        }
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/agent/channel-key', headers: workerHeaders })).statusCode).toBe(200);
+        // Worker can send mail FROM itself to hub
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/agent/mail',
+            headers: workerHeaders,
+            payload: { fromSessionId: 'worker', toSessionId: 'hub', body: 'hi', hop: 1 },
+        })).statusCode).toBe(200);
+        // Worker CANNOT spoof hub as sender or read/ack hub's mailbox
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/agent/mail',
+            headers: workerHeaders,
+            payload: { fromSessionId: 'hub', toSessionId: 'worker', body: 'spoof', hop: 1 },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/agent/mail?sessionId=hub',
+            headers: workerHeaders,
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/agent/mail/ack',
+            headers: workerHeaders,
+            payload: { sessionId: 'hub', ids: ['id-1'] },
+        })).statusCode).toBe(403);
+        // Worker CAN read its own mailbox
+        expect((await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/agent/mail?sessionId=worker',
+            headers: workerHeaders,
+        })).statusCode).toBe(200);
 
         verifyTokenMock.mockImplementation(async () => ({ kind: 'device', userId: 'account' }));
     });

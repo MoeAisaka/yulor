@@ -8,13 +8,14 @@ import { openAccountMenu } from './AccountMenu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { useAllMachines, useIsDataReady, useProfile, useSetting } from '@/sync/storage';
+import { useAllMachines, useIsDataReady, useProfile, useSetting, useSharedMachines } from '@/sync/storage';
 import { filterVisibleQuotaProviders } from '@/sync/quotaDisplay';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
 import { machineAgentVersion } from '@/utils/lmc/deviceEngineGroups';
 import { t } from '@/text';
 import { useAccountQuota } from '@/sync/useAccountQuota';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { QuotaRings } from './QuotaRings';
 
 const styles = StyleSheet.create((theme) => ({
@@ -42,26 +43,37 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     const rowRef = React.useRef<View>(null);
     const profile = useProfile();
     const machines = useAllMachines({ includeOffline: true });
+    const sharedMachines = useSharedMachines({ includeOffline: true });
     const isDataReady = useIsDataReady();
-    const quota = useAccountQuota({ enabled: true });
+    const currentAccount = useCurrentLmcAccount();
+    const showQuota = currentAccount.showQuota;
+    const quota = useAccountQuota({ enabled: showQuota });
     const hiddenQuotaProviders = useSetting('hiddenQuotaProviders');
     const [rowWidth, setRowWidth] = React.useState(0);
+    const ownIds = new Set(machines.map((m) => m.id));
     const onlineOwn = machines.filter((m) => m.active);
-    const onlineCount = onlineOwn.length;
-    const displayName = getDisplayName(profile) || 'Yulor';
+    const onlineShared = sharedMachines.filter((m) => m.active && !ownIds.has(m.id));
+    const onlineCount = onlineOwn.length + onlineShared.length;
+    const profileDisplayName = getDisplayName(profile);
+    const displayName = profileDisplayName || currentAccount.username || 'Yulor';
     const avatarUrl = getAvatarUrl(profile);
     const versions = new Set(onlineOwn.map(machineAgentVersion).filter(Boolean) as string[]);
     const versionText = versions.size === 1 ? `Agent ${[...versions][0]}` : versions.size > 1 ? t('lmc.menu.agentVersionMismatch') : null;
     // "0 devices online" during hydration reads as a failure; say nothing yet.
     // With the quota rings in the row there is room only for what cannot be
     // read elsewhere: the device count, and a version mismatch if there is one.
-    const withRings = filterVisibleQuotaProviders(quota.snapshot?.providers, hiddenQuotaProviders).length > 0;
+    const withRings = showQuota && filterVisibleQuotaProviders(quota.snapshot?.providers, hiddenQuotaProviders).length > 0;
     const onlineLabel = t('lmc.menu.devicesOnline', { count: onlineCount });
+    const handleLabel = currentAccount.username && displayName !== currentAccount.username
+        ? `@${currentAccount.username}`
+        : (!showQuota && currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null);
     const subtitle = isDataReady
         ? (withRings
             ? [versions.size > 1 ? versionText : null, onlineLabel]
-            : [t('lmc.menu.settings'), versionText, onlineLabel]).filter(Boolean).join(' · ')
-        : t('lmc.menu.settings');
+            : showQuota
+                ? [t('lmc.menu.settings'), versionText, onlineLabel]
+                : [handleLabel, onlineLabel]).filter(Boolean).join(' · ')
+        : (handleLabel || t('lmc.menu.settings'));
 
     return (
         <Pressable
@@ -99,8 +111,10 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
                 <Text numberOfLines={1} style={styles.name}>{displayName}</Text>
                 <Text numberOfLines={1} style={styles.sub}>{subtitle}</Text>
             </View>
-            {/* Narrow rows keep the rings and drop the figures (D23). */}
-            <QuotaRings snapshot={quota.snapshot} now={quota.now} showPercent={rowWidth >= 300} hiddenProviders={hiddenQuotaProviders} />
+            {/* Narrow rows keep the rings and drop the figures (D23). Non-admin members never see quota cards/rings. */}
+            {showQuota && (
+                <QuotaRings snapshot={quota.snapshot} now={quota.now} showPercent={rowWidth >= 300} hiddenProviders={hiddenQuotaProviders} />
+            )}
             <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
         </Pressable>
     );

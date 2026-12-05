@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { db } from '@/storage/db';
 import { lmcAuth } from './auth';
+import { parseRuntimeScope } from './access/runtimeScope';
 import { AGENT_MAIL_RECEIPT_PROTOCOL } from 'lmc-wire';
 
 /**
@@ -23,10 +24,18 @@ const MAX_BODY = 64 * 1024;
 
 const bearer = (request: FastifyRequest) => request.headers.authorization?.replace(/^Bearer /, '') || '';
 
-async function agentAccount(request: FastifyRequest): Promise<string | null> {
+async function agentAccount(request: FastifyRequest): Promise<{ accountId: string; scopedSessionId: string | null } | null> {
     const verified = await lmcAuth.verifyToken(bearer(request));
-    if (!verified || verified.kind !== 'device') return null;
-    return verified.userId;
+    if (!verified) return null;
+    if (verified.kind === 'device') {
+        return { accountId: verified.userId, scopedSessionId: null };
+    }
+    if (verified.kind === 'session') {
+        const scope = parseRuntimeScope(verified.extras);
+        if (!scope) return null;
+        return { accountId: verified.userId, scopedSessionId: scope.sessionId };
+    }
+    return null;
 }
 
 /** Sessions an agent may name: only ones on its own account. */
@@ -36,32 +45,35 @@ async function ownSession(accountId: string, sessionId: string) {
 
 export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
     app.get('/v1/lmc/agent/channel-key', async (request, reply) => {
-        const accountId = await agentAccount(request);
-        if (!accountId) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
-        const key = await lmcAuth.agentChannelKey(accountId);
+        const auth = await agentAccount(request);
+        if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
+        const key = await lmcAuth.agentChannelKey(auth.accountId);
         if (!key) return reply.code(404).send({ error: 'This account has no channel key' });
         return { key, mailProtocol: AGENT_MAIL_RECEIPT_PROTOCOL };
     });
 
     app.put('/v1/lmc/agent/directory', async (request, reply) => {
-        const accountId = await agentAccount(request);
-        if (!accountId) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
+        const auth = await agentAccount(request);
+        if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
         const parsed = z.object({ sessionId: z.string().min(1).max(64), body: z.string().max(MAX_BODY) }).safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: 'Invalid directory entry' });
-        if (!await ownSession(accountId, parsed.data.sessionId)) return reply.code(404).send({ error: 'Unknown session' });
+        if (auth.scopedSessionId && parsed.data.sessionId !== auth.scopedSessionId) {
+            return reply.code(403).send({ error: 'Session credential cannot update another session directory' });
+        }
+        if (!await ownSession(auth.accountId, parsed.data.sessionId)) return reply.code(404).send({ error: 'Unknown session' });
         await db.agentDirectoryEntry.upsert({
             where: { sessionId: parsed.data.sessionId },
-            create: { accountId, sessionId: parsed.data.sessionId, body: parsed.data.body },
+            create: { accountId: auth.accountId, sessionId: parsed.data.sessionId, body: parsed.data.body },
             update: { body: parsed.data.body },
         });
         return { success: true };
     });
 
     app.get('/v1/lmc/agent/directory', async (request, reply) => {
-        const accountId = await agentAccount(request);
-        if (!accountId) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
+        const auth = await agentAccount(request);
+        if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
         const entries = await db.agentDirectoryEntry.findMany({
-            where: { accountId },
+            where: { accountId: auth.accountId },
             select: { sessionId: true, body: true, updatedAt: true },
             orderBy: { updatedAt: 'desc' },
             take: 200,
@@ -69,15 +81,15 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
         // Only sessions that are still live: a directory full of finished
         // sessions would have agents writing to nobody.
         const live = new Set((await db.session.findMany({
-            where: { accountId, active: true, id: { in: entries.map((entry) => entry.sessionId) } },
+            where: { accountId: auth.accountId, active: true, id: { in: entries.map((entry) => entry.sessionId) } },
             select: { id: true },
         })).map((session) => session.id));
         return { entries: entries.filter((entry) => live.has(entry.sessionId)) };
     });
 
     app.post('/v1/lmc/agent/mail', async (request, reply) => {
-        const accountId = await agentAccount(request);
-        if (!accountId) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
+        const auth = await agentAccount(request);
+        if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
         const parsed = z.object({
             toSessionId: z.string().min(1).max(64),
             fromSessionId: z.string().min(1).max(64),
@@ -87,35 +99,41 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
         }).safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: 'Invalid message' });
         const { toSessionId, fromSessionId, body, hop, idempotencyKey } = parsed.data;
+        if (auth.scopedSessionId && fromSessionId !== auth.scopedSessionId) {
+            return reply.code(403).send({ error: 'Session credential cannot send mail as another session' });
+        }
         if (toSessionId === fromSessionId) return reply.code(400).send({ error: 'A session cannot write to itself' });
-        if (!await ownSession(accountId, toSessionId)) return reply.code(404).send({ error: 'Unknown recipient' });
-        if (!await ownSession(accountId, fromSessionId)) return reply.code(404).send({ error: 'Unknown sender' });
+        if (!await ownSession(auth.accountId, toSessionId)) return reply.code(404).send({ error: 'Unknown recipient' });
+        if (!await ownSession(auth.accountId, fromSessionId)) return reply.code(404).send({ error: 'Unknown sender' });
         // Reuse the existing primary-key constraint. Keep delivered rows as tombstones;
         // neither a process restart nor a board's 40-row limit expires report identity.
         const id = idempotencyKey ? 'mail-' + createHash('sha256')
-            .update(JSON.stringify([accountId, fromSessionId, toSessionId, idempotencyKey])).digest('hex') : undefined;
+            .update(JSON.stringify([auth.accountId, fromSessionId, toSessionId, idempotencyKey])).digest('hex') : undefined;
         try {
-            const mail = await db.agentMail.create({ data: { ...(id ? { id } : {}), accountId, toSessionId, fromSessionId, body, hop } });
+            const mail = await db.agentMail.create({ data: { ...(id ? { id } : {}), accountId: auth.accountId, toSessionId, fromSessionId, body, hop } });
             return { id: mail.id, duplicate: false };
         } catch (error) {
             if (!id || (error as { code?: string }).code !== 'P2002') throw error;
             const existing = await db.agentMail.findUnique({ where: { id } });
-            if (!existing || existing.accountId !== accountId || existing.fromSessionId !== fromSessionId || existing.toSessionId !== toSessionId) throw error;
+            if (!existing || existing.accountId !== auth.accountId || existing.fromSessionId !== fromSessionId || existing.toSessionId !== toSessionId) throw error;
             return { id: existing.id, duplicate: true };
         }
     });
 
     app.get('/v1/lmc/agent/mail', async (request, reply) => {
-        const accountId = await agentAccount(request);
-        if (!accountId) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
+        const auth = await agentAccount(request);
+        if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
         const parsed = z.object({
             sessionId: z.string().min(1).max(64),
             mailProtocol: z.coerce.number().int().min(1).max(AGENT_MAIL_RECEIPT_PROTOCOL).optional(),
         }).safeParse(request.query);
         if (!parsed.success) return reply.code(400).send({ error: 'Invalid request' });
-        if (!await ownSession(accountId, parsed.data.sessionId)) return reply.code(404).send({ error: 'Unknown recipient' });
+        if (auth.scopedSessionId && parsed.data.sessionId !== auth.scopedSessionId) {
+            return reply.code(403).send({ error: 'Session credential cannot read another session mailbox' });
+        }
+        if (!await ownSession(auth.accountId, parsed.data.sessionId)) return reply.code(404).send({ error: 'Unknown recipient' });
         const pending = await db.agentMail.findMany({
-            where: { accountId, toSessionId: parsed.data.sessionId, deliveredAt: null },
+            where: { accountId: auth.accountId, toSessionId: parsed.data.sessionId, deliveredAt: null },
             orderBy: { createdAt: 'asc' },
             take: 20,
         });
@@ -128,7 +146,7 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
             // Older recipients cannot suppress redelivery durably. Preserve
             // their take-and-mark contract until they upgrade.
             const result = await db.agentMail.updateMany({
-                where: { id: mail.id, accountId, toSessionId: parsed.data.sessionId, deliveredAt: null },
+                where: { id: mail.id, accountId: auth.accountId, toSessionId: parsed.data.sessionId, deliveredAt: null },
                 data: { deliveredAt: new Date() },
             });
             if (result.count === 1) claimed.push(mail);
@@ -146,22 +164,25 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
     });
 
     app.post('/v1/lmc/agent/mail/ack', async (request, reply) => {
-        const accountId = await agentAccount(request);
-        if (!accountId) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
+        const auth = await agentAccount(request);
+        if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
         const parsed = z.object({
             sessionId: z.string().min(1).max(64),
             ids: z.array(z.string().min(1).max(128)).min(1).max(20),
         }).safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: 'Invalid acknowledgement' });
         const { sessionId } = parsed.data;
-        if (!await ownSession(accountId, sessionId)) return reply.code(404).send({ error: 'Unknown recipient' });
+        if (auth.scopedSessionId && sessionId !== auth.scopedSessionId) {
+            return reply.code(403).send({ error: 'Session credential cannot acknowledge another session mailbox' });
+        }
+        if (!await ownSession(auth.accountId, sessionId)) return reply.code(404).send({ error: 'Unknown recipient' });
         const ids = [...new Set(parsed.data.ids)];
         // Check the whole batch before changing any row. Delivered tombstones
         // count too, so a lost ACK response can be retried without side effects.
-        const owned = await db.agentMail.findMany({ where: { accountId, toSessionId: sessionId, id: { in: ids } }, select: { id: true } });
+        const owned = await db.agentMail.findMany({ where: { accountId: auth.accountId, toSessionId: sessionId, id: { in: ids } }, select: { id: true } });
         if (owned.length !== ids.length) return reply.code(403).send({ error: 'Mail does not belong to this recipient' });
         await db.agentMail.updateMany({
-            where: { accountId, toSessionId: sessionId, id: { in: ids }, deliveredAt: null },
+            where: { accountId: auth.accountId, toSessionId: sessionId, id: { in: ids }, deliveredAt: null },
             data: { deliveredAt: new Date() },
         });
         return { acknowledged: ids };

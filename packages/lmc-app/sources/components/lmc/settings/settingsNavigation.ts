@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { SharingPolicy } from '@/sync/apiAccounts';
 
 export interface SettingsSubpageInput {
     key: string;
@@ -15,7 +16,14 @@ export interface SettingsNavigationController {
     closeSettings: () => void;
     openChangelog: () => void;
     openMachineDetails: (machineId: string) => void;
+    openMembers: () => void;
     openLanSshGuide: () => void;
+    openResourceSharingList: (ownerId?: string, ownerLabel?: string) => void;
+    openResourceSharing: (
+        kind: string,
+        id: string,
+        options?: { onSaved?: (policy: SharingPolicy) => void },
+    ) => void;
 }
 
 export const SettingsNavigationContext = React.createContext<SettingsNavigationController | null>(null);

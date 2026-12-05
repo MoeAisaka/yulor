@@ -1,0 +1,235 @@
+import { vi, describe, expect, it } from 'vitest';
+vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
+import type { Session } from '@/sync/storageTypes';
+import { partitionSessionsByAccount } from './accountSessionGroups';
+
+function makeSession(overrides: Partial<Session> & { id: string }): Session {
+    return {
+        id: overrides.id,
+        seq: 1,
+        createdAt: overrides.createdAt ?? 1_700_000_000_000,
+        updatedAt: overrides.updatedAt ?? 1_700_000_000_000,
+        active: overrides.active ?? true,
+        activeAt: overrides.activeAt ?? 1_700_000_000_000,
+        metadata: overrides.metadata ?? {
+            path: '/workspace',
+            host: 'MacMini',
+            machineId: 'machine-1',
+            flavor: 'agy',
+            name: overrides.id,
+        },
+        metadataVersion: 1,
+        agentState: null,
+        agentStateVersion: 1,
+        thinking: false,
+        thinkingAt: 0,
+        presence: 'online',
+        ownerAccountId: overrides.ownerAccountId,
+        shared: overrides.shared,
+        accessActions: overrides.accessActions,
+    };
+}
+
+describe('partitionSessionsByAccount', () => {
+    const memberNameById = {
+        admin: 'owner',
+        m1: 'alice',
+        m2: 'bob',
+    };
+
+    it('partitions all 5 sharing cases cleanly with zero duplicates and preserves Hub groups', () => {
+        const ownPrivate = makeSession({ id: 'own-1', ownerAccountId: 'admin', createdAt: 100 });
+        const ownHubSharedToAlice = makeSession({
+            id: 'hub-alice',
+            ownerAccountId: 'admin',
+            createdAt: 200,
+            metadata: {
+                path: '/workspace',
+                host: 'MacMini',
+                machineId: 'machine-1',
+                flavor: 'agy',
+                name: 'Hub Alice',
+                orchestration: {
+                    role: 'hub',
+                    workers: [{ sessionId: 'worker-alice', boundAt: 200, boundBy: 'manual' }],
+                },
+            } as any,
+        });
+        const workerForAliceHub = makeSession({
+            id: 'worker-alice',
+            ownerAccountId: 'admin',
+            createdAt: 210,
+            metadata: {
+                path: '/workspace',
+                host: 'MacMini',
+                machineId: 'machine-1',
+                flavor: 'agy',
+                name: 'Worker Alice',
+                orchestration: {
+                    role: 'worker',
+                    hub: { sessionId: 'hub-alice', boundAt: 200, boundBy: 'manual' },
+                },
+            } as any,
+        });
+        const memberCreatedOnSharedDevice = makeSession({
+            id: 'alice-shared-dev',
+            ownerAccountId: 'm1',
+            shared: true,
+            accessActions: ['read'],
+            createdAt: 300,
+            metadata: {
+                path: '/shared',
+                host: 'MacMini',
+                machineId: 'machine-1',
+                flavor: 'agy',
+                name: 'Alice New Chat',
+                sharedDevice: true,
+            },
+        });
+        const memberManuallySharedToAdmin = makeSession({
+            id: 'bob-manual-share',
+            ownerAccountId: 'm2',
+            shared: true,
+            accessActions: ['read', 'send'],
+            createdAt: 400,
+            metadata: {
+                path: '/bob',
+                host: 'BobMac',
+                machineId: 'machine-2',
+                flavor: 'claude',
+                name: 'Bob Collab Chat',
+            },
+        });
+        const multiRecipientSession = makeSession({
+            id: 'team-multi',
+            ownerAccountId: 'admin',
+            createdAt: 500,
+        });
+
+        const result = partitionSessionsByAccount({
+            sessions: [
+                ownPrivate,
+                ownHubSharedToAlice,
+                workerForAliceHub,
+                memberCreatedOnSharedDevice,
+                memberManuallySharedToAdmin,
+                multiRecipientSession,
+            ],
+            isAdmin: true,
+            groupByAccount: true,
+            currentAccountId: 'admin',
+            outboundGrantsBySessionId: {
+                'hub-alice': [{ accountId: 'm1', actions: ['read', 'send'] }],
+                'team-multi': [
+                    { accountId: 'm1', actions: ['read', 'send'] },
+                    { accountId: 'm2', actions: ['read'] },
+                ],
+            },
+            memberNameById,
+            unknownAccountLabel: 'Other account',
+            isArchived: () => false,
+        });
+
+        // Case 1: own unshared stays at top
+        expect(result.ownHubs).toHaveLength(0);
+        expect(result.ownRest.map((s) => s.id)).toEqual(['own-1']);
+
+        // Case 5: multi-recipient moves to dedicated Multi-Shared section
+        expect(result.multiShared?.totalCount).toBe(1);
+        expect(result.multiShared?.sessions.map((s) => s.id)).toEqual(['team-multi']);
+        expect(result.shareLabelBySessionId['team-multi']).toEqual({ kind: 'outbound-multi', count: 2, grouped: true });
+
+        // Cases 2, 3, 4: grouped by member account with zero duplicates
+        expect(result.accountGroups.map((g) => g.accountName)).toEqual(['alice', 'bob']);
+
+        const aliceGroup = result.accountGroups[0];
+        expect(aliceGroup.hubs).toHaveLength(1);
+        expect(aliceGroup.hubs[0].hub.id).toBe('hub-alice');
+        expect(aliceGroup.hubs[0].workers.map((w) => w.id)).toEqual(['worker-alice']);
+        expect(aliceGroup.sessions.map((s) => s.id)).toEqual(['alice-shared-dev']);
+        expect(aliceGroup.totalCount).toBe(3);
+        expect(result.shareLabelBySessionId['hub-alice']).toEqual({ kind: 'outbound-collab' });
+        expect(result.shareLabelBySessionId['alice-shared-dev']).toEqual({ kind: 'member-device-readonly' });
+
+        const bobGroup = result.accountGroups[1];
+        expect(bobGroup.sessions.map((s) => s.id)).toEqual(['bob-manual-share']);
+        expect(bobGroup.totalCount).toBe(1);
+        expect(result.shareLabelBySessionId['bob-manual-share']).toEqual({ kind: 'inbound-collab' });
+    });
+
+    it('falls back to original flat layout with explicit directional labels when groupByAccount is false or non-admin', () => {
+        const ownShared = makeSession({ id: 'own-shared', ownerAccountId: 'admin' });
+        const incoming = makeSession({
+            id: 'incoming-1',
+            ownerAccountId: 'm1',
+            shared: true,
+            accessActions: ['read'],
+        });
+
+        const flatAdmin = partitionSessionsByAccount({
+            sessions: [ownShared, incoming],
+            isAdmin: true,
+            groupByAccount: false,
+            currentAccountId: 'admin',
+            outboundGrantsBySessionId: {
+                'own-shared': [{ accountId: 'm1', actions: ['read'] }],
+            },
+            memberNameById,
+            unknownAccountLabel: 'Other account',
+            isArchived: () => false,
+        });
+
+        expect(flatAdmin.accountGroups).toHaveLength(0);
+        expect(flatAdmin.multiShared).toBeNull();
+        expect(flatAdmin.ownRest.map((s) => s.id)).toEqual(['own-shared', 'incoming-1']);
+        expect(flatAdmin.shareLabelBySessionId['own-shared']).toEqual({
+            kind: 'outbound-flat',
+            targetName: 'alice',
+            collaborative: false,
+        });
+        expect(flatAdmin.shareLabelBySessionId['incoming-1']).toEqual({
+            kind: 'inbound-from',
+            ownerName: 'alice',
+            collaborative: false,
+        });
+    });
+
+    it('routes archived sessions into each owning member account group instead of mixing them into the admin bottom Archived section', () => {
+        const ownArchived = makeSession({ id: 'own-arch', ownerAccountId: 'admin', createdAt: 100 });
+        const aliceActive = makeSession({ id: 'alice-act', ownerAccountId: 'm1', shared: true, accessActions: ['read', 'send'], createdAt: 200 });
+        const aliceArchived = makeSession({ id: 'alice-arch', ownerAccountId: 'm1', shared: true, accessActions: ['read', 'send'], createdAt: 210 });
+        const bobArchivedOnly = makeSession({ id: 'bob-arch', ownerAccountId: 'm2', shared: true, accessActions: ['read'], createdAt: 300 });
+        const multiArchived = makeSession({ id: 'multi-arch', ownerAccountId: 'admin', createdAt: 400 });
+
+        const archivedIds = new Set(['own-arch', 'alice-arch', 'bob-arch', 'multi-arch']);
+        const res = partitionSessionsByAccount({
+            sessions: [ownArchived, aliceActive, aliceArchived, bobArchivedOnly, multiArchived],
+            isAdmin: true,
+            groupByAccount: true,
+            currentAccountId: 'admin',
+            outboundGrantsBySessionId: {
+                'multi-arch': [
+                    { accountId: 'm1', actions: ['read'] },
+                    { accountId: 'm2', actions: ['read'] },
+                ],
+            },
+            memberNameById,
+            unknownAccountLabel: 'Other account',
+            isArchived: (s) => archivedIds.has(s.id),
+        });
+
+        // Owner bottom archived keeps ONLY owner's own archived sessions
+        expect(res.ownArchived.map((s) => s.id)).toEqual(['own-arch']);
+
+        // Multi-shared group keeps its own archived bucket
+        expect(res.multiShared?.totalCount).toBe(0);
+        expect(res.multiShared?.archived.map((s) => s.id)).toEqual(['multi-arch']);
+
+        // Alice has 1 active + 1 archived under her account section; Bob still appears for his archived session
+        expect(res.accountGroups.map((g) => g.accountName)).toEqual(['alice', 'bob']);
+        expect(res.accountGroups[0].sessions.map((s) => s.id)).toEqual(['alice-act']);
+        expect(res.accountGroups[0].archived.map((s) => s.id)).toEqual(['alice-arch']);
+        expect(res.accountGroups[1].sessions).toEqual([]);
+        expect(res.accountGroups[1].archived.map((s) => s.id)).toEqual(['bob-arch']);
+    });
+});

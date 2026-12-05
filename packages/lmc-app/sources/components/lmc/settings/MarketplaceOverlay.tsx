@@ -17,14 +17,17 @@ import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from '../lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '../elevation';
 import {
+    createAdminMarketplaceItem,
     createPersonalMarketplaceItem,
     estimateContextTokens,
     renderMarketplaceWorkflow,
     updateMarketplaceSubscription,
     type CustomItemPayload,
+    type ManagedSecretSlotView,
     type MarketplaceCategory,
     type MarketplaceItemView,
     type MarketplaceKind,
+    type MarketplacePolicy,
 } from '@/sync/apiMarketplace';
 import {
     CUSTOM_STARTER_TEMPLATES,
@@ -191,10 +194,12 @@ function FloatingBlurShell({
 
 export function ItemConfigOverlay({
     item,
+    managedSecrets,
     onClose,
     onSaved,
 }: {
     item: MarketplaceItemView | null;
+    managedSecrets: ManagedSecretSlotView[];
     onClose: () => void;
     onSaved: () => Promise<void> | void;
 }) {
@@ -233,6 +238,8 @@ export function ItemConfigOverlay({
             const config: Record<string, string> = {};
             const secrets: Record<string, string> = {};
             for (const spec of fieldSpecs) {
+                const st = statusByKey.get(spec.key);
+                if (st?.locked) continue;
                 if (spec.secret) {
                     if (clearSecretKeys[spec.key]) {
                         secrets[spec.key] = '';
@@ -244,7 +251,7 @@ export function ItemConfigOverlay({
                 }
             }
             await updateMarketplaceSubscription(item.id, {
-                enabled: enableOnSave,
+                ...(item.locked ? {} : { enabled: enableOnSave }),
                 ...(Object.keys(config).length > 0 ? { config } : {}),
                 ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
             });
@@ -259,21 +266,49 @@ export function ItemConfigOverlay({
 
     const title = zh ? `配置 · ${item.name}` : `Configure · ${item.nameEn}`;
     const subtitle = zh
-        ? '个人凭据将加密保存，仅注入你的会话运行环境。'
-        : 'Credentials are encrypted at rest and injected into your sessions.';
+        ? '个人凭据将按当前账号加密保存，仅注入你的隔离会话，不会暴露或影响他人。'
+        : 'Credentials are encrypted per account and injected strictly into your isolated sessions.';
 
     return (
         <FloatingBlurShell visible={Boolean(item)} title={title} subtitle={subtitle} onClose={onClose} testID="marketplace-config-overlay">
+            {item.managedByAdmin ? (
+                <View
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: 10,
+                        borderRadius: 10,
+                        backgroundColor: theme.dark ? 'rgba(34,197,94,0.14)' : 'rgba(22,163,74,0.09)',
+                        borderWidth: 1,
+                        borderColor: theme.dark ? 'rgba(34,197,94,0.3)' : 'rgba(22,163,74,0.22)',
+                    }}
+                >
+                    <Ionicons name="shield-checkmark" size={16} color="#16A34A" />
+                    <Text style={{ flex: 1, fontSize: 12.5, color: theme.colors.text, ...Typography.default() }}>
+                        {zh
+                            ? '管理员已为你的账号托管部分或全部密钥，托管项安全隐藏且开箱即用。'
+                            : 'Admin has provisioned managed credentials for your account; secret values stay hidden.'}
+                    </Text>
+                </View>
+            ) : null}
+
             {fieldSpecs.map((spec) => {
                 const st = statusByKey.get(spec.key);
-                const hasSavedSecret = spec.secret && (st?.source === 'personal' || st?.source === 'member' || Boolean(st?.configured));
+                const isManagedSecret = spec.secret && st?.source === 'admin';
+                const isMemberSecret = spec.secret && st?.source === 'member';
+                const disabled = Boolean(st?.locked || isManagedSecret || saving);
                 return (
                     <View key={spec.key} style={{ gap: 5 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                             <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {(zh ? spec.label : (spec.labelEn || spec.label))}{spec.required ? ' *' : ''}
                             </Text>
-                            {hasSavedSecret ? (
+                            {isManagedSecret ? (
+                                <Text style={{ fontSize: 11.5, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                    {zh ? '管理员托管 · 已隐藏' : 'Admin Managed'}
+                                </Text>
+                            ) : isMemberSecret ? (
                                 <Pressable
                                     onPress={() => setClearSecretKeys((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))}
                                     style={{ paddingHorizontal: 6, paddingVertical: 2 }}
@@ -286,39 +321,56 @@ export function ItemConfigOverlay({
                                 </Pressable>
                             ) : null}
                         </View>
-                        <TextInput
-                            value={spec.secret ? (secretDraft[spec.key] ?? '') : (configDraft[spec.key] ?? '')}
-                            onChangeText={(val) => {
-                                if (spec.secret) {
-                                    setSecretDraft((prev) => ({ ...prev, [spec.key]: val }));
-                                    if (val.trim()) setClearSecretKeys((prev) => ({ ...prev, [spec.key]: false }));
-                                } else {
-                                    setConfigDraft((prev) => ({ ...prev, [spec.key]: val }));
+                        {isManagedSecret ? (
+                            <View
+                                style={{
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 10,
+                                    borderRadius: 10,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.divider,
+                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
+                                }}
+                            >
+                                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                                    ••••••••••••••••  ({zh ? '密钥由管理员盲注托管' : 'Blind-injected by admin'})
+                                </Text>
+                            </View>
+                        ) : (
+                            <TextInput
+                                value={spec.secret ? (secretDraft[spec.key] ?? '') : (configDraft[spec.key] ?? '')}
+                                onChangeText={(val) => {
+                                    if (spec.secret) {
+                                        setSecretDraft((prev) => ({ ...prev, [spec.key]: val }));
+                                        if (val.trim()) setClearSecretKeys((prev) => ({ ...prev, [spec.key]: false }));
+                                    } else {
+                                        setConfigDraft((prev) => ({ ...prev, [spec.key]: val }));
+                                    }
+                                }}
+                                editable={!disabled}
+                                secureTextEntry={spec.secret}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                placeholder={
+                                    spec.secret && isMemberSecret
+                                        ? (zh ? '留空保持原密钥不变，输入新值可覆盖' : 'Leave blank to keep existing secret')
+                                        : (spec.placeholder ?? '')
                                 }
-                            }}
-                            editable={!saving}
-                            secureTextEntry={spec.secret}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            placeholder={
-                                hasSavedSecret
-                                    ? (zh ? '留空保持原密钥不变，输入新值可覆盖' : 'Leave blank to keep existing secret')
-                                    : (spec.placeholder ?? '')
-                            }
-                            placeholderTextColor={colors.tertiary}
-                            style={{
-                                paddingHorizontal: 12,
-                                paddingVertical: 9,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: theme.colors.divider,
-                                backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh,
-                                color: theme.colors.text,
-                                fontSize: 13.5,
-                                ...Typography.default(),
-                                ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
-                            }}
-                        />
+                                placeholderTextColor={colors.tertiary}
+                                style={{
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 9,
+                                    borderRadius: 10,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.divider,
+                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh,
+                                    color: theme.colors.text,
+                                    fontSize: 13.5,
+                                    ...Typography.default(),
+                                    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+                                }}
+                            />
+                        )}
                         {(spec.helpText || spec.helpTextEn) ? (
                             <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
                                 {zh ? spec.helpText : (spec.helpTextEn || spec.helpText)}
@@ -327,6 +379,33 @@ export function ItemConfigOverlay({
                     </View>
                 );
             })}
+
+            {managedSecrets.length > 0 ? (
+                <View style={{ gap: 6 }}>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '可用托管密钥占位符（支持填入任意字段）：' : 'Available Managed Secret Slots:'}
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {managedSecrets.map((s) => (
+                            <View
+                                key={s.key}
+                                style={{
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 3,
+                                    borderRadius: 7,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.divider,
+                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.03)',
+                                }}
+                            >
+                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                                    {`\${secret:${s.key}}`}
+                                </Text>
+                            </View>
+                        ))}
+                    </View>
+                </View>
+            ) : null}
 
             {error ? (
                 <Text style={{ fontSize: 12.5, color: '#DC2626', ...Typography.default() }}>{error}</Text>
@@ -351,7 +430,7 @@ export function ItemConfigOverlay({
                 <Pressable
                     testID="marketplace-config-save"
                     onPress={() => void handleSave()}
-                    disabled={saving}
+                    disabled={saving || item.locked}
                     style={{
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -360,7 +439,7 @@ export function ItemConfigOverlay({
                         paddingVertical: 8,
                         borderRadius: 10,
                         backgroundColor: colors.brand,
-                        opacity: saving ? 0.55 : 1,
+                        opacity: saving || item.locked ? 0.55 : 1,
                     }}
                 >
                     {saving ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
@@ -375,11 +454,13 @@ export function ItemConfigOverlay({
 
 export function CustomExtensionOverlay({
     visible,
+    isAdmin,
     defaultKind = 'mcp',
     onClose,
     onCreated,
 }: {
     visible: boolean;
+    isAdmin: boolean;
     defaultKind?: MarketplaceKind;
     onClose: () => void;
     onCreated: () => Promise<void> | void;
@@ -389,6 +470,8 @@ export function CustomExtensionOverlay({
     const zh = isChineseLanguage(getCurrentLanguage());
 
     const [kind, setKind] = React.useState<MarketplaceKind>(defaultKind);
+    const [publishScope, setPublishScope] = React.useState<'personal' | 'team'>('personal');
+    const [teamPolicy, setTeamPolicy] = React.useState<MarketplacePolicy>('optional');
     const [name, setName] = React.useState('');
     const [description, setDescription] = React.useState('');
     // MCP fields
@@ -426,6 +509,8 @@ export function CustomExtensionOverlay({
     React.useEffect(() => {
         if (!visible) return;
         setKind(defaultKind);
+        setPublishScope('personal');
+        setTeamPolicy('optional');
         setName('');
         setDescription('');
         setServerName('');
@@ -660,7 +745,7 @@ export function CustomExtensionOverlay({
                 name: cleanName,
                 description: description.trim(),
                 category: 'custom' as MarketplaceCategory,
-                enabled: true,
+                ...(publishScope === 'team' ? { policy: teamPolicy } : { enabled: true }),
             };
 
             if (kind === 'mcp') {
@@ -709,7 +794,11 @@ export function CustomExtensionOverlay({
                 };
             }
 
-            await createPersonalMarketplaceItem(payload);
+            if (publishScope === 'team' && isAdmin) {
+                await createAdminMarketplaceItem(payload);
+            } else {
+                await createPersonalMarketplaceItem(payload);
+            }
             await onCreated();
             onClose();
         } catch (err) {
@@ -762,7 +851,34 @@ export function CustomExtensionOverlay({
                         </Text>
                     </Pressable>
                 ))}
+                {isAdmin ? (
+                    <View style={{ flexDirection: 'row', gap: 6, marginLeft: 'auto' as any }}>
+                        <Pressable onPress={() => setPublishScope('personal')} style={pillBtn(publishScope === 'personal')}>
+                            <Text style={{ fontSize: 12, color: publishScope === 'personal' ? colors.brand : theme.colors.textSecondary }}>
+                                {zh ? '仅我可见' : 'Personal'}
+                            </Text>
+                        </Pressable>
+                        <Pressable onPress={() => setPublishScope('team')} style={pillBtn(publishScope === 'team')}>
+                            <Text style={{ fontSize: 12, color: publishScope === 'team' ? colors.brand : theme.colors.textSecondary }}>
+                                {zh ? '发布到全员市场' : 'Team Catalog'}
+                            </Text>
+                        </Pressable>
+                    </View>
+                ) : null}
             </View>
+
+            {isAdmin && publishScope === 'team' ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>{zh ? '全员默认策略：' : 'Default Policy:'}</Text>
+                    {(['optional', 'required'] as MarketplacePolicy[]).map((p) => (
+                        <Pressable key={p} onPress={() => setTeamPolicy(p)} style={pillBtn(teamPolicy === p)}>
+                            <Text style={{ fontSize: 12, color: teamPolicy === p ? colors.brand : theme.colors.text }}>
+                                {p === 'required' ? (zh ? '全员强制启用' : 'Required') : (zh ? '成员可选' : 'Optional')}
+                            </Text>
+                        </Pressable>
+                    ))}
+                </View>
+            ) : null}
 
             {/* Out-of-the-box Quick Start: Starter Templates + Local File Import + MCP Smart Paste */}
             <View
@@ -987,13 +1103,13 @@ export function CustomExtensionOverlay({
                             </View>
                             {transport === 'stdio' ? (
                                 <View style={{ gap: 6 }}>
-                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Env ({zh ? '每行 KEY=VALUE，提交后加密隐藏' : 'KEY=VALUE per line, encrypted at rest'})</Text>
-                                    <TextInput value={envText} onChangeText={setEnvText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder="API_KEY=your-token" placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
+                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Env ({zh ? '每行 KEY=VALUE，支持 ${secret:KEY}，提交后加密隐藏' : 'KEY=VALUE per line, encrypted at rest'})</Text>
+                                    <TextInput value={envText} onChangeText={setEnvText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder={'API_KEY=${secret:MY_KEY}'} placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
                                 </View>
                             ) : (
                                 <View style={{ gap: 6 }}>
-                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Headers ({zh ? '每行 Header: Value，提交后加密隐藏' : 'Header: Value per line, encrypted at rest'})</Text>
-                                    <TextInput value={headersText} onChangeText={setHeadersText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder="Authorization: Bearer your-token" placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
+                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Headers ({zh ? '每行 Header: Value，支持 ${secret:KEY}，提交后加密隐藏' : 'Header: Value per line, encrypted at rest'})</Text>
+                                    <TextInput value={headersText} onChangeText={setHeadersText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder={'Authorization: Bearer ${secret:API_TOKEN}'} placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
                                 </View>
                             )}
                         </View>
@@ -1029,7 +1145,7 @@ export function CustomExtensionOverlay({
                             placeholder={kind === 'workflow'
                                 ? (zh ? '直接写执行步骤，用 {{doc_link}} / {{topic}} 定义运行参数...' : 'Write workflow steps using {{topic}} for dynamic inputs...')
                                 : kind === 'context'
-                                    ? (zh ? '可直接粘贴 AGENTS.md / 个人工作规范正文，粘贴带 # 标题会自动填名称...' : 'Paste personal conventions or AGENTS.md content...')
+                                    ? (zh ? '可直接粘贴 AGENTS.md / 团队规范正文，粘贴带 # 标题会自动填名称...' : 'Paste team conventions or AGENTS.md content...')
                                     : (zh ? '可直接粘贴完整的 SKILL.md（含 frontmatter 或 # 标题会自动识别名称与简介）...' : 'Paste full SKILL.md (frontmatter or # title auto-fills name & description)...')}
                             placeholderTextColor={colors.tertiary}
                             style={[inputStyle, { minHeight: 136, textAlignVertical: 'top' }]}
@@ -1124,7 +1240,9 @@ export function CustomExtensionOverlay({
                 >
                     {saving ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
                     <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
-                        {zh ? '创建并启用' : 'Create & Enable'}
+                        {publishScope === 'team' && isAdmin
+                            ? (zh ? '发布到市场' : 'Publish to Team')
+                            : (zh ? '创建并启用' : 'Create & Enable')}
                     </Text>
                 </Pressable>
             </View>

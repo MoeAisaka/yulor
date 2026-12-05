@@ -53,6 +53,8 @@ interface LoopOptions {
     jsRuntime?: JsRuntime
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     marketplaceCatalogPrompt?: string
+    /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
+    isSharedAccount?: boolean
 }
 
 export async function loop(opts: LoopOptions): Promise<number> {
@@ -76,6 +78,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
         hookSettingsPath: opts.hookSettingsPath,
         jsRuntime: opts.jsRuntime,
         marketplaceCatalogPrompt: opts.marketplaceCatalogPrompt,
+        isSharedAccount: opts.isSharedAccount,
     });
 
     opts.onSessionReady?.(session)

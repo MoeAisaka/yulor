@@ -4,6 +4,8 @@ import { machineResumeSession, machineSpawnNewSession, sessionUpdateMetadata } f
 import { useAllMachines, useAllSessions } from './storage';
 import type { Machine, Session, SpawnRequest } from './storageTypes';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
+import { parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
+import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDialog';
 import { t } from '@/text';
 
 /**
@@ -21,7 +23,9 @@ import { t } from '@/text';
  * it may have closed mid-flight.
  */
 const CLAIM_STALE_MS = 3 * 60_000;
+const RELAY_CONCURRENCY_DIALOG_COOLDOWN_MS = 15_000;
 const inFlight = new Set<string>();
+const recentRelayConcurrencyDialogs = new Map<string, number>();
 
 function findMachine(machines: Machine[], wanted: string): Machine | null {
     const key = wanted.trim().toLowerCase();
@@ -99,6 +103,34 @@ export async function fulfilSpawnRequest(hub: Session, request: SpawnRequest, ma
         }
         if (result.type !== 'success') {
             const error = result.type === 'error' ? result.errorMessage : `directory ${request.directory} does not exist there`;
+            const limitHit = result.type === 'error'
+                ? parseConcurrencyLimitError(result.errorMessage, result.errorCode, result.rawErrorMessage, result.concurrency)
+                : null;
+            if (limitHit) {
+                const deviceName = machineDisplayName(machine, request.machine);
+                const localizedReason = limitHit.current !== undefined && limitHit.limit !== undefined
+                    ? (limitHit.scope === 'machine'
+                        ? t('lmc.concurrency.machineLimitTitle', { device: deviceName, current: limitHit.current, limit: limitHit.limit })
+                        : t('lmc.concurrency.accountLimitTitle', { device: deviceName, current: limitHit.current, limit: limitHit.limit }))
+                    : t('lmc.concurrency.dialogTitle');
+                await finish(
+                    { state: 'failed', error: 'concurrency_limit' },
+                    `[notice] ${t('lmc.concurrency.hubRelayBlockedNotice', { title: request.title, machine: deviceName, message: localizedReason })} (request ${request.id})`,
+                );
+                const dedupeKey = `${machine.id}:${limitHit.scope}`;
+                const lastShownAt = recentRelayConcurrencyDialogs.get(dedupeKey) ?? 0;
+                if (Date.now() - lastShownAt >= RELAY_CONCURRENCY_DIALOG_COOLDOWN_MS) {
+                    recentRelayConcurrencyDialogs.set(dedupeKey, Date.now());
+                    openConcurrencyLimitDialog({
+                        machineId: machine.id,
+                        machineName: deviceName,
+                        isSharedMachine: false,
+                        limitError: limitHit,
+                        actionKind: 'worker',
+                    });
+                }
+                return;
+            }
             await finish({ state: 'failed', error }, `[notice] ${t('lmc.orchestration.spawnFailed', { title: request.title, machine: machineDisplayName(machine, request.machine), error })} (request ${request.id})`);
             return;
         }

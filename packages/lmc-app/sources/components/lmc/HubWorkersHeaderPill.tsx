@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -8,6 +8,7 @@ import { ProviderIcon } from '@/components/ProviderIcon';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useAllSessions, useSession } from '@/sync/storage';
+import type { Session } from '@/sync/storageTypes';
 import { isSessionArchived } from '@/sync/sessionArchive';
 import { sessionAbort } from '@/sync/ops';
 import { getSessionName } from '@/utils/sessionUtils';
@@ -27,6 +28,18 @@ interface WorkerRowModel {
     lastTaskState?: string;
 }
 
+export function isHubWorkerWorking(
+    session: Pick<Session, 'thinking' | 'presence'> | undefined,
+    latestTask: { state?: string; updatedAt: number } | undefined,
+    archived: boolean,
+    now: number = Date.now(),
+): boolean {
+    return !archived && (
+        Boolean(session?.thinking)
+        || (latestTask?.state === 'dispatched' && now - latestTask.updatedAt < 10 * 60_000 && Boolean(session?.presence === 'online'))
+    );
+}
+
 function useHubWorkersSummary(hubSessionId: string): { workers: WorkerRowModel[]; workingCount: number } {
     const hub = useSession(hubSessionId);
     const allSessions = useAllSessions();
@@ -38,6 +51,7 @@ function useHubWorkersSummary(hubSessionId: string): { workers: WorkerRowModel[]
         }
         const byId = new Map(allSessions.map((s) => [s.id, s]));
         const board = orchestration.board ?? [];
+        const now = Date.now();
         const rows: WorkerRowModel[] = orchestration.workers.map((binding) => {
             const session = byId.get(binding.sessionId);
             const workerTasks = board
@@ -45,7 +59,7 @@ function useHubWorkersSummary(hubSessionId: string): { workers: WorkerRowModel[]
                 .sort((a, b) => b.updatedAt - a.updatedAt);
             const latestTask = workerTasks[0];
             const archived = !session || isSessionArchived(session) || !session.active;
-            const working = !archived && (Boolean(session?.thinking) || latestTask?.state === 'dispatched');
+            const working = isHubWorkerWorking(session, latestTask, archived, now);
             const state: WorkerRowModel['state'] = working ? 'working' : archived ? 'archived' : 'idle';
             const rawEngine = session ? engineKeyForSession(session) : (binding.agent ?? 'other');
             const engine = rawEngine === 'claude' || rawEngine === 'codex' || rawEngine === 'agy' ? rawEngine : null;
@@ -194,21 +208,21 @@ const HubWorkersDialog = React.memo(function HubWorkersDialog({
 
 export const HubWorkersHeaderPill = React.memo(function HubWorkersHeaderPill({ sessionId }: { sessionId: string }) {
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
     const isZh = isChineseLanguage();
     const { workers, workingCount } = useHubWorkersSummary(sessionId);
 
     if (workers.length === 0) return null;
 
-    const label = workingCount > 0
-        ? (isZh ? `${workingCount} 个工作中` : `${workingCount} working`)
-        : (isZh ? `节点 ${workers.length}` : `Workers ${workers.length}`);
+    const tooltip = isZh
+        ? `${workingCount} 个执行节点工作中 · 共 ${workers.length} 个`
+        : `${workingCount} worker${workingCount === 1 ? '' : 's'} working · ${workers.length} total`;
 
     return (
         <Pressable
             testID="hub-workers-header-pill"
             accessibilityRole="button"
-            accessibilityLabel={label}
+            accessibilityLabel={tooltip}
+            {...(Platform.OS === 'web' ? ({ title: tooltip } as any) : {})}
             onPress={() => {
                 Modal.show({
                     component: HubWorkersDialog,
@@ -218,50 +232,50 @@ export const HubWorkersHeaderPill = React.memo(function HubWorkersHeaderPill({ s
                 });
             }}
             style={({ pressed }) => [
-                styles.pill,
-                {
-                    borderColor: workingCount > 0
-                        ? (theme.dark ? 'rgba(59,130,246,0.42)' : 'rgba(0,96,240,0.28)')
-                        : colors.border,
-                    backgroundColor: workingCount > 0
-                        ? (theme.dark ? 'rgba(0,96,240,0.18)' : 'rgba(0,96,240,0.08)')
-                        : (theme.dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)'),
-                    opacity: pressed ? 0.72 : 1,
-                },
+                styles.headerButton,
+                { opacity: pressed ? 0.55 : 1 },
             ]}
         >
-            <View
-                style={[
-                    styles.dot,
-                    { backgroundColor: workingCount > 0 ? colors.brandInk : theme.colors.textSecondary },
-                ]}
+            <Ionicons
+                name="layers-outline"
+                size={19}
+                color={workingCount > 0 ? theme.colors.radio.active : theme.colors.header.tint}
             />
-            <Text numberOfLines={1} style={[styles.pillText, { color: workingCount > 0 ? colors.brandInk : theme.colors.textSecondary }]}>
-                {label}
-            </Text>
+            {workingCount > 0 && (
+                <View
+                    testID="hub-workers-active-dot"
+                    pointerEvents="none"
+                    style={[
+                        styles.cornerDot,
+                        {
+                            backgroundColor: theme.colors.radio.active,
+                            borderColor: theme.colors.surface,
+                        },
+                    ]}
+                />
+            )}
         </Pressable>
     );
 });
 
 const styles = StyleSheet.create(() => ({
-    pill: {
-        flexDirection: 'row',
+    headerButton: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'transparent',
         alignItems: 'center',
-        gap: 6,
-        height: 28,
-        paddingHorizontal: 10,
-        borderRadius: 999,
-        borderWidth: 1,
+        justifyContent: 'center',
+        position: 'relative',
     },
-    dot: {
-        width: 6,
-        height: 6,
-        borderRadius: 3,
-    },
-    pillText: {
-        fontSize: 12,
-        lineHeight: 16,
-        ...Typography.default('semiBold'),
+    cornerDot: {
+        position: 'absolute',
+        top: 6,
+        right: 6,
+        width: 7,
+        height: 7,
+        borderRadius: 3.5,
+        borderWidth: 1.5,
     },
     dialogBody: {
         padding: 16,

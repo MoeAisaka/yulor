@@ -18,7 +18,9 @@ import { machineUpdateHandler } from "./socket/machineUpdateHandler";
 import { artifactUpdateHandler } from "./socket/artifactUpdateHandler";
 import { accessKeyHandler } from "./socket/accessKeyHandler";
 import { db } from '@/storage/db';
-import { initPersonalLanSsh } from '@/lmc/lanSshRoutes';
+import { initSessionNotifications } from '@/lmc/access/sessionNotifications';
+import { initSharedExecution } from '@/lmc/access/execution';
+import { parseRuntimeScope, allowsRuntimePacket } from '@/lmc/access/runtimeScope';
 
 export function startSocket(app: Fastify) {
     const io = new Server(app.server, {
@@ -81,7 +83,8 @@ export function startSocket(app: Fastify) {
 
     // Initialize event router with Socket.IO server instance
     eventRouter.init(io);
-    initPersonalLanSsh(io);
+    initSessionNotifications(io);
+    initSharedExecution(io);
 
     // Auth runs in middleware so it completes BEFORE the client's `connect`
     // event fires. Without this, the async verifyToken in the connection
@@ -120,7 +123,14 @@ export function startSocket(app: Fastify) {
             return;
         }
 
-        // Scope identifiers supplied in the handshake must belong to this account.
+        if (verified.kind === 'session') {
+            const scope = parseRuntimeScope(verified.extras);
+            if (!scope || clientType !== 'session-scoped' || sessionId !== scope.sessionId) return next(new Error('Runtime scope rejected'));
+            socket.data.runtimeScope = scope;
+        }
+
+        // A read grant never authorizes impersonating the owning Agent. Scope
+        // identifiers supplied in the handshake must belong to this account.
         try {
             if (clientType === 'session-scoped' && !(await db.session.findFirst({ where: { id: sessionId, accountId: verified.userId }, select: { id: true } }))) {
                 return next(new Error('Session scope rejected'));
@@ -137,6 +147,7 @@ export function startSocket(app: Fastify) {
 
         socket.data.userId = verified.userId;
         socket.data.authKind = verified.kind;
+        socket.data.collaborationProtocol = socket.handshake.auth.collaborationProtocol === 1 ? 1 : 0;
         socket.data.clientType = clientType;
         socket.data.sessionId = sessionId;
         socket.data.machineId = machineId;
@@ -152,9 +163,10 @@ export function startSocket(app: Fastify) {
 
     io.on("connection", (socket) => {
         const token = socket.handshake.auth.token as string;
-        socket.use(async (_packet, next) => {
+        socket.use(async (packet, next) => {
             try {
                 if (!(await auth.verifyToken(token))) { socket.disconnect(true); return; }
+                if (socket.data.runtimeScope && !allowsRuntimePacket(socket.data.runtimeScope, packet)) return next(new Error('Runtime event rejected'));
                 next();
             } catch { socket.disconnect(true); }
         });
