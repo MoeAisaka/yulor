@@ -890,20 +890,6 @@ export const SessionView = React.memo((props: { id: string }) => {
                     right: rightSplitWidth,
                     zIndex: 1000
                 }}>
-                    {/* Keep the mobile web header band clean so scrolled chat text never bleeds behind the title. */}
-                    {Platform.OS === 'web' && !isTablet && (
-                        <View
-                            pointerEvents="none"
-                            style={{
-                                position: 'absolute',
-                                top: 0,
-                                left: 0,
-                                right: 0,
-                                height: safeArea.top + mobileHeaderHeight + 16,
-                                backgroundImage: `linear-gradient(to bottom, ${theme.colors.surface} 0%, ${theme.colors.surface} 78%, transparent 100%)`,
-                            } as any}
-                        />
-                    )}
                     <ChatHeaderView
                         title={headerReady && showsSessionHeader ? headerProps.title : ''}
                         folderName={headerProps.folderName}

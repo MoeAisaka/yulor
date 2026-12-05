@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.78 — Two-Stage Living Desk Choreography (Working Perimeter Marquee + Finishing Soft Aurora Orb)",
+  "latestTitle": "Yulor 2.0.79 — Restore Smooth Native Progressive Blur Under Mobile Session Header",
   "entries": [
+    {
+      "title": "Yulor 2.0.79 — Restore Smooth Native Progressive Blur Under Mobile Session Header",
+      "summary": "2026-12-05 · Removed the extra hard-edged gradient overlay in `SessionView` to restore `ChatHeaderView`'s smooth progressive feather blur on mobile Web.",
+      "markdown": "- **Restored Smooth Header Feathering**: Removed the extra opaque-to-transparent gradient band added in `SessionView` that caused a sharp horizontal cutoff line across scrolled messages, restoring `ChatHeaderView`'s original smooth progressive blur."
+    },
     {
       "title": "Yulor 2.0.78 — Two-Stage Living Desk Choreography (Working Perimeter Marquee + Finishing Soft Aurora Orb)",
       "summary": "2026-12-05 · Split Living Desk motion into two distinct stages: a crisp composer-matched 2px perimeter marquee while working, transitioning to an ultra-subtle translucent drifting aurora orb inside the card background while wrapping up and accepting.",
