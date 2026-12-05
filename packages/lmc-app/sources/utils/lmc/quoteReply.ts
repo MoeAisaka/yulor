@@ -30,16 +30,57 @@ export interface RectLike {
     bottom: number;
 }
 
-/** Position a floating selection toolbar above the selection, flipping below near the top edge. */
+export interface FloatingBarPositionOptions {
+    /**
+     * On touch devices (iOS Safari / Android Chrome), the OS native selection
+     * callout menu (`Copy / Look Up / Translate`) opens directly ABOVE the
+     * selection. Placing Yulor's custom bar below the selection (or high above
+     * the OS callout when near the bottom) prevents overlap.
+     */
+    preferBelow?: boolean;
+    /** Vertical clearance below selectionRect.bottom (clears touch teardrop handles). */
+    belowOffset?: number;
+    /** Extra vertical clearance above selectionRect.top to jump past OS native callout when flipping up on touch. */
+    avoidNativeAboveGap?: number;
+    /** Reserved height at bottom of viewport (e.g. composer dock on mobile). */
+    bottomReserve?: number;
+}
+
+/** Position a floating selection toolbar above the selection (or below on touch to avoid OS callout overlap). */
 export function clampFloatingBarPosition(
     selectionRect: RectLike,
     barSize: { width: number; height: number },
     viewport: { width: number; height: number },
     margin = 10,
+    options?: FloatingBarPositionOptions,
 ): { left: number; top: number } {
+    const clampedWidth = Math.min(barSize.width, Math.max(120, viewport.width - margin * 2));
     const centerX = (selectionRect.left + selectionRect.right) / 2;
-    const rawLeft = centerX - barSize.width / 2;
-    const left = Math.max(margin, Math.min(rawLeft, Math.max(margin, viewport.width - barSize.width - margin)));
+    const rawLeft = centerX - clampedWidth / 2;
+    const left = Math.max(margin, Math.min(rawLeft, Math.max(margin, viewport.width - clampedWidth - margin)));
+
+    if (options?.preferBelow) {
+        const belowOffset = options.belowOffset ?? 26;
+        const avoidNativeAboveGap = options.avoidNativeAboveGap ?? 68;
+        const bottomLimit = Math.max(
+            margin + barSize.height,
+            viewport.height - Math.max(margin, options.bottomReserve ?? 96),
+        );
+        const belowTop = selectionRect.bottom + belowOffset;
+        if (belowTop + barSize.height <= bottomLimit) {
+            return { left: Math.round(left), top: Math.round(belowTop) };
+        }
+        // Selection sits near the bottom composer: jump safely above the OS callout (~52px tall).
+        const clearAboveTop = selectionRect.top - barSize.height - avoidNativeAboveGap;
+        if (clearAboveTop >= margin) {
+            return { left: Math.round(left), top: Math.round(clearAboveTop) };
+        }
+        const fallbackTop = Math.max(
+            margin,
+            Math.min(belowTop, Math.max(margin, viewport.height - barSize.height - margin)),
+        );
+        return { left: Math.round(left), top: Math.round(fallbackTop) };
+    }
 
     const aboveTop = selectionRect.top - barSize.height - 10;
     const belowTop = selectionRect.bottom + 10;

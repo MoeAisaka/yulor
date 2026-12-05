@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.91 — Align New Session `+` Action Sheet & Prompt Assistant with In-Session Composer",
+  "latestTitle": "Yulor 2.0.92 — Soft Scroll-Edge Feathering on Session Lists & Touch Selection Bar OS-Menu Avoidance",
   "entries": [
+    {
+      "title": "Yulor 2.0.92 — Soft Scroll-Edge Feathering on Session Lists & Touch Selection Bar OS-Menu Avoidance",
+      "summary": "2026-12-06 · Added scroll-aware soft top/bottom edge fade masks on mobile drawer and desktop sidebar session lists to eliminate hard text cutoffs, and positioned the touch selection bar opposite the iOS/Android native callout menu to prevent overlap.",
+      "markdown": "- **Scroll-Aware Soft Edge Feathering**: Added lightweight adaptive top and bottom surface-fade gradients to `DeviceEngineSessionList` (appearing only while scrollable in each direction, across both light and dark themes on mobile drawers and desktop sidebars).\n- **No Overlap with Native Mobile Selection Menus**: Positioned `QuoteReplyBar` below text selection handles on touch devices (jumping cleanly above the ~52px OS callout when near the bottom composer) and kept it on a compact single horizontally scrollable row."
+    },
     {
       "title": "Yulor 2.0.91 — Align New Session `+` Action Sheet & Prompt Assistant with In-Session Composer",
       "summary": "2026-12-06 · Brought the unified dual-tier `+` action sheet (Photos, Files, Paste, inline Quick Workflows, Marketplace) and Prompt Assistant to the New Session composer for full feature parity with in-session chat.",

@@ -75,6 +75,7 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
     const imageBusyRef = React.useRef(false);
     const imageNodeRef = React.useRef<HTMLDivElement>(null);
     const barRef = React.useRef<HTMLDivElement>(null);
+    const lastPointerTypeRef = React.useRef<string>('mouse');
     const selectionRef = React.useRef<SelectionSnapshot | null>(null);
     const barStateRef = React.useRef<'entering' | 'open' | 'closing'>('entering');
     const exitTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -217,13 +218,23 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
 
             const isAgentMessage = anchorHost.dataset.lmcAgentMessage === 'true'
                 && focusHost.dataset.lmcAgentMessage === 'true';
-            const estimatedWidth = isAgentMessage
+            const isCoarsePointer = typeof window.matchMedia === 'function'
+                && window.matchMedia('(pointer: coarse)').matches;
+            const isTouchContext = lastPointerTypeRef.current === 'touch'
+                || isCoarsePointer
+                || (window.innerWidth < 768 && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+            const rawEstimatedWidth = isAgentMessage
                 ? (props.allowSideAsk ? 428 : 332)
                 : 226;
+            const estimatedWidth = Math.min(rawEstimatedWidth, Math.max(180, window.innerWidth - 16));
             const pos = clampFloatingBarPosition(
                 rect,
-                { width: estimatedWidth, height: 38 },
+                { width: estimatedWidth, height: 40 },
                 { width: window.innerWidth, height: window.innerHeight },
+                10,
+                isTouchContext
+                    ? { preferBelow: true, belowOffset: 28, avoidNativeAboveGap: 72, bottomReserve: 118 }
+                    : undefined,
             );
             showBar({
                 ...extracted,
@@ -243,9 +254,11 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
             Boolean(barRef.current && target instanceof Node && barRef.current.contains(target));
 
         const onPointerDown = (e: PointerEvent) => {
+            lastPointerTypeRef.current = e.pointerType || 'mouse';
             scheduler.onPointerDown(e.pointerType || 'mouse', isInsideBar(e.target), e.button);
         };
         const onPointerUp = (e: PointerEvent) => {
+            lastPointerTypeRef.current = e.pointerType || 'mouse';
             scheduler.onPointerUp(e.pointerType || 'mouse', isInsideBar(e.target));
         };
         const onPointerCancel = () => {
@@ -414,11 +427,13 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                         zIndex: 4500,
                         display: 'inline-flex',
                         alignItems: 'center',
-                        flexWrap: 'wrap',
-                        maxWidth: 'calc(100vw - 16px)',
+                        flexWrap: 'nowrap',
+                        overflowX: 'auto',
+                        scrollbarWidth: 'none',
+                        maxWidth: 'calc(100vw - 20px)',
                         gap: 2,
                         padding: 3,
-                        borderRadius: 11,
+                        borderRadius: 12,
                         backgroundColor: theme.colors.surface,
                         border: `1px solid ${colors.border}`,
                         boxShadow: theme.dark

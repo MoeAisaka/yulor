@@ -850,8 +850,18 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
 
     const anyWorking = React.useMemo(() => sessions.some((s) => s.thinking && s.presence === 'online'), [sessions]);
     const now = useTicker(anyWorking);
+    const [scrollEdgeFade, setScrollEdgeFade] = React.useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false });
+    const scrollMetricsRef = React.useRef({ scrollTop: 0, clientHeight: 0, scrollHeight: 0 });
+    const syncScrollEdgeFade = React.useCallback(() => {
+        const { scrollTop, clientHeight, scrollHeight } = scrollMetricsRef.current;
+        if (clientHeight <= 0 || scrollHeight <= 0) return;
+        const nextTop = scrollTop > 4;
+        const nextBottom = scrollHeight - clientHeight - scrollTop > 6;
+        setScrollEdgeFade((prev) => (prev.top === nextTop && prev.bottom === nextBottom ? prev : { top: nextTop, bottom: nextBottom }));
+    }, []);
 
     const compactTop = Boolean(hideSearch || searchPlacement === 'bottom');
+    const surfaceBg = theme.colors.surface;
     return (
         <View style={styles.root}>
             {!hideSearch && searchPlacement === 'top' && (
@@ -859,6 +869,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             )}
             {/* The bar moves to the left edge, clear of the row's ⋮ button:
                 the scroller runs RTL and the content is flipped back. */}
+            <View style={{ flex: 1, minHeight: 0, position: 'relative' }}>
             <ScrollView
                 style={[
                     styles.scroll,
@@ -875,6 +886,24 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     compactTop && { marginTop: -8 },
                     Platform.OS === 'web' && ({ direction: 'ltr', paddingLeft: 4 } as any),
                 ]}
+                scrollEventThrottle={32}
+                onLayout={Platform.OS === 'web' ? (e) => {
+                    scrollMetricsRef.current.clientHeight = e.nativeEvent.layout.height;
+                    syncScrollEdgeFade();
+                } : undefined}
+                onContentSizeChange={Platform.OS === 'web' ? (_w, h) => {
+                    scrollMetricsRef.current.scrollHeight = h;
+                    syncScrollEdgeFade();
+                } : undefined}
+                onScroll={Platform.OS === 'web' ? (e) => {
+                    const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
+                    scrollMetricsRef.current = {
+                        scrollTop: contentOffset.y,
+                        clientHeight: layoutMeasurement.height,
+                        scrollHeight: contentSize.height,
+                    };
+                    syncScrollEdgeFade();
+                } : undefined}
                 keyboardShouldPersistTaps="handled"
             >
                 {!isDataReady && (
@@ -1013,6 +1042,39 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     </View>
                 )}
             </ScrollView>
+            {Platform.OS === 'web' && (
+                <>
+                    <View
+                        pointerEvents="none"
+                        style={{
+                            position: 'absolute',
+                            top: compactTop ? 0 : 6,
+                            left: 0,
+                            right: 0,
+                            height: 22,
+                            zIndex: 4,
+                            opacity: scrollEdgeFade.top ? 1 : 0,
+                            transition: 'opacity 180ms ease',
+                            backgroundImage: `linear-gradient(to bottom, ${surfaceBg} 0%, color-mix(in srgb, ${surfaceBg} 76%, transparent) 46%, transparent 100%)`,
+                        } as any}
+                    />
+                    <View
+                        pointerEvents="none"
+                        style={{
+                            position: 'absolute',
+                            bottom: 6,
+                            left: 0,
+                            right: 0,
+                            height: 26,
+                            zIndex: 4,
+                            opacity: scrollEdgeFade.bottom ? 1 : 0,
+                            transition: 'opacity 180ms ease',
+                            backgroundImage: `linear-gradient(to top, ${surfaceBg} 0%, color-mix(in srgb, ${surfaceBg} 78%, transparent) 46%, transparent 100%)`,
+                        } as any}
+                    />
+                </>
+            )}
+            </View>
             {!hideSearch && searchPlacement === 'bottom' && (
                 <View style={{ paddingTop: 6, paddingBottom: 7 }}>
                     <SessionSearchRow query={query} onQueryChange={setQuery} onNavigate={onNavigate} />

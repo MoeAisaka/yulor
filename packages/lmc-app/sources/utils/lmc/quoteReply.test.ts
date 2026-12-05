@@ -43,6 +43,28 @@ describe('quoteReply helpers', () => {
         );
         expect(flipped).toEqual({ left: 10, top: 42 });
     });
+
+    it('places touch selection toolbar below selection (or clears OS callout above near bottom dock)', () => {
+        // Normal mid-screen touch selection: iOS native callout appears above, so Yulor sits below selection handles.
+        const below = clampFloatingBarPosition(
+            { left: 180, right: 260, top: 410, bottom: 438 },
+            { width: 340, height: 40 },
+            { width: 390, height: 844 },
+            10,
+            { preferBelow: true, belowOffset: 28, avoidNativeAboveGap: 72, bottomReserve: 118 },
+        );
+        expect(below).toEqual({ left: 40, top: 466 });
+
+        // Near bottom composer dock: jumps cleanly above the ~52px OS native callout instead of overlapping it.
+        const clearAbove = clampFloatingBarPosition(
+            { left: 120, right: 240, top: 680, bottom: 706 },
+            { width: 340, height: 40 },
+            { width: 390, height: 844 },
+            10,
+            { preferBelow: true, belowOffset: 28, avoidNativeAboveGap: 72, bottomReserve: 118 },
+        );
+        expect(clearAbove).toEqual({ left: 10, top: 568 });
+    });
 });
 
 describe('createQuoteBarScheduler', () => {
