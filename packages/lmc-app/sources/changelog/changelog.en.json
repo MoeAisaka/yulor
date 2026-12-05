@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.84 — Dark Mode Contrast Polish for Send/Stop Morph, Prompt Assistant & Popovers",
+  "latestTitle": "Yulor 2.0.85 — Fix Popover Close Flicker & Calm Living Desk Text Shimmer",
   "entries": [
+    {
+      "title": "Yulor 2.0.85 — Fix Popover Close Flicker & Calm Living Desk Text Shimmer",
+      "summary": "2026-12-05 · Eliminated the full-opacity close flicker on Web popovers caused by nested Reanimated exiting inside `FloatingOverlay`, and slowed/softened the Living Desk live text shimmer into a restrained 5.4s cycle with a calm rest pause.",
+      "markdown": "- **Zero-Flicker Secondary Menu Close**: Removed nested Web Reanimated `AnimatedPopup` exit transitions inside `FloatingOverlay` so outer `usePopoverPresence` close fades never replay a full-opacity flash on unmount, and stabilized `usePopoverPresence` effect dependencies via ref.\n- **Calmer, Slower Living Desk Text Shimmer**: Replaced the continuous 2.6s vivid blue text sweep with an understated 5.4s cycle (~3s calm rest + 2.4s low-contrast neutral gleam) tuned for both light and dark themes."
+    },
     {
       "title": "Yulor 2.0.84 — Dark Mode Contrast Polish for Send/Stop Morph, Prompt Assistant & Popovers",
       "summary": "2026-12-05 · Aligned dark-mode contrast for the Web composer Send/Stop primary button, Prompt Assistant accents, Stop breathing pulse halo, and session action menu backdrop.",

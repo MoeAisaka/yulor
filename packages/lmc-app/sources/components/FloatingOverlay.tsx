@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { lmcElevation } from './lmc/elevation';
@@ -46,19 +46,22 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
         ? Math.min(maxHeight, inheritedMaxHeight)
         : maxHeight;
 
-    // Shared entry/exit feedback; desktop keeps its compact, unblurred surface.
+    // On Web, host popovers (AgentInput, CreationPicker) own enter/exit motion
+    // via `usePopoverPresence` + `[data-yulor-popover]`. Nesting Reanimated's
+    // `AnimatedPopup` exiting animation here replays a full-opacity FadeOut on
+    // unmount after the outer popover has already faded to 0 (close flicker).
     if (Platform.OS === 'web') {
         return (
-            <AnimatedPopup style={[styles.container, { maxHeight: effectiveMaxHeight }]}>
-                <Animated.ScrollView
+            <View style={[styles.container, { maxHeight: effectiveMaxHeight }]}>
+                <ScrollView
                     style={{ maxHeight: effectiveMaxHeight }}
                     contentContainerStyle={props.contentContainerStyle}
                     keyboardShouldPersistTaps={keyboardShouldPersistTaps}
                     showsVerticalScrollIndicator={showScrollIndicator}
                 >
                     {children}
-                </Animated.ScrollView>
-            </AnimatedPopup>
+                </ScrollView>
+            </View>
         );
     }
 

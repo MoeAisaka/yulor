@@ -47,10 +47,12 @@ function prefersReducedMotionWeb(): boolean {
  */
 export function usePopoverPresence(
     open: boolean,
-    exitMs = 145,
+    exitMs = 155,
 ): { mounted: boolean; phase: PopoverPhase } {
     const [mounted, setMounted] = React.useState(open);
     const [phase, setPhase] = React.useState<PopoverPhase>(open ? 'open' : 'closing');
+    const mountedRef = React.useRef(mounted);
+    mountedRef.current = mounted;
     const exitTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const enterRafRef = React.useRef<number | null>(null);
     const enterRaf2Ref = React.useRef<number | null>(null);
@@ -72,6 +74,7 @@ export function usePopoverPresence(
         clearPending();
 
         if (open) {
+            mountedRef.current = true;
             setMounted(true);
             if (Platform.OS !== 'web' || prefersReducedMotionWeb() || typeof requestAnimationFrame !== 'function') {
                 setPhase('open');
@@ -86,7 +89,7 @@ export function usePopoverPresence(
             return clearPending;
         }
 
-        if (!mounted) {
+        if (!mountedRef.current) {
             setPhase('closing');
             return clearPending;
         }
@@ -94,6 +97,7 @@ export function usePopoverPresence(
         const effectiveExitMs = (Platform.OS !== 'web' || prefersReducedMotionWeb() || exitMs <= 0) ? 0 : exitMs;
         if (effectiveExitMs === 0) {
             setPhase('closing');
+            mountedRef.current = false;
             setMounted(false);
             return clearPending;
         }
@@ -101,11 +105,12 @@ export function usePopoverPresence(
         setPhase('closing');
         exitTimerRef.current = setTimeout(() => {
             exitTimerRef.current = null;
+            mountedRef.current = false;
             setMounted(false);
         }, effectiveExitMs);
 
         return clearPending;
-    }, [open, exitMs, mounted]);
+    }, [open, exitMs]);
 
     return { mounted, phase };
 }

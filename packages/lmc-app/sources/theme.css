@@ -253,10 +253,10 @@ html[data-lmc-motion="off"] [data-lmc-resource-window] { transition: none !impor
 [data-lmc-pane-enter="true"] {
     animation: lmc-pane-enter 140ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
-/* Living Desk live voice shimmer and accepted stamp. */
+/* Living Desk live voice shimmer (slow, low-contrast gleam with a calm rest pause) and accepted stamp. */
 @keyframes lmc-worker-shimmer {
-    0% { background-position: 200% 0; }
-    100% { background-position: -200% 0; }
+    0%, 56% { background-position: 115% 0; }
+    100% { background-position: -15% 0; }
 }
 @keyframes lmc-worker-stamp {
     0% { opacity: 0; transform: scale(0.94); }
@@ -267,16 +267,30 @@ html[data-lmc-motion="off"] [data-lmc-resource-window] { transition: none !impor
     background-image: linear-gradient(
         90deg,
         currentColor 0%,
-        currentColor 36%,
-        var(--lmc-worker-shimmer-peak, rgba(59, 130, 246, 0.92)) 50%,
-        currentColor 64%,
+        currentColor 40%,
+        var(--lmc-worker-shimmer-peak, rgba(100, 116, 139, 0.44)) 50%,
+        currentColor 60%,
         currentColor 100%
     );
-    background-size: 220% 100%;
+    background-size: 260% 100%;
+    background-position: 115% 0;
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
-    animation: lmc-worker-shimmer 2.6s linear infinite;
+    animation: lmc-worker-shimmer 5.4s ease-in-out infinite;
+}
+html.dark [data-lmc-worker-shimmer="true"] {
+    --lmc-worker-shimmer-peak: rgba(180, 192, 210, 0.46);
+}
+@media (prefers-color-scheme: dark) {
+    html:not(.light) [data-lmc-worker-shimmer="true"] {
+        --lmc-worker-shimmer-peak: rgba(180, 192, 210, 0.46);
+    }
+}
+html[data-lmc-motion="gentle"] [data-lmc-worker-shimmer="true"] {
+    animation: none !important;
+    background-image: none !important;
+    -webkit-text-fill-color: currentColor !important;
 }
 [data-lmc-worker-stamp="true"] {
     animation: lmc-worker-stamp 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
