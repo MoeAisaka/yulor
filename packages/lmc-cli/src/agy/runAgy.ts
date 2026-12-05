@@ -72,6 +72,7 @@ import { discoverAgyModels } from './modelDiscovery';
 import { resolveAgySelection } from './modelSelection';
 import { watchSessionConfiguration, WorkerConfigValidationError } from '@/modules/orchestration/workerConfig';
 import { startAgentMail } from '@/modules/agentMail/agentMailLoop';
+import { createNativeScheduleTracker } from '@/modules/orchestration/workerAutoArchive';
 import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachments';
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
@@ -431,7 +432,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }
   void publishMarketplaceSummaryToSession(session, marketplaceBundle);
   const ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
-    ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, { actorRole: 'admin' })
+    ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
+        actorRole: 'admin',
+      })
     : '';
   let marketplaceCatalogInjected = Boolean(activeConversationId);
   const agyIsolation = policyAccountId
@@ -549,9 +552,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
   };
 
+  const nativeSchedules = createNativeScheduleTracker();
+
   const onBackendMessage = (msg: AgentMessage) => {
     if (verbose) {
       log(`Backend message: ${JSON.stringify(msg).slice(0, 200)}`);
+    }
+    if (msg.type === 'tool-call') {
+      nativeSchedules.observeToolCall(msg.toolName, msg.args, msg.callId);
     }
 
     if (msg.type === 'token-count' && msg.scope === 'step' && typeof msg.usageKey === 'string') {
@@ -736,6 +744,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
   }, {
     isBusy: () => turnActive || autonomousTurnActive,
+    hasActiveScheduledTask: () => nativeSchedules.hasActiveSchedules(),
   });
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
     cwd: process.cwd(),

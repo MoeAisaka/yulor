@@ -1,4 +1,5 @@
 import { CreationPicker } from '@/components/lmc/CreationPicker';
+import { SlidingDeviceSegmentedControl } from '@/components/lmc/SlidingDeviceSegmentedControl';
 import { ComposerModelPanel } from '@/components/lmc/ComposerModelPanel';
 import { FloatingOverlay } from '@/components/FloatingOverlay';
 import { ProviderIcon } from '@/components/ProviderIcon';
@@ -2026,83 +2027,36 @@ function NewSessionScreen() {
     );
 
     // Top device capsule: single non-interactive badge when only one device is authorized,
-    // clickable segmented capsule track when multiple devices are available.
+    // animated sliding segmented capsule track when multiple devices are available.
+    const handleSelectDevice = React.useCallback((machineId: string) => {
+        hapticsLight();
+        closePicker();
+        setSelectedMachineId(machineId);
+    }, [closePicker, setSelectedMachineId]);
+
+    const deviceCapsuleOptions = React.useMemo(
+        () => sortedMachineChoices.map((choice) => {
+            const isSharedChoice = !ownMachineIds.has(choice.id) && sharedMachineIds.has(choice.id);
+            return {
+                id: choice.id,
+                name: choice.name,
+                online: choice.online,
+                accessibilityLabel: `${choice.name}${isSharedChoice ? ` · ${t('lmc.sharing.sharedDevice')}` : ''}`,
+            };
+        }),
+        [ownMachineIds, sharedMachineIds, sortedMachineChoices],
+    );
+
     const deviceCapsuleNode = React.useMemo(() => {
-        if (sortedMachineChoices.length === 0) return null;
-        if (sortedMachineChoices.length === 1) {
-            const only = sortedMachineChoices[0];
-            return (
-                <View
-                    testID="new-session-device-capsule"
-                    accessibilityLabel={only.name}
-                    style={styles.deviceSingleCapsule}
-                >
-                    <View
-                        style={[
-                            styles.deviceDot,
-                            { backgroundColor: only.online ? '#22C55E' : theme.colors.status.disconnected },
-                        ]}
-                    />
-                    <Text style={styles.deviceSegmentTextActive} numberOfLines={1}>
-                        {only.name}
-                    </Text>
-                </View>
-            );
-        }
+        if (deviceCapsuleOptions.length === 0) return null;
         return (
-            <View testID="new-session-device-capsule" style={styles.deviceSegmentedTrack}>
-                <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.deviceSegmentedContent}
-                    keyboardShouldPersistTaps="handled"
-                >
-                    {sortedMachineChoices.map((choice) => {
-                        const isSelected = choice.id === selectedMachineKey;
-                        const isSharedChoice = !ownMachineIds.has(choice.id) && sharedMachineIds.has(choice.id);
-                        return (
-                            <Pressable
-                                key={choice.id}
-                                testID={`new-session-device-${choice.id}`}
-                                accessibilityRole="tab"
-                                accessibilityLabel={`${choice.name}${isSharedChoice ? ` · ${t('lmc.sharing.sharedDevice')}` : ''}`}
-                                accessibilityState={{ selected: isSelected }}
-                                onPress={() => {
-                                    if (!isSelected) {
-                                        hapticsLight();
-                                        closePicker();
-                                        setSelectedMachineId(choice.id);
-                                    }
-                                }}
-                                style={({ pressed }) => [
-                                    styles.deviceSegment,
-                                    isSelected && styles.deviceSegmentActive,
-                                    !choice.online && !isSelected && { opacity: 0.55 },
-                                    pressed && !isSelected && { opacity: 0.72 },
-                                ]}
-                            >
-                                <View
-                                    style={[
-                                        styles.deviceDot,
-                                        { backgroundColor: choice.online ? '#22C55E' : theme.colors.status.disconnected },
-                                    ]}
-                                />
-                                <Text
-                                    style={[
-                                        styles.deviceSegmentText,
-                                        isSelected && styles.deviceSegmentTextActive,
-                                    ]}
-                                    numberOfLines={1}
-                                >
-                                    {choice.name}
-                                </Text>
-                            </Pressable>
-                        );
-                    })}
-                </ScrollView>
-            </View>
+            <SlidingDeviceSegmentedControl
+                options={deviceCapsuleOptions}
+                selectedId={selectedMachineKey}
+                onSelect={handleSelectDevice}
+            />
         );
-    }, [closePicker, ownMachineIds, selectedMachineKey, setSelectedMachineId, sharedMachineIds, sortedMachineChoices, theme.colors.status.disconnected]);
+    }, [deviceCapsuleOptions, handleSelectDevice, selectedMachineKey]);
 
     const isSelectedMachineShared = Boolean(
         selectedMachine && !ownMachineIds.has(selectedMachine.id) && sharedMachineIds.has(selectedMachine.id),

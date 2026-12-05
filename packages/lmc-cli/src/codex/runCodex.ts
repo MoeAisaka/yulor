@@ -913,7 +913,9 @@ export async function runCodex(opts: {
         ? buildMarketplaceDirectMcpMap(marketplaceBundle.mcpServers, { codexFormat: true })
         : {};
     const ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
-        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, { actorRole: 'admin' })
+        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
+            actorRole: 'admin',
+        })
         : '';
     if (!policyAccountId && marketplaceBundle?.builtinRequiredMcps.includes('yulor-desktop') && !ownerMarketplaceCodexMcps['yulor-desktop']) {
         const ownerDesktop = discoverHostDesktopMcpServer({ lmcHomeDir: configuration.lmcHomeDir });
@@ -1307,6 +1309,8 @@ export async function runCodex(opts: {
             throw new WorkerConfigValidationError(error instanceof AccountModelSelectionError || error instanceof UnsupportedCodexEffortError
                 ? error.message : '无法确认所选 Codex 模型和思考深度，请检查当前账号模型目录后重试。');
         }
+    }, {
+        isBusy: () => thinking,
     });
 
     // Start Happy MCP server (HTTP) and prepare STDIO bridge config for Codex

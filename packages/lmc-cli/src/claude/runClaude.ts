@@ -551,7 +551,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }
     }
     const ownerMarketplaceCatalogPrompt = !effectiveIsolatedSharedAccount && marketplaceBundle
-        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, { actorRole: 'admin' }) || undefined
+        ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
+            actorRole: 'admin',
+        }) || undefined
         : undefined;
     const ownerMarketplaceEnv: Record<string, string> = {};
     if (!effectiveIsolatedSharedAccount && marketplaceBundle?.managedEnv) {
@@ -641,6 +643,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         onTranscriptEvent: updateClaudeGoalState,
     });
 
+    // Variable to track current session instance (updated via onSessionReady callback)
+    // Hoisted above startAgentMail so worker auto-archive can accurately observe thinking state.
+    let currentSession: Session | null = null;
+
     // Agent mail: the tools go on the MCP server both engines already use, and
     // the loop only polls for sessions that opted in.
     const agentMail = startAgentMail(session, credentials.token, () => {
@@ -651,6 +657,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             title: meta?.summary?.text || meta?.path?.split('/').pop() || 'session',
             path: meta?.path,
         };
+    }, undefined, {
+        isBusy: () => Boolean(currentSession?.thinking),
     });
     // A worker refused for quota reports itself to its hub; the model cannot.
     const meter = createTaskMeter();
@@ -696,10 +704,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }
     }
     logger.debug(`[START] Happy MCP server started at ${happyServer.url}`);
-
-    // Variable to track current session instance (updated via onSessionReady callback)
-    // Used by hook server to notify Session when Claude changes session ID
-    let currentSession: Session | null = null;
 
     // Start Hook server for receiving Claude session notifications
     const hookServer = await startHookServer({

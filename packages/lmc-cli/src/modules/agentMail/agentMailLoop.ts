@@ -28,11 +28,12 @@ const POLL_MS = 10_000;
  */
 export function startAgentMail(session: ApiSessionClient, token: string, describe: () => AgentDescriptor,
     validateConfig?: (config: WorkerConfig, metadata: Metadata) => Promise<void>,
-    autoArchiveOptions?: { isBusy?: () => boolean; onArchiveExit?: () => void }) {
+    autoArchiveOptions?: { isBusy?: () => boolean; hasActiveScheduledTask?: () => boolean | Promise<boolean>; onArchiveExit?: () => void }) {
     const mail = new AgentMailClient(token, session.sessionId);
     const noopAutoArchive: WorkerAutoArchiveController = {
         scheduleAfterAccepted: () => {},
         scheduleAfterReportDone: () => {},
+        touchActivity: () => {},
         cancel: () => {},
         stop: () => {},
         pendingKind: () => null,
@@ -57,11 +58,15 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         token,
         serverUrl: configuration.serverUrl,
         isBusy: autoArchiveOptions?.isBusy,
+        hasActiveScheduledTask: autoArchiveOptions?.hasActiveScheduledTask,
         onArchiveExit: autoArchiveOptions?.onArchiveExit,
     });
     const handleLifecycleEvent = (event: ReliableMailLifecycleEvent) => {
         if (event === 'review-accepted') autoArchive.scheduleAfterAccepted();
-        else autoArchive.cancel(event);
+        else {
+            autoArchive.touchActivity();
+            autoArchive.cancel(event);
+        }
     };
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;

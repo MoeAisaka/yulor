@@ -1,13 +1,18 @@
 import axios from 'axios';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { Metadata } from '@/api/types';
+import { createHttpKvClient, readRoutinesFromKv } from '@/modules/yulor/routines';
 import { boardOf } from './board';
 import { logger } from '@/ui/logger';
 
-/** Default grace window (45s) after a hub accepts a worker report before auto-archiving. */
-export const DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS = 45_000;
-/** Default idle fallback (3 min) after a worker submits a `done` report without an explicit review. */
-export const DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS = 180_000;
+/** Default grace window (15s) after a hub accepts a worker report before auto-archiving. */
+export const DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS = 15_000;
+/** Default idle fallback (60s) after a worker submits any report (`done`/`blocked`/`failed`) without an explicit review. */
+export const DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS = 60_000;
+/** Default general idle timeout (3m) for unused workers with no in-flight task (e.g. spawned-unused or abandoned rework). */
+export const DEFAULT_WORKER_IDLE_SWEEP_MS = 180_000;
+/** Periodic interval (30s) for general idle check & post-schedule-disable cleanup. */
+export const DEFAULT_WORKER_IDLE_POLL_MS = 30_000;
 
 function readEnvMs(name: string, fallback: number): number {
     const raw = process.env[name];
@@ -16,26 +21,111 @@ function readEnvMs(name: string, fallback: number): number {
     return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : fallback;
 }
 
+export interface NativeScheduleTracker {
+    /** Observe a CLI tool call to track active native timers / cron jobs inside this session. */
+    observeToolCall: (toolName: string, input: unknown, callId?: string) => void;
+    /** Returns true while this session holds at least one active native cron or unexpired timer. */
+    hasActiveSchedules: () => boolean;
+}
+
+const NATIVE_SCHEDULE_CREATE_RE = /(?:^|__)(?:schedule|croncreate|schedulewakeup)$/i;
+const NATIVE_SCHEDULE_CANCEL_RE = /(?:^|__)(?:manage_task|crondelete)$/i;
+
+/**
+ * Lightweight tracker for native CLI in-session timers & cron schedules
+ * (Antigravity `schedule`/`manage_task`, Claude `CronCreate`/`CronDelete`) so
+ * workers hosting active timers/crons are kept online automatically.
+ */
+export function createNativeScheduleTracker(now: () => number = () => Date.now()): NativeScheduleTracker {
+    let activeCronCount = 0;
+    const activeTimerExpirations: number[] = [];
+
+    const pruneExpiredTimers = () => {
+        const current = now();
+        for (let i = activeTimerExpirations.length - 1; i >= 0; i--) {
+            if (activeTimerExpirations[i] <= current) {
+                activeTimerExpirations.splice(i, 1);
+            }
+        }
+    };
+
+    return {
+        observeToolCall(toolName: string, input: unknown) {
+            const name = toolName.trim();
+            if (!name) return;
+            const obj = input && typeof input === 'object' ? (input as Record<string, unknown>) : null;
+            if (NATIVE_SCHEDULE_CREATE_RE.test(name)) {
+                if (!obj) {
+                    activeCronCount += 1;
+                    return;
+                }
+                const cronExpr = obj.CronExpression ?? obj.cronExpression ?? obj.cron ?? obj.schedule;
+                const isDaemon = obj.IsDaemon === true || obj.isDaemon === true;
+                const durationSec = typeof obj.DurationSeconds === 'number'
+                    ? obj.DurationSeconds
+                    : typeof obj.durationSeconds === 'number'
+                        ? obj.durationSeconds
+                        : typeof obj.delaySeconds === 'number'
+                            ? obj.delaySeconds
+                            : null;
+                if ((typeof cronExpr === 'string' && cronExpr.trim().length > 0) || isDaemon) {
+                    activeCronCount += 1;
+                } else if (durationSec !== null && Number.isFinite(durationSec) && durationSec > 0) {
+                    // Add a 10s buffer after the timer's scheduled fire time so the wakeup turn starts cleanly.
+                    activeTimerExpirations.push(now() + Math.trunc(durationSec * 1000) + 10_000);
+                } else {
+                    activeCronCount += 1;
+                }
+                return;
+            }
+            if (NATIVE_SCHEDULE_CANCEL_RE.test(name)) {
+                const action = typeof obj?.Action === 'string' ? obj.Action.toLowerCase() : typeof obj?.action === 'string' ? obj.action.toLowerCase() : '';
+                if (/crondelete$/i.test(name) || action === 'kill' || action === 'cancel') {
+                    if (activeCronCount > 0) {
+                        activeCronCount -= 1;
+                    } else if (activeTimerExpirations.length > 0) {
+                        activeTimerExpirations.pop();
+                    }
+                }
+            }
+        },
+        hasActiveSchedules() {
+            pruneExpiredTimers();
+            return activeCronCount > 0 || activeTimerExpirations.length > 0;
+        },
+    };
+}
+
 export interface WorkerAutoArchiveOptions {
     session: Pick<ApiSessionClient, 'sessionId' | 'getMetadata' | 'updateMetadata'> & { emit?: (event: string) => boolean };
     token: string;
     serverUrl: string;
     /** Optional check returning true if the worker is currently executing a turn. */
     isBusy?: () => boolean;
+    /** Optional check returning true if the worker has an active scheduled task (native timer/cron or custom). */
+    hasActiveScheduledTask?: () => boolean | Promise<boolean>;
+    /** Optional override for reading whether an enabled Yulor routine targets this session (primarily for tests). */
+    hasEnabledRoutine?: (sessionId: string) => boolean | Promise<boolean>;
     /** Invoked after archive metadata/API persistence succeeds to stop the runner cleanly. */
     onArchiveExit?: () => void;
     /** Optional HTTP archive override for tests. */
     archiveRemote?: (sessionId: string) => Promise<void>;
     acceptedGraceMs?: number;
     reportIdleMs?: number;
+    /** General idle timeout (default 3m) to reclaim unused workers with no dispatched task. Set 0 to disable. */
+    idleSweepMs?: number;
+    /** Polling interval for the general idle sweeper (default 30s). */
+    idlePollMs?: number;
     now?: () => number;
 }
 
 export interface WorkerAutoArchiveController {
-    /** Arm short grace archive (default 45s) after hub review accepts the task. */
+    /** Arm short grace archive (default 15s) after hub review accepts the task. */
     scheduleAfterAccepted: () => void;
-    /** Arm fallback idle archive (default 3m) after worker delivers a `done` report. */
+    /** Arm fallback idle archive (default 60s) after worker delivers a report (`done`/`blocked`/`failed`). */
     scheduleAfterReportDone: () => void;
+    /** Reset the general idle timestamp (e.g. when a task, config, or user prompt arrives). */
+    touchActivity: () => void;
     /** Cancel any pending auto-archive timer (e.g. new task, rework, or user message arrived). */
     cancel: (reason?: string) => void;
     /** Permanently stop the controller on process shutdown. */
@@ -48,20 +138,32 @@ function hasInFlightBoardTask(metadata: Metadata | null): boolean {
     return boardOf(metadata?.orchestration).some((entry) => entry.state === 'dispatched');
 }
 
+function hasMetadataActiveSchedule(metadata: Metadata | null): boolean {
+    if (!metadata || typeof metadata !== 'object') return false;
+    const raw = metadata as Record<string, unknown>;
+    if (raw.hasActiveSchedule === true || raw.keepAliveForSchedule === true) return true;
+    if (typeof raw.activeScheduleCount === 'number' && raw.activeScheduleCount > 0) return true;
+    return false;
+}
+
 /**
  * Automatic worker lifecycle recycler:
- *   - 45s grace window after hub `review_report(accepted)`
- *   - 3m idle fallback after worker `report_task(done)`
+ *   - 15s grace window after hub `review_report(accepted)`
+ *   - 60s idle fallback after worker `report_task(done|blocked|failed)`
+ *   - 3m general idle sweep for unused workers with no in-flight task
  *
- * Cancels immediately whenever new work arrives. When triggered, persists
- * `lifecycleState: 'archived'` + calls `POST /v1/sessions/:id/archive` and
- * triggers graceful runner shutdown so idle workers hold zero host RAM while
- * remaining resumable on demand by their hub.
+ * Workers hosting any active scheduled task (enabled Yulor 24/7 routine in KV
+ * targeting this session, active native CLI cron/timer, or metadata schedule flag)
+ * are automatically kept online and exempt from auto-archiving until their
+ * scheduled tasks are disabled, cancelled, or expired.
  */
 export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): WorkerAutoArchiveController {
     const acceptedGraceMs = options.acceptedGraceMs ?? readEnvMs('LMC_WORKER_ARCHIVE_GRACE_MS', DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS);
     const reportIdleMs = options.reportIdleMs ?? readEnvMs('LMC_WORKER_IDLE_ARCHIVE_MS', DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS);
+    const idleSweepMs = options.idleSweepMs ?? readEnvMs('LMC_WORKER_IDLE_SWEEP_MS', DEFAULT_WORKER_IDLE_SWEEP_MS);
+    const idlePollMs = options.idlePollMs ?? readEnvMs('LMC_WORKER_IDLE_POLL_MS', DEFAULT_WORKER_IDLE_POLL_MS);
     const now = options.now ?? (() => Date.now());
+
     const archiveRemote = options.archiveRemote ?? (async (sessionId: string) => {
         if (!options.token || !options.serverUrl) return;
         await axios.post(
@@ -74,11 +176,20 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
         );
     });
 
+    const checkEnabledRoutine = options.hasEnabledRoutine ?? (async (sessionId: string) => {
+        if (!options.token || !options.serverUrl) return false;
+        const kv = createHttpKvClient(options.token, options.serverUrl);
+        const { routines } = await readRoutinesFromKv(kv);
+        return routines.some((routine) => routine.enabled && routine.sessionId === sessionId);
+    });
+
     let stopped = false;
     let archiving = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let idleInterval: ReturnType<typeof setInterval> | null = null;
     let currentKind: 'accepted' | 'report-idle' | null = null;
     let currentDeadline = 0;
+    let lastActivityAt = now();
 
     const clearTimer = () => {
         if (timer) {
@@ -89,23 +200,65 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
         currentDeadline = 0;
     };
 
-    const executeArchive = async (kind: 'accepted' | 'report-idle') => {
-        clearTimer();
+    const clearIdleInterval = () => {
+        if (idleInterval) {
+            clearInterval(idleInterval);
+            idleInterval = null;
+        }
+    };
+
+    const hasActiveScheduledTask = async (metadata: Metadata | null): Promise<boolean> => {
+        if (hasMetadataActiveSchedule(metadata)) return true;
+        if (options.hasActiveScheduledTask) {
+            try {
+                if (await options.hasActiveScheduledTask()) return true;
+            } catch (error) {
+                logger.debug(`[worker-auto-archive] Native schedule check failed for ${options.session.sessionId}; keeping online defensively:`, error);
+                return true;
+            }
+        }
+        try {
+            if (await checkEnabledRoutine(options.session.sessionId)) return true;
+        } catch (error) {
+            // Fail safe: on transient KV errors, keep the worker alive for this tick;
+            // the periodic idle sweeper will retry once connectivity recovers.
+            logger.debug(`[worker-auto-archive] Routine KV check failed for ${options.session.sessionId}; deferring archive:`, error);
+            return true;
+        }
+        return false;
+    };
+
+    const executeArchive = async (kind: 'accepted' | 'report-idle' | 'idle-sweep') => {
+        if (kind !== 'idle-sweep') {
+            clearTimer();
+        }
         if (stopped || archiving) return;
         const metadata = options.session.getMetadata();
         if (metadata?.orchestration?.role !== 'worker') return;
         if (options.isBusy?.()) {
+            lastActivityAt = now();
             logger.debug(`[worker-auto-archive] Skipping ${kind} archive for ${options.session.sessionId}: worker is busy`);
             return;
         }
         if (hasInFlightBoardTask(metadata)) {
+            lastActivityAt = now();
             logger.debug(`[worker-auto-archive] Skipping ${kind} archive for ${options.session.sessionId}: dispatched task on board`);
             return;
         }
+        if (await hasActiveScheduledTask(metadata)) {
+            lastActivityAt = now();
+            logger.debug(`[worker-auto-archive] Keeping worker ${options.session.sessionId} online (${kind}): active scheduled task present`);
+            return;
+        }
+        if (stopped || archiving) return;
         archiving = true;
+        clearTimer();
+        clearIdleInterval();
         const reason = kind === 'accepted'
             ? 'Auto-archived after task accepted'
-            : 'Auto-archived after post-report idle';
+            : kind === 'report-idle'
+                ? 'Auto-archived after post-report idle'
+                : 'Auto-archived after worker idle timeout';
         try {
             await options.session.updateMetadata((m) => {
                 if (m.orchestration?.role !== 'worker') return m;
@@ -139,7 +292,7 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
         if (stopped || archiving) return;
         if (options.session.getMetadata()?.orchestration?.role !== 'worker') return;
         const deadline = now() + Math.max(0, delayMs);
-        // Never replace an already-sooner archive timer (e.g. accepted 45s beats report-idle 180s).
+        // Never replace an already-sooner archive timer (e.g. accepted 15s beats report-idle 60s).
         if (timer && currentDeadline > 0 && currentDeadline <= deadline) return;
         clearTimer();
         currentKind = kind;
@@ -150,10 +303,32 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
         timer.unref?.();
     };
 
+    // Periodic general idle sweeper: reclaims spawned-but-unused workers, abandoned
+    // rework workers, or workers whose scheduled routines were later disabled.
+    if (idleSweepMs > 0 && idlePollMs > 0) {
+        idleInterval = setInterval(() => {
+            if (stopped || archiving) return;
+            const metadata = options.session.getMetadata();
+            if (metadata?.orchestration?.role !== 'worker') return;
+            if (options.isBusy?.() || hasInFlightBoardTask(metadata)) {
+                lastActivityAt = now();
+                return;
+            }
+            if (now() - lastActivityAt >= idleSweepMs) {
+                void executeArchive('idle-sweep');
+            }
+        }, Math.max(1_000, idlePollMs));
+        idleInterval.unref?.();
+    }
+
     return {
         scheduleAfterAccepted: () => arm('accepted', acceptedGraceMs),
         scheduleAfterReportDone: () => arm('report-idle', reportIdleMs),
+        touchActivity: () => {
+            lastActivityAt = now();
+        },
         cancel: (reason?: string) => {
+            lastActivityAt = now();
             if (timer) {
                 logger.debug(`[worker-auto-archive] Cancelled pending ${currentKind} archive for ${options.session.sessionId}${reason ? ` (${reason})` : ''}`);
                 clearTimer();
@@ -162,6 +337,7 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
         stop: () => {
             stopped = true;
             clearTimer();
+            clearIdleInterval();
         },
         pendingKind: () => currentKind,
     };

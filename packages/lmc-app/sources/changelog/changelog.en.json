@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.72 — Unified Member & Avatar Session List, Mobile Header Toolbox & Living Desk Inline Worker Cards",
+  "latestTitle": "Yulor 2.0.73 — Sliding Device Segmented Control, Timely Idle Worker Archiving & Active Schedule Keep-Alive (Agent 1.2.203)",
   "entries": [
+    {
+      "title": "Yulor 2.0.73 — Sliding Device Segmented Control, Timely Idle Worker Archiving & Active Schedule Keep-Alive (Agent 1.2.203)",
+      "summary": "2026-12-05 · Added a smooth sliding active thumb transition to the New Session top device switcher; tightened idle worker auto-archiving to reclaim host RAM and concurrency slots faster while automatically keeping workers online whenever they host active scheduled tasks.",
+      "markdown": "- **Sliding Device Segmented Control on New Session**: Added `SlidingDeviceSegmentedControl` so tapping between hosts smoothly glides the active capsule across measured tab bounds (compositor CSS transition on Web, Reanimated on native, zero initial jump, reduced-motion aware, and auto-scrolls overflowed devices into view).\n- **Faster Idle Worker Auto-Archiving (Agent `1.2.203`)**: Tightened unused worker recycling to `15s` after accepted review, `60s` after any terminal report (`done` / `blocked` / `failed`), and a `3m` general idle sweep (polled every `30s`) to catch unused or abandoned workers, with unified busy-state tracking across Antigravity, Claude Code, and Codex to save host RAM and concurrency slots.\n- **Active Scheduled Task Keep-Alive Exemption**: Before auto-archiving, workers check both enabled Yulor 24/7 routines (`lmc:routines:v1`) targeting the session and active in-session native timers/crons (`schedule` / `CronCreate`); workers hosting active scheduled tasks automatically remain online (failing safe on transient KV errors) and resume auto-archiving once schedules are disabled or finish."
+    },
     {
       "title": "Yulor 2.0.72 — Unified Member & Avatar Session List, Mobile Header Toolbox & Living Desk Inline Worker Cards",
       "summary": "2026-12-05 · Unified the sidebar across admin, regular member, and solo views by grouping sessions by member with circular avatars and showing device badges per session row; reclaimed mobile header title width by folding workbench actions into a compact toolbox popover; and upgraded inline Hub worker cards to the Living Desk design with a smooth stationary-frame orbital comet border, role-tinted monogram avatars, engine badges, and live human-readable activity voice.",

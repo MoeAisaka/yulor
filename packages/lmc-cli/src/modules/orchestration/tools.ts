@@ -585,7 +585,7 @@ export async function reportTask(port: OrchestrationPort, args: ReportTaskArgs):
     const sent = await port.sendMail(hubId, text);
     if (!sent.ok) return fail(`Could not deliver the report to your hub: ${sent.error}`);
     await recordOnBoard(port, text, hubId);
-    if (status === 'done') {
+    if (status === 'done' || status === 'blocked' || status === 'failed') {
         port.onReportDone?.();
     }
     return ok(`Report for ${args.id} (attempt ${attempt}, ${status}) delivered to your hub${evidence ? ' with transcript evidence attached' : ''}. Wait for its verdict or its next task; do not start further work on this task unasked.`);

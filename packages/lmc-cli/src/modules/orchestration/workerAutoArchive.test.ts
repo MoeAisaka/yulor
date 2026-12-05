@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Metadata } from '@/api/types';
-import { createWorkerAutoArchive } from './workerAutoArchive';
+import {
+    createNativeScheduleTracker,
+    createWorkerAutoArchive,
+    DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS,
+    DEFAULT_WORKER_IDLE_SWEEP_MS,
+    DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS,
+} from './workerAutoArchive';
 
 function makeSession(meta: Partial<Metadata>) {
     let current = { path: '/repo', host: 'MacMini', homeDir: '/', happyHomeDir: '/', happyLibDir: '/', happyToolsDir: '/', ...meta } as Metadata;
@@ -30,7 +36,11 @@ describe('workerAutoArchive', () => {
         vi.useRealTimers();
     });
 
-    it('archives worker 45s after accepted review and invokes exit callback', async () => {
+    it('archives worker promptly (15s default) after accepted review and invokes exit callback', async () => {
+        expect(DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS).toBe(15_000);
+        expect(DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS).toBe(60_000);
+        expect(DEFAULT_WORKER_IDLE_SWEEP_MS).toBe(180_000);
+
         const session = makeSession({
             orchestration: {
                 role: 'worker',
@@ -44,15 +54,14 @@ describe('workerAutoArchive', () => {
             session,
             token: 'tok',
             serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => false,
             archiveRemote,
             onArchiveExit,
-            acceptedGraceMs: 45_000,
-            reportIdleMs: 180_000,
         });
 
         ctrl.scheduleAfterAccepted();
         expect(ctrl.pendingKind()).toBe('accepted');
-        await vi.advanceTimersByTimeAsync(44_999);
+        await vi.advanceTimersByTimeAsync(14_999);
         expect(onArchiveExit).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(1);
@@ -60,9 +69,10 @@ describe('workerAutoArchive', () => {
         expect(session.getMetadata().archivedBy).toBe('auto-worker');
         expect(archiveRemote).toHaveBeenCalledWith('worker-1');
         expect(onArchiveExit).toHaveBeenCalledTimes(1);
+        ctrl.stop();
     });
 
-    it('archives worker after 3m post-report idle fallback, and accepted review shortens the timer', async () => {
+    it('archives worker after 60s post-report idle fallback, and accepted review shortens the timer', async () => {
         const session = makeSession({
             orchestration: {
                 role: 'worker',
@@ -75,20 +85,148 @@ describe('workerAutoArchive', () => {
             session,
             token: 'tok',
             serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => false,
             archiveRemote: vi.fn(async () => {}),
             onArchiveExit,
-            acceptedGraceMs: 45_000,
-            reportIdleMs: 180_000,
         });
 
         ctrl.scheduleAfterReportDone();
         expect(ctrl.pendingKind()).toBe('report-idle');
         await vi.advanceTimersByTimeAsync(10_000);
-        // Hub accepts -> shortens timer to 45s instead of waiting 170s more
+        // Hub accepts -> shortens timer to 15s instead of waiting 50s more
         ctrl.scheduleAfterAccepted();
         expect(ctrl.pendingKind()).toBe('accepted');
-        await vi.advanceTimersByTimeAsync(45_000);
+        await vi.advanceTimersByTimeAsync(15_000);
         expect(onArchiveExit).toHaveBeenCalledTimes(1);
+        ctrl.stop();
+    });
+
+    it('reclaims unused idle workers (e.g. spawned without task or abandoned) via general idle sweep', async () => {
+        const session = makeSession({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'hub-1', boundAt: 1, by: 'auto' },
+            },
+        });
+        const onArchiveExit = vi.fn();
+        const ctrl = createWorkerAutoArchive({
+            session,
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => false,
+            archiveRemote: vi.fn(async () => {}),
+            onArchiveExit,
+            idleSweepMs: 90_000,
+            idlePollMs: 30_000,
+        });
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(onArchiveExit).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(onArchiveExit).toHaveBeenCalledTimes(1);
+        expect(session.getMetadata().archiveReason).toBe('Auto-archived after worker idle timeout');
+        ctrl.stop();
+    });
+
+    it('keeps worker online when an enabled Yulor routine targets it, and archives once disabled', async () => {
+        let routineEnabled = true;
+        const session = makeSession({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'hub-1', boundAt: 1, by: 'auto' },
+                board: [{ id: 't1', title: 'task', state: 'accepted', attempt: 1, counterpart: 'hub-1', firstAt: 1, updatedAt: 2 }],
+            },
+        });
+        const onArchiveExit = vi.fn();
+        const ctrl = createWorkerAutoArchive({
+            session,
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => routineEnabled,
+            archiveRemote: vi.fn(async () => {}),
+            onArchiveExit,
+            acceptedGraceMs: 15_000,
+            idleSweepMs: 60_000,
+            idlePollMs: 15_000,
+        });
+
+        // Accepted review fires, but active routine keeps the worker online
+        ctrl.scheduleAfterAccepted();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(onArchiveExit).not.toHaveBeenCalled();
+        expect(session.getMetadata().lifecycleState).not.toBe('archived');
+
+        // Once the routine is disabled, the periodic idle sweep reclaims the worker
+        routineEnabled = false;
+        await vi.advanceTimersByTimeAsync(75_000);
+        expect(onArchiveExit).toHaveBeenCalledTimes(1);
+        expect(session.getMetadata().lifecycleState).toBe('archived');
+        ctrl.stop();
+    });
+
+    it('keeps worker online while native in-session cron/timer schedules are active', async () => {
+        const tracker = createNativeScheduleTracker();
+        tracker.observeToolCall('schedule', { CronExpression: '*/5 * * * *', Prompt: 'check status' });
+        expect(tracker.hasActiveSchedules()).toBe(true);
+
+        const session = makeSession({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'hub-1', boundAt: 1, by: 'auto' },
+            },
+        });
+        const onArchiveExit = vi.fn();
+        const ctrl = createWorkerAutoArchive({
+            session,
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => false,
+            hasActiveScheduledTask: () => tracker.hasActiveSchedules(),
+            archiveRemote: vi.fn(async () => {}),
+            onArchiveExit,
+            acceptedGraceMs: 15_000,
+            idleSweepMs: 60_000,
+            idlePollMs: 15_000,
+        });
+
+        ctrl.scheduleAfterAccepted();
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(onArchiveExit).not.toHaveBeenCalled();
+
+        // Cancel native cron -> next idle window reclaims the worker
+        tracker.observeToolCall('manage_task', { Action: 'kill', TaskId: 'cron-1' });
+        expect(tracker.hasActiveSchedules()).toBe(false);
+        await vi.advanceTimersByTimeAsync(75_000);
+        expect(onArchiveExit).toHaveBeenCalledTimes(1);
+        ctrl.stop();
+    });
+
+    it('fails safe when routine KV lookup throws transiently', async () => {
+        const session = makeSession({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'hub-1', boundAt: 1, by: 'auto' },
+            },
+        });
+        const onArchiveExit = vi.fn();
+        const ctrl = createWorkerAutoArchive({
+            session,
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => {
+                throw new Error('network hiccup');
+            },
+            archiveRemote: vi.fn(async () => {}),
+            onArchiveExit,
+            acceptedGraceMs: 10_000,
+            idleSweepMs: 0,
+        });
+
+        ctrl.scheduleAfterAccepted();
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(onArchiveExit).not.toHaveBeenCalled();
+        ctrl.stop();
     });
 
     it('cancels pending archive when new work arrives or worker is busy', async () => {
@@ -104,23 +242,26 @@ describe('workerAutoArchive', () => {
             session,
             token: 'tok',
             serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => false,
             isBusy: () => busy,
             archiveRemote: vi.fn(async () => {}),
             onArchiveExit,
-            acceptedGraceMs: 45_000,
+            acceptedGraceMs: 15_000,
+            idleSweepMs: 0,
         });
 
         ctrl.scheduleAfterAccepted();
         ctrl.cancel('new-task');
         expect(ctrl.pendingKind()).toBeNull();
-        await vi.advanceTimersByTimeAsync(60_000);
+        await vi.advanceTimersByTimeAsync(30_000);
         expect(onArchiveExit).not.toHaveBeenCalled();
 
         // If busy when timer fires, skip archiving
         busy = true;
         ctrl.scheduleAfterAccepted();
-        await vi.advanceTimersByTimeAsync(45_000);
+        await vi.advanceTimersByTimeAsync(15_000);
         expect(onArchiveExit).not.toHaveBeenCalled();
+        ctrl.stop();
     });
 
     it('never archives a hub or ordinary non-worker session', async () => {
@@ -132,14 +273,18 @@ describe('workerAutoArchive', () => {
             session,
             token: 'tok',
             serverUrl: 'http://127.0.0.1:3005',
+            hasEnabledRoutine: async () => false,
             archiveRemote: vi.fn(async () => {}),
             onArchiveExit,
             acceptedGraceMs: 1_000,
+            idleSweepMs: 5_000,
+            idlePollMs: 1_000,
         });
 
         ctrl.scheduleAfterAccepted();
         ctrl.scheduleAfterReportDone();
-        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.advanceTimersByTimeAsync(15_000);
         expect(onArchiveExit).not.toHaveBeenCalled();
+        ctrl.stop();
     });
 });
