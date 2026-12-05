@@ -302,11 +302,25 @@ export function InlineWorkerRunCard({
     return (
         <View
             {...{ dataSet: { lmcMail: 'task', lmcInlineWorker: workerId ?? 'unknown' } }}
-            style={styles.inlineWrap}
+            style={[
+                styles.inlineWrap,
+                Platform.OS === 'web' && ({ isolation: 'isolate' } as any),
+            ]}
         >
-            {/* Composer-identical rainbow aurora marquee around the working Living Desk card */}
+            {/* Composer-identical rainbow aurora marquee strictly beneath the opaque card (zIndex 0, softened opacity) */}
             {isWorking && Platform.OS === 'web' && (
-                <>
+                <View
+                    pointerEvents="none"
+                    style={{
+                        position: 'absolute',
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                        left: 0,
+                        zIndex: 0,
+                        opacity: 0.62,
+                    }}
+                >
                     <View
                         pointerEvents="none"
                         {...({ dataSet: { lmcBloom: 'true' } } as any)}
@@ -319,21 +333,22 @@ export function InlineWorkerRunCard({
                     >
                         <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
                     </View>
-                </>
+                </View>
             )}
 
-            {/* Living Desk collapsible live worker card */}
+            {/* Living Desk collapsible live worker card (explicitly promoted above the neon underlay on WebKit) */}
             <View
                 style={[
                     styles.inlineCard,
                     {
                         backgroundColor: theme.colors.surface,
                         borderColor: cardBorderColor,
-                        opacity: statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
+                        opacity: isWorking ? 1 : statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
                     },
                     isWorking && Platform.OS === 'web' && ({
                         borderColor: theme.dark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.09)',
                         backgroundClip: 'padding-box',
+                        transform: 'translateZ(0)',
                     } as any),
                 ]}
             >
@@ -769,7 +784,7 @@ const styles = StyleSheet.create(() => ({
         overflow: 'hidden',
         minWidth: 0,
         position: 'relative',
-        zIndex: 1,
+        zIndex: 2,
     },
     deskHead: {
         flexDirection: 'row',

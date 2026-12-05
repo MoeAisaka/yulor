@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.75 — Full-App Responsive UI & Dialog Layout Overhaul, Composer-Matched Worker Marquee & Streamlined Cards",
+  "latestTitle": "Yulor 2.0.76 — Fix Living Desk Worker Card Neon Stacking Layer & Soften Perimeter Glow",
   "entries": [
+    {
+      "title": "Yulor 2.0.76 — Fix Living Desk Worker Card Neon Stacking Layer & Soften Perimeter Glow",
+      "summary": "2026-12-05 · Prevented iOS Safari compositing layers from drawing the working neon halo over inline worker card text and softened the perimeter glow opacity for crisp legibility.",
+      "markdown": "- **Strict Underlay Stacking on WebKit**: Isolated the Living Desk card stacking context (`isolation: isolate`), pinned the neon aurora underlay to `zIndex: 0`, and promoted the opaque foreground card surface to `zIndex: 2` with `translateZ(0)` so the glow stays strictly behind card content.\n- **Softer Working Glow Opacity**: Tuned the inline worker card perimeter glow to `0.62` opacity for an understated breathing rim that never competes with status text or icons."
+    },
     {
       "title": "Yulor 2.0.75 — Full-App Responsive UI & Dialog Layout Overhaul, Composer-Matched Worker Marquee & Streamlined Cards",
       "summary": "2026-12-05 · Completed a full-app UI/layout audit and fix sweep across 50+ pages, workspace panes, modals, and settings views for mobile (390px) and desktop viewports; upgraded inline Living Desk worker cards to Yulor's signature composer aurora perimeter marquee with an unobstructed CLI icon squircle and crisp 3-row layout.",
