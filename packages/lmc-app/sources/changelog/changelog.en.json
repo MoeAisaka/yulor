@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.85 — Fix Popover Close Flicker & Calm Living Desk Text Shimmer",
+  "latestTitle": "Yulor 2.0.86 — Fix Web Primary Button Staying on Stop While Session Is Idle",
   "entries": [
+    {
+      "title": "Yulor 2.0.86 — Fix Web Primary Button Staying on Stop While Session Is Idle",
+      "summary": "2026-12-05 · Removed the legacy Web `waiting` fallback on `showAbortButton` in `SessionView` so the unified primary button cleanly morphs back to Send whenever a session is idle.",
+      "markdown": "- **Accurate Idle vs Running Stop State on Web**: Removed the stale `Platform.OS === 'web' && sessionStatus.state === 'waiting'` condition left over from the former standalone Web stop icon; Stop now appears strictly while the session is actively thinking or awaiting permission/input with an empty draft."
+    },
     {
       "title": "Yulor 2.0.85 — Fix Popover Close Flicker & Calm Living Desk Text Shimmer",
       "summary": "2026-12-05 · Eliminated the full-opacity close flicker on Web popovers caused by nested Reanimated exiting inside `FloatingOverlay`, and slowed/softened the Living Desk live text shimmer into a restrained 5.4s cycle with a calm rest pause.",

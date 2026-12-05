@@ -1956,7 +1956,6 @@ export function SessionViewLoaded({
                     // kind of user action is outstanding.
                     || sessionStatus.state === 'permission_required'
                     || sessionStatus.state === 'input_required'
-                    || (Platform.OS === 'web' && sessionStatus.state === 'waiting')
                 )}
                 onFileViewerPress={experiments && !isTablet && rigCanBrowseFiles(session.metadata) && rigCanReadFiles(session.metadata) ? handleFileViewerPress : undefined}
                 selectedImages={sharedCanSend && canUseAttachments ? selectedImages : undefined}
