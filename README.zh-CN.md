@@ -101,14 +101,14 @@
       <ul>
         <li>多账号邀请与共享宿主机硬隔离，零授权墙、零人数上限</li>
         <li>4 角色能力市场：MCP、Skills、工作流、固定上下文与盲托管密钥</li>
-        <li>宿主机网络风控加固、Webhook 触发器与多机免密 LAN SSH</li>
+        <li>宿主机网络穿透（FRP/Tailscale/Cloudflare）、Webhook 触发器与免密 LAN SSH</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **全功能慷慨开源版（MIT）**：本仓库以 **MIT 协议完整开源全套能力**，**无授权墙、无坐席上限**——内置多机三 CLI 中枢（默认即中枢、正文内联执行节点与 CLI/额度/并发感知路由）、多账号与共享宿主机硬隔离协作、4 角色能力市场与盲托管密钥、宿主机网络风控加固、Webhook 外部事件触发器、隔离浏览器 Design Mode、内联 Diff 逐行批注、`yulor.yaml` Worktree、自定义 CLI 引擎与局域网免密 SSH。
+> **全功能慷慨开源版（MIT）**：本仓库以 **MIT 协议完整开源全套能力**，**无授权墙、无坐席上限**（个人宿主机默认不限并发 `0/0/0`）——内置多机三 CLI 中枢（默认即中枢、正文「工位呼吸卡」实时执行流与 CLI/额度/并发感知按需选型）、统一按成员与头像汇总的侧边栏、手机端顶栏工作台工具箱、多账号与共享宿主机硬隔离协作、4 角色能力市场与盲托管密钥、宿主机网络穿透与环境配置、Webhook 外部事件触发器、隔离浏览器 Design Mode、内联 Diff 逐行批注、`yulor.yaml` Worktree、自定义 CLI 引擎与局域网免密 SSH。
 
 <br />
 
@@ -161,8 +161,8 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎛️ 多机订阅纳管与个人局域网免密 SSH</h3>
-      原生纳管名下多台 <strong>Claude Code</strong>、<strong>Codex</strong> 与 <strong>Antigravity</strong> 执行机（macOS / Linux / Windows），基于真实账本统计 5 小时/月历配额，并内置<strong>多台个人电脑免密 SSH</strong> 向导。
+      <h3>🎛️ 多机订阅纳管、统一成员侧栏与免密 SSH</h3>
+      原生纳管 macOS / Linux / Windows 上的 <strong>Claude Code</strong>、<strong>Codex</strong> 与 <strong>Antigravity</strong>，以<strong>统一成员头像侧栏</strong>跨设备汇总会话（每行直显所属设备、默认不限并发），内置高速 5 小时/月历用量分析、<strong>宿主机网络穿透配置</strong>与<strong>多机免密 LAN SSH</strong> 向导。
     </td>
     <td width="50%" valign="top">
       <h3>📚 团队与个人能力市场 &amp; 固定上下文</h3>
@@ -171,12 +171,12 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🔀 默认即中枢、智能选型与会话协作</h3>
-      任意会话默认即中枢，正文内联展示实时执行节点并自动归档/优先唤醒复用，支持 <strong>CLI / 模型 / 额度 / 并发感知路由</strong>、<code>yulor.yaml</code> 隔离 Worktree、Webhook 触发器与 <strong>24/7 守护进程例程</strong>。
+      <h3>🔀 默认即中枢、「工位呼吸卡」与按需选型</h3>
+      任意会话默认即中枢，正文以<strong>工位呼吸卡</strong>（固定圆角流光跑马灯、角色色工位头像与实时播报）内联呈现节点进度，支持 45 秒自动归档/热唤醒复用与 <strong>CLI / 模型 / 额度 / 并发感知按需选型</strong>，搭配 <code>yulor.yaml</code> Worktree、Webhook 触发器与 <strong>24/7 守护进程例程</strong>。
     </td>
     <td width="50%" valign="top">
-      <h3>🎨 开箱易用 WebUI、隔离浏览器与深度审阅</h3>
-      告别 SSH/tmux，浏览器即享极速<strong>隔离浏览器分屏接管与 QA 诊断</strong>、点击预览视觉批注、结构化方案逐段批注、双向交互画布、<strong>双会话分屏</strong>、消息分叉、<strong>11 种语言</strong>与 4 套主题。
+      <h3>🎨 开箱易用 WebUI、手机工具箱与深度审阅</h3>
+      告别 SSH/tmux，浏览器即享<strong>隔离浏览器 Design Mode 元素吸管</strong>、对话内联与全量 Diff 逐行批注直发、<strong>手机顶栏工作台工具箱</strong>、结构化方案逐段批注、双向交互画布、<strong>双会话分屏</strong>、<strong>11 种语言</strong>与 4 套主题。
     </td>
   </tr>
   <tr>
@@ -192,26 +192,28 @@
 </table>
 
 <details>
-<summary>展开完整能力矩阵明细表（6 大能力域 · 18 项个人核心能力）</summary>
+<summary>展开完整能力矩阵明细表（6 大能力域 · 20 项完整开源能力）</summary>
 
 <br />
 
 | 能力域 | 核心功能 | 关键细节与机制 | 覆盖范围 |
 |---|---|---|---|
-| **个人多机管理** | **AI 订阅与执行机统一纳管** | 原生接入 Claude Code、OpenAI Codex、Google Antigravity，自动发现各机可用模型、支持单机多订阅槽位与多台个人执行机集中管理 | `macOS · Linux · Win` |
-| **个人多机管理** | **多台个人电脑局域网免密 SSH** | 内置向导与 `manage_lan_ssh` MCP 工具，生成宿主机专属密钥与一键 PowerShell/Shell 脚本，批量连通办公电脑、笔记本、虚拟机与 Linux 服务器 | `macOS · Linux · Win` |
-| **个人多机管理** | **真实配额与用量分析** | 基于 CLI 本地真实账本聚合 5 小时官方窗口、月历热图、按模型/机器 Token 统计与缓存命中率（不做虚构费用估算） | `多机聚合 · 本地账本` |
-| **能力市场与治理** | **团队/个人能力市场（四类统一治理）** | 统一管理 MCP（HTTP/SSE 与 Stdio）、Skills、斜杠工作流与固定上下文，支持团队策略治理、盲托管密钥、内置模板、`.md`/`.json` 导入与 Token 估算 | `全引擎注入` |
-| **个人能力与上下文** | **本机自动发现与提示词助手** | 自动扫描本机已装 Skills / Workflows / MCP；发送键旁集成语境自适应提示词助手（空输入提供建议、有草稿一键三模式优化） | `全端 Web` |
-| **跨 CLI 与节点协作** | **跨 CLI 上下文互通接力** | 打破单一厂商限制，同一任务链可在 Claude Code、Codex、Antigravity 间流转（如规划 → 编码 → 复审），传递显式结构化交接上下文 | `Claude · Codex · Agy` |
-| **跨 CLI 与节点协作** | **主控 / 执行节点分工（Hub / Worker）** | 总控会话通过 `spawn_worker` / `assign_task` / `await_report` / `review_report` 跨机器派单，执行节点在隔离 Git worktree 并行开发并集中验收 | `跨机 · 多任务并行` |
-| **跨 CLI 与节点协作** | **会话间可靠通信与日志查阅** | 持久化跨会话/跨机内部邮件投递与自动唤醒，支持只读拉取关联会话记录（`list_sessions` / `send_to_session` / `read_session_transcript`） | `全引擎 · 持久化` |
-| **跨 CLI 与节点协作** | **24/7 守护进程例程（Routines）** | Cron 定时与事件例程在执行机守护进程持续运行（关掉浏览器照跑），CAS 原子防重跑，产出自动进入审查队列并推送通知 | `无人值守 · 24/7` |
-| **多端接续与终端** | **多终端零安装无缝接续** | 桌面、平板与手机浏览器随时打开同一会话，代码与进程始终留在执行机持续运行，切端不丢状态、不迁文件 | `桌面 / 移动 Web` |
-| **多端接续与终端** | **原地跨机迁移** | 将活跃会话与分支在名下在线执行机间无缝迁移接续，内置 5 级自动工作区同步（干净推送 / 本地提交 / 补丁中继） | `跨机器 · 跨 OS` |
-| **多端接续与终端** | **隔离浏览器极速接管与 QA 诊断** | 低延迟 WebP 分屏接管隔离浏览器完成登录/验证与页面测试，内置 `browser_inspect_diagnostics` 一键采集 Console Error、JS 异常、4xx/5xx 与慢请求 | `桌面 / 移动 Web` |
+| **多机与团队管理** | **三引擎 + 自定义 CLI 执行机统一纳管** | 原生接入 Claude Code、OpenAI Codex、Google Antigravity，自动发现各机可用模型与单机多订阅槽位，并支持按宿主机插拔 Qwen Code、Kimi CLI、OpenCode、Gemini CLI、Aider 等自定义终端 Agent | `macOS · Linux · Win` |
+| **多机与团队管理** | **多账号与共享宿主机硬隔离（零坐席限制）** | 邀请制多账号工作空间、共享宿主机成员目录硬隔离、管理员与成员完全对齐的「成员 + 头像」统一侧栏，默认不限并发（`0/0/0`）并支持按需开启共享限流 | `零授权墙 · MIT` |
+| **多机与团队管理** | **宿主机网络穿透配置与免密 LAN SSH** | 内置 `FRP` / `Tailscale` / `Cloudflare Tunnel` 一键出口穿透与可选时区/DNS/IPv6 环境对齐，搭配多机免密局域网 SSH 向导（`manage_lan_ssh`） | `macOS · Linux · Win` |
+| **多机与团队管理** | **高速真实配额与用量分析** | 基于 CLI 本地真实账本聚合 5 小时官方窗口、月历热图、按模型/机器/成员 Token 统计与缓存命中率，后端复合索引 + 5000 条零排序游标分页 + 前端增量缓存秒出 | `多机聚合 · 本地账本` |
+| **能力市场与治理** | **4 角色能力市场与盲托管密钥** | 统一管理 MCP（HTTP/SSE 与 Stdio）、Skills、斜杠工作流与固定上下文，支持必选/可选/禁用策略治理、盲托管加密密钥、内置模板、`.md`/`.json` 导入与 Token 估算 | `全引擎注入` |
+| **能力市场与治理** | **本机自动发现与提示词助手** | 自动扫描本机已装 Skills / Workflows / MCP；发送键旁集成语境自适应提示词助手（空输入提供建议、有草稿一键三模式优化） | `全端 Web` |
+| **跨 CLI 与节点协作** | **默认即中枢与「工位呼吸卡」实时执行流** | 任意会话默认即中枢，正文以工位呼吸卡（固定圆角流光跑马灯、角色色工位头像、引擎角标、实时“工位播报”与一键停止）呈现执行节点，验收后 45 秒自动归档释放内存并支持热唤醒复用 | `跨机 · 多任务并行` |
+| **跨 CLI 与节点协作** | **CLI / 模型 / 额度 / 并发感知按需选型** | 中枢实时掌握全机 CLI 状态、模型/思考目录、跨机合并额度与账号/宿主机并发余量——自己做更省更快时直做，仅在需要干净上下文、独立模型专长、省额度或并行/Worktree 时精准调度执行节点 | `Claude · Codex · Agy` |
+| **跨 CLI 与节点协作** | **`yulor.yaml` Worktree 零手动初始化** | 创建或清理隔离 Git Worktree 时自动按仓库根 `yulor.yaml` 安全复制本地文件（如 `.env`）、软链缓存并执行 `scripts.setup` / `scripts.teardown` | `分支隔离 · 零手动` |
+| **跨 CLI 与节点协作** | **跨会话邮件、Webhook 触发器与 24/7 例程** | 持久化跨会话/跨机内部邮件与自动唤醒、带 HMAC 验签的钉钉/云效/GitHub 外部事件触发器（`/v1/lmc/hooks/:id`）以及关掉浏览器照跑的 24/7 守护进程定时例程（CAS 防重跑） | `无人值守 · 24/7` |
+| **多端接续与终端** | **多终端无缝接续与手机工作台工具箱** | 桌面、平板与手机浏览器随时打开同一会话，代码与进程留在宿主机持续运行；手机窄屏将低频工具折叠进顶栏工具箱，给会话标题留足可视宽度 | `桌面 / 移动 Web` |
+| **多端接续与终端** | **原地跨机迁移** | 将活跃会话与分支在在线执行机间无缝迁移接续，内置 5 级自动工作区同步（干净推送 / 本地提交 / 补丁中继） | `跨机器 · 跨 OS` |
+| **多端接续与终端** | **隔离浏览器 Design Mode 与 QA 诊断** | 低延迟 WebP 分屏接管隔离浏览器，支持点击页面元素拾取选择器/组件/样式直传 Agent（自动脱敏密码与验证码），内置 `browser_inspect_diagnostics` 一键采集控制台与接口报错 | `桌面 / 移动 Web` |
 | **多端接续与终端** | **原生 PTY 交互终端** | Web 端一键接管原生交互终端完成 OAuth、二次验证、SSH 或人工干预，完成后丝滑交还 Agent 继续执行 | `自有设备 · Web` |
-| **易用 WebUI 与审阅** | **方案批注、画布与审查队列** | 带版本号的结构化方案行内逐段批注、双向 HTML 交互画布（`window.lmc.submit`）以及跨会话统一的审查队列收件箱 | `全端 Web` |
+| **易用 WebUI 与审阅** | **对话内联 &amp; 全量 Git Diff 逐行批注直发** | 在对话流内联代码 Diff 与 PR 风格变更全览面板中点击任意代码行写批注，汇总后一键直发 Agent 按 `path:line` 精准返工 | `全端 Web` |
+| **易用 WebUI 与审阅** | **方案逐段批注、交互画布与审查队列** | 带版本号的结构化方案行内逐段批注、双向 HTML 交互画布（`window.lmc.submit`）以及跨会话统一的审查队列收件箱 | `全端 Web` |
 | **易用 WebUI 与审阅** | **双会话分屏与节点分叉** | `Alt + 点击` 任意双会话并排对照或并行处理；从任意历史节点分叉（Fork）新会话，支持划选引用与侧边追问 | `桌面 Web` |
 | **易用 WebUI 与审阅** | **富文本复制、分享图与复盘** | 一键复制带排版富文本（直贴飞书 / Notion / Word）、高清长图分享卡、`Cmd/Ctrl+F` 会话检索及工作复盘（Reflect） | `全端 Web` |
 | **易用 WebUI 与审阅** | **加密文件交付与限时外链** | Agent 通过 `publish_file` / `share_file` 交付持久化加密产物，支持站内浮窗直览与按需生成带有效期的匿名下载外链 | `E2EE · 全端 Web` |
@@ -367,7 +369,7 @@ flowchart TB
 <a id="sharing-and-privacy"></a>
 ## 🛡️ 安全与隐私
 
-- **多账号隔离治理与本地 MCP 鉴权**：支持邀请制多账号与共享宿主机目录围栏隔离、管理员盲托管加密密钥、可选宿主机网络风控加固，本机 Happy MCP 服务强制要求会话级 32 字节随机 Bearer Token 鉴权，局域网免密 SSH 内置回环与本地地址防误连保护。
+- **多账号隔离治理与本地 MCP 鉴权**：支持邀请制多账号与共享宿主机目录围栏隔离、管理员盲托管加密密钥、可选宿主机网络穿透与环境配置，本机 Happy MCP 服务强制要求会话级 32 字节随机 Bearer Token 鉴权，局域网免密 SSH 内置回环与本地地址防误连保护。
 - **客户端 E2EE**：会话内容与文件分片在客户端加密后上传，账号根密钥由 `LMC_MASTER_KEY` 保护（**中心运维者位于信任边界内**），详见[加密说明](docs/encryption.md)。
 - **100% 自托管控制面**：不依赖 Happy 中继、强制 App 或上游语音/推送/遥测；Yulor 权限不替代操作系统沙箱。
 
@@ -411,7 +413,7 @@ flowchart TB
 
 <div align="center">
   <p>
-    <strong>如果 Yulor 帮你顺畅统管了多台机器的个人 AI 工作流，欢迎点一颗 ⭐ Star 支持！</strong><br /><br />
+    <strong>如果 Yulor 帮你顺畅统管了多机或团队的 AI 编码工作流，欢迎点一颗 ⭐ Star 支持！</strong><br /><br />
     <a href="https://github.com/MoeAisaka/yulor/stargazers"><img src="https://img.shields.io/github/stars/MoeAisaka/yulor?style=for-the-badge&logo=github&color=2563eb&label=Star%20Yulor" alt="GitHub Star 数" /></a>
   </p>
   <p>

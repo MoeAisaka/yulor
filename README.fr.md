@@ -96,12 +96,12 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
       </ul>
     </td>
     <td width="33.3%" valign="top">
-      <h3>🛠️ Multi-appareils &amp; LAN personnel</h3>
-      <p><em>Maîtrisez vos machines, outils et contextes.</em></p>
+      <h3>🛠️ Multi-appareils &amp; collaboration d'équipe</h3>
+      <p><em>Maîtrisez vos machines, outils et équipes sans limite de sièges.</em></p>
       <ul>
-        <li>Pilotez tous vos hôtes Mac, Linux et Windows depuis un seul centre</li>
-        <li>Marketplace personnel : MCP, Skills, Workflows et contextes épinglés</li>
-        <li>SSH LAN sans mot de passe, navigateur isolé et diagnostics QA intégrés</li>
+        <li>Comptes multi-utilisateurs et isolation d'hôtes partagés sans mur de licence</li>
+        <li>Marketplace 4 rôles : MCP, Skills, Workflows, contextes et secrets aveugles</li>
+        <li>Configuration tunnel réseau (FRP/Tailscale/Cloudflare), Webhooks et SSH LAN</li>
       </ul>
     </td>
   </tr>

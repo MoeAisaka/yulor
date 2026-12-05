@@ -101,14 +101,14 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
       <ul>
         <li>Multi-account &amp; shared-host isolation with zero seat caps</li>
         <li>4-Role Capability Marketplace: MCPs, Skills, Workflows &amp; Pinned Contexts</li>
-        <li>Host-network anti-risk setup, webhook bot triggers &amp; passwordless LAN SSH</li>
+        <li>Host network tunnel setup (FRP/Tailscale/Cloudflare), webhooks &amp; LAN SSH</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **Generous Full Open-Source Edition (MIT)**: Yulor ships **complete and unrestricted** under the MIT license—with **zero license wall and zero seat caps**. That includes the multi-machine 3-CLI Hub (Hub-by-default with CLI/quota/concurrency-aware routing), multi-account &amp; shared-host team isolation, 4-role Capability Marketplace &amp; blind managed secrets, host-network anti-risk setup, webhook bot triggers, Browser Design Mode, inline diff review, `yulor.yaml` worktrees, custom CLI engines, and passwordless LAN SSH.
+> **Generous Full Open-Source Edition (MIT)**: Yulor ships **complete and unrestricted** under the MIT license—with **zero license wall and zero seat caps** (and unlimited default host concurrency `0/0/0`). That includes the multi-machine 3-CLI Hub (Hub-by-default with Living Desk inline worker cards and CLI/quota/concurrency-aware routing), unified member &amp; avatar sidebar, mobile header workbench toolbox, multi-account &amp; shared-host isolation, 4-role Capability Marketplace &amp; blind managed secrets, host network tunnel setup, webhook bot triggers, Browser Design Mode, line-level diff review, `yulor.yaml` worktrees, custom CLI engines, and passwordless LAN SSH.
 
 <br />
 
@@ -161,8 +161,8 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎛️ Unified Subscriptions, Hosts &amp; Personal LAN SSH</h3>
-      Manage <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong> across your macOS, Linux, and Windows machines with per-host subscription slots, grounded 5h/monthly usage analytics, and built-in <strong>multi-PC passwordless LAN SSH</strong> setup.
+      <h3>🎛️ Unified Fleet, Member Sidebar &amp; LAN SSH</h3>
+      Manage <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong> across macOS, Linux, and Windows in a <strong>unified member-and-avatar sidebar</strong> (device badges per session, unlimited default concurrency), with fast indexed 5h/monthly usage analytics, <strong>host tunnel setup</strong>, and <strong>multi-PC passwordless LAN SSH</strong>.
     </td>
     <td width="50%" valign="top">
       <h3>📚 Team &amp; Personal Capability Marketplace</h3>
@@ -171,12 +171,12 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🔀 Hub-by-Default, Smart Routing &amp; Session Mail</h3>
-      Every session is a Hub by default with inline live worker cards, auto-archive &amp; wake-first reuse, and <strong>CLI / model / quota / concurrency-aware routing</strong>—plus isolated <code>yulor.yaml</code> Git worktrees, webhook bot triggers, durable session mail, and <strong>24/7 daemon routines</strong>.
+      <h3>🔀 Hub-by-Default, Living Desk Workers &amp; Smart Routing</h3>
+      Every session is a Hub by default with <strong>Living Desk inline worker cards</strong> (smooth orbital border, role avatars &amp; live status voice), 45s auto-archive &amp; wake-first reuse, and <strong>CLI / model / quota / concurrency-aware routing</strong>—plus <code>yulor.yaml</code> worktrees, webhook triggers, and <strong>24/7 daemon routines</strong>.
     </td>
     <td width="50%" valign="top">
-      <h3>🎨 Approachable Web UI, Isolated Browser &amp; Review</h3>
-      Skip SSH and tmux—get live <strong>isolated browser handoff &amp; QA diagnostics</strong>, app previews with click-to-annotate UI pins, inline plan comments, interactive HTML panels, <strong>side-by-side split sessions</strong>, message forking, <strong>11 locales</strong>, and 4 themes.
+      <h3>🎨 Approachable Web UI, Mobile Toolbox &amp; Deep Review</h3>
+      Skip SSH and tmux—get <strong>Browser Design Mode</strong> element picking, line-level inline &amp; Git diff annotations, a <strong>mobile header workbench toolbox</strong>, inline plan comments, interactive HTML panels, <strong>side-by-side split sessions</strong>, <strong>11 locales</strong>, and 4 themes.
     </td>
   </tr>
   <tr>
@@ -192,26 +192,28 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 </table>
 
 <details>
-<summary>Full capability matrix (6 domains · 18 personal capabilities)</summary>
+<summary>Full capability matrix (6 domains · 20 open-source capabilities)</summary>
 
 <br />
 
 | Domain | Capability | Key Details | Scope |
 |---|---|---|---|
-| **Personal Fleet** | **Unified Subscriptions &amp; Multi-Host Control** | First-class Claude Code, OpenAI Codex, and Google Antigravity drivers with live model discovery, per-host subscription slots, and centralized machine management | `macOS · Linux · Win` |
-| **Personal Fleet** | **Multi-PC Passwordless LAN SSH** | Guided setup wizard and `manage_lan_ssh` MCP tool with isolated host SSH keys and one-click PowerShell/bash scripts to connect your desktop, laptop, VM, or Linux box | `macOS · Linux · Win` |
-| **Personal Fleet** | **Real Usage &amp; Quota Analytics** | Grounded 5-hour official rolling windows, monthly heatmaps, per-model/host token breakdowns, and cache-hit tracking from real CLI ledgers (no synthetic cost guesses) | `Multi-Host · Local` |
-| **Capabilities &amp; Context** | **Capability Marketplace &amp; Governance** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with team policies, blind managed secrets, live token estimates, starter templates, and smart paste parsing | `All Engines` |
+| **Fleet &amp; Team** | **Unified Subscriptions, Custom CLIs &amp; Multi-Host Control** | First-class Claude Code, OpenAI Codex, and Google Antigravity drivers with live model discovery, per-host subscription slots, plus pluggable custom CLI slots (Qwen Code, Kimi CLI, OpenCode, Gemini CLI, Aider, etc.) | `macOS · Linux · Win` |
+| **Fleet &amp; Team** | **Multi-Account &amp; Shared-Host Isolation (Zero Seat Caps)** | Invite-only multi-account workspaces with per-member shared-host directory confinement, unified member-and-avatar session sidebar across admin &amp; member views, and unlimited default concurrency (`0/0/0`) with optional per-host caps | `Zero License Wall` |
+| **Fleet &amp; Team** | **Host Network Tunnel Setup &amp; Passwordless LAN SSH** | One-click tunnel setup &amp; diagnostics (`FRP` / `Tailscale` / `Cloudflare Tunnel` + optional timezone/DNS/IPv6 alignment) alongside guided passwordless LAN SSH (`manage_lan_ssh`) across macOS, Linux, and Windows | `macOS · Linux · Win` |
+| **Fleet &amp; Team** | **Fast Indexed Usage &amp; Quota Analytics** | Grounded 5-hour official rolling windows, monthly heatmaps, per-model/host/user token breakdowns, and cache-hit tracking powered by composite MySQL indexes, 5000-row keyset paging, and incremental client cache | `Multi-Host · Local` |
+| **Capabilities &amp; Context** | **4-Role Capability Marketplace &amp; Blind Secrets** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with Required/Optional/Disabled team policies, blind encrypted managed secrets, live token estimates, starter templates, and smart paste parsing | `All Engines` |
 | **Capabilities &amp; Context** | **Automatic Local Discovery &amp; Prompt Assistant** | Scans installed host Skills/Workflows/MCPs automatically; contextual composer assistant switches between Prompt Suggestions (empty) and 3-mode Prompt Optimizer (drafting) | `Full Web UI` |
-| **Cross-CLI &amp; Agents** | **Cross-CLI Interop &amp; Handoffs** | Break single-vendor silos—hand tasks across Claude Code, Codex, and Antigravity (e.g., plan → build → review) via explicit structured handoff context | `Claude · Codex · Agy` |
-| **Cross-CLI &amp; Agents** | **Hub / Worker Node Division** | Hub controllers delegate across your machines (`spawn_worker` / `assign_task` / `await_report` / `review_report`) while execution Workers build in isolated native Git worktrees | `Multi-Host · Parallel` |
-| **Cross-CLI &amp; Agents** | **Cross-Session Mail &amp; Coordination** | Durable cross-session/cross-host messaging and wake-ups with read-only sibling transcript access (`list_sessions` / `send_to_session` / `read_session_transcript`) | `All Engines · Durable` |
-| **Cross-CLI &amp; Agents** | **24/7 Daemon Routines** | Cron and event-driven routines execute in the device daemon even with every browser closed, with CAS deduplication, Review Queue intake, and push alerts | `Unattended · 24/7` |
-| **Continuity &amp; Terminal** | **Zero-Install Multi-Device Continuity** | Resume any live session from desktop, tablet, or phone browser without moving files or interrupting running host processes | `Desktop / Mobile Web` |
-| **Continuity &amp; Terminal** | **In-Place Cross-Machine Migration** | Move an active session and branch to another of your online hosts seamlessly with 5-tier automatic workspace sync (clean push, local commit, or patch relay) | `Cross-Host · Cross-OS` |
-| **Continuity &amp; Terminal** | **Isolated Browser Handoff &amp; QA Diagnostics** | Low-latency WebP split-pane isolated browser handoff for login/captcha/testing plus `browser_inspect_diagnostics` (Console Errors, JS exceptions, 4xx/5xx &amp; slow requests) | `Desktop / Mobile Web` |
+| **Cross-CLI &amp; Agents** | **Hub-by-Default &amp; Living Desk Inline Workers** | Every session is a Hub by default with inline Living Desk worker cards (stationary orbital border, role monogram avatars, engine badges, live status voice &amp; 1-tap Stop), 45s auto-archive &amp; wake-first reuse | `Multi-Host · Parallel` |
+| **Cross-CLI &amp; Agents** | **CLI / Model / Quota / Concurrency-Aware Routing** | Hubs inspect live machine CLI status, model/effort catalogs, cross-machine merged quotas, and host/account concurrency headroom to stay DIRECT when faster/cheaper or delegate when clean context, distinct model strength, quota savings, or parallelism pays off | `Claude · Codex · Agy` |
+| **Cross-CLI &amp; Agents** | **Zero-Touch `yulor.yaml` Git Worktrees** | Automatically copies confined repo-local files (e.g. `.env`), symlinks caches, and runs `scripts.setup` / `scripts.teardown` when creating or cleaning isolated worktrees | `Isolated Branches` |
+| **Cross-CLI &amp; Agents** | **Cross-Session Mail, Webhooks &amp; 24/7 Routines** | Durable cross-session/cross-host mail, signed DingTalk / Yunxiao / GitHub / generic HMAC webhook bot triggers (`/v1/lmc/hooks/:id`), and 24/7 unattended daemon cron routines with CAS deduplication | `Unattended · 24/7` |
+| **Continuity &amp; Terminal** | **Zero-Install Multi-Device Continuity &amp; Mobile Toolbox** | Resume any live session from desktop, tablet, or phone browser without moving files; narrow phone headers fold workbench tools into a compact toolbox popover so titles stay readable | `Desktop / Mobile Web` |
+| **Continuity &amp; Terminal** | **In-Place Cross-Machine Migration** | Move an active session and branch to another online host seamlessly with 5-tier automatic workspace sync (clean push, local commit, or patch relay) | `Cross-Host · Cross-OS` |
+| **Continuity &amp; Terminal** | **Isolated Browser Design Mode &amp; QA Diagnostics** | Low-latency WebP isolated browser handoff with click-to-pick **Design Mode** (CSS selector, React component, styles, secret redaction) plus `browser_inspect_diagnostics` (Console Errors, JS exceptions, 4xx/5xx &amp; slow requests) | `Desktop / Mobile Web` |
 | **Continuity &amp; Terminal** | **Interactive Native PTY Terminal** | Step into a real interactive PTY in the browser for OAuth, 2FA, SSH, or manual commands, then hand control smoothly back to the agent | `Owned Hosts · Web` |
-| **Web UI &amp; Review** | **Inline Plan Annotations &amp; Review Queue** | Versioned Markdown plans with step-level inline comments, bidirectional HTML panels (`window.lmc.submit`), and a unified cross-session Review Queue | `Full Web UI` |
+| **Web UI &amp; Review** | **Line-Level Inline &amp; Git Diff Review** | Click any changed line in both inline chat tool diffs and the PR-style Changes panel to add annotations and send structured `path:line` rework prompts straight to the Agent | `Full Web UI` |
+| **Web UI &amp; Review** | **Inline Plan Annotations &amp; Interactive HTML Panels** | Versioned Markdown plans with step-level inline comments, bidirectional HTML panels (`window.lmc.submit`), and a unified cross-session Review Queue | `Full Web UI` |
 | **Web UI &amp; Review** | **Split Sessions &amp; Message Forking** | `Alt + click` side-by-side dual sessions, branch/fork from any earlier message, text-selection quotes, and side-thread follow-ups | `Desktop Web` |
 | **Web UI &amp; Review** | **Rich Copy, Share Cards &amp; Reflect** | One-click rich-text copy (preserves formatting in Notion / Word / Feishu), HD share image cards, `Cmd/Ctrl+F` search, and Reflect workspace recaps | `Full Web UI` |
 | **Web UI &amp; Review** | **Encrypted Files &amp; Expiring Links** | Persistent E2EE deliverables (`publish_file` / `share_file`) with inline modal previews and optional time-limited anonymous download links | `E2EE · Full Web UI` |
@@ -367,7 +369,7 @@ Local interactive diagrams: [architecture](docs/diagrams/architecture.html), [se
 <a id="sharing-and-privacy"></a>
 ## 🛡️ Security & Privacy
 
-- **Multi-account isolation &amp; authenticated local MCP.** Supports invite-only multi-account workspaces with per-member shared-host workspace confinement, blind encrypted managed secrets, optional host-network anti-risk hardening, per-session 32-byte Bearer tokens for localhost MCP, and loopback/link-local guards for LAN SSH.
+- **Multi-account isolation &amp; authenticated local MCP.** Supports invite-only multi-account workspaces with per-member shared-host workspace confinement, blind encrypted managed secrets, optional host tunnel &amp; network environment setup, per-session 32-byte Bearer tokens for localhost MCP, and loopback/link-local guards for LAN SSH.
 - **Client-side E2EE.** Session content and file chunks encrypt before upload; account root keys are sealed by `LMC_MASTER_KEY` (**centre operator is inside the trust boundary**). See [encryption details](docs/encryption.md).
 - **100% self-hosted control plane.** No Happy relay, mandatory mobile app, upstream voice, push, or telemetry; Yulor permissions are not an OS sandbox.
 
@@ -411,7 +413,7 @@ Local interactive diagrams: [architecture](docs/diagrams/architecture.html), [se
 
 <div align="center">
   <p>
-    <strong>If Yulor levels up your multi-machine personal AI workflow, give it a ⭐ on GitHub!</strong><br /><br />
+    <strong>If Yulor levels up your multi-machine or team AI workflow, give it a ⭐ on GitHub!</strong><br /><br />
     <a href="https://github.com/MoeAisaka/yulor/stargazers"><img src="https://img.shields.io/github/stars/MoeAisaka/yulor?style=for-the-badge&logo=github&color=2563eb&label=Star%20Yulor" alt="GitHub Stars" /></a>
   </p>
   <p>

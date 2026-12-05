@@ -14,7 +14,8 @@ describe('current execution policy in both role briefings', () => {
         const implicitHub = describeRole(undefined, 'fixture-default')!;
         expect(implicitHub).toContain('Hub fixture-default');
         expect(hub).toContain('Wake-first reuse & auto-archive');
-        expect(hub).toContain('Handle pure Q&A');
+        expect(hub).toContain('Pragmatic DIRECT vs worker routing');
+        expect(hub).toContain('never force-spawn a worker just to delegate');
         for (const text of [hub, worker]) {
             expect(text).toContain('two attempts');
             expect(text).toContain('blocked: quota');

@@ -96,12 +96,12 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
       </ul>
     </td>
     <td width="33.3%" valign="top">
-      <h3>🛠️ Multidispositivo y LAN personal</h3>
-      <p><em>Control total de tus equipos, herramientas y contexto.</em></p>
+      <h3>🛠️ Multidispositivo y colaboración en equipo</h3>
+      <p><em>Control total de tus equipos, herramientas y hosts compartidos sin límite de puestos.</em></p>
       <ul>
-        <li>Gestiona todos tus equipos Mac, Linux y Windows en un solo centro</li>
-        <li>Marketplace personal: MCP, Skills, Workflows y contextos fijados</li>
-        <li>SSH LAN sin contraseña, navegador aislado y diagnósticos QA integrados</li>
+        <li>Cuentas multiusuario y aislamiento en hosts compartidos sin muro de licencia</li>
+        <li>Marketplace de 4 roles: MCP, Skills, Workflows, contextos y secretos ciegos</li>
+        <li>Túneles de red en host (FRP/Tailscale/Cloudflare), Webhooks y SSH LAN</li>
       </ul>
     </td>
   </tr>

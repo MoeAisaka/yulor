@@ -96,12 +96,12 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
       </ul>
     </td>
     <td width="33.3%" valign="top">
-      <h3>🛠️ Multi-Device &amp; Persönliches LAN</h3>
-      <p><em>Eigene Rechner, Tools &amp; Kontext vollständig im Griff.</em></p>
+      <h3>🛠️ Multi-Device &amp; Team-Kollaboration</h3>
+      <p><em>Eigene Rechner, Tools &amp; geteilte Hosts ohne Sitzplatzlimit im Griff.</em></p>
       <ul>
-        <li>Alle eigenen Mac-, Linux- und Windows-Hosts zentral steuern</li>
-        <li>Persönlicher Capability Marketplace: MCPs, Skills, Workflows &amp; Kontexte</li>
-        <li>Passwortloses LAN-SSH, isolierter Browser &amp; QA-Diagnose inklusive</li>
+        <li>Multi-Account- &amp; Shared-Host-Isolation ohne Lizenzschranke</li>
+        <li>4-Rollen-Marketplace: MCPs, Skills, Workflows, Kontexte &amp; Blind Secrets</li>
+        <li>Host-Tunnel-Setup (FRP/Tailscale/Cloudflare), Webhooks &amp; LAN-SSH</li>
       </ul>
     </td>
   </tr>
