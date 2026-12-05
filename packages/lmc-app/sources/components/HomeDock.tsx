@@ -24,7 +24,14 @@ import Animated, {
 } from 'react-native-reanimated';
 import { MobileGlassSurface } from './MobileGlass';
 import { StopSlider } from './lmc/StopSlider';
-import { STOP_BUTTON_RED, StopSquareGlyph } from './lmc/StopCircleSquareIcon';
+import {
+    STOP_BUTTON_BG,
+    STOP_BUTTON_BORDER_DARK,
+    STOP_BUTTON_BORDER_LIGHT,
+    STOP_BUTTON_BORDER_WIDTH,
+    STOP_BUTTON_RED,
+    StopSquareGlyph,
+} from './lmc/StopCircleSquareIcon';
 import { isFullAutonomyPermissionKey, permissionScale, permissionScaleIndex } from '@/sync/permissionScale';
 import { hapticsLight } from './haptics';
 import { BubblePressable } from './BubblePressable';
@@ -317,6 +324,11 @@ const styles = StyleSheet.create((theme) => ({
     },
     sendButtonActive: {
         backgroundColor: theme.dark ? '#F5F5F5' : theme.colors.button.primary.background,
+    },
+    sendButtonStop: {
+        backgroundColor: STOP_BUTTON_BG,
+        borderWidth: STOP_BUTTON_BORDER_WIDTH,
+        borderColor: theme.dark ? STOP_BUTTON_BORDER_DARK : STOP_BUTTON_BORDER_LIGHT,
     },
     primaryActionFlash: {
         ...StyleSheet.absoluteFillObject,
@@ -1850,7 +1862,7 @@ export const HomeDock = React.memo(({
                                 style={[
                                     styles.sendButton,
                                     primaryActionFilled && styles.sendButtonActive,
-                                    primaryAction === 'stop' && { backgroundColor: STOP_BUTTON_RED },
+                                    primaryAction === 'stop' && styles.sendButtonStop,
                                 ]}
                                 accessibilityRole="button"
                                 accessibilityLabel={primaryAction === 'stop' ? 'Stop' : 'Send'}
@@ -1864,7 +1876,7 @@ export const HomeDock = React.memo(({
                                 {primaryAction === 'busy' ? (
                                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                                 ) : primaryAction === 'stop' ? (
-                                    <StopSquareGlyph size={10} color="#FFFFFF" />
+                                    <StopSquareGlyph size={10} color={STOP_BUTTON_RED} />
                                 ) : (
                                     <Ionicons
                                         name="arrow-up"

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.81 — Unified Composer Primary Send/Stop Button & Single Red Circle Stop Button",
+  "latestTitle": "Yulor 2.0.82 — Refined Stop Button Styling: White Circle, Grey Border & Red Rounded Square",
   "entries": [
+    {
+      "title": "Yulor 2.0.82 — Refined Stop Button Styling: White Circle, Grey Border & Red Rounded Square",
+      "summary": "2026-12-05 · Updated all single-circle Stop buttons to a crisp white surface with a neutral grey outer ring and a red centered rounded square.",
+      "markdown": "- **Refined Single-Circle Stop Palette**: Styled Stop controls across the session composer, Living Desk worker cards, and the home dock with a white circular fill (`#FFFFFF`), a `1.5px` neutral grey ring, and a crimson (`#E5484D`) centered rounded square for a lighter, cleaner silhouette."
+    },
     {
       "title": "Yulor 2.0.81 — Unified Composer Primary Send/Stop Button & Single Red Circle Stop Button",
       "summary": "2026-12-05 · Merged the Web composer's standalone Stop button into the single primary Send/Stop button (matching native mobile) and unified all Stop controls as a single red circle with a centered white rounded square (no nested rings).",

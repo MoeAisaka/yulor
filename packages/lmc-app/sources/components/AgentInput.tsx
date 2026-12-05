@@ -38,7 +38,14 @@ import { hackMode, hackModes } from '@/sync/modeHacks';
 import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils/permissionModeLabels';
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
-import { STOP_BUTTON_RED, StopSquareGlyph } from '@/components/lmc/StopCircleSquareIcon';
+import {
+    STOP_BUTTON_BG,
+    STOP_BUTTON_BORDER_DARK,
+    STOP_BUTTON_BORDER_LIGHT,
+    STOP_BUTTON_BORDER_WIDTH,
+    STOP_BUTTON_RED,
+    StopSquareGlyph,
+} from '@/components/lmc/StopCircleSquareIcon';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { compactCount } from '@/utils/rigGitLineChanges';
 import { Theme } from '@/theme';
@@ -561,7 +568,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         backgroundColor: theme.dark ? '#3A3A3C' : '#D1D1D6',
     },
     mobileStopButton: {
-        backgroundColor: STOP_BUTTON_RED,
+        backgroundColor: STOP_BUTTON_BG,
+        borderWidth: STOP_BUTTON_BORDER_WIDTH,
+        borderColor: theme.dark ? STOP_BUTTON_BORDER_DARK : STOP_BUTTON_BORDER_LIGHT,
     },
     sendButtonActive: {
         backgroundColor: theme.colors.button.primary.background,
@@ -1809,10 +1818,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     {isAborting ? (
                                         <ActivityIndicator
                                             size="small"
-                                            color={shouldShowStopButton ? '#FFFFFF' : theme.colors.button.primary.tint}
+                                            color={shouldShowStopButton ? STOP_BUTTON_RED : theme.colors.button.primary.tint}
                                         />
                                     ) : shouldShowStopButton ? (
-                                        <StopSquareGlyph size={10} color="#FFFFFF" />
+                                        <StopSquareGlyph size={10} color={STOP_BUTTON_RED} />
                                     ) : props.isSending ? (
                                         <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
                                     ) : isSendBlocked ? (
@@ -2243,10 +2252,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     {isAborting ? (
                                         <ActivityIndicator
                                             size="small"
-                                            color={shouldShowStopButton ? '#FFFFFF' : activeSendIconColor}
+                                            color={shouldShowStopButton ? STOP_BUTTON_RED : activeSendIconColor}
                                         />
                                     ) : shouldShowStopButton ? (
-                                        <StopSquareGlyph size={10} color="#FFFFFF" />
+                                        <StopSquareGlyph size={10} color={STOP_BUTTON_RED} />
                                     ) : isSendBlocked ? (
                                         <Ionicons
                                             name="lock-closed"
