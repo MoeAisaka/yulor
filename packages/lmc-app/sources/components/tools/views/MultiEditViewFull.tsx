@@ -12,16 +12,19 @@ import { t } from '@/text';
 interface MultiEditViewFullProps {
     tool: ToolCall;
     metadata: Metadata | null;
+    sessionId?: string;
 }
 
-export const MultiEditViewFull = React.memo<MultiEditViewFullProps>(({ tool, metadata }) => {
+export const MultiEditViewFull = React.memo<MultiEditViewFullProps>(({ tool, sessionId }) => {
     const { input } = tool;
 
     let edits: Array<{ old_string: string; new_string: string; replace_all?: boolean }> = [];
+    let filePath: string | undefined;
 
     const parsed = knownTools.MultiEdit.input.safeParse(input);
     if (parsed.success && parsed.data.edits) {
         edits = parsed.data.edits;
+        filePath = parsed.data.file_path;
     }
 
     if (edits.length === 0) {
@@ -45,7 +48,7 @@ export const MultiEditViewFull = React.memo<MultiEditViewFullProps>(({ tool, met
                                 </View>
                             )}
                         </View>
-                        <ToolDiffView oldText={oldString} newText={newString} showLineNumbers />
+                        <ToolDiffView oldText={oldString} newText={newString} fileName={filePath} sessionId={sessionId} showLineNumbers />
                         {index < edits.length - 1 && <View style={styles.separator} />}
                     </View>
                 );

@@ -710,6 +710,48 @@ export interface BrowserHandoffStartPayload {
     error?: string;
 }
 
+export interface InspectedBrowserElement {
+    tagName: string;
+    id?: string;
+    classList: string[];
+    selector: string;
+    textSnippet?: string;
+    testId?: string;
+    ariaLabel?: string;
+    role?: string;
+    componentName?: string;
+    outerHtmlSnippet: string;
+    rect: { x: number; y: number; width: number; height: number };
+    styles: {
+        display?: string;
+        position?: string;
+        width?: string;
+        height?: string;
+        padding?: string;
+        margin?: string;
+        gap?: string;
+        flexDirection?: string;
+        alignItems?: string;
+        justifyContent?: string;
+        fontSize?: string;
+        fontWeight?: string;
+        fontFamily?: string;
+        color?: string;
+        backgroundColor?: string;
+        borderRadius?: string;
+        border?: string;
+    };
+}
+
+export interface BrowserHandoffInspectPayload {
+    ok: boolean;
+    element?: InspectedBrowserElement | null;
+    url?: string;
+    title?: string;
+    viewport?: { width: number; height: number };
+    error?: string;
+}
+
 export type BrowserHandoffInputAction =
     | { type: 'click' | 'dblclick' | 'mousedown' | 'mouseup' | 'mousemove'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
     | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
@@ -816,6 +858,17 @@ export async function sendBrowserHandoffInput(
 ): Promise<{ ok: boolean; url?: string; title?: string; tabs?: BrowserHandoffTab[]; error?: string }> {
     try {
         return await callBrowserHandoffRpc(sessionId, 'browser-handoff-input', action);
+    } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+}
+
+export async function inspectBrowserHandoffElement(
+    sessionId: string,
+    point: { x: number; y: number },
+): Promise<BrowserHandoffInspectPayload> {
+    try {
+        return await callBrowserHandoffRpc(sessionId, 'browser-handoff-inspect', point);
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }

@@ -3,6 +3,12 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import {
+    runWorktreeSetup,
+    runWorktreeTeardown,
+    type WorktreeSetupResult,
+    type WorktreeTeardownResult,
+} from './worktreeSetup';
 import { isInsideRoot } from '@/utils/pathConfinement';
 
 const execFileAsync = promisify(execFile);
@@ -29,6 +35,7 @@ export interface CreateWorktreeResult {
     branchCreated: boolean;
     baseRef: string;
     headSha: string;
+    setup?: WorktreeSetupResult;
 }
 
 export type GitExecFn = (cwd: string, args: string[], timeoutMs?: number) => Promise<{ stdout: string; stderr: string }>;
@@ -143,6 +150,7 @@ export async function createManagedWorktree(opts: {
     branch?: string;
     baseRef?: string;
     confinedRoot?: string;
+    skipSetup?: boolean;
     gitExec?: GitExecFn;
 }): Promise<CreateWorktreeResult> {
     if (opts.confinedRoot && !isInsideRoot(opts.repoDir, opts.confinedRoot)) {
@@ -183,6 +191,16 @@ export async function createManagedWorktree(opts: {
     }
 
     const { stdout: headRaw } = await gitExec(candidate, ['rev-parse', '--short', 'HEAD']);
+    const setup = opts.skipSetup
+        ? undefined
+        : (await runWorktreeSetup({
+            mainRoot,
+            worktreePath: candidate,
+            branch,
+            name: slug,
+            confinedRoot: opts.confinedRoot,
+        })) ?? undefined;
+
     return {
         ok: true,
         repoRoot: mainRoot,
@@ -191,6 +209,7 @@ export async function createManagedWorktree(opts: {
         branchCreated: !branchExists,
         baseRef,
         headSha: headRaw.trim(),
+        ...(setup ? { setup } : {}),
     };
 }
 
@@ -259,6 +278,8 @@ export interface ManageWorktreeArgs {
     strategy?: 'merge' | 'ff-only' | 'squash';
     delete_branch?: boolean;
     force?: boolean;
+    skip_setup?: boolean;
+    skip_teardown?: boolean;
     max_chars?: number;
 }
 
@@ -275,6 +296,7 @@ export async function runManageWorktree(
                 name: args.name,
                 branch: args.branch,
                 baseRef: args.base_ref,
+                skipSetup: args.skip_setup,
                 gitExec,
             });
             return { text: JSON.stringify(created, null, 2), isError: false };
@@ -414,17 +436,30 @@ export async function runManageWorktree(
             if (target?.isMain || resolve(removePath).toLowerCase() === resolve(mainRoot).toLowerCase()) {
                 return { text: 'Refused to remove the main repository working tree.', isError: true };
             }
+            const branchName = args.branch?.trim() || target?.branch;
+            let teardown: WorktreeTeardownResult | undefined;
+            if (!args.skip_teardown) {
+                teardown = (await runWorktreeTeardown({
+                    mainRoot,
+                    worktreePath: removePath,
+                    branch: branchName && branchName !== '(detached)' ? branchName : undefined,
+                })) ?? undefined;
+            }
             const removeArgs = args.force ? ['worktree', 'remove', '--force', removePath] : ['worktree', 'remove', removePath];
             await gitExec(mainRoot, removeArgs);
             let deletedBranch: string | null = null;
-            const branchName = args.branch?.trim() || target?.branch;
             if (args.delete_branch && branchName && branchName !== '(detached)') {
                 const delFlag = args.force ? '-D' : '-d';
                 await gitExec(mainRoot, ['branch', delFlag, branchName]);
                 deletedBranch = branchName;
             }
             return {
-                text: JSON.stringify({ ok: true, removedPath: removePath, deletedBranch }, null, 2),
+                text: JSON.stringify({
+                    ok: true,
+                    removedPath: removePath,
+                    deletedBranch,
+                    ...(teardown ? { teardown } : {}),
+                }, null, 2),
                 isError: false,
             };
         }

@@ -53,6 +53,7 @@ import { SESSION_ROW_MENU_STYLE, useSessionRowMenu } from '@/hooks/useSessionRow
 import { SessionActionsPopover } from '@/components/SessionActionsPopover';
 import { SessionStatusRing } from './SessionStatusRing';
 import { AccountSettingsRow } from './AccountSettingsRow';
+import { NeedsAttentionInbox } from './NeedsAttentionInbox';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { t } from '@/text';
@@ -1025,6 +1026,16 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                 )}
                 {isDataReady && groups.length === 0 && hubs.length === 0 && (
                     <Text style={styles.empty}>{query ? t('lmc.list.noMatches') : t('lmc.list.noDevices')}</Text>
+                )}
+                {isDataReady && !query.trim() && (
+                    <NeedsAttentionInbox
+                        sessions={sessions}
+                        machines={machines}
+                        lockedSessionIds={lockedSessionIds}
+                        selectedSessionId={selectedSessionId}
+                        now={now}
+                        onNavigate={onNavigate}
+                    />
                 )}
                 {isDataReady && hubs.length > 0 && (
                     <SortableHubGroups

@@ -13,6 +13,7 @@ import { relationTo } from './roles';
 import { formatConfigMail, hasConfig, type WorkerConfig } from './workerConfig';
 import { DELEGATION_LEDGER_LIMIT, type DelegationRecord } from 'lmc-wire';
 import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
+import { formatWorktreeSetupSummary } from '@/modules/workspace/worktreeSetup';
 import { isInsideRoot } from '@/utils/pathConfinement';
 
 /**
@@ -136,7 +137,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                 });
                 targetDirectory = wt.worktreePath;
                 createdWorktree = { worktreePath: wt.worktreePath, branch: wt.branch, branchCreated: wt.branchCreated };
-                worktreeNote = ` [isolated worktree branch ${wt.branch} @ ${wt.headSha}]`;
+                worktreeNote = ` [isolated worktree branch ${wt.branch} @ ${wt.headSha}${formatWorktreeSetupSummary(wt.setup)}]`;
             } catch (error) {
                 return fail(`Could not create isolated worktree from ${directory}: ${error instanceof Error ? error.message : String(error)}`);
             }

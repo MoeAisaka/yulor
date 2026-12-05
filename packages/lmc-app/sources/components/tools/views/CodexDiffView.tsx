@@ -13,9 +13,10 @@ import { countPatchStats } from '@/components/diff/engine/stats';
 interface CodexDiffViewProps {
     tool: ToolCall;
     metadata: Metadata | null;
+    sessionId?: string;
 }
 
-export const CodexDiffView = React.memo<CodexDiffViewProps>(({ tool, metadata }) => {
+export const CodexDiffView = React.memo<CodexDiffViewProps>(({ tool, sessionId }) => {
     const { input } = tool;
     const patch = typeof input?.unified_diff === 'string' ? input.unified_diff : undefined;
     // Gemini sends the path alongside the diff; Codex only has the diff headers.
@@ -40,7 +41,7 @@ export const CodexDiffView = React.memo<CodexDiffViewProps>(({ tool, metadata })
                 </View>
             ) : null}
             <ToolSectionView fullWidth>
-                <ToolDiffView patch={patch} fileName={fileName} />
+                <ToolDiffView patch={patch} fileName={fileName} sessionId={sessionId} />
             </ToolSectionView>
         </>
     );
@@ -48,7 +49,7 @@ export const CodexDiffView = React.memo<CodexDiffViewProps>(({ tool, metadata })
 
 // Full-screen variant used by the tool detail screen: renders the diff as a
 // bordered card instead of the chat-bubble section with negative margins.
-export const CodexDiffViewFull = React.memo<CodexDiffViewProps>(({ tool }) => {
+export const CodexDiffViewFull = React.memo<CodexDiffViewProps>(({ tool, sessionId }) => {
     const { input } = tool;
     const patch = typeof input?.unified_diff === 'string' ? input.unified_diff : undefined;
     const explicitPath =
@@ -71,7 +72,7 @@ export const CodexDiffViewFull = React.memo<CodexDiffViewProps>(({ tool }) => {
                         ) : null}
                     </View>
                 ) : null}
-                <ToolDiffView patch={patch} fileName={fileName} />
+                <ToolDiffView patch={patch} fileName={fileName} sessionId={sessionId} />
             </View>
         </View>
     );

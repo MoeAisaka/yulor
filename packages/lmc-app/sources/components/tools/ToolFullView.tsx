@@ -17,13 +17,14 @@ interface ToolFullViewProps {
     tool: ToolCall;
     metadata?: Metadata | null;
     messages?: Message[];
+    sessionId?: string;
     /** Show only this file, for when the user tapped one diff out of many. */
     focusFile?: string;
     active?: boolean;
     compact?: boolean;
 }
 
-export function ToolFullView({ tool, metadata, messages = [], focusFile, active, compact = false }: ToolFullViewProps) {
+export function ToolFullView({ tool, metadata, messages = [], sessionId, focusFile, active, compact = false }: ToolFullViewProps) {
     // Check if there's a specialized content view for this tool
     const SpecializedFullView = getToolFullViewComponent(tool.name);
     const screenWidth = useWindowDimensions().width;
@@ -35,7 +36,7 @@ export function ToolFullView({ tool, metadata, messages = [], focusFile, active,
                 <ToolTimelineTiming tool={tool} active={active} compact={compact} />
                 {/* Tool-specific content or generic fallback */}
                 {SpecializedFullView ? (
-                    <SpecializedFullView tool={tool} metadata={metadata || null} messages={messages} focusFile={focusFile} compact={compact} />
+                    <SpecializedFullView tool={tool} metadata={metadata || null} messages={messages} sessionId={sessionId} focusFile={focusFile} compact={compact} />
                 ) : (
                     <>
                     {/* Generic fallback for tools without specialized views */}

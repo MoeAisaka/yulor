@@ -236,6 +236,7 @@ class ApiSocket {
                 'worktree-status': 'read',
                 'browser-handoff-status': 'read',
                 'browser-handoff-frame': 'read',
+                'browser-handoff-inspect': 'read',
                 'preview-start': 'send',
                 'preview-stop': 'send',
                 'preview-element-feedback': 'send',

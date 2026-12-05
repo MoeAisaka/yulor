@@ -946,6 +946,14 @@ export function createWorkspaceSessionHub(
             }
             return browserManager.dispatchInput(params);
         });
+        client.rpcHandlerManager.registerHandler('browser-handoff-inspect', async (params: { x?: number; y?: number }) => {
+            const x = typeof params?.x === 'number' ? params.x : NaN;
+            const y = typeof params?.y === 'number' ? params.y : NaN;
+            if (!Number.isFinite(x) || !Number.isFinite(y)) {
+                return { ok: false, error: 'Invalid inspect coordinates' };
+            }
+            return browserManager.inspectElementAtPoint(x, y);
+        });
         client.rpcHandlerManager.registerHandler('browser-handoff-complete', async (params: { note?: string }) => {
             return browserManager.completeHandoff(params?.note);
         });

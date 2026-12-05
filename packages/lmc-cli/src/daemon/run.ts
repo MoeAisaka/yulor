@@ -60,6 +60,11 @@ import {
   type BrowserHandoffInputAction,
 } from '@/modules/workspace/browserHandoffTools';
 import {
+  deleteCustomCliEngine,
+  listCustomCliEnginesWithProbe,
+  upsertCustomCliEngine,
+} from './customCliEngines';
+import {
   buildMigrationHandoffBriefing,
   probeSourceWorkspace,
   resolveAdoptedWorkspace,
@@ -1176,12 +1181,43 @@ export async function startDaemon(): Promise<void> {
       }
       return daemonBrowserManager.dispatchInput(req);
     });
+    apiMachine.registerDeviceHandler('browser-handoff-inspect', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as { x?: number; y?: number };
+      const x = typeof req.x === 'number' ? req.x : NaN;
+      const y = typeof req.y === 'number' ? req.y : NaN;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        return { ok: false, error: 'Invalid inspect coordinates' };
+      }
+      return daemonBrowserManager.inspectElementAtPoint(x, y);
+    });
     apiMachine.registerDeviceHandler('browser-handoff-complete', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as { note?: string };
       return daemonBrowserManager.completeHandoff(req.note);
     });
     apiMachine.registerDeviceHandler('browser-handoff-close', async () => {
       return daemonBrowserManager.close();
+    });
+    apiMachine.registerDeviceHandler('custom-engines-list', async () => {
+      return { ok: true, ...listCustomCliEnginesWithProbe(configuration.lmcHomeDir) };
+    });
+    apiMachine.registerDeviceHandler('custom-engines-save', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
+      return upsertCustomCliEngine(configuration.lmcHomeDir, {
+        id: typeof req.id === 'string' ? req.id : undefined,
+        name: typeof req.name === 'string' ? req.name : undefined,
+        command: typeof req.command === 'string' ? req.command : undefined,
+        args: req.args,
+        env: req.env,
+        description: typeof req.description === 'string' ? req.description : undefined,
+        enabled: typeof req.enabled === 'boolean' ? req.enabled : undefined,
+      });
+    });
+    apiMachine.registerDeviceHandler('custom-engines-delete', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as { id?: string };
+      if (!req.id || typeof req.id !== 'string') {
+        return { ok: false, error: 'Engine id is required.' };
+      }
+      return deleteCustomCliEngine(configuration.lmcHomeDir, req.id);
     });
     apiMachine.registerDeviceHandler('set-default-workspace-dir', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;

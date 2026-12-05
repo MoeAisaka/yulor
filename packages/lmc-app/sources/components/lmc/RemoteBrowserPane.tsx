@@ -11,10 +11,19 @@ import {
     closeBrowserHandoff,
     completeBrowserHandoff,
     fetchBrowserHandoffFrame,
+    inspectBrowserHandoffElement,
     sendBrowserHandoffInput,
     startBrowserHandoff,
     type BrowserHandoffTab,
+    type InspectedBrowserElement,
 } from '@/sync/workspaceFeatures';
+import { sync } from '@/sync/sync';
+import { useWorkspaceBus } from './workspaceBusStore';
+import {
+    computeOverlayRectPercent,
+    extractStyleSummaryChips,
+    formatDesignModePrompt,
+} from './browserDesignMode';
 import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
 import { Modal } from '@/modal';
@@ -52,6 +61,11 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     const [typeInput, setTypeInput] = React.useState<string>('');
     const [maskTypeInput, setMaskTypeInput] = React.useState<boolean>(true);
     const [canvasSize, setCanvasSize] = React.useState<{ width: number; height: number }>({ width: 0, height: 0 });
+    const [designMode, setDesignMode] = React.useState<boolean>(false);
+    const [inspecting, setInspecting] = React.useState<boolean>(false);
+    const [inspectedElement, setInspectedElement] = React.useState<InspectedBrowserElement | null>(null);
+    const [designInstruction, setDesignInstruction] = React.useState<string>('');
+    const [sendingDesignPrompt, setSendingDesignPrompt] = React.useState<boolean>(false);
     const urlEditingRef = React.useRef<boolean>(false);
     const mountedRef = React.useRef<boolean>(true);
     const activeSessionIdRef = React.useRef<string>(sessionId);
@@ -134,6 +148,8 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
         setFrameDataUri('');
         setError('');
         setLoading(true);
+        setInspectedElement(null);
+        setDesignInstruction('');
 
         const scheduleNext = (overrideMs?: number) => {
             if (!active || sessionEpochRef.current !== myEpoch) return;
@@ -319,14 +335,76 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     }, [isReadOnlyShared, sendInput, viewport.height, viewport.width]);
 
     const handleCanvasPress = React.useCallback((event: any) => {
-        if (isReadOnlyShared) return;
         if (Platform.OS === 'web' && canvasRef.current && typeof canvasRef.current.focus === 'function') {
             canvasRef.current.focus();
         }
         const pt = resolveViewportPoint(event?.nativeEvent);
         if (!pt) return;
+        if (designMode) {
+            const targetSid = sessionId;
+            const epoch = sessionEpochRef.current;
+            setInspecting(true);
+            setError('');
+            void (async () => {
+                try {
+                    const res = await inspectBrowserHandoffElement(targetSid, pt);
+                    if (!mountedRef.current || activeSessionIdRef.current !== targetSid || sessionEpochRef.current !== epoch) return;
+                    if (!res.ok) {
+                        setError(res.error || t('lmc.workspace.browserInputFailed'));
+                        return;
+                    }
+                    if (!res.element) {
+                        setInspectedElement(null);
+                        showToast(t('lmc.workspace.browserDesignModeEmpty'), 'info');
+                        return;
+                    }
+                    setInspectedElement(res.element);
+                    if (res.viewport?.width && res.viewport?.height) {
+                        setViewport(res.viewport);
+                    }
+                } finally {
+                    if (mountedRef.current && activeSessionIdRef.current === targetSid && sessionEpochRef.current === epoch) {
+                        setInspecting(false);
+                    }
+                }
+            })();
+            return;
+        }
+        if (isReadOnlyShared) return;
         void sendInput({ type: 'click', x: pt.x, y: pt.y, button: 'left' });
-    }, [isReadOnlyShared, resolveViewportPoint, sendInput]);
+    }, [designMode, isReadOnlyShared, resolveViewportPoint, sendInput, sessionId]);
+
+    const handleInsertDesignPrompt = React.useCallback(() => {
+        if (!inspectedElement || isReadOnlyShared) return;
+        const prompt = formatDesignModePrompt({
+            element: inspectedElement,
+            pageUrl: urlDraft || handoffMeta?.url,
+            instruction: designInstruction,
+        });
+        useWorkspaceBus.getState().insertIntoComposer(sessionId, prompt);
+        setDesignInstruction('');
+        showToast(t('lmc.workspace.browserDesignModeInsertedToast'), 'info');
+    }, [designInstruction, handoffMeta?.url, inspectedElement, isReadOnlyShared, sessionId, urlDraft]);
+
+    const handleSendDesignPrompt = React.useCallback(async () => {
+        if (!inspectedElement || isReadOnlyShared || sendingDesignPrompt) return;
+        setSendingDesignPrompt(true);
+        try {
+            const prompt = formatDesignModePrompt({
+                element: inspectedElement,
+                pageUrl: urlDraft || handoffMeta?.url,
+                instruction: designInstruction,
+            });
+            await sync.sendMessage(sessionId, prompt);
+            setDesignInstruction('');
+            setInspectedElement(null);
+            showToast(t('lmc.workspace.browserDesignModeSentToast'), 'info');
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : t('common.error'), 'error');
+        } finally {
+            if (mountedRef.current) setSendingDesignPrompt(false);
+        }
+    }, [designInstruction, handoffMeta?.url, inspectedElement, isReadOnlyShared, sendingDesignPrompt, sessionId, urlDraft]);
 
     const handleSendDirectText = React.useCallback(async () => {
         if (!typeInput || isReadOnlyShared) return;
@@ -455,6 +533,46 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             {t('lmc.workspace.browserGo')}
                         </Text>
                     </Pressable>
+                    <Pressable
+                        testID="remote-browser-design-mode-toggle"
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: designMode }}
+                        onPress={() => {
+                            setDesignMode((prev) => {
+                                const next = !prev;
+                                if (!next) setInspectedElement(null);
+                                return next;
+                            });
+                        }}
+                        style={({ pressed }) => ({
+                            height: 30,
+                            paddingHorizontal: 9,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: designMode ? colors.brand : theme.colors.divider,
+                            backgroundColor: designMode ? `${colors.brand}1C` : theme.colors.surface,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            opacity: pressed ? 0.78 : 1,
+                        })}
+                    >
+                        <Ionicons
+                            name="color-wand-outline"
+                            size={14}
+                            color={designMode ? colors.brand : theme.colors.textSecondary}
+                        />
+                        <Text
+                            numberOfLines={1}
+                            style={{
+                                ...Typography.default('semiBold'),
+                                fontSize: 11.5,
+                                color: designMode ? colors.brand : theme.colors.textSecondary,
+                            }}
+                        >
+                            {t('lmc.workspace.browserDesignMode')}
+                        </Text>
+                    </Pressable>
                     {onClose && (
                         <Pressable
                             accessibilityRole="button"
@@ -528,7 +646,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                 )}
             </View>
 
-            {/* Privacy / Handoff Banner */}
+            {/* Privacy / Handoff / Design Mode Banner */}
             <View
                 style={{
                     flexDirection: 'row',
@@ -537,19 +655,29 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                     paddingHorizontal: 12,
                     paddingVertical: 8,
                     borderBottomWidth: 1,
-                    borderBottomColor: handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : theme.colors.divider,
-                    backgroundColor: handoffMeta?.status === 'awaiting_handoff' ? 'rgba(217, 119, 6, 0.12)' : theme.colors.surface,
+                    borderBottomColor: designMode
+                        ? colors.brand
+                        : handoffMeta?.status === 'awaiting_handoff'
+                            ? '#D97706'
+                            : theme.colors.divider,
+                    backgroundColor: designMode
+                        ? `${colors.brand}12`
+                        : handoffMeta?.status === 'awaiting_handoff'
+                            ? 'rgba(217, 119, 6, 0.12)'
+                            : theme.colors.surface,
                 }}
             >
                 <Ionicons
-                    name="shield-checkmark-outline"
+                    name={designMode ? 'color-wand-outline' : 'shield-checkmark-outline'}
                     size={15}
-                    color={handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : colors.brandInk}
+                    color={designMode ? colors.brand : handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : colors.brandInk}
                 />
                 <Text numberOfLines={2} style={{ flex: 1, fontSize: 12, lineHeight: 17, color: theme.colors.text }}>
-                    {handoffMeta?.status === 'awaiting_handoff' && handoffMeta.reason
-                        ? `${handoffMeta.reason} · ${t('lmc.workspace.browserPrivacyHint')}`
-                        : t('lmc.workspace.browserPrivacyHint')}
+                    {designMode
+                        ? t('lmc.workspace.browserDesignModeHint')
+                        : handoffMeta?.status === 'awaiting_handoff' && handoffMeta.reason
+                            ? `${handoffMeta.reason} · ${t('lmc.workspace.browserPrivacyHint')}`
+                            : t('lmc.workspace.browserPrivacyHint')}
                 </Text>
             </View>
 
@@ -574,11 +702,13 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         aspectRatio,
                         borderRadius: 10,
                         overflow: 'hidden',
-                        borderWidth: 1,
-                        borderColor: theme.colors.divider,
+                        borderWidth: designMode ? 2 : 1,
+                        borderColor: designMode ? colors.brand : theme.colors.divider,
                         backgroundColor: theme.dark ? '#0B0D12' : '#F3F5F8',
                         alignItems: 'center',
                         justifyContent: 'center',
+                        position: 'relative',
+                        ...(Platform.OS === 'web' && designMode ? ({ cursor: 'crosshair' } as any) : {}),
                     }}
                 >
                     {frameDataUri ? (
@@ -594,7 +724,189 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             {pageTitle || t('lmc.workspace.browserEmptyHint')}
                         </Text>
                     )}
+                    {designMode && inspectedElement && (() => {
+                        const box = computeOverlayRectPercent(inspectedElement.rect, viewport);
+                        return (
+                            <View
+                                pointerEvents="none"
+                                testID="remote-browser-element-highlight"
+                                style={{
+                                    position: 'absolute',
+                                    left: `${box.leftPct}%`,
+                                    top: `${box.topPct}%`,
+                                    width: `${box.widthPct}%`,
+                                    height: `${box.heightPct}%`,
+                                    borderWidth: 2,
+                                    borderColor: colors.brand,
+                                    backgroundColor: `${colors.brand}24`,
+                                    borderRadius: 3,
+                                }}
+                            >
+                                <View
+                                    style={{
+                                        position: 'absolute',
+                                        top: box.topPct > 8 ? -20 : 2,
+                                        left: 0,
+                                        backgroundColor: colors.brand,
+                                        paddingHorizontal: 5,
+                                        paddingVertical: 1,
+                                        borderRadius: 4,
+                                        maxWidth: 220,
+                                    }}
+                                >
+                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 10, color: '#FFFFFF' }}>
+                                        {`${inspectedElement.tagName}${inspectedElement.id ? `#${inspectedElement.id}` : ''} · ${inspectedElement.rect.width}×${inspectedElement.rect.height}`}
+                                    </Text>
+                                </View>
+                            </View>
+                        );
+                    })()}
+                    {inspecting && (
+                        <View
+                            pointerEvents="none"
+                            style={{
+                                position: 'absolute',
+                                right: 8,
+                                top: 8,
+                                paddingHorizontal: 8,
+                                paddingVertical: 4,
+                                borderRadius: 999,
+                                backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 6,
+                            }}
+                        >
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                        </View>
+                    )}
                 </Pressable>
+
+                {/* Design Mode Inspector Card */}
+                {designMode && inspectedElement && (
+                    <View
+                        testID="remote-browser-inspector-card"
+                        style={{
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: colors.brand,
+                            backgroundColor: theme.colors.surfaceHigh,
+                            padding: 10,
+                            gap: 8,
+                        }}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Ionicons name="code-slash-outline" size={14} color={colors.brand} />
+                            <Text numberOfLines={1} selectable style={{ ...Typography.mono('semiBold'), fontSize: 12, color: theme.colors.text, flex: 1 }}>
+                                {inspectedElement.selector}
+                            </Text>
+                            {inspectedElement.componentName && (
+                                <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: `${colors.brand}1C` }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 10.5, color: colors.brand }}>
+                                        {inspectedElement.componentName}
+                                    </Text>
+                                </View>
+                            )}
+                            <Pressable
+                                accessibilityRole="button"
+                                onPress={() => setInspectedElement(null)}
+                                style={{ width: 22, height: 22, alignItems: 'center', justifyContent: 'center' }}
+                            >
+                                <Ionicons name="close" size={14} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.divider }}>
+                                <Text style={{ ...Typography.mono(), fontSize: 11, color: theme.colors.textSecondary }}>
+                                    {`<${inspectedElement.tagName}> ${inspectedElement.rect.width}×${inspectedElement.rect.height}`}
+                                </Text>
+                            </View>
+                            {extractStyleSummaryChips(inspectedElement.styles).map((chip) => (
+                                <View
+                                    key={`${chip.label}:${chip.value}`}
+                                    style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.divider }}
+                                >
+                                    <Text numberOfLines={1} style={{ ...Typography.mono(), fontSize: 11, color: theme.colors.textSecondary }}>
+                                        {`${chip.label}: ${chip.value}`}
+                                    </Text>
+                                </View>
+                            ))}
+                        </View>
+
+                        {!isReadOnlyShared && (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <TextInput
+                                    testID="remote-browser-design-instruction"
+                                    value={designInstruction}
+                                    onChangeText={setDesignInstruction}
+                                    onSubmitEditing={handleInsertDesignPrompt}
+                                    placeholder={t('lmc.workspace.browserDesignModePromptPlaceholder')}
+                                    placeholderTextColor={theme.colors.textSecondary}
+                                    style={{
+                                        flex: 1,
+                                        height: 32,
+                                        borderRadius: 8,
+                                        borderWidth: 1,
+                                        borderColor: theme.colors.divider,
+                                        backgroundColor: theme.colors.surface,
+                                        color: theme.colors.text,
+                                        paddingHorizontal: 9,
+                                        fontSize: 12,
+                                        ...Typography.default(),
+                                    }}
+                                />
+                                <Pressable
+                                    testID="remote-browser-design-insert"
+                                    accessibilityRole="button"
+                                    onPress={handleInsertDesignPrompt}
+                                    style={({ pressed }) => ({
+                                        height: 32,
+                                        paddingHorizontal: 10,
+                                        borderRadius: 8,
+                                        borderWidth: 1,
+                                        borderColor: colors.brand,
+                                        backgroundColor: `${colors.brand}16`,
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        opacity: pressed ? 0.78 : 1,
+                                    })}
+                                >
+                                    <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.brand }}>
+                                        {t('lmc.workspace.browserDesignModeInsert')}
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    testID="remote-browser-design-send"
+                                    accessibilityRole="button"
+                                    disabled={sendingDesignPrompt}
+                                    onPress={() => { void handleSendDesignPrompt(); }}
+                                    style={({ pressed }) => ({
+                                        height: 32,
+                                        paddingHorizontal: 11,
+                                        borderRadius: 8,
+                                        backgroundColor: colors.brand,
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        opacity: sendingDesignPrompt ? 0.55 : pressed ? 0.82 : 1,
+                                    })}
+                                >
+                                    {sendingDesignPrompt ? (
+                                        <ActivityIndicator size="small" color="#FFFFFF" />
+                                    ) : (
+                                        <>
+                                            <Ionicons name="send-outline" size={12} color="#FFFFFF" />
+                                            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                                                {t('lmc.workspace.browserDesignModeSend')}
+                                            </Text>
+                                        </>
+                                    )}
+                                </Pressable>
+                            </View>
+                        )}
+                    </View>
+                )}
 
                 {/* Direct secret-safe text/IME/password sender (never goes into chat or logs) */}
                 {!isReadOnlyShared && (

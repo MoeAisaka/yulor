@@ -113,7 +113,50 @@
 <br />
 
 <a id="highlights"></a>
-## ✨ 核心亮点
+## ✨ 核心体验动图速览
+
+<table>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>🎯 隔离浏览器「元素吸管」Design Mode</h3>
+      <p>在 Yulor 隔离浏览器中开启<strong>元素吸管</strong>，点击页面任意元素即可高亮框选并自动采集 CSS 选择器、React 组件名、尺寸与关键计算样式（自动脱敏密码与验证码输入框），<strong>一键插入输入框或直接发给 Agent 精修 UI</strong>。</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/browser-design-mode.webp" alt="Yulor 隔离浏览器 Design Mode 元素吸管演示：点击页面元素拾取选择器与样式，一键发给 Agent 修改 UI" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/diff-line-review.webp" alt="Yulor 逐行 Diff 批注演示：点击代码变更行写下审查意见，一键回传 Agent 返工" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>💬 Diff 逐行批注 → 一键回传 Agent 返工</h3>
+      <p>无论在 <strong>Git 变更全览面板</strong> 还是 <strong>对话流内联代码 Diff</strong> 中，点击任意代码行即可写下精准批注，汇总后一键<strong>插入输入框或直接发给当前 Agent</strong> 按 <code>path:line</code> 精准修改。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>🔔 全局「待我处理」收件箱 &amp; <code>yulor.yaml</code></h3>
+      <p>跨所有机器自动聚合待审批、待扫码登录、待回复与已完成会话并置顶侧栏，告别满屏找会话；同时在创建隔离 Git Worktree 时自动读取仓库 <strong><code>yulor.yaml</code></strong>，安全复制本地 <code>.env</code>、软链缓存并自动执行 <code>scripts.setup</code> / <code>teardown</code>。</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/worktree-needs-you.webp" alt="Yulor 全局待我处理收件箱与 yulor.yaml Worktree 自动初始化演示" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/custom-cli-engines.webp" alt="Yulor 内置三大引擎与可插拔自定义 CLI 引擎槽位演示" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>🧩 三大原生引擎 + 自定义 CLI 引擎插件</h3>
+      <p>原生驾驭 macOS / Linux / Windows 上的 <strong>Claude Code</strong>、<strong>OpenAI Codex</strong> 与 <strong>Antigravity</strong>，并支持按宿主机一键启用 <strong>Qwen Code</strong>、<strong>Kimi CLI</strong>、<strong>OpenCode</strong>、<strong>Gemini CLI</strong>、<strong>Aider</strong> 或任意自定义终端 Agent（实时探测本机安装状态）。</p>
+    </td>
+  </tr>
+</table>
+
+<br />
+
+## 🛠️ 核心亮点
 
 <table>
   <tr>

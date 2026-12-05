@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.66 — 优化移动端能力市场与设置弹窗正文可视空间",
+  "latestTitle": "Yulor 2.0.67 — 隔离浏览器元素吸管 Design Mode、对话内联 Diff 逐行批注直发、yulor.yaml Worktree 自动初始化、全局「待我处理」收件箱与自定义 CLI 引擎插件（Agent 1.2.199）",
   "entries": [
+    {
+      "title": "Yulor 2.0.67 — 隔离浏览器元素吸管 Design Mode、对话内联 Diff 逐行批注直发、yulor.yaml Worktree 自动初始化、全局「待我处理」收件箱与自定义 CLI 引擎插件（Agent 1.2.199）",
+      "summary": "2026-12-05 · 上线隔离浏览器元素吸管 Design Mode（点选元素高亮并一键将选择器/组件/样式直传 Agent 精修 UI）、对话流与全量 Diff 逐行批注一键直发返工、仓库级 yulor.yaml 自动初始化 Git Worktree、侧栏全局「待我处理」统一收件箱，以及可插拔自定义 CLI 引擎槽位。",
+      "markdown": "- **隔离浏览器「元素吸管」Design Mode（Agent `1.2.199`）**：在隔离浏览器顶栏新增「元素吸管」开关；开启后点击页面任意元素即可通过 CDP `browser-handoff-inspect` 穿透 Shadow DOM 采集 CSS 选择器、React 组件名、尺寸、HTML 片段与关键计算样式（自动脱敏密码与验证码输入框），实时绘制高亮框并一键「插入输入框」或「直接发给 Agent」精修 UI。\n- **对话内联 & 全量 Diff 逐行批注一键直发**：为对话流内联代码 Diff（`Edit` / `MultiEdit` / `Write` / `CodexPatch` / `CodexDiff` / `GeminiEdit`）补齐点击行号写批注能力，同时为全量 Git Diff 与内联 Diff 底栏新增「直接发给 Agent」按钮（保留「插入输入框」选项），按 `path:line` 驱动精准返工。\n- **`yulor.yaml` Worktree 零手动自动初始化**：创建隔离 Git Worktree（`manage_worktree` 与 `spawn_worker(isolation='worktree')`）时自动识别仓库根 `yulor.yaml` / `.yulor.yaml`，在严格仓库路径围栏内安全复制本地文件（如 `.env.local`）、软链缓存并自动执行 `scripts.setup`（清理时支持 `scripts.teardown`）。\n- **全局「待我处理 / Needs You」统一收件箱**：在侧栏顶部自动跨机器聚合所有待审批、待扫码登录、待回复、异常节点与已完成未读会话（严格排除已归档与加密锁定会话），点击直达处理；无待办时零占位隐藏。\n- **自定义 CLI 引擎插件槽位**：设置 -> 引擎页新增宿主机自定义 CLI 引擎管理（内置 Qwen Code / Kimi CLI / OpenCode / Gemini CLI / Aider 实时探测与一键启用，支持自定义命令）。"
+    },
     {
       "title": "Yulor 2.0.66 — 优化移动端能力市场与设置弹窗正文可视空间",
       "summary": "2026-12-04 · 解决手机窄屏下能力市场顶部固定控制区过高、挤压正文列表只露一张卡片的问题，将摘要、搜索与状态筛选收入正文滚动区，扩大移动端卡片可视空间。",

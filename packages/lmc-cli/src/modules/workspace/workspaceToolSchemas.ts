@@ -70,6 +70,10 @@ export const manageWorktreeSchema = {
         .describe('When cleaning up a worktree, also delete its branch (default: false).'),
     force: z.boolean().optional()
         .describe('Force removal of a dirty worktree or unmerged branch on cleanup (default: false).'),
+    skip_setup: z.boolean().optional()
+        .describe('Skip automatic yulor.yaml copyFiles/symlinkFiles/scripts.setup after action="create" (default: false).'),
+    skip_teardown: z.boolean().optional()
+        .describe('Skip yulor.yaml scripts.teardown before action="cleanup" (default: false).'),
     max_chars: z.number().int().min(1000).max(64000).optional()
         .describe('Maximum diff characters returned by action="diff" (default: 24000).'),
 };
@@ -276,7 +280,7 @@ export const WORKSPACE_TOOL_DEFS: Record<
     },
     manage_worktree: {
         title: 'Manage Isolated Git Worktrees',
-        description: 'Create, list, inspect diff/status, merge, or clean up isolated Git worktrees so parallel tasks or workers never collide on the same working directory.',
+        description: 'Create, list, inspect diff/status, merge, or clean up isolated Git worktrees so parallel tasks or workers never collide on the same working directory. Automatically applies repo-root yulor.yaml (copyFiles, symlinkFiles, scripts.setup / scripts.teardown) when present.',
         inputSchema: manageWorktreeSchema,
     },
     submit_plan: {

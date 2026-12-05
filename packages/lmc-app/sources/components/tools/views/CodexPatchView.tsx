@@ -196,12 +196,13 @@ const CodexPatchFileView = React.memo(function CodexPatchFileView(props: {
                         {movePath ? <Text style={styles.movePath}>{movePath}</Text> : null}
                     </Pressable>
                     {displayPatch ? (
-                        <ToolDiffView patch={displayPatch} fileName={fileName} />
+                        <ToolDiffView patch={displayPatch} fileName={filePath || fileName} sessionId={sessionId} />
                     ) : diffInput?.kind === 'pair' && (diffInput.oldText.length > 0 || diffInput.newText.length > 0) ? (
                         <ToolDiffView
                             oldText={diffInput.oldText}
                             newText={diffInput.newText}
-                            fileName={fileName}
+                            fileName={filePath || fileName}
+                            sessionId={sessionId}
                         />
                     ) : null}
                     {permissionFooter ? (

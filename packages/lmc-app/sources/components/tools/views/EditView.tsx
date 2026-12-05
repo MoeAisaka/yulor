@@ -7,15 +7,17 @@ import { trimIdent } from '@/utils/trimIdent';
 import { useSetting } from '@/sync/storage';
 
 
-export const EditView = React.memo<ToolViewProps>(({ tool }) => {
+export const EditView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
     const showLineNumbersInToolViews = useSetting('showLineNumbersInToolViews');
     
     let oldString = '';
     let newString = '';
+    let filePath: string | undefined;
     const parsed = knownTools.Edit.input.safeParse(tool.input);
     if (parsed.success) {
         oldString = trimIdent(parsed.data.old_string || '');
         newString = trimIdent(parsed.data.new_string || '');
+        filePath = parsed.data.file_path;
     }
 
     return (
@@ -23,7 +25,9 @@ export const EditView = React.memo<ToolViewProps>(({ tool }) => {
             <ToolSectionView fullWidth>
                 <ToolDiffView 
                     oldText={oldString} 
-                    newText={newString} 
+                    newText={newString}
+                    fileName={filePath}
+                    sessionId={sessionId}
                     showLineNumbers={showLineNumbersInToolViews}
                     showPlusMinusSymbols={showLineNumbersInToolViews}
                 />

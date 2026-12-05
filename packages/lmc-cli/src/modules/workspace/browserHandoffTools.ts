@@ -129,6 +129,212 @@ export interface BrowserDiagnosticsReport {
     error?: string;
 }
 
+export interface InspectedBrowserElement {
+    tagName: string;
+    id?: string;
+    classList: string[];
+    selector: string;
+    textSnippet?: string;
+    testId?: string;
+    ariaLabel?: string;
+    role?: string;
+    componentName?: string;
+    outerHtmlSnippet: string;
+    rect: { x: number; y: number; width: number; height: number };
+    styles: {
+        display?: string;
+        position?: string;
+        width?: string;
+        height?: string;
+        padding?: string;
+        margin?: string;
+        gap?: string;
+        flexDirection?: string;
+        alignItems?: string;
+        justifyContent?: string;
+        fontSize?: string;
+        fontWeight?: string;
+        fontFamily?: string;
+        color?: string;
+        backgroundColor?: string;
+        borderRadius?: string;
+        border?: string;
+    };
+}
+
+export interface BrowserHandoffInspectResult {
+    ok: boolean;
+    element?: InspectedBrowserElement | null;
+    url?: string;
+    title?: string;
+    viewport?: { width: number; height: number };
+    error?: string;
+}
+
+export function buildElementInspectorExpression(rawX: number, rawY: number): string {
+    const x = Math.max(0, Math.min(VIEWPORT_WIDTH, Math.round(Number.isFinite(rawX) ? rawX : 0)));
+    const y = Math.max(0, Math.min(VIEWPORT_HEIGHT, Math.round(Number.isFinite(rawY) ? rawY : 0)));
+    return `(() => {
+        const px = ${x};
+        const py = ${y};
+        let el = document.elementFromPoint(px, py);
+        if (!el) return null;
+        let depth = 0;
+        while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function' && depth < 12) {
+            const inner = el.shadowRoot.elementFromPoint(px, py);
+            if (!inner || inner === el) break;
+            el = inner;
+            depth++;
+        }
+        const esc = (s) => {
+            if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
+            return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
+        };
+        const isSensitiveInput = (node) => {
+            const tag = String(node.tagName || '').toLowerCase();
+            if (tag !== 'input' && tag !== 'textarea') return false;
+            const type = String(node.getAttribute('type') || '').toLowerCase();
+            const ac = String(node.getAttribute('autocomplete') || '').toLowerCase();
+            const nameOrId = String(node.getAttribute('name') || '') + ' ' + String(node.id || '');
+            return type === 'password'
+                || ac.includes('password')
+                || ac.includes('one-time-code')
+                || /(passw|secret|token|otp|pin|cvv)/i.test(nameOrId);
+        };
+        const buildSelector = (node) => {
+            if (node.id && !/\\s/.test(node.id)) return '#' + esc(node.id);
+            const tid = node.getAttribute && (node.getAttribute('data-testid') || node.getAttribute('data-test-id'));
+            if (tid) return '[data-testid="' + String(tid).replace(/"/g, '\\\\"') + '"]';
+            const parts = [];
+            let cur = node;
+            for (let i = 0; i < 4 && cur && cur.nodeType === 1; i++) {
+                const tag = String(cur.tagName || '').toLowerCase();
+                if (!tag || tag === 'html' || tag === 'body') {
+                    if (parts.length === 0 && tag) parts.unshift(tag);
+                    break;
+                }
+                if (cur.id && !/\\s/.test(cur.id)) {
+                    parts.unshift('#' + esc(cur.id));
+                    break;
+                }
+                const classes = Array.from(cur.classList || []).filter((c) => c && c.length <= 40 && !/^[0-9]/.test(c)).slice(0, 2);
+                let seg = tag + (classes.length ? '.' + classes.map(esc).join('.') : '');
+                if (cur.parentElement) {
+                    const sameTag = Array.from(cur.parentElement.children || []).filter((c) => c.tagName === cur.tagName);
+                    if (sameTag.length > 1) {
+                        const idx = sameTag.indexOf(cur) + 1;
+                        if (idx > 0) seg += ':nth-of-type(' + idx + ')';
+                    }
+                }
+                parts.unshift(seg);
+                cur = cur.parentElement;
+            }
+            return parts.join(' > ') || String(node.tagName || 'div').toLowerCase();
+        };
+        const findReactComponent = (node) => {
+            try {
+                const key = Object.keys(node).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+                if (!key) return undefined;
+                let fiber = node[key];
+                for (let i = 0; i < 14 && fiber; i++) {
+                    const t = fiber.type;
+                    const name = typeof t === 'function'
+                        ? (t.displayName || t.name)
+                        : (t && typeof t === 'object' ? (t.displayName || t.render?.displayName || t.render?.name) : null);
+                    if (name && typeof name === 'string' && !/^(_|Anonymous|Context|Provider|Consumer|Memo|ForwardRef)$/.test(name)) {
+                        return name.slice(0, 80);
+                    }
+                    fiber = fiber.return;
+                }
+            } catch {}
+            return undefined;
+        };
+        const sensitive = isSensitiveInput(el);
+        const rectRaw = typeof el.getBoundingClientRect === 'function'
+            ? el.getBoundingClientRect()
+            : { left: px, top: py, width: 0, height: 0 };
+        const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+            ? window.getComputedStyle(el)
+            : null;
+        const pickStyle = (prop, skipRe) => {
+            if (!cs) return undefined;
+            const v = String(cs[prop] || '').trim();
+            if (!v || (skipRe && skipRe.test(v))) return undefined;
+            return v.slice(0, 120);
+        };
+        const styles = {};
+        const styleSpecs = [
+            ['display', null],
+            ['position', /^static$/i],
+            ['width', /^auto$/i],
+            ['height', /^auto$/i],
+            ['padding', /^0px$/i],
+            ['margin', /^0px$/i],
+            ['gap', /^(normal|0px)$/i],
+            ['flexDirection', /^row$/i],
+            ['alignItems', /^normal$/i],
+            ['justifyContent', /^normal$/i],
+            ['fontSize', null],
+            ['fontWeight', /^(400|normal)$/i],
+            ['fontFamily', null],
+            ['color', null],
+            ['backgroundColor', /^(rgba\\(0,\\s*0,\\s*0,\\s*0\\)|transparent)$/i],
+            ['borderRadius', /^0px$/i],
+            ['border', /^0px\\s+none/i],
+        ];
+        for (const [prop, skipRe] of styleSpecs) {
+            const val = pickStyle(prop, skipRe);
+            if (val) styles[prop] = val;
+        }
+        let rawHtml = '';
+        try {
+            const clone = el.cloneNode ? el.cloneNode(true) : null;
+            if (clone && typeof clone.querySelectorAll === 'function') {
+                clone.querySelectorAll('script,style').forEach((n) => n.remove());
+                clone.querySelectorAll('input,textarea').forEach((n) => {
+                    if (isSensitiveInput(n)) {
+                        n.setAttribute('value', '[redacted]');
+                        if ('textContent' in n) n.textContent = '';
+                    }
+                });
+            }
+            rawHtml = String((clone && clone.outerHTML) || el.outerHTML || '');
+        } catch {
+            rawHtml = String(el.outerHTML || '');
+        }
+        if (sensitive) {
+            rawHtml = rawHtml.replace(/\\bvalue=(["']).*?\\1/gi, 'value="[redacted]"');
+        }
+        const outerHtmlSnippet = rawHtml.replace(/\\s+/g, ' ').trim().slice(0, 500);
+        const textSnippet = sensitive
+            ? '[redacted]'
+            : String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 140) || undefined;
+        const testId = (el.getAttribute && (el.getAttribute('data-testid') || el.getAttribute('data-test-id'))) || undefined;
+        const ariaLabel = (el.getAttribute && el.getAttribute('aria-label')) || undefined;
+        const role = (el.getAttribute && el.getAttribute('role')) || undefined;
+        const componentName = findReactComponent(el);
+        return {
+            tagName: String(el.tagName || 'div').toLowerCase(),
+            ...(el.id ? { id: String(el.id).slice(0, 120) } : {}),
+            classList: Array.from(el.classList || []).map(String).slice(0, 8),
+            selector: buildSelector(el).slice(0, 240),
+            ...(textSnippet ? { textSnippet } : {}),
+            ...(testId ? { testId: String(testId).slice(0, 120) } : {}),
+            ...(ariaLabel ? { ariaLabel: String(ariaLabel).slice(0, 120) } : {}),
+            ...(role ? { role: String(role).slice(0, 60) } : {}),
+            ...(componentName ? { componentName } : {}),
+            outerHtmlSnippet,
+            rect: {
+                x: Math.max(0, Math.round(Number(rectRaw.left || 0))),
+                y: Math.max(0, Math.round(Number(rectRaw.top || 0))),
+                width: Math.max(0, Math.round(Number(rectRaw.width || 0))),
+                height: Math.max(0, Math.round(Number(rectRaw.height || 0))),
+            },
+            styles,
+        };
+    })()`;
+}
+
 export function sanitizeDiagnosticUrl(raw: string | null | undefined): string {
     const trimmed = String(raw ?? '').trim();
     if (!trimmed) return '';
@@ -893,6 +1099,30 @@ export class WorkspaceBrowserHandoffManager {
             };
         } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+    }
+
+    async inspectElementAtPoint(x: number, y: number): Promise<BrowserHandoffInspectResult> {
+        try {
+            const { target } = await this.attachTarget();
+            const expression = buildElementInspectorExpression(x, y);
+            const evaluated = await this.cdp.send('Runtime.evaluate', {
+                expression,
+                returnByValue: true,
+            });
+            const element = (evaluated?.result?.value ?? null) as InspectedBrowserElement | null;
+            return {
+                ok: true,
+                element,
+                url: sanitizeDiagnosticUrl(target.url),
+                title: String(target.title || '').slice(0, 200),
+                viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
+            };
+        } catch (error) {
+            return {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+            };
         }
     }
 

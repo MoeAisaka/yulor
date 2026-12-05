@@ -41,6 +41,8 @@ import { collectMachineChoices } from '@/sync/machineChoices';
 import { isMachineOnline } from '@/utils/machineUtils';
 import { useRouter } from 'expo-router';
 import { newestModelCatalogs } from '@/sync/modelCatalogMetadata';
+import { openCustomCliEnginesDialog } from '@/components/lmc/CustomCliEnginesDialog';
+import { getCurrentLanguage, isChineseLanguage } from '@/text';
 
 /** Sentinels for the two menu rows that are not one of the agent's own modes. */
 const INHERIT = '\u0000default';
@@ -188,6 +190,7 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
     const { theme } = useUnistyles();
     const router = useRouter();
     const settingsNav = useSettingsNavigation();
+    const isZh = isChineseLanguage(getCurrentLanguage());
     const [agentDefaultOverrides, setAgentDefaultOverrides] = useSettingMutable('agentDefaultOverrides');
     const machines = useAllMachines({ includeOffline: true });
     const catalogMetadata = React.useMemo(() => ({
@@ -344,6 +347,17 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                             />
                         );
                     })}
+                </ItemGroup>
+
+                <ItemGroup
+                    title={isZh ? '扩展引擎插件' : 'Pluggable CLI Engines'}
+                >
+                    <Item
+                        title={isZh ? '自定义 CLI 引擎插件' : 'Custom CLI Agent Engines'}
+                        subtitle={isZh ? '接入 Qwen Code / Kimi CLI / OpenCode / Gemini CLI 或任意终端 Agent' : 'Plug in Qwen Code, Kimi CLI, OpenCode, Gemini CLI, or custom CLI agents'}
+                        icon={<Ionicons name="extension-puzzle-outline" size={26} color="#2563EB" />}
+                        onPress={openCustomCliEnginesDialog}
+                    />
                 </ItemGroup>
 
                 <ItemGroup

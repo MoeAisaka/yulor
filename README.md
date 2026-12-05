@@ -113,7 +113,50 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 <br />
 
 <a id="highlights"></a>
-## ✨ Highlights
+## ✨ See It in Action
+
+<table>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>🎯 Browser Design Mode (Click to Edit UI)</h3>
+      <p>Toggle <strong>Design Mode</strong> inside Yulor's isolated Remote Browser, click any rendered element to capture its CSS selector, React component, dimensions, and computed styles (with automatic password/OTP redaction), and <strong>insert or dispatch</strong> a structured UI-edit prompt straight to your active Agent.</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/browser-design-mode.webp" alt="Yulor Isolated Browser Design Mode demo: click element to highlight selector and styles, then send straight to the Agent" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/diff-line-review.webp" alt="Yulor Line-Level Diff Review demo: click any diff line to add annotations and send structured rework feedback directly to the Agent" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>💬 Line-Level Diff Review → 1-Click Rework</h3>
+      <p>Click any changed line—both in the <strong>PR-style Changes panel</strong> and in <strong>inline chat tool diffs</strong>—to leave targeted review annotations, collect comments across files, and send structured <code>path:line</code> feedback directly back to the Agent in one click.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>🔔 Needs You Inbox &amp; <code>yulor.yaml</code> Worktrees</h3>
+      <p>Stop tab-hunting across machines. The global <strong>Needs You</strong> inbox pins every pending tool approval, browser sign-in handoff, question, and finished run at the top of your sidebar—while repo-root <strong><code>yulor.yaml</code></strong> auto-copies local <code>.env</code> files, symlinks caches, and runs <code>scripts.setup</code> / <code>scripts.teardown</code> on every Git worktree.</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/worktree-needs-you.webp" alt="Yulor Global Needs You Inbox and yulor.yaml automatic Worktree setup demo" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/custom-cli-engines.webp" alt="Yulor Pluggable Custom CLI Agent Slots alongside Claude Code, Codex, and Antigravity" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>🧩 Built-In Drivers + Pluggable CLI Agents</h3>
+      <p>Run <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, and <strong>Antigravity</strong> natively across macOS, Linux, and Windows—and plug in <strong>Qwen Code</strong>, <strong>Kimi CLI</strong>, <strong>OpenCode</strong>, <strong>Gemini CLI</strong>, <strong>Aider</strong>, or any custom terminal agent per host with live binary detection.</p>
+    </td>
+  </tr>
+</table>
+
+<br />
+
+## 🛠️ Core Highlights
 
 <table>
   <tr>

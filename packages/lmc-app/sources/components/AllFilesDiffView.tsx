@@ -17,6 +17,8 @@ import { countPatchStats } from '@/components/diff/engine/stats';
 import { buildGitDiffCommand, buildGitShowBase64Command, FULL_FILE_CONTEXT } from '@/utils/gitDiffCommand';
 import { imageDataUri, isImagePath } from '@/utils/imageFiles';
 import { sessionBash, sessionReadFile } from '@/sync/ops';
+import { sync } from '@/sync/sync';
+import { showToast } from '@/components/lmc/Toast';
 import { getGitStatusFiles } from '@/sync/gitStatusFiles';
 import { storage, useSessionGitStatusFiles, useSessionMessages, useSettingMutable } from '@/sync/storage';
 import { extractSingleHunkPatch, revertSessionGitFile, revertSessionGitHunk } from '@/sync/workspaceFeatures';
@@ -79,6 +81,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
     const [scope, setScope] = React.useState<DiffReviewScope>('all');
     const [viewedPaths, setViewedPaths] = React.useState<Set<string>>(() => new Set());
     const [comments, setComments] = React.useState<DiffReviewComment[]>([]);
+    const [sendingComments, setSendingComments] = React.useState(false);
 
     const expandContext = React.useCallback((path: string) => {
         setExpandedPaths((prev) => {
@@ -120,6 +123,23 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
         setComments([]);
         onAfterSendComments?.();
     }, [comments, sessionId, onAfterSendComments]);
+
+    const sendCommentsDirectToAgent = React.useCallback(async () => {
+        if (sendingComments) return;
+        const formatted = formatDiffReviewFeedback(comments);
+        if (!formatted) return;
+        setSendingComments(true);
+        try {
+            await sync.sendMessage(sessionId, formatted);
+            setComments([]);
+            showToast(t('lmc.workspace.diffSentDirectToast'), 'info');
+            onAfterSendComments?.();
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : t('common.error'), 'error');
+        } finally {
+            setSendingComments(false);
+        }
+    }, [comments, onAfterSendComments, sendingComments, sessionId]);
 
     const sessionPathForScope = storage.getState().sessions[sessionId]?.metadata?.path ?? null;
     const lastTurnPaths = React.useMemo(
@@ -538,8 +558,28 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                             </Text>
                         </Pressable>
                         <Pressable
-                            testID="diff-send-comments-button"
+                            testID="diff-insert-comments-button"
                             onPress={sendCommentsToChat}
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: 11,
+                                paddingVertical: 8,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                borderColor: colors.brand,
+                                backgroundColor: `${colors.brand}16`,
+                            }}
+                        >
+                            <Text style={{ ...Typography.default('semiBold'), fontSize: 12.5, color: colors.brand }}>
+                                {t('lmc.workspace.diffInsertComposer')}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            testID="diff-send-comments-button"
+                            disabled={sendingComments}
+                            onPress={() => { void sendCommentsDirectToAgent(); }}
                             style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
@@ -548,12 +588,19 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                                 paddingVertical: 8,
                                 borderRadius: 10,
                                 backgroundColor: colors.brand,
+                                opacity: sendingComments ? 0.6 : 1,
                             }}
                         >
-                            <Ionicons name="send-outline" size={14} color="#FFFFFF" />
-                            <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: '#FFFFFF' }}>
-                                {t('lmc.workspace.diffSendComments', { count: comments.length })}
-                            </Text>
+                            {sendingComments ? (
+                                <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                                <>
+                                    <Ionicons name="send-outline" size={14} color="#FFFFFF" />
+                                    <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: '#FFFFFF' }}>
+                                        {t('lmc.workspace.diffSendDirect', { count: comments.length })}
+                                    </Text>
+                                </>
+                            )}
                         </Pressable>
                     </View>
                 </View>

@@ -11,6 +11,8 @@ interface ToolDiffViewProps {
     newText?: string;
     /** File name — used for language detection in syntax highlighting. */
     fileName?: string;
+    /** Active session ID — enables inline line-level review annotations -> Agent. */
+    sessionId?: string;
     style?: any;
     showLineNumbers?: boolean;
     /** No longer used: the marker column is always drawn in the pinned gutter. */
@@ -22,6 +24,7 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
     oldText,
     newText,
     fileName,
+    sessionId,
     style,
     showLineNumbers,
 }) => {
@@ -35,6 +38,7 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
                 oldText={patch ? undefined : oldText ?? ''}
                 newText={patch ? undefined : newText ?? ''}
                 fileName={fileName ?? 'file.txt'}
+                sessionId={sessionId}
                 wrap={wrapLines}
                 showLineNumbers={showLineNumbers ?? showLineNumbersInToolViews}
             />

@@ -52,10 +52,10 @@ function extractEditContent(input: any): { oldText: string; newText: string; pat
  * - newText (instead of new_string)
  * - path (instead of file_path)
  */
-export const GeminiEditView = React.memo<ToolViewProps>(({ tool }) => {
+export const GeminiEditView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
     const showLineNumbersInToolViews = useSetting('showLineNumbersInToolViews');
     
-    const { oldText, newText } = extractEditContent(tool.input);
+    const { oldText, newText, path } = extractEditContent(tool.input);
     const oldString = trimIdent(oldText);
     const newString = trimIdent(newText);
 
@@ -64,7 +64,9 @@ export const GeminiEditView = React.memo<ToolViewProps>(({ tool }) => {
             <ToolSectionView fullWidth>
                 <ToolDiffView 
                     oldText={oldString} 
-                    newText={newString} 
+                    newText={newString}
+                    fileName={path || undefined}
+                    sessionId={sessionId}
                     showLineNumbers={showLineNumbersInToolViews}
                     showPlusMinusSymbols={showLineNumbersInToolViews}
                 />
