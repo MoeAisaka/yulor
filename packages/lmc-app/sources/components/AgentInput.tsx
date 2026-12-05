@@ -39,7 +39,7 @@ import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
 import {
-    STOP_BUTTON_RED,
+    resolveStopButtonRed,
     StopSquareGlyph,
     useMorphButtonTransition,
 } from '@/components/lmc/StopCircleSquareIcon';
@@ -570,13 +570,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         backgroundColor: theme.dark ? '#3A3A3C' : '#D1D1D6',
     },
     mobileStopButton: {
-        backgroundColor: STOP_BUTTON_RED,
+        backgroundColor: resolveStopButtonRed(theme.dark),
     },
     sendButtonActive: {
-        backgroundColor: theme.colors.button.primary.background,
+        backgroundColor: theme.dark ? '#F5F5F5' : theme.colors.button.primary.background,
     },
     sendButtonInactive: {
-        backgroundColor: theme.colors.button.primary.disabled,
+        backgroundColor: theme.dark ? '#3A3A3C' : theme.colors.button.primary.disabled,
     },
     sendButtonLocked: {
         backgroundColor: theme.colors.surfaceHigh,
@@ -1056,7 +1056,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // while still occupying its slot. The composer's own popup pickers below render
     // identically and work, so Android uses those instead of the native menu.
     const useNativeSettingsMenus = shouldUseExpoNativeSettingsMenu(Platform.OS, runningOnMac);
-    const activeSendIconColor = compactMobileComposer ? theme.colors.text : theme.colors.button.primary.tint;
+    const activeSendIconColor = compactMobileComposer ? theme.colors.text : (theme.dark ? '#111111' : theme.colors.button.primary.tint);
+    const sendActiveIconColor = theme.dark ? '#111111' : theme.colors.button.primary.tint;
+    const sendInactiveIconColor = theme.dark ? '#8E8E93' : theme.colors.button.primary.tint;
     const isSendBlocked = props.blockSend ?? false;
 
     // `hasText` drives only the send-button appearance/enabled state. It's
@@ -1067,6 +1069,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // sending an attachment must not require a filler caption.
     const hasAttachments = (props.selectedImages?.length ?? 0) > 0;
     const hasComposerContent = hasText || hasAttachments;
+    const desktopPrimarySendActive = hasComposerContent || props.isSending || (props.onMicPress && !props.isMicActive);
+    const desktopSendIconColor = desktopPrimarySendActive ? sendActiveIconColor : sendInactiveIconColor;
 
     // Check if this is a Codex, Gemini, or OpenClaw session
     // Use metadata.flavor for existing sessions, agentType prop for new sessions
@@ -1838,8 +1842,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 <Octicons
                                                     name="arrow-up"
                                                     size={16}
-                                                    color={theme.colors.button.primary.tint}
-                                                    style={styles.sendButtonIcon}
+                                                    color={desktopSendIconColor}
+                                                    style={{ color: desktopSendIconColor }}
                                                 />
                                             )}
                                         </View>
@@ -1847,7 +1851,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     {isAborting ? (
                                         <ActivityIndicator
                                             size="small"
-                                            color={shouldShowStopButton ? '#FFFFFF' : theme.colors.button.primary.tint}
+                                            color={shouldShowStopButton ? '#FFFFFF' : desktopSendIconColor}
                                         />
                                     ) : shouldShowStopButton ? (
                                         <View
@@ -1859,7 +1863,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             <StopSquareGlyph size={10} color="#FFFFFF" />
                                         </View>
                                     ) : props.isSending ? (
-                                        <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
+                                        <ActivityIndicator size="small" color={desktopSendIconColor} />
                                     ) : isSendBlocked ? (
                                         <Ionicons name="lock-closed" size={15} color={theme.colors.textSecondary} />
                                     ) : hasComposerContent ? (
@@ -1872,15 +1876,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             <Octicons
                                                 name="arrow-up"
                                                 size={16}
-                                                color={theme.colors.button.primary.tint}
-                                                style={styles.sendButtonIcon}
+                                                color={sendActiveIconColor}
+                                                style={{ color: sendActiveIconColor }}
                                             />
                                         </View>
                                     ) : props.onMicPress && !props.isMicActive ? (
                                         <Image
                                             source={require('@/assets/images/icon-voice-white.png')}
                                             style={{ width: 22, height: 22 }}
-                                            tintColor={theme.colors.button.primary.tint}
+                                            tintColor={sendActiveIconColor}
                                         />
                                     ) : (
                                         <View
@@ -1892,8 +1896,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             <Octicons
                                                 name="arrow-up"
                                                 size={16}
-                                                color={theme.colors.button.primary.tint}
-                                                style={styles.sendButtonIcon}
+                                                color={sendInactiveIconColor}
+                                                style={{ color: sendInactiveIconColor }}
                                             />
                                         </View>
                                     )}

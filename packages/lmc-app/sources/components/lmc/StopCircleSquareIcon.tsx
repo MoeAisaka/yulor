@@ -3,6 +3,12 @@ import { Platform, View } from 'react-native';
 
 /** Refined crimson stop fill for the solid-circle Send <-> Stop morph button. */
 export const STOP_BUTTON_RED = '#E5484D';
+/** Brighter iOS-matched crimson for dark surfaces so the stop circle pops cleanly. */
+export const STOP_BUTTON_RED_DARK = '#FF453A';
+
+export function resolveStopButtonRed(dark: boolean): string {
+    return dark ? STOP_BUTTON_RED_DARK : STOP_BUTTON_RED;
+}
 
 /**
  * Crisp solid rounded-square stop glyph placed directly inside a circular stop

@@ -417,7 +417,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     ...(active ? lmcElevation(theme, 1) : {}),
                                 }}
                             >
-                                <Ionicons name={tab.icon} size={14} color={active ? colors.brand : theme.colors.textSecondary} />
+                                <Ionicons name={tab.icon} size={14} color={active ? colors.brandInk : theme.colors.textSecondary} />
                                 <Text numberOfLines={1} style={{ fontSize: 12.5, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                     {tab.label}
                                 </Text>
@@ -462,12 +462,12 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                         paddingHorizontal: 8.5,
                                         paddingVertical: 4,
                                         borderRadius: 999,
-                                        backgroundColor: active ? `${colors.brand}18` : 'transparent',
+                                        backgroundColor: active ? `${colors.brandInk}1C` : 'transparent',
                                         borderWidth: 1,
-                                        borderColor: active ? colors.brand : theme.colors.divider,
+                                        borderColor: active ? colors.brandInk : theme.colors.divider,
                                     }}
                                 >
-                                    <Text style={{ fontSize: 11.5, color: active ? colors.brand : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 11.5, color: active ? colors.brandInk : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                         {zh ? tab.labelZh : tab.labelEn}
                                     </Text>
                                 </Pressable>
@@ -479,7 +479,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                     <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
                         {suggestionsLoading && suggestions.length === 0 ? (
                             <View style={{ paddingVertical: 20, alignItems: 'center' }}>
-                                <ActivityIndicator size="small" color={colors.brand} />
+                                <ActivityIndicator size="small" color={colors.brandInk} />
                             </View>
                         ) : visibleSuggestions.length === 0 ? (
                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary, textAlign: 'center', paddingVertical: 16 }}>
@@ -510,7 +510,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                         <Text numberOfLines={1} style={{ fontSize: 13, color: theme.colors.text, flex: 1, minWidth: 0, ...Typography.default('semiBold') }}>
                                             {zh ? item.title : item.titleEn}
                                         </Text>
-                                        <Ionicons name="arrow-forward-circle-outline" size={16} color={colors.brand} />
+                                        <Ionicons name="arrow-forward-circle-outline" size={16} color={colors.brandInk} />
                                     </View>
                                     <Text numberOfLines={2} style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
                                         {zh ? item.tip : item.tipEn}
@@ -611,7 +611,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                             ...(active ? lmcElevation(theme, 1) : {}),
                                         }}
                                     >
-                                        <Text numberOfLines={1} style={{ fontSize: 12, color: active ? colors.brand : theme.colors.text, ...Typography.default('semiBold') }}>
+                                        <Text numberOfLines={1} style={{ fontSize: 12, color: active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>
                                             {zh ? m.labelZh : m.labelEn}
                                         </Text>
                                         <Text numberOfLines={1} style={{ fontSize: 10, color: theme.colors.textSecondary, marginTop: 1 }}>
@@ -636,20 +636,20 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     paddingVertical: 5,
                                     borderRadius: 8,
                                     borderWidth: 1,
-                                    borderColor: colors.brand,
-                                    backgroundColor: `${colors.brand}14`,
+                                    borderColor: colors.brandInk,
+                                    backgroundColor: `${colors.brandInk}18`,
                                     opacity: optimizing || !draftInput.trim() ? 0.5 : 1,
                                 }}
                             >
-                                {optimizing ? <ActivityIndicator size="small" color={colors.brand} /> : <Ionicons name="refresh-outline" size={13.5} color={colors.brand} />}
-                                <Text style={{ fontSize: 11.5, color: colors.brand, ...Typography.default('semiBold') }}>
+                                {optimizing ? <ActivityIndicator size="small" color={colors.brandInk} /> : <Ionicons name="refresh-outline" size={13.5} color={colors.brandInk} />}
+                                <Text style={{ fontSize: 11.5, color: colors.brandInk, ...Typography.default('semiBold') }}>
                                     {result ? (zh ? '重新优化' : 'Re-optimize') : (zh ? '生成优化版本' : 'Optimize')}
                                 </Text>
                             </Pressable>
                         </View>
 
                         {optimizeError ? (
-                            <Text style={{ fontSize: 12, color: '#DC2626' }}>{optimizeError}</Text>
+                            <Text style={{ fontSize: 12, color: theme.colors.textDestructive }}>{optimizeError}</Text>
                         ) : null}
 
                         {/* Optimized output */}
@@ -658,7 +658,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                 style={{
                                     borderRadius: 11,
                                     borderWidth: 1,
-                                    borderColor: `${colors.brand}45`,
+                                    borderColor: `${colors.brandInk}48`,
                                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.025)' : 'rgba(37,99,235,0.025)',
                                     padding: 10,
                                     gap: 8,
@@ -668,8 +668,8 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {zh ? '优化结果（可微调）' : 'Optimized Prompt'}
                                     </Text>
-                                    <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6, backgroundColor: `${colors.brand}16` }}>
-                                        <Text style={{ fontSize: 10, color: colors.brand, ...Typography.default('semiBold') }}>
+                                    <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6, backgroundColor: `${colors.brandInk}1C` }}>
+                                        <Text style={{ fontSize: 10, color: colors.brandInk, ...Typography.default('semiBold') }}>
                                             {result.source === 'llm' ? (zh ? 'AI 深度改写' : 'AI Rewrite') : (zh ? '智能结构优化' : 'Structured Coach')}
                                         </Text>
                                     </View>
@@ -723,7 +723,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                             backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)',
                                         }}
                                     >
-                                        <Ionicons name="bulb-outline" size={13} color={colors.brand} style={{ marginTop: 1 }} />
+                                        <Ionicons name="bulb-outline" size={13} color={colors.brandInk} style={{ marginTop: 1 }} />
                                         <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, flex: 1 }}>
                                             {result.tips.join(' ')}
                                         </Text>
@@ -862,8 +862,8 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                             position: 'relative',
                             ...(hasText || open
                                 ? {
-                                    borderColor: `${colors.brand}66`,
-                                    backgroundColor: `${colors.brand}14`,
+                                    borderColor: `${colors.brandInk}66`,
+                                    backgroundColor: `${colors.brandInk}1A`,
                                 }
                                 : {}),
                         },
@@ -878,7 +878,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                             <Ionicons
                                 name={triggerMorph.exitingKey === 'sparkles' ? 'sparkles' : 'bulb-outline'}
                                 size={triggerMorph.exitingKey === 'sparkles' ? 15 : 16}
-                                color={triggerMorph.exitingKey === 'sparkles' ? colors.brand : theme.colors.text}
+                                color={triggerMorph.exitingKey === 'sparkles' ? colors.brandInk : theme.colors.text}
                             />
                         </View>
                     )}
@@ -891,7 +891,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         <Ionicons
                             name={hasText ? 'sparkles' : 'bulb-outline'}
                             size={hasText ? 15 : 16}
-                            color={hasText || open ? colors.brand : theme.colors.text}
+                            color={hasText || open ? colors.brandInk : theme.colors.text}
                         />
                     </View>
                 </Pressable>

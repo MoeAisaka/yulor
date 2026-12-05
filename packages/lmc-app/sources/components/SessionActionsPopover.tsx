@@ -69,7 +69,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: 'rgba(0, 0, 0, 0.10)',
     },
     webBackdrop: {
-        backgroundColor: 'rgba(0, 0, 0, 0.12)',
+        backgroundColor: theme.dark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(0, 0, 0, 0.12)',
     },
     // Same language as the account menu: a padded card whose rows are their own
     // rounded targets, rather than full-bleed rows split by rules.

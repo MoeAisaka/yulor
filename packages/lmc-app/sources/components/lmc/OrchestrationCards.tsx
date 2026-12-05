@@ -26,7 +26,7 @@ import {
 } from './inlineWorkerActivity';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { showToast } from './Toast';
-import { STOP_BUTTON_RED, StopSquareGlyph } from './StopCircleSquareIcon';
+import { resolveStopButtonRed, StopSquareGlyph } from './StopCircleSquareIcon';
 import { lmcColors } from './lmcColors';
 import { orchestrationTone } from './orchestrationTone';
 import { isChineseLanguage, t } from '@/text';
@@ -1011,7 +1011,7 @@ const styles = StyleSheet.create((theme) => ({
         width: 24,
         height: 24,
         borderRadius: 12,
-        backgroundColor: STOP_BUTTON_RED,
+        backgroundColor: resolveStopButtonRed(theme.dark),
         alignItems: 'center',
         justifyContent: 'center',
     },

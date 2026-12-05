@@ -205,6 +205,14 @@ html[data-lmc-motion="gentle"] [data-yulor-popover="true"][data-state="closing"]
     pointer-events: none;
     animation: yulor-stop-halo 2.1s cubic-bezier(.16, .8, .3, 1) infinite;
 }
+html.dark [data-yulor-stop-pulse="true"]::before {
+    border-color: rgba(255, 85, 78, 0.68);
+}
+@media (prefers-color-scheme: dark) {
+    html:not(.light) [data-yulor-stop-pulse="true"]::before {
+        border-color: rgba(255, 85, 78, 0.68);
+    }
+}
 @keyframes yulor-stop-halo {
     0% { transform: scale(1); opacity: .62; }
     72% { transform: scale(1.36); opacity: 0; }

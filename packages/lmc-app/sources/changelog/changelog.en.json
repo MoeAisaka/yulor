@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.83 — Animated Secondary Menus, Liquid Send↔Stop & Prompt Morphs, Streamlined Marketplace & Active-First Workers",
+  "latestTitle": "Yulor 2.0.84 — Dark Mode Contrast Polish for Send/Stop Morph, Prompt Assistant & Popovers",
   "entries": [
+    {
+      "title": "Yulor 2.0.84 — Dark Mode Contrast Polish for Send/Stop Morph, Prompt Assistant & Popovers",
+      "summary": "2026-12-05 · Aligned dark-mode contrast for the Web composer Send/Stop primary button, Prompt Assistant accents, Stop breathing pulse halo, and session action menu backdrop.",
+      "markdown": "- **Dark-Mode Send ↔ Stop Button Contrast**: Updated Web composer Send button in dark mode to muted graphite (`#3A3A3C`) when idle and crisp white (`#F5F5F5` + `#111111` arrow) when ready, paired with brighter dark-mode crimson (`#FF453A`) and an elevated pulse ring for Stop.\n- **Luminous Dark-Mode Accents & Backdrops**: Switched Prompt Assistant foreground accents from solid-fill `brand` to high-contrast `brandInk` (`#70A7FF` in dark mode) and balanced dark-mode scrim opacity on the Session Actions menu."
+    },
     {
       "title": "Yulor 2.0.83 — Animated Secondary Menus, Liquid Send↔Stop & Prompt Morphs, Streamlined Marketplace & Active-First Workers",
       "summary": "2026-12-05 · Added smooth open/close transitions and visualViewport keyboard adaptation across all secondary menus; upgraded Send↔Stop and Prompt Assistant (bulb↔sparkles) buttons with elastic liquid morph animations; moved Marketplace out of the composer into `/` slash autocomplete and the header toolbox; collapsed archived workers by default.",

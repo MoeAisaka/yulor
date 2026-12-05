@@ -25,7 +25,7 @@ import Animated, {
 import { MobileGlassSurface } from './MobileGlass';
 import { StopSlider } from './lmc/StopSlider';
 import {
-    STOP_BUTTON_RED,
+    resolveStopButtonRed,
     StopSquareGlyph,
     useMorphButtonTransition,
 } from './lmc/StopCircleSquareIcon';
@@ -323,7 +323,7 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.dark ? '#F5F5F5' : theme.colors.button.primary.background,
     },
     sendButtonStop: {
-        backgroundColor: STOP_BUTTON_RED,
+        backgroundColor: resolveStopButtonRed(theme.dark),
     },
     primaryActionFlash: {
         ...StyleSheet.absoluteFillObject,

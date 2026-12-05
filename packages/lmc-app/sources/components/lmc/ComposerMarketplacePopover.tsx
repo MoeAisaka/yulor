@@ -205,7 +205,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                     }}
                 >
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Ionicons name="storefront-outline" size={15} color={colors.brand} />
+                        <Ionicons name="storefront-outline" size={15} color={colors.brandInk} />
                         <Text style={{ fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                             {t('lmc.settings.marketplace')}
                         </Text>
@@ -292,11 +292,11 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                                         <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                             {zh ? wf.name : wf.nameEn}
                                         </Text>
-                                        <Text numberOfLines={1} style={{ fontSize: 11, color: colors.brand, ...Typography.mono() }}>
+                                        <Text numberOfLines={1} style={{ fontSize: 11, color: colors.brandInk, ...Typography.mono() }}>
                                             /{wf.workflow?.slashCommand}
                                         </Text>
                                     </View>
-                                    <Ionicons name="play-circle-outline" size={16} color={colors.brand} />
+                                    <Ionicons name="play-circle-outline" size={16} color={colors.brandInk} />
                                 </Pressable>
                             ))}
                         </View>
@@ -323,15 +323,15 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                                                 paddingHorizontal: 7,
                                                 paddingVertical: 3,
                                                 borderRadius: 7,
-                                                backgroundColor: `${colors.brand}14`,
+                                                backgroundColor: `${colors.brandInk}1A`,
                                             }}
                                         >
-                                            <Ionicons name="document-text-outline" size={11} color={colors.brand} />
+                                            <Ionicons name="document-text-outline" size={11} color={colors.brandInk} />
                                             <Text style={{ fontSize: 11.5, color: theme.colors.text }}>
                                                 {zh ? ctx.name : ctx.nameEn}
                                             </Text>
                                             {tok > 0 ? (
-                                                <Text style={{ fontSize: 10.5, color: colors.brand, ...Typography.mono() }}>
+                                                <Text style={{ fontSize: 10.5, color: colors.brandInk, ...Typography.mono() }}>
                                                     {`~${tok}t`}
                                                 </Text>
                                             ) : null}
@@ -387,8 +387,8 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                         backgroundColor: pressed ? colors.rowSelected : 'transparent',
                     })}
                 >
-                    <Ionicons name="storefront-outline" size={14} color={colors.brand} />
-                    <Text style={{ fontSize: 12.5, color: colors.brand, ...Typography.default('semiBold') }}>
+                    <Ionicons name="storefront-outline" size={14} color={colors.brandInk} />
+                    <Text style={{ fontSize: 12.5, color: colors.brandInk, ...Typography.default('semiBold') }}>
                         {zh ? '打开能力市场管理与配置…' : 'Manage in Marketplace…'}
                     </Text>
                 </Pressable>

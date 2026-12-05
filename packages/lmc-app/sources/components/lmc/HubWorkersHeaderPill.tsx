@@ -17,7 +17,7 @@ import { isChineseLanguage } from '@/text';
 import { UtilityDialog } from './UtilityDialog';
 import { showToast } from './Toast';
 import { lmcColors } from './lmcColors';
-import { STOP_BUTTON_RED, StopSquareGlyph } from './StopCircleSquareIcon';
+import { resolveStopButtonRed, StopSquareGlyph } from './StopCircleSquareIcon';
 
 interface WorkerRowModel {
     sessionId: string;
@@ -335,7 +335,7 @@ export const HubWorkersHeaderPill = React.memo(function HubWorkersHeaderPill({ s
     );
 });
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
     headerButton: {
         width: 36,
         height: 36,
@@ -417,7 +417,7 @@ const styles = StyleSheet.create(() => ({
         width: 24,
         height: 24,
         borderRadius: 12,
-        backgroundColor: STOP_BUTTON_RED,
+        backgroundColor: resolveStopButtonRed(theme.dark),
         alignItems: 'center',
         justifyContent: 'center',
     },
