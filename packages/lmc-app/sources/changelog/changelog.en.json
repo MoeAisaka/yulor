@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.77 — Translucent Drifting Aurora Orb Background Layer Inside Living Desk Cards",
+  "latestTitle": "Yulor 2.0.78 — Two-Stage Living Desk Choreography (Working Perimeter Marquee + Finishing Soft Aurora Orb)",
   "entries": [
+    {
+      "title": "Yulor 2.0.78 — Two-Stage Living Desk Choreography (Working Perimeter Marquee + Finishing Soft Aurora Orb)",
+      "summary": "2026-12-05 · Split Living Desk motion into two distinct stages: a crisp composer-matched 2px perimeter marquee while working, transitioning to an ultra-subtle translucent drifting aurora orb inside the card background while wrapping up and accepting.",
+      "markdown": "- **Working Stage — Composer-Matched Perimeter Marquee**: Active worker cards render a crisp `2px` outer luminous rim plus soft `12px` outer bloom strictly behind the opaque card surface, matching the composer's marquee while keeping card interior clean.\n- **Finishing Stage — Ultra-Soft Inner Aurora Orb**: When a worker reports (`Reported`) and during the ~3s live transition into `Accepted`, an ultra-subtle drifting multicolor orb (`0.16` light / `0.22` dark opacity) glides smoothly underneath card text and fades out cleanly, leaving historical cards completely calm."
+    },
     {
       "title": "Yulor 2.0.77 — Translucent Drifting Aurora Orb Background Layer Inside Living Desk Cards",
       "summary": "2026-12-05 · Placed the drifting multicolor aurora orb inside the Living Desk card as a soft translucent underlay while promoting all foreground icons, text, and controls strictly above it.",

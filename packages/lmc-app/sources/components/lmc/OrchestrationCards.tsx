@@ -168,6 +168,35 @@ export function InlineWorkerRunCard({
     const isArchived = workerSession ? (isSessionArchived(workerSession) || !workerSession.active) : (boardEntry ? boardEntry.state === 'accepted' : false);
     const isWorking = !isArchived && (boardEntry?.state === 'dispatched' || Boolean(workerSession?.thinking));
 
+    // Two-act visual choreography:
+    //  1) While actively working -> composer-identical perimeter marquee strictly around the card border.
+    //  2) Wrapping up (`done`, awaiting review) & live transition into `accepted` (~3.3s soft fade-out) ->
+    //     ultra-subtle inner drifting multicolor aurora orb strictly beneath foreground text.
+    const prevBoardStateRef = React.useRef<string | undefined>(boardEntry?.state);
+    const [finishingOrbPhase, setFinishingOrbPhase] = React.useState<'off' | 'on' | 'fading'>('off');
+    React.useEffect(() => {
+        const prev = prevBoardStateRef.current;
+        const curr = boardEntry?.state;
+        prevBoardStateRef.current = curr;
+        if (curr === 'accepted' && (prev === 'dispatched' || prev === 'done')) {
+            setFinishingOrbPhase('on');
+            const fadeTimer = setTimeout(() => setFinishingOrbPhase('fading'), 2400);
+            const stopTimer = setTimeout(() => setFinishingOrbPhase('off'), 3300);
+            return () => {
+                clearTimeout(fadeTimer);
+                clearTimeout(stopTimer);
+            };
+        }
+        if (curr === 'dispatched') {
+            setFinishingOrbPhase('off');
+        }
+    }, [boardEntry?.state]);
+
+    const showFinishingOrb = !isWorking && (boardEntry?.state === 'done' || finishingOrbPhase !== 'off');
+    const finishingOrbOpacity = finishingOrbPhase === 'fading' && boardEntry?.state !== 'done'
+        ? 0
+        : (theme.dark ? 0.22 : 0.16);
+
     // Hydrate worker messages when expanded (or while running so live summary stays fresh).
     React.useEffect(() => {
         if (!workerId) return;
@@ -307,7 +336,7 @@ export function InlineWorkerRunCard({
                 Platform.OS === 'web' && ({ isolation: 'isolate' } as any),
             ]}
         >
-            {/* Outer atmospheric bloom strictly behind the card */}
+            {/* Act 1 (working): Composer-identical perimeter marquee (12px outer bloom + 2px crisp rim) strictly beneath opaque card */}
             {isWorking && Platform.OS === 'web' && (
                 <View
                     pointerEvents="none"
@@ -318,7 +347,6 @@ export function InlineWorkerRunCard({
                         bottom: 0,
                         left: 0,
                         zIndex: 0,
-                        opacity: 0.72,
                     }}
                 >
                     <View
@@ -326,6 +354,13 @@ export function InlineWorkerRunCard({
                         {...({ dataSet: { lmcBloom: 'true' } } as any)}
                         style={{ position: 'absolute', left: -12, right: -12, top: -12, bottom: -12 }}
                     />
+                    <View
+                        pointerEvents="none"
+                        {...({ dataSet: { lmcGlow: 'true' } } as any)}
+                        style={{ position: 'absolute', left: -2, right: -2, top: -2, bottom: -2, borderRadius: 18, overflow: 'hidden' }}
+                    >
+                        <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
+                    </View>
                 </View>
             )}
 
@@ -336,16 +371,20 @@ export function InlineWorkerRunCard({
                     {
                         backgroundColor: theme.colors.surface,
                         borderColor: cardBorderColor,
-                        opacity: isWorking ? 1 : statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
+                        opacity: isWorking || showFinishingOrb ? 1 : statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
                     },
                     isWorking && Platform.OS === 'web' && ({
-                        borderColor: theme.dark ? 'rgba(96,165,250,0.28)' : 'rgba(59,130,246,0.22)',
+                        borderColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)',
+                        backgroundClip: 'padding-box',
+                        transform: 'translateZ(0)',
+                    } as any),
+                    showFinishingOrb && Platform.OS === 'web' && ({
                         isolation: 'isolate',
                     } as any),
                 ]}
             >
-                {/* Translucent drifting multicolor aurora orb strictly beneath card content */}
-                {isWorking && Platform.OS === 'web' && (
+                {/* Act 2 (wrapping up / just finished): ultra-soft drifting multicolor orb strictly beneath foreground content */}
+                {showFinishingOrb && Platform.OS === 'web' && (
                     <View
                         pointerEvents="none"
                         style={{
@@ -355,9 +394,10 @@ export function InlineWorkerRunCard({
                             bottom: 0,
                             left: 0,
                             zIndex: 0,
-                            opacity: theme.dark ? 0.38 : 0.32,
+                            opacity: finishingOrbOpacity,
                             overflow: 'hidden',
                             borderRadius: 15,
+                            ...({ transition: 'opacity 900ms ease-out' } as any),
                         }}
                     >
                         <View
