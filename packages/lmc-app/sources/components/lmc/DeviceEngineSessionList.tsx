@@ -274,6 +274,8 @@ interface DeviceEngineSessionListProps {
     /** Search text owned by the caller; without it the list keeps its own field. */
     query?: string;
     contentPaddingBottom?: number;
+    /** Place search/new-session bar at bottom above keyboard for one-handed mobile ergonomics. */
+    searchPlacement?: 'top' | 'bottom';
 }
 
 function useSelectedSessionId(): string | undefined {
@@ -794,7 +796,7 @@ const AccountSessionsSection = React.memo(({
  * with per-session device badges, status ring, and nested archived sections.
  * Shared by the desktop sidebar and the phone floating drawer.
  */
-export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPanelRef, hideSearch, hideAccount, query: controlledQuery, contentPaddingBottom = 8 }: DeviceEngineSessionListProps) => {
+export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPanelRef, hideSearch, hideAccount, query: controlledQuery, contentPaddingBottom = 8, searchPlacement = 'top' }: DeviceEngineSessionListProps) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const sessions = useAllSessions();
@@ -851,7 +853,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
 
     return (
         <View style={styles.root}>
-            {!hideSearch && (
+            {!hideSearch && searchPlacement === 'top' && (
                 <SessionSearchRow query={query} onQueryChange={setQuery} onNavigate={onNavigate} />
             )}
             {/* The bar moves to the left edge, clear of the row's ⋮ button:
@@ -1009,6 +1011,11 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     </View>
                 )}
             </ScrollView>
+            {!hideSearch && searchPlacement === 'bottom' && (
+                <View style={{ paddingTop: 6, paddingBottom: 2 }}>
+                    <SessionSearchRow query={query} onQueryChange={setQuery} onNavigate={onNavigate} />
+                </View>
+            )}
             {!hideAccount && (
                 <View {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'drawer-account-settings' } } : {})} style={styles.footer}>
                     <AccountSettingsRow onNavigate={onNavigate} menuPanelRef={accountMenuPanelRef} />

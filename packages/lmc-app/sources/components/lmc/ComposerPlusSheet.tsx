@@ -1,0 +1,368 @@
+import * as React from 'react';
+import { Platform, ScrollView, View } from 'react-native';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Ionicons } from '@expo/vector-icons';
+import { useUnistyles } from 'react-native-unistyles';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { lmcColors } from './lmcColors';
+import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { openLmcSettings } from './settings/LmcSettingsDialog';
+import {
+    computeAnchoredPopoverBox,
+    popoverBackdropDataSet,
+    popoverMotionDataSet,
+    usePopoverPresence,
+    useVisualViewportBounds,
+} from './PopoverPresence';
+
+interface QuickAttachCard {
+    id: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    label: string;
+    onPress: () => void;
+}
+
+interface ActionRowItem {
+    id: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    title: string;
+    subtitle: string;
+    accent?: boolean;
+    onPress: () => void;
+}
+
+/**
+ * Dual-tier Liquid Glass "+" action sheet anchored above the composer "+" trigger:
+ * - Top row: horizontally scrollable quick-attach squircle cards (Photos, Files, Clipboard)
+ * - Bottom list: clean capability rows (Quick Workflows, Marketplace) with subtle subtitles
+ */
+export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
+    hasSelectedImages = false,
+    onPickImages,
+    onPickFiles,
+    clipboardAvailable = false,
+    onPasteImage,
+    onTriggerSlashWorkflow,
+    buttonStyle,
+}: {
+    hasSelectedImages?: boolean;
+    onPickImages?: () => void;
+    onPickFiles?: () => void;
+    clipboardAvailable?: boolean;
+    onPasteImage?: () => void;
+    onTriggerSlashWorkflow?: () => void;
+    buttonStyle?: any;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const [open, setOpen] = React.useState(false);
+    const presence = usePopoverPresence(open, 155);
+    const viewport = useVisualViewportBounds(presence.mounted);
+    const anchorRef = React.useRef<View>(null);
+    const [anchorRect, setAnchorRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null);
+
+    const measureAnchor = React.useCallback(() => {
+        const el = anchorRef.current as any;
+        if (!el) return;
+        if (typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 || r.height > 0) {
+                setAnchorRect({ x: r.left, y: r.top, width: r.width, height: r.height });
+            }
+        } else if (typeof el.measureInWindow === 'function') {
+            el.measureInWindow((x: number, y: number, w: number, h: number) => {
+                if (w > 0 || h > 0) {
+                    setAnchorRect({ x, y, width: w, height: h });
+                }
+            });
+        }
+    }, []);
+
+    React.useEffect(() => {
+        if (!presence.mounted || Platform.OS !== 'web') return;
+        measureAnchor();
+    }, [presence.mounted, viewport, measureAnchor]);
+
+    React.useEffect(() => {
+        if (!open || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+    }, [open]);
+
+    const handleTriggerPress = () => {
+        if (Platform.OS !== 'web') {
+            (onPickFiles ?? onPickImages)?.();
+            return;
+        }
+        if (open) {
+            setOpen(false);
+            return;
+        }
+        measureAnchor();
+        setOpen(true);
+    };
+
+    const runAction = (fn?: () => void) => {
+        setOpen(false);
+        fn?.();
+    };
+
+    const attachCards: QuickAttachCard[] = [];
+    if (onPickImages) {
+        attachCards.push({
+            id: 'images',
+            icon: 'image-outline',
+            label: zh ? '照片' : 'Photos',
+            onPress: () => runAction(onPickImages),
+        });
+    }
+    if (onPickFiles) {
+        attachCards.push({
+            id: 'files',
+            icon: 'document-attach-outline',
+            label: zh ? '文件' : 'Files',
+            onPress: () => runAction(onPickFiles),
+        });
+    }
+    if (clipboardAvailable && onPasteImage) {
+        attachCards.push({
+            id: 'paste',
+            icon: 'clipboard-outline',
+            label: zh ? '粘贴图片' : 'Paste',
+            onPress: () => runAction(onPasteImage),
+        });
+    }
+
+    const capabilityRows: ActionRowItem[] = [];
+    if (onTriggerSlashWorkflow) {
+        capabilityRows.push({
+            id: 'workflows',
+            icon: 'flash-outline',
+            title: zh ? '快捷工作流' : 'Quick Workflows',
+            subtitle: zh ? '插入 / 快速检索已启用工作流与命令' : 'Insert / to run enabled workflows & commands',
+            onPress: () => runAction(onTriggerSlashWorkflow),
+        });
+    }
+    capabilityRows.push({
+        id: 'marketplace',
+        icon: 'storefront-outline',
+        title: t('lmc.settings.marketplace'),
+        subtitle: zh ? '管理 MCP 工具、技能与固定上下文' : 'Manage MCP servers, Skills & pinned contexts',
+        onPress: () => runAction(() => openLmcSettings('marketplace')),
+    });
+
+    const popoverBox = computeAnchoredPopoverBox(anchorRect, viewport, {
+        preferredWidth: 332,
+        preferredMaxHeight: 380,
+        align: 'left',
+        preferredDirection: 'up',
+        margin: 12,
+        gap: 10,
+        fallbackBottom: 84,
+    });
+    const popoverOrigin = popoverBox.direction === 'down' ? 'top-left' : 'bottom-left';
+
+    const renderSheet = () => {
+        if (!presence.mounted || Platform.OS !== 'web') return null;
+        const reactDom = require('react-dom') as typeof import('react-dom');
+        if (typeof document === 'undefined') return null;
+
+        const cardBg = theme.dark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.045)';
+        const cardBgPressed = theme.dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.085)';
+
+        return reactDom.createPortal(
+            <View
+                pointerEvents={presence.phase === 'closing' ? 'none' : 'auto'}
+                style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 9550 }}
+            >
+                <View
+                    {...popoverBackdropDataSet(presence.phase)}
+                    style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                >
+                    <Pressable
+                        interaction="none"
+                        onPress={() => setOpen(false)}
+                        style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                    />
+                </View>
+
+                <View
+                    testID="composer-plus-sheet"
+                    {...popoverMotionDataSet(presence.phase, popoverOrigin, popoverBox.direction)}
+                    style={{
+                        position: 'absolute',
+                        left: popoverBox.left,
+                        ...(popoverBox.top !== undefined ? { top: popoverBox.top } : { bottom: popoverBox.bottom }),
+                        width: popoverBox.width,
+                        maxHeight: popoverBox.maxHeight,
+                        borderRadius: 22,
+                        overflow: 'hidden',
+                        backgroundColor: theme.colors.surface,
+                        ...lmcSurfaceBorder(theme),
+                        ...lmcElevation(theme, 3),
+                    }}
+                >
+                    {/* Tier 1: Horizontal quick-attach squircle cards */}
+                    {attachCards.length > 0 && (
+                        <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={{
+                                paddingHorizontal: 12,
+                                paddingTop: 12,
+                                paddingBottom: 10,
+                                gap: 8,
+                            }}
+                        >
+                            {attachCards.map((card) => (
+                                <Pressable
+                                    key={card.id}
+                                    testID={`composer-plus-attach-${card.id}`}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={card.label}
+                                    onPress={card.onPress}
+                                    style={({ pressed }) => ({
+                                        width: attachCards.length <= 2 ? 148 : 96,
+                                        height: 74,
+                                        borderRadius: 16,
+                                        backgroundColor: pressed ? cardBgPressed : cardBg,
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 6,
+                                    })}
+                                >
+                                    <Ionicons name={card.icon} size={22} color={theme.colors.text} />
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{
+                                            fontSize: 12.5,
+                                            lineHeight: 16,
+                                            color: theme.colors.text,
+                                            ...Typography.default('semiBold'),
+                                        }}
+                                    >
+                                        {card.label}
+                                    </Text>
+                                </Pressable>
+                            ))}
+                        </ScrollView>
+                    )}
+
+                    {/* Subtle divider between quick attach deck & capability rows */}
+                    {attachCards.length > 0 && capabilityRows.length > 0 && (
+                        <View
+                            style={{
+                                height: 1,
+                                marginHorizontal: 14,
+                                backgroundColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
+                            }}
+                        />
+                    )}
+
+                    {/* Tier 2: Editorial capability rows */}
+                    <View style={{ padding: 8, gap: 2 }}>
+                        {capabilityRows.map((row) => (
+                            <Pressable
+                                key={row.id}
+                                testID={`composer-plus-action-${row.id}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={row.title}
+                                onPress={row.onPress}
+                                style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 11,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 9,
+                                    borderRadius: 12,
+                                    backgroundColor: pressed ? colors.rowSelected : 'transparent',
+                                })}
+                            >
+                                <View
+                                    style={{
+                                        width: 32,
+                                        height: 32,
+                                        borderRadius: 10,
+                                        backgroundColor: cardBg,
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    <Ionicons name={row.icon} size={17} color={row.accent ? colors.brandInk : theme.colors.text} />
+                                </View>
+                                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{
+                                            fontSize: 13.5,
+                                            lineHeight: 18,
+                                            color: theme.colors.text,
+                                            ...Typography.default('semiBold'),
+                                        }}
+                                    >
+                                        {row.title}
+                                    </Text>
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{
+                                            fontSize: 11.5,
+                                            lineHeight: 15,
+                                            color: theme.colors.textSecondary,
+                                            ...Typography.default(),
+                                        }}
+                                    >
+                                        {row.subtitle}
+                                    </Text>
+                                </View>
+                                <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                            </Pressable>
+                        ))}
+                    </View>
+                </View>
+            </View>,
+            document.body,
+        );
+    };
+
+    return (
+        <>
+            <View ref={anchorRef} collapsable={false} style={{ flexShrink: 0 }}>
+                <Pressable
+                    testID="composer-plus-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={onPickFiles ? t('lmc.common.addFileOrImage') : t('lmc.common.addImage')}
+                    accessibilityState={{ expanded: open }}
+                    onPress={handleTriggerPress}
+                    hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
+                    style={(p) => [
+                        buttonStyle,
+                        {
+                            opacity: p.pressed ? 0.7 : 1,
+                            transform: [{ rotate: open ? '45deg' : '0deg' }],
+                            ...(Platform.OS === 'web'
+                                ? ({ transition: 'transform 200ms cubic-bezier(.22, 1.25, .36, 1), background-color 180ms ease' } as any)
+                                : {}),
+                        },
+                    ]}
+                >
+                    <Ionicons
+                        name="add"
+                        size={20}
+                        color={hasSelectedImages || open ? theme.colors.radio.active : theme.colors.text}
+                    />
+                </Pressable>
+            </View>
+            {renderSheet()}
+        </>
+    );
+});

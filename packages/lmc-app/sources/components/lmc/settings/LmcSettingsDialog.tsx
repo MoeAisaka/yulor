@@ -97,8 +97,10 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.divider,
     },
     contentHeaderTitle: { flex: 1, minWidth: 0, fontSize: 16.5, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
-    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 8, minHeight: 46, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 10, minHeight: 50 },
+    headerScrolled: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
     title: { fontSize: 17, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
+    paneLargeTitle: { fontSize: 23, lineHeight: 30, color: theme.colors.text, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 4, letterSpacing: -0.3, ...Typography.default('semiBold') },
     close: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, height: 34, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider, marginHorizontal: 12, marginTop: 7, marginBottom: 6 },
     searchInput: { flex: 1, minWidth: 0, height: '100%', fontSize: 14.5, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
@@ -167,6 +169,8 @@ export function LmcSettingsDialog({
     const [section, setSection] = React.useState<LmcSettingsSection>(initial);
     const [query, setQuery] = React.useState('');
     const [subpages, setSubpages] = React.useState<MountedSubpage[]>([]);
+    const [paneScrolled, setPaneScrolled] = React.useState(false);
+    const paneHostRef = React.useRef<View>(null);
     const nextSubpageId = React.useRef(1);
     const nav = React.useRef<ScrollView>(null);
     const tabPositions = React.useRef<Partial<Record<LmcSettingsSection, number>>>({});
@@ -408,6 +412,26 @@ export function LmcSettingsDialog({
         </SettingsNavigationContext.Provider>
     );
 
+    React.useEffect(() => {
+        setPaneScrolled(false);
+    }, [section, subpages.length, q]);
+
+    // Observe nested pane scroll on Web to smoothly collapse the large section
+    // title into the top bar without wrapping every child ScrollView.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const host = paneHostRef.current as unknown as HTMLElement | null;
+        if (!host || typeof host.addEventListener !== 'function') return;
+        const onScroll = (event: Event) => {
+            const target = event.target as HTMLElement | null;
+            if (!target || typeof target.scrollTop !== 'number') return;
+            const next = target.scrollTop > 22;
+            setPaneScrolled((prev) => (prev === next ? prev : next));
+        };
+        host.addEventListener('scroll', onScroll, true);
+        return () => host.removeEventListener('scroll', onScroll, true);
+    }, [section, subpages.length, q]);
+
     const closeButtonNode = (
         <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.settings.close')} onPress={close} style={({ pressed }) => [styles.close, pressed && { backgroundColor: colors.rowSelected }]}>
             <Ionicons name="close" size={20} color={theme.colors.text} />
@@ -498,9 +522,13 @@ export function LmcSettingsDialog({
     }
 
     return (
-        <View testID="lmc-settings-dialog" style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 16), height: Math.min(780, availableHeight * 0.92) }]}>
-            <View style={styles.header}>
-                <Text accessibilityRole="header" style={styles.title}>{t('settings.title')}</Text>
+        <View testID="lmc-settings-dialog" style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 16), height: Math.min(780, availableHeight * 0.92), borderRadius: 22 }]}>
+            <View style={[styles.header, paneScrolled && styles.headerScrolled]}>
+                <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>
+                        {paneScrolled && !q && !activeSubpage && section !== 'marketplace' ? current.label : t('settings.title')}
+                    </Text>
+                </View>
                 {closeButtonNode}
             </View>
             <View {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.search}>
@@ -528,14 +556,28 @@ export function LmcSettingsDialog({
                     </Pressable>
                 ))}
             </ScrollView>
-            <View style={styles.pane} testID="settings-pane">
+            <View ref={paneHostRef} style={styles.pane} testID="settings-pane">
                 {q ? searchResultsNode : <>
                     {activeSubpage ? (
                         <View testID="settings-subpage-header" style={styles.subpageHeader}>
                             {subpageHeaderInner}
                         </View>
                     ) : section !== 'marketplace' ? (
-                        <Text accessibilityRole="header" style={styles.paneTitle}>{current.label}</Text>
+                        <View
+                            style={[
+                                Platform.OS === 'web'
+                                    ? ({
+                                        transition: 'opacity 180ms ease, max-height 200ms ease, transform 200ms ease',
+                                        overflow: 'hidden',
+                                        maxHeight: paneScrolled ? 0 : 48,
+                                        opacity: paneScrolled ? 0 : 1,
+                                        transform: paneScrolled ? 'translate3d(0, -6px, 0)' : 'translate3d(0, 0, 0)',
+                                    } as any)
+                                    : (paneScrolled ? { height: 0, overflow: 'hidden', opacity: 0 } : undefined),
+                            ]}
+                        >
+                            <Text accessibilityRole="header" style={styles.paneLargeTitle}>{current.label}</Text>
+                        </View>
                     ) : null}
                     {mountedPaneNode}
                 </>}

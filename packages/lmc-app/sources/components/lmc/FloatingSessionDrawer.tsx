@@ -132,7 +132,11 @@ export const FloatingSessionDrawer = React.memo(() => {
                 <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.list.closeDrawer')} onPress={close} style={{ flex: 1 }} />
             </Animated.View>
             <GestureDetector gesture={swipeClose} touchAction="pan-y">
-                <Animated.View ref={panelRef} testID="floating-session-drawer" style={[styles.panel, panelStyle, { top, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}>
+                <Animated.View
+                    ref={panelRef}
+                    testID="floating-session-drawer"
+                    style={[styles.panel, panelStyle, { top, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}
+                >
                     <View style={styles.brandRow}>
                         <Image source={APP_LOGO} style={{ width: 24, height: 24, borderRadius: 7 }} />
                         <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
@@ -156,7 +160,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                             <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
                         </Pressable>
                     </View>
-                    <DeviceEngineSessionList onNavigate={close} accountMenuPanelRef={panelRef} />
+                    <DeviceEngineSessionList onNavigate={close} accountMenuPanelRef={panelRef} searchPlacement="bottom" />
                 </Animated.View>
             </GestureDetector>
         </View>

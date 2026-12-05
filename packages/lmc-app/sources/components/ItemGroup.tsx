@@ -65,13 +65,23 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingBottom: Platform.select({ ios: 8, default: 16 }),
         paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
     },
-    flatHeader: { paddingTop: 16, paddingBottom: 8, paddingHorizontal: 20 },
-    flatHeaderText: { ...Typography.default('semiBold'), fontSize: 14, lineHeight: 20, letterSpacing: 0, color: theme.colors.text, textTransform: 'none', fontWeight: '600' },
-    // Inset 8px here + 12px row padding keeps every row label aligned with the 20px
-    // header/footer column while giving hover hotspots symmetric 12px horizontal breathing room.
-    flatContent: { backgroundColor: 'transparent', marginHorizontal: 8, paddingVertical: 0, borderRadius: 0, borderWidth: 0, shadowOpacity: 0, elevation: 0, ...(Platform.OS === 'web' ? { boxShadow: 'none' } : {}) },
-    flatTopDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginHorizontal: 12 },
-    flatFooter: { paddingTop: 8, paddingBottom: 8, paddingHorizontal: 20 },
+    flatHeader: { paddingTop: 18, paddingBottom: 7, paddingHorizontal: 22 },
+    flatHeaderText: { ...Typography.default('semiBold'), fontSize: 12.5, lineHeight: 17, letterSpacing: 0.15, color: theme.colors.textSecondary, textTransform: 'none', fontWeight: '600' },
+    // Soft grouped rounded card inside the Settings sheet (matching modern iOS grouped cards).
+    flatContent: {
+        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.032)',
+        marginHorizontal: 14,
+        paddingVertical: 2,
+        borderRadius: 16,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.dark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(15, 23, 42, 0.06)',
+        overflow: 'hidden',
+        shadowOpacity: 0,
+        elevation: 0,
+        ...(Platform.OS === 'web' ? { boxShadow: 'none' } : {}),
+    },
+    flatTopDivider: { height: 0 },
+    flatFooter: { paddingTop: 7, paddingBottom: 8, paddingHorizontal: 22 },
     flatFooterText: { ...Typography.default('regular'), fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary },
     footerText: {
         ...Typography.default('regular'),
@@ -119,7 +129,6 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
 
                 {/* Content Container */}
                 <View {...(Platform.OS === 'web' && !flat ? {dataSet: {lmcSurface: 'panel'}} : {})} style={[styles.contentContainer, flat && styles.flatContent, containerStyle]}>
-                    {flat && <View style={styles.flatTopDivider} />}
                     {React.Children.map(children, (child, index) => {
                         if (React.isValidElement<ItemChildProps>(child)) {
                             // Don't add props to React.Fragment

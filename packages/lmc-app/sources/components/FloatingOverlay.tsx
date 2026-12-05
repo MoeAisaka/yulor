@@ -8,7 +8,7 @@ import { AnimatedPopup, LocalBlurHalo } from './AnimatedOverlay';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
-        borderRadius: Platform.select({ web: 12, default: 24 }),
+        borderRadius: Platform.select({ web: 18, default: 24 }),
         overflow: 'hidden',
         backgroundColor: Platform.select({
             web: theme.colors.surface,

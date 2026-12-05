@@ -73,6 +73,7 @@ import { shouldUseExpoNativeSettingsMenu } from './glassInteractionPolicy';
 import { ComposerModelPanel } from './lmc/ComposerModelPanel';
 import type { SessionMarketplaceSummaryProp } from './lmc/ComposerMarketplacePopover';
 import { ComposerPromptAssistant } from './lmc/ComposerPromptAssistant';
+import { ComposerPlusSheet } from './lmc/ComposerPlusSheet';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { engineForModelKey, engineModelGroups } from '@/sync/engineModelCatalog';
 import type { SwitchableEngine } from '@/sync/engineSwitch';
@@ -1713,26 +1714,20 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     {props.zenMode && <View style={{ flex: 1 }} />}
                     {!props.zenMode && <View style={styles.actionButtonsLeft}>
                         {(props.onPickFiles || props.onPickImages) && (
-                            <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={props.onPickFiles ? t('lmc.common.addFileOrImage') : t('lmc.common.addImage')}
-                                onPress={props.onPickFiles ?? props.onPickImages}
-                                hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                                style={(p) => [styles.lmcIconButton, { opacity: p.pressed ? 0.7 : 1 }]}
-                            >
-                                <Ionicons name="add" size={20} color={(props.selectedImages?.length ?? 0) > 0 ? theme.colors.radio.active : theme.colors.text} />
-                            </Pressable>
-                        )}
-                        {clipboardImage.available && (
-                            <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={t('lmc.common.pasteImage')}
-                                onPress={() => { void clipboardImage.paste(); }}
-                                hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                                style={(p) => [styles.lmcIconButton, { opacity: p.pressed ? 0.7 : 1 }]}
-                            >
-                                <Ionicons name="clipboard-outline" size={18} color={theme.colors.text} />
-                            </Pressable>
+                            <ComposerPlusSheet
+                                hasSelectedImages={(props.selectedImages?.length ?? 0) > 0}
+                                onPickImages={props.onPickImages}
+                                onPickFiles={props.onPickFiles}
+                                clipboardAvailable={clipboardImage.available}
+                                onPasteImage={() => { void clipboardImage.paste(); }}
+                                onTriggerSlashWorkflow={() => {
+                                    const current = inputRef.current?.getText() ?? '';
+                                    const next = current.trim().length === 0 ? '/' : `${current.trimEnd()} /`;
+                                    inputRef.current?.setTextAndSelection(next, { start: next.length, end: next.length });
+                                    inputRef.current?.focus();
+                                }}
+                                buttonStyle={styles.lmcIconButton}
+                            />
                         )}
                         {props.onPermissionModeChange && useNativeSettingsMenus && (
                             <NativeSettingsMenu

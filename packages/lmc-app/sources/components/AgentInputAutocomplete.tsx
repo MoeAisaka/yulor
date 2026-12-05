@@ -82,10 +82,10 @@ export const AgentInputAutocomplete = React.memo((props: AgentInputAutocompleteP
         </ScrollView>
     );
 
-    // The desktop dropdown deliberately remains the old static popover.
+    // The desktop dropdown uses the unified elevated popover surface.
     if (Platform.OS === 'web') {
         return (
-            <View style={[styles.container, { maxHeight: MAX_HEIGHT }]}>
+            <View style={[styles.container, { maxHeight: MAX_HEIGHT, borderRadius: 16 }]}>
                 {suggestionsList}
             </View>
         );

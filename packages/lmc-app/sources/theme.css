@@ -182,11 +182,57 @@ html.lmc-app-zoomed body {
     from { opacity: 0; transform: translateY(var(--lmc-motion-distance, 8px)); }
     to { opacity: 1; transform: translateY(0); }
 }
-html[data-lmc-motion="full"] [data-lmc-message],
+@keyframes lmc-user-bubble-launch {
+    from { opacity: 0; transform: translate3d(0, 12px, 0) scale(.97); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes lmc-stream-block-reveal {
+    from { opacity: 0; transform: translate3d(0, 3px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes lmc-wave-dot {
+    0%, 60%, 100% { transform: translate3d(0, 0, 0); opacity: 0.34; }
+    30% { transform: translate3d(0, -3.5px, 0); opacity: 0.92; }
+}
+html[data-lmc-motion="full"] [data-lmc-message="user"] {
+    animation: lmc-user-bubble-launch 230ms cubic-bezier(.22, 1.18, .36, 1) both;
+}
+html[data-lmc-motion="full"] [data-lmc-message]:not([data-lmc-message="user"]),
 html[data-lmc-motion="gentle"] [data-lmc-message] {
     animation: lmc-message-in var(--lmc-motion-duration, 220ms) ease-out;
 }
+html[data-lmc-motion="full"] [data-lmc-agent-stream="true"] > div > * {
+    animation: lmc-stream-block-reveal 260ms cubic-bezier(.16, 1, .3, 1) both;
+}
+[data-lmc-wave-dot="1"] { animation: lmc-wave-dot 1.25s ease-in-out infinite 0ms; }
+[data-lmc-wave-dot="2"] { animation: lmc-wave-dot 1.25s ease-in-out infinite 160ms; }
+[data-lmc-wave-dot="3"] { animation: lmc-wave-dot 1.25s ease-in-out infinite 320ms; }
+
+/* Ambient soft radial mist behind New Session empty canvas (light & dark). */
+[data-yulor-ambient-mist="true"] {
+    background:
+        radial-gradient(62% 52% at 18% 72%, rgba(99, 138, 255, 0.095) 0%, transparent 70%),
+        radial-gradient(54% 48% at 84% 78%, rgba(52, 211, 153, 0.075) 0%, transparent 72%),
+        radial-gradient(50% 44% at 52% 24%, rgba(167, 139, 250, 0.065) 0%, transparent 70%);
+}
+html.dark [data-yulor-ambient-mist="true"] {
+    background:
+        radial-gradient(62% 52% at 18% 72%, rgba(96, 136, 255, 0.115) 0%, transparent 70%),
+        radial-gradient(54% 48% at 84% 78%, rgba(45, 212, 191, 0.065) 0%, transparent 72%),
+        radial-gradient(50% 44% at 52% 24%, rgba(139, 92, 246, 0.085) 0%, transparent 70%);
+}
+@media (prefers-color-scheme: dark) {
+    html:not(.light) [data-yulor-ambient-mist="true"] {
+        background:
+            radial-gradient(62% 52% at 18% 72%, rgba(96, 136, 255, 0.115) 0%, transparent 70%),
+            radial-gradient(54% 48% at 84% 78%, rgba(45, 212, 191, 0.065) 0%, transparent 72%),
+            radial-gradient(50% 44% at 52% 24%, rgba(139, 92, 246, 0.085) 0%, transparent 70%);
+    }
+}
+
 html[data-lmc-motion="off"] [data-lmc-message],
+html[data-lmc-motion="off"] [data-lmc-agent-stream="true"] > div > *,
+html[data-lmc-motion="off"] [data-lmc-wave-dot],
 html[data-lmc-motion="off"] [data-happy-session-title-shimmer] > *,
 html[data-lmc-motion="gentle"] [data-happy-session-title-shimmer] > * {
     animation: none !important;
@@ -194,7 +240,9 @@ html[data-lmc-motion="gentle"] [data-happy-session-title-shimmer] > * {
 }
 html[data-lmc-motion="off"] [data-lmc-resource-window] { transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
-    [data-lmc-message] { animation: none !important; }
+    [data-lmc-message],
+    [data-lmc-agent-stream="true"] > div > *,
+    [data-lmc-wave-dot] { animation: none !important; }
 }
 
 /* iPadOS trackpad two-finger tap hit overlay: must remain selectable for

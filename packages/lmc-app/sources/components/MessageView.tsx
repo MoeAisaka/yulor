@@ -87,7 +87,7 @@ export const MessageView = React.memo((props: {
   }
   return (
     <View
-      {...(Platform.OS === 'web' && animateEntry ? { dataSet: { lmcMessage: 'true' } } : {})}
+      {...(Platform.OS === 'web' && animateEntry ? { dataSet: { lmcMessage: props.message.kind === 'user-text' ? 'user' : 'true' } } : {})}
       style={styles.messageContainer}
       renderToHardwareTextureAndroid={Platform.OS !== 'web'}
     >
@@ -375,9 +375,20 @@ function AgentTextBlock(props: {
     return null;
   }
 
+  const isStreaming = !props.copyText && Date.now() - props.message.createdAt < 120_000;
+
   return (
     <View
-      {...(Platform.OS === 'web' ? { dataSet: { lmcAgentMessage: 'true', lmcSelectableMessage: 'true', lmcSessionId: props.sessionId } } : {})}
+      {...(Platform.OS === 'web'
+        ? {
+            dataSet: {
+              lmcAgentMessage: 'true',
+              lmcSelectableMessage: 'true',
+              lmcSessionId: props.sessionId,
+              ...(isStreaming ? { lmcAgentStream: 'true' } : {}),
+            },
+          }
+        : {})}
       style={styles.agentMessageContainer}
     >
       <MarkdownView markdown={props.message.text} inferOptions onOptionPress={handleOptionPress} sessionId={props.sessionId} />

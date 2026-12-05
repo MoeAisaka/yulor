@@ -397,7 +397,10 @@ export function SessionActionsPopover({
                             },
                         ]}
                     >
-                        <ScrollView style={[styles.card, { backgroundColor: colors.header.background, maxHeight: Math.max(48, windowHeight - 2 * WEB_MENU_MARGIN) }]} keyboardShouldPersistTaps="handled">
+                        <ScrollView
+                            style={[styles.card, { backgroundColor: colors.header.background, borderRadius: 18, maxHeight: Math.max(48, windowHeight - 2 * WEB_MENU_MARGIN) }]}
+                            keyboardShouldPersistTaps="handled"
+                        >
                             {actionItems}
                         </ScrollView>
                     </View>

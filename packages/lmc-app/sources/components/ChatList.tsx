@@ -98,10 +98,43 @@ const ListHeader = React.memo((props: { isLoadingOlder: boolean; topContentInset
     );
 });
 
-const ListFooter = React.memo((props: { sessionId: string }) => {
+const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?: boolean }) => {
     const session = useSession(props.sessionId)!;
+    const { theme } = useUnistyles();
+    const chatWidth = useChatMaxWidth();
     return (
-        <ChatFooter controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)} />
+        <View>
+            {props.waitingForFirstToken && (
+                <View
+                    testID="chat-thinking-wave"
+                    style={{
+                        alignSelf: 'center',
+                        width: '100%',
+                        maxWidth: chatWidth,
+                        paddingHorizontal: 20,
+                        paddingTop: 6,
+                        paddingBottom: 10,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                    }}
+                >
+                    {(['1', '2', '3'] as const).map((slot) => (
+                        <View
+                            key={slot}
+                            {...(Platform.OS === 'web' ? ({ dataSet: { lmcWaveDot: slot } } as any) : {})}
+                            style={{
+                                width: 5,
+                                height: 5,
+                                borderRadius: 2.5,
+                                backgroundColor: theme.colors.textSecondary,
+                            }}
+                        />
+                    ))}
+                </View>
+            )}
+            <ChatFooter controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)} />
+        </View>
     )
 });
 
@@ -595,7 +628,16 @@ const ChatListInternal = React.memo((props: {
                     scrollMetricsRef.current.contentHeight = height;
                     updateHeaderBackdropVisibility();
                 }}
-                ListHeaderComponent={<ListFooter sessionId={props.sessionId} />}
+                ListHeaderComponent={(
+                    <ListFooter
+                        sessionId={props.sessionId}
+                        waitingForFirstToken={Boolean(
+                            session?.thinking
+                            && !hasPendingPermission
+                            && (displayItems.length === 0 || (displayItems[0]?.type === 'message' && displayItems[0].message.kind === 'user-text')),
+                        )}
+                    />
+                )}
                 ListFooterComponent={(
                     <ListHeader
                         isLoadingOlder={props.isLoadingOlder}
@@ -605,18 +647,18 @@ const ChatListInternal = React.memo((props: {
                 onEndReached={handleLoadOlder}
                 onEndReachedThreshold={0.5}
             />
-            {searchOpen && (
-                <ChatSearchBar
-                    query={searchQuery}
-                    onQueryChange={setSearchQuery}
-                    matchCount={searchMatchIndices.length}
-                    activeIndex={clampedSearchCursor}
-                    onPrev={handleSearchPrev}
-                    onNext={handleSearchNext}
-                    onClose={handleSearchClose}
-                    topOffset={Math.max(12, (props.topContentInset ?? 12) + 4)}
-                />
-            )}
+            <ChatSearchBar
+                open={searchOpen}
+                query={searchQuery}
+                onQueryChange={setSearchQuery}
+                matchCount={searchMatchIndices.length}
+                activeIndex={clampedSearchCursor}
+                onPrev={handleSearchPrev}
+                onNext={handleSearchNext}
+                onClose={handleSearchClose}
+                topOffset={Math.max(12, (props.topContentInset ?? 12) + 4)}
+                bottomOffset={Math.max(16, (props.scrollButtonInset ?? props.bottomContentInset ?? 16) + 12)}
+            />
             {prompts.length > 0 && (
                 <ChatPromptNavigation
                     entries={prompts}

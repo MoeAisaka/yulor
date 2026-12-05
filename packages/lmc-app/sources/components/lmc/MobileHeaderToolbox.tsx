@@ -304,7 +304,7 @@ export const MobileHeaderToolbox = React.memo(function MobileHeaderToolbox(props
                             <View
                                 style={[
                                     styles.card,
-                                    { backgroundColor: theme.colors.surface },
+                                    { backgroundColor: theme.colors.surface, borderRadius: 18 },
                                     lmcSurfaceBorder(theme),
                                     lmcElevation(theme, 3),
                                 ]}

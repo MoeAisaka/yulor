@@ -543,6 +543,22 @@ const PromptInput = React.memo(React.forwardRef<MultiTextInputHandle, PromptInpu
     },
 ));
 
+const NewSessionHeroGreeting = React.memo(function NewSessionHeroGreeting({ style }: { style: any }) {
+    const hasInput = useNewSessionDraft((s) => s.input.trim().length > 0);
+    return (
+        <View
+            {...(Platform.OS === 'web'
+                ? ({ dataSet: { yulorHeroGreeting: 'true', hidden: hasInput ? 'true' : 'false' } } as any)
+                : {})}
+            style={Platform.OS !== 'web' && hasInput ? { opacity: 0 } : undefined}
+        >
+            <Text style={style}>
+                {t('newSession.prompt')}
+            </Text>
+        </View>
+    );
+});
+
 function NewSessionScreen() {
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
@@ -2605,6 +2621,13 @@ function NewSessionScreen() {
 
             {isDesktop ? (
                 <View style={styles.desktopShell}>
+                    {Platform.OS === 'web' && (
+                        <View
+                            pointerEvents="none"
+                            {...({ dataSet: { yulorAmbientMist: 'true' } } as any)}
+                            style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                        />
+                    )}
                     {deviceCapsuleNode && (
                         <View style={styles.desktopDeviceBar}>
                             {deviceCapsuleNode}
@@ -2619,9 +2642,7 @@ function NewSessionScreen() {
                         keyboardShouldPersistTaps="handled"
                     >
                         <View style={styles.heroCluster}>
-                            <Text style={styles.desktopPromptTitle}>
-                                {t('newSession.prompt')}
-                            </Text>
+                            <NewSessionHeroGreeting style={styles.desktopPromptTitle} />
                             <View ref={composerAreaRef} style={{ width: '100%' }}>
                                 {composerNode}
                             </View>

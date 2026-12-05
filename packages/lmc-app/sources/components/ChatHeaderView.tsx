@@ -116,14 +116,24 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                 <View style={styles.contentWrapper}>
                     <View style={[styles.webContent, { height: isTablet ? DESKTOP_HEADER_HEIGHT : headerHeight }]}>
                         {onMenuPress && !isTablet ? (
-                            <Pressable onPress={onMenuPress} hitSlop={15} accessibilityRole="button" accessibilityLabel={t('lmc.common.sessionList')} style={[{ borderRadius: 10 }, styles.webBackButton]}>
-                                <Ionicons name="menu-outline" size={26} color={theme.colors.header.tint} />
+                            <Pressable
+                                onPress={onMenuPress}
+                                hitSlop={10}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.common.sessionList')}
+                                style={styles.webMobileHeaderCircle}
+                            >
+                                <Ionicons name="menu-outline" size={21} color={theme.colors.header.tint} />
                             </Pressable>
                         ) : showBackButton && (
-                            <Pressable onPress={onBackPress} hitSlop={15} style={[{ borderRadius: 10 }, styles.webBackButton]}>
+                            <Pressable
+                                onPress={onBackPress}
+                                hitSlop={10}
+                                style={styles.webMobileHeaderCircle}
+                            >
                                 <Ionicons
                                     name="arrow-back"
-                                    size={24}
+                                    size={20}
                                     color={theme.colors.header.tint}
                                 />
                             </Pressable>
@@ -146,7 +156,13 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                             </Pressable>
                         ) : null}
                         <View style={styles.webSpacer} />
-                        {rightSlot ? <View style={styles.webRightSlot}>{rightSlot}</View> : null}
+                        {rightSlot ? (
+                            <View
+                                style={[styles.webRightSlot, !isTablet && styles.webMobileHeaderCapsule]}
+                            >
+                                {rightSlot}
+                            </View>
+                        ) : null}
                     </View>
                 </View>
             </View>
@@ -366,6 +382,27 @@ const styles = StyleSheet.create((theme) => ({
         gap: 8,
         paddingHorizontal: 12,
         width: '100%',
+    },
+    webMobileHeaderCircle: {
+        width: 38,
+        height: 38,
+        borderRadius: 19,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+        backgroundColor: theme.colors.surface,
+        ...lmcSurfaceBorder(theme),
+        ...lmcElevation(theme, 1),
+    },
+    webMobileHeaderCapsule: {
+        height: 38,
+        borderRadius: 999,
+        paddingHorizontal: 3,
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: theme.colors.surface,
+        ...lmcSurfaceBorder(theme),
+        ...lmcElevation(theme, 1),
     },
     titleContainer: {
         flex: 1,

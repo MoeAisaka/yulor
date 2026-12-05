@@ -43,18 +43,18 @@ const FALLBACK_SUGGESTIONS: PromptSuggestionItem[] = [
         category: 'quickstart',
         title: '快速摸清当前项目',
         titleEn: 'Understand This Project',
-        tip: '刚接手代码库或目录时，让 AI 先只读浏览再汇报，不瞎改文件。',
-        tipEn: 'Ask AI to map the project structure read-only before changing anything.',
+        tip: '只读梳理目录结构、核心模块与启动方式，不修改文件',
+        tipEn: 'Map workspace structure and run commands read-only',
         prompt: '请先只读浏览当前工作目录的结构、核心模块、启动方式和最近改动，用通俗清晰的要点给我做一份 5 分钟上手导览（暂时不要修改任何文件）。',
         promptEn: 'Please read-only inspect this workspace structure, core modules, run commands, and recent changes, then give me a concise 5-minute onboarding guide.',
     },
     {
         id: 'fallback-clarify',
         category: 'quickstart',
-        title: '需求还模糊？让 AI 先帮我梳理',
+        title: '需求还模糊？先帮我梳理',
         titleEn: 'Clarify Vague Idea First',
-        tip: '说不清楚需求时，让 AI 先提 3 个关键问题，避免答非所问。',
-        tipEn: 'Have AI ask 3 focused questions before proposing a plan.',
+        tip: '先提 3 个关键问题对齐边界，再出分步方案',
+        tipEn: 'Ask 3 focused questions before proposing a plan',
         prompt: '我想实现一个想法：【在这里用大白话写下你想做什么】。\n请你先不要急着动手，先帮我梳理目标，并列出最关键的 3 个待确认问题；等我回答后再给我分步执行方案。',
         promptEn: 'I want to accomplish: [describe your idea]. Before acting, summarize your understanding and ask the 3 most important clarifying questions.',
     },
@@ -63,8 +63,8 @@ const FALLBACK_SUGGESTIONS: PromptSuggestionItem[] = [
         category: 'docs',
         title: '整理会议纪要与行动项',
         titleEn: 'Turn Notes Into Action Plan',
-        tip: '贴入凌乱笔记或聊天记录，自动提炼结论、责任人和截止时间。',
-        tipEn: 'Extract decisions, owners, and due dates from raw notes.',
+        tip: '从零散记录提炼结论、责任人和截止时间',
+        tipEn: 'Extract decisions, owners, and due dates from notes',
         prompt: '下面是一段原始讨论记录/会议笔记，请你帮我提炼成结构化纪要：\n1. 核心结论（分点列出）\n2. 待办行动项（表格：事项 / 负责人 / 预期时间 / 依赖项）\n3. 尚未拍板的遗留问题\n\n原始内容：\n【粘贴笔记或聊天记录】',
         promptEn: 'Please organize these raw notes into: 1) Key Decisions, 2) Action Items table, 3) Open Questions.\n\nRaw notes:\n[paste notes]',
     },
@@ -73,70 +73,65 @@ const FALLBACK_SUGGESTIONS: PromptSuggestionItem[] = [
         category: 'engineering',
         title: '精准排查报错与定位根因',
         titleEn: 'Debug Error & Find Root Cause',
-        tip: '要求先定位根因位置、给最小修复方案，再修改并跑验证测试。',
-        tipEn: 'Locate root cause first, propose a minimal fix, then test.',
+        tip: '先定位精确文件和根因，再给最小修复并验证',
+        tipEn: 'Locate root cause first, propose minimal fix, verify',
         prompt: '我遇到了一个异常问题，现象如下：\n- 触发步骤：【简述怎么复现】\n- 报错信息：【粘贴日志或截图说明】\n\n请你先排查并说明根因位置（精确到文件和行号），给出最小安全修复方案，确认后再修改代码并跑验证测试。',
         promptEn: 'I hit an error:\n- Repro steps: [steps]\n- Error/logs: [logs]\n\nPlease locate the exact root cause first, propose a minimal fix, then verify with a test.',
     },
 ];
 
 const QUICK_EXAMPLES_ZH = [
-    '帮我看看为什么这个接口报错了',
-    '把这段会议记录整理成行动项清单',
-    '帮我查一下本月订单趋势的 SQL',
+    '帮我查一下这个接口为什么报错',
+    '把这段讨论整理成结论和待办',
+    '写一条安全的只读统计 SQL',
 ];
 
 const QUICK_EXAMPLES_EN = [
-    'Help me figure out why this API is throwing an error',
-    'Turn these rough meeting notes into an action plan',
-    'Write a safe read-only SQL query for monthly orders',
+    'Find why this API endpoint is failing',
+    'Turn these rough notes into action items',
+    'Draft a safe read-only analytics SQL query',
 ];
 
 const OPTIMIZE_MODES: Array<{
     mode: PromptOptimizeMode;
     labelZh: string;
     labelEn: string;
-    descZh: string;
-    descEn: string;
 }> = [
-    {
-        mode: 'structured',
-        labelZh: '结构清晰',
-        labelEn: 'Structured',
-        descZh: '目标 + 约束 + 格式',
-        descEn: 'Goal + rules + format',
-    },
-    {
-        mode: 'concise',
-        labelZh: '精炼直给',
-        labelEn: 'Concise',
-        descZh: '去冗余，直奔结果',
-        descEn: 'Trim filler, direct',
-    },
-    {
-        mode: 'clarify_first',
-        labelZh: '先问后做',
-        labelEn: 'Clarify First',
-        descZh: '先提 3 个关键问题',
-        descEn: 'Ask 3 questions first',
-    },
+    { mode: 'structured', labelZh: '结构清晰', labelEn: 'Structured' },
+    { mode: 'concise', labelZh: '精炼直给', labelEn: 'Concise' },
+    { mode: 'clarify_first', labelZh: '先问后做', labelEn: 'Clarify First' },
 ];
 
 const CATEGORY_TABS: Array<{ key: CategoryFilter; labelZh: string; labelEn: string }> = [
     { key: 'all', labelZh: '全部', labelEn: 'All' },
-    { key: 'quickstart', labelZh: '快速上手', labelEn: 'Start' },
-    { key: 'docs', labelZh: '办公文档', labelEn: 'Docs' },
-    { key: 'engineering', labelZh: '研发排障', labelEn: 'Dev' },
-    { key: 'product', labelZh: '产品设计', labelEn: 'Product' },
+    { key: 'docs', labelZh: '文档', labelEn: 'Docs' },
+    { key: 'engineering', labelZh: '研发', labelEn: 'Dev' },
+    { key: 'product', labelZh: '产品', labelEn: 'Product' },
     { key: 'workflow', labelZh: '工作流', labelEn: 'Workflows' },
 ];
 
+function categoryIcon(cat: PromptSuggestionCategory): keyof typeof Ionicons.glyphMap {
+    switch (cat) {
+        case 'docs':
+            return 'document-text-outline';
+        case 'engineering':
+            return 'code-slash-outline';
+        case 'product':
+            return 'layers-outline';
+        case 'workflow':
+            return 'flash-outline';
+        default:
+            return 'bulb-outline';
+    }
+}
+
 /**
  * Right-aligned contextual single circular button next to Send:
- * - Empty composer: shows lightbulb (Prompt Suggestions)
- * - Non-empty composer: adapts to brand sparkles (Optimize Current Prompt)
- * Opening reveals one compact right-anchored popover with fixed equal-width
- * Suggestions / Optimize tabs so users can switch freely in one tap.
+ * - Empty composer: calm lightbulb (Prompt Suggestions)
+ * - Non-empty composer: elastic morph to luminous sparkles (Optimize Current Prompt)
+ * Opens a clean editorial minimalist popover with borderless tabs,
+ * scrollable category pills, spacious hairline-divided template rows, and a
+ * distraction-free single-canvas prompt optimizer.
  */
 export const ComposerPromptAssistant = React.memo(function ComposerPromptAssistant({
     hasText,
@@ -158,7 +153,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     const { data: marketplaceData } = useMarketplaceStore(true);
 
     const [open, setOpen] = React.useState(false);
-    const presence = usePopoverPresence(open, 145);
+    const presence = usePopoverPresence(open, 155);
     const viewport = useVisualViewportBounds(presence.mounted);
     const triggerMorph = useMorphButtonTransition(hasText ? 'sparkles' : 'bulb', 195);
     const [activeTab, setActiveTab] = React.useState<AssistantTab>('suggest');
@@ -177,6 +172,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     const [optimizeError, setOptimizeError] = React.useState<string | null>(null);
     const [result, setResult] = React.useState<PromptOptimizeResult | null>(null);
     const [editedOptimized, setEditedOptimized] = React.useState('');
+    const [showNotes, setShowNotes] = React.useState(false);
     const [undoSnapshot, setUndoSnapshot] = React.useState<string | null>(null);
     const reqSeqRef = React.useRef(0);
 
@@ -212,6 +208,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
         const seq = ++reqSeqRef.current;
         setOptimizing(true);
         setOptimizeError(null);
+        setShowNotes(false);
         try {
             const res = await optimizePromptApi({
                 text: clean,
@@ -225,7 +222,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
             setEditedOptimized(res.optimized);
         } catch (err) {
             if (reqSeqRef.current !== seq) return;
-            setOptimizeError(err instanceof Error ? err.message : (zh ? '优化提示词失败，请重试' : 'Failed to optimize prompt'));
+            setOptimizeError(err instanceof Error ? err.message : (zh ? '润色失败，请重试' : 'Failed to polish prompt'));
         } finally {
             if (reqSeqRef.current === seq) {
                 setOptimizing(false);
@@ -243,6 +240,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
         setActiveTab(initialTab);
         setDraftInput(liveDraft);
         setOptimizeError(null);
+        setShowNotes(false);
 
         void loadSuggestions();
         if (liveDraft.length > 0) {
@@ -336,8 +334,8 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     }, [suggestions, category]);
 
     const popoverBox = computeAnchoredPopoverBox(anchorRect, viewport, {
-        preferredWidth: 470,
-        preferredMaxHeight: 580,
+        preferredWidth: 400,
+        preferredMaxHeight: 500,
         align: 'right',
         preferredDirection: 'up',
         margin: 12,
@@ -345,11 +343,16 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
         fallbackBottom: 84,
     });
     const popoverOrigin = popoverBox.direction === 'down' ? 'top-right' : 'bottom-right';
+    const subtleSurface = theme.dark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.045)';
+    const hairlineColor = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.065)';
+    const notesCount = (result?.improvements.length ?? 0) + (result?.tips.length ?? 0);
 
     const renderUnifiedPanel = () => (
         <View
             testID="composer-prompt-assistant-popover"
-            {...popoverMotionDataSet(presence.phase, popoverOrigin, popoverBox.direction)}
+            {...(Platform.OS === 'web'
+                ? popoverMotionDataSet(presence.phase, popoverOrigin, popoverBox.direction)
+                : {})}
             style={{
                 ...(Platform.OS === 'web'
                     ? {
@@ -360,42 +363,49 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         maxHeight: popoverBox.maxHeight,
                     }
                     : {
-                        width: Math.min(470, width - 24),
-                        maxHeight: Math.min(600, height - 88),
+                        width: Math.min(400, width - 24),
+                        maxHeight: Math.min(540, height - 96),
                     }),
-                borderRadius: 16,
+                borderRadius: 22,
                 overflow: 'hidden',
                 backgroundColor: theme.colors.surface,
                 ...lmcSurfaceBorder(theme),
                 ...lmcElevation(theme, 3),
             }}
         >
-            {/* Unified Header: Fixed Equal-Width Dual Tab + Close */}
+            {/* Minimal Editorial Header: Compact Segmented Pill + Quiet Close */}
             <View
                 style={{
                     flexDirection: 'row',
                     alignItems: 'center',
+                    justifyContent: 'space-between',
                     gap: 10,
-                    paddingHorizontal: 12,
-                    paddingVertical: 10,
-                    borderBottomWidth: 1,
-                    borderBottomColor: theme.colors.divider,
+                    paddingHorizontal: 14,
+                    paddingTop: 12,
+                    paddingBottom: 10,
                 }}
             >
                 <View
                     testID="prompt-assistant-tabs"
                     style={{
-                        flex: 1,
                         flexDirection: 'row',
-                        gap: 4,
                         padding: 3,
-                        borderRadius: 11,
-                        backgroundColor: theme.colors.surfaceHigh,
+                        borderRadius: 999,
+                        backgroundColor: subtleSurface,
+                        gap: 2,
                     }}
                 >
                     {([
-                        { key: 'suggest' as const, icon: 'bulb-outline' as const, label: zh ? '提示词建议' : 'Suggestions' },
-                        { key: 'optimize' as const, icon: 'sparkles-outline' as const, label: zh ? '优化提示词' : 'Optimize' },
+                        {
+                            key: 'suggest' as const,
+                            label: zh ? '灵感模板' : 'Templates',
+                            icon: 'bulb-outline' as const,
+                        },
+                        {
+                            key: 'optimize' as const,
+                            label: zh ? '润色当前' : 'Polish',
+                            icon: 'sparkles' as const,
+                        },
                     ]).map((tab) => {
                         const active = activeTab === tab.key;
                         return (
@@ -403,22 +413,36 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                 key={tab.key}
                                 interaction="none"
                                 testID={`prompt-assistant-tab-${tab.key}`}
+                                accessibilityRole="tab"
+                                accessibilityState={{ selected: active }}
                                 onPress={() => handleSwitchTab(tab.key)}
                                 style={{
-                                    flex: 1,
-                                    minWidth: 0,
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     justifyContent: 'center',
                                     gap: 5,
-                                    height: 32,
-                                    borderRadius: 8,
-                                    backgroundColor: active ? theme.colors.surface : 'transparent',
-                                    ...(active ? lmcElevation(theme, 1) : {}),
+                                    paddingHorizontal: 13,
+                                    height: 30,
+                                    borderRadius: 999,
+                                    backgroundColor: active
+                                        ? (theme.dark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF')
+                                        : 'transparent',
+                                    ...(active && !theme.dark ? lmcElevation(theme, 1) : {}),
                                 }}
                             >
-                                <Ionicons name={tab.icon} size={14} color={active ? colors.brandInk : theme.colors.textSecondary} />
-                                <Text numberOfLines={1} style={{ fontSize: 12.5, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                <Ionicons
+                                    name={tab.icon}
+                                    size={13.5}
+                                    color={active ? colors.brandInk : theme.colors.textSecondary}
+                                />
+                                <Text
+                                    numberOfLines={1}
+                                    style={{
+                                        fontSize: 12.5,
+                                        color: active ? theme.colors.text : theme.colors.textSecondary,
+                                        ...Typography.default(active ? 'semiBold' : 'regular'),
+                                    }}
+                                >
                                     {tab.label}
                                 </Text>
                             </Pressable>
@@ -430,24 +454,30 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                     accessibilityRole="button"
                     accessibilityLabel="Close"
                     onPress={() => setOpen(false)}
-                    style={{ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }}
+                    style={({ pressed }) => ({
+                        width: 28,
+                        height: 28,
+                        borderRadius: 14,
+                        backgroundColor: pressed ? colors.rowSelected : subtleSurface,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                    })}
                 >
-                    <Ionicons name="close" size={17} color={theme.colors.textSecondary} />
+                    <Ionicons name="close" size={15} color={theme.colors.textSecondary} />
                 </Pressable>
             </View>
 
             {activeTab === 'suggest' ? (
                 <>
-                    {/* Category Filter Strip */}
-                    <View
-                        style={{
-                            flexDirection: 'row',
-                            flexWrap: 'wrap',
-                            gap: 5,
-                            paddingHorizontal: 12,
-                            paddingVertical: 8,
-                            borderBottomWidth: 1,
-                            borderBottomColor: theme.colors.divider,
+                    {/* Single-line Borderless Category Rail */}
+                    <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        style={{ flexGrow: 0 }}
+                        contentContainerStyle={{
+                            paddingHorizontal: 14,
+                            paddingBottom: 10,
+                            gap: 6,
                         }}
                     >
                         {CATEGORY_TABS.map((tab) => {
@@ -459,136 +489,116 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     testID={`prompt-suggest-cat-${tab.key}`}
                                     onPress={() => setCategory(tab.key)}
                                     style={{
-                                        paddingHorizontal: 8.5,
-                                        paddingVertical: 4,
+                                        paddingHorizontal: 11,
+                                        paddingVertical: 5,
                                         borderRadius: 999,
-                                        backgroundColor: active ? `${colors.brandInk}1C` : 'transparent',
-                                        borderWidth: 1,
-                                        borderColor: active ? colors.brandInk : theme.colors.divider,
+                                        backgroundColor: active ? `${colors.brandInk}1D` : subtleSurface,
                                     }}
                                 >
-                                    <Text style={{ fontSize: 11.5, color: active ? colors.brandInk : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                    <Text
+                                        style={{
+                                            fontSize: 12,
+                                            lineHeight: 16,
+                                            color: active ? colors.brandInk : theme.colors.textSecondary,
+                                            ...Typography.default(active ? 'semiBold' : 'regular'),
+                                        }}
+                                    >
                                         {zh ? tab.labelZh : tab.labelEn}
                                     </Text>
                                 </Pressable>
                             );
                         })}
-                    </View>
+                    </ScrollView>
 
-                    {/* Suggestion Templates */}
-                    <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
+                    <View style={{ height: 1, backgroundColor: hairlineColor }} />
+
+                    {/* Spacious Hairline-Divided Editorial Rows */}
+                    <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingVertical: 6, paddingHorizontal: 8 }}>
                         {suggestionsLoading && suggestions.length === 0 ? (
-                            <View style={{ paddingVertical: 20, alignItems: 'center' }}>
+                            <View style={{ paddingVertical: 28, alignItems: 'center' }}>
                                 <ActivityIndicator size="small" color={colors.brandInk} />
                             </View>
                         ) : visibleSuggestions.length === 0 ? (
-                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, textAlign: 'center', paddingVertical: 16 }}>
-                                {zh ? '该分类暂无模板，试试切换其他场景' : 'No templates in this category'}
+                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, textAlign: 'center', paddingVertical: 24 }}>
+                                {zh ? '该分类暂无模板，切到其他分类看看' : 'No templates in this category'}
                             </Text>
                         ) : (
-                            visibleSuggestions.map((item) => (
-                                <Pressable
-                                    key={item.id}
-                                    testID={`prompt-suggest-item-${item.id}`}
-                                    onPress={() => {
-                                        onApplyPrompt(zh ? item.prompt : item.promptEn);
-                                        setOpen(false);
-                                    }}
-                                    style={({ pressed }) => ({
-                                        paddingHorizontal: 11,
-                                        paddingVertical: 9,
-                                        borderRadius: 10,
-                                        borderWidth: 1,
-                                        borderColor: theme.colors.divider,
-                                        backgroundColor: pressed
-                                            ? colors.rowSelected
-                                            : (theme.dark ? 'rgba(255,255,255,0.028)' : theme.colors.surfaceHigh),
-                                        gap: 4,
-                                    })}
-                                >
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                                        <Text numberOfLines={1} style={{ fontSize: 13, color: theme.colors.text, flex: 1, minWidth: 0, ...Typography.default('semiBold') }}>
-                                            {zh ? item.title : item.titleEn}
-                                        </Text>
-                                        <Ionicons name="arrow-forward-circle-outline" size={16} color={colors.brandInk} />
-                                    </View>
-                                    <Text numberOfLines={2} style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
-                                        {zh ? item.tip : item.tipEn}
-                                    </Text>
-                                </Pressable>
+                            visibleSuggestions.map((item, idx) => (
+                                <React.Fragment key={item.id}>
+                                    {idx > 0 && (
+                                        <View style={{ height: 1, marginLeft: 52, marginRight: 10, backgroundColor: hairlineColor }} />
+                                    )}
+                                    <Pressable
+                                        testID={`prompt-suggest-item-${item.id}`}
+                                        onPress={() => {
+                                            onApplyPrompt(zh ? item.prompt : item.promptEn);
+                                            setOpen(false);
+                                        }}
+                                        style={({ pressed }) => ({
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 11,
+                                            paddingHorizontal: 8,
+                                            paddingVertical: 10,
+                                            borderRadius: 12,
+                                            backgroundColor: pressed ? colors.rowSelected : 'transparent',
+                                        })}
+                                    >
+                                        <View
+                                            style={{
+                                                width: 32,
+                                                height: 32,
+                                                borderRadius: 10,
+                                                backgroundColor: subtleSurface,
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                flexShrink: 0,
+                                            }}
+                                        >
+                                            <Ionicons name={categoryIcon(item.category)} size={16} color={colors.brandInk} />
+                                        </View>
+                                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                            <Text
+                                                numberOfLines={1}
+                                                style={{
+                                                    fontSize: 13.5,
+                                                    lineHeight: 18,
+                                                    color: theme.colors.text,
+                                                    ...Typography.default('semiBold'),
+                                                }}
+                                            >
+                                                {zh ? item.title : item.titleEn}
+                                            </Text>
+                                            <Text
+                                                numberOfLines={1}
+                                                style={{
+                                                    fontSize: 12,
+                                                    lineHeight: 16,
+                                                    color: theme.colors.textSecondary,
+                                                    ...Typography.default(),
+                                                }}
+                                            >
+                                                {zh ? item.tip : item.tipEn}
+                                            </Text>
+                                        </View>
+                                        <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                                    </Pressable>
+                                </React.Fragment>
                             ))
                         )}
                     </ScrollView>
                 </>
             ) : (
                 <>
-                    <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 14, gap: 11 }} keyboardShouldPersistTaps="handled">
-                        {/* Original rough draft */}
-                        <View style={{ gap: 5 }}>
-                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                {zh ? '你的原始想法' : 'Your Rough Draft'}
-                            </Text>
-                            <TextInput
-                                testID="prompt-optimizer-draft-input"
-                                value={draftInput}
-                                onChangeText={setDraftInput}
-                                multiline
-                                numberOfLines={3}
-                                placeholder={zh ? '用大白话写下你想让 AI 做什么，例如：帮我看看为什么这个接口报错了' : 'Describe what you want in plain words…'}
-                                placeholderTextColor={colors.tertiary}
-                                style={{
-                                    minHeight: 62,
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 8,
-                                    borderRadius: 10,
-                                    borderWidth: 1,
-                                    borderColor: theme.colors.divider,
-                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.035)' : theme.colors.surfaceHigh,
-                                    color: theme.colors.text,
-                                    fontSize: 12.5,
-                                    lineHeight: 18,
-                                    textAlignVertical: 'top',
-                                    ...Typography.default(),
-                                    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
-                                }}
-                            />
-                            {!draftInput.trim() ? (
-                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingTop: 2 }}>
-                                    {(zh ? QUICK_EXAMPLES_ZH : QUICK_EXAMPLES_EN).map((example) => (
-                                        <Pressable
-                                            key={example}
-                                            onPress={() => {
-                                                setDraftInput(example);
-                                                void runOptimize(example, mode);
-                                            }}
-                                            style={{
-                                                paddingHorizontal: 8,
-                                                paddingVertical: 4,
-                                                borderRadius: 8,
-                                                borderWidth: 1,
-                                                borderColor: theme.colors.divider,
-                                                backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surface,
-                                            }}
-                                        >
-                                            <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
-                                                {zh ? `试试：${example}` : `Try: ${example}`}
-                                            </Text>
-                                        </Pressable>
-                                    ))}
-                                </View>
-                            ) : null}
-                        </View>
-
-                        {/* Fixed equal-width 3-mode style switcher */}
+                    {/* Compact 3-Segment Tone Bar */}
+                    <View style={{ paddingHorizontal: 14, paddingBottom: 10 }}>
                         <View
                             style={{
                                 flexDirection: 'row',
-                                gap: 4,
                                 padding: 3,
                                 borderRadius: 11,
-                                backgroundColor: theme.colors.surfaceHigh,
-                                borderWidth: 1,
-                                borderColor: theme.colors.divider,
+                                backgroundColor: subtleSurface,
+                                gap: 2,
                             }}
                         >
                             {OPTIMIZE_MODES.map((m) => {
@@ -601,139 +611,160 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                         onPress={() => handleSelectMode(m.mode)}
                                         style={{
                                             flex: 1,
-                                            minWidth: 0,
-                                            paddingVertical: 6,
-                                            paddingHorizontal: 4,
-                                            borderRadius: 8,
                                             alignItems: 'center',
                                             justifyContent: 'center',
-                                            backgroundColor: active ? theme.colors.surface : 'transparent',
-                                            ...(active ? lmcElevation(theme, 1) : {}),
+                                            height: 28,
+                                            borderRadius: 8,
+                                            backgroundColor: active
+                                                ? (theme.dark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF')
+                                                : 'transparent',
+                                            ...(active && !theme.dark ? lmcElevation(theme, 1) : {}),
                                         }}
                                     >
-                                        <Text numberOfLines={1} style={{ fontSize: 12, color: active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{
+                                                fontSize: 12,
+                                                color: active ? theme.colors.text : theme.colors.textSecondary,
+                                                ...Typography.default(active ? 'semiBold' : 'regular'),
+                                            }}
+                                        >
                                             {zh ? m.labelZh : m.labelEn}
-                                        </Text>
-                                        <Text numberOfLines={1} style={{ fontSize: 10, color: theme.colors.textSecondary, marginTop: 1 }}>
-                                            {zh ? m.descZh : m.descEn}
                                         </Text>
                                     </Pressable>
                                 );
                             })}
                         </View>
+                    </View>
 
-                        {/* Run / Regenerate row */}
-                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                            <Pressable
-                                testID="prompt-optimizer-run-button"
-                                disabled={optimizing || !draftInput.trim()}
-                                onPress={() => void runOptimize(draftInput, mode)}
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 5,
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 5,
-                                    borderRadius: 8,
-                                    borderWidth: 1,
-                                    borderColor: colors.brandInk,
-                                    backgroundColor: `${colors.brandInk}18`,
-                                    opacity: optimizing || !draftInput.trim() ? 0.5 : 1,
-                                }}
-                            >
-                                {optimizing ? <ActivityIndicator size="small" color={colors.brandInk} /> : <Ionicons name="refresh-outline" size={13.5} color={colors.brandInk} />}
-                                <Text style={{ fontSize: 11.5, color: colors.brandInk, ...Typography.default('semiBold') }}>
-                                    {result ? (zh ? '重新优化' : 'Re-optimize') : (zh ? '生成优化版本' : 'Optimize')}
-                                </Text>
-                            </Pressable>
-                        </View>
+                    <View style={{ height: 1, backgroundColor: hairlineColor }} />
 
-                        {optimizeError ? (
-                            <Text style={{ fontSize: 12, color: theme.colors.textDestructive }}>{optimizeError}</Text>
-                        ) : null}
-
-                        {/* Optimized output */}
-                        {result ? (
-                            <View
-                                style={{
-                                    borderRadius: 11,
-                                    borderWidth: 1,
-                                    borderColor: `${colors.brandInk}48`,
-                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.025)' : 'rgba(37,99,235,0.025)',
-                                    padding: 10,
-                                    gap: 8,
-                                }}
-                            >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                    <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                        {zh ? '优化结果（可微调）' : 'Optimized Prompt'}
-                                    </Text>
-                                    <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6, backgroundColor: `${colors.brandInk}1C` }}>
-                                        <Text style={{ fontSize: 10, color: colors.brandInk, ...Typography.default('semiBold') }}>
-                                            {result.source === 'llm' ? (zh ? 'AI 深度改写' : 'AI Rewrite') : (zh ? '智能结构优化' : 'Structured Coach')}
-                                        </Text>
-                                    </View>
-                                </View>
-
+                    {/* Single Calm Editorial Canvas (Zero Nested Boxes) */}
+                    <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 14, gap: 10 }}>
+                        {!draftInput.trim() && !result ? (
+                            <View style={{ gap: 10 }}>
                                 <TextInput
-                                    testID="prompt-optimizer-result-input"
-                                    value={editedOptimized}
-                                    onChangeText={setEditedOptimized}
+                                    testID="prompt-optimizer-draft-input"
+                                    value={draftInput}
+                                    onChangeText={setDraftInput}
                                     multiline
-                                    numberOfLines={6}
+                                    numberOfLines={3}
+                                    placeholder={zh ? '输入你想让 AI 做的事，自动帮你润色成清晰指令…' : 'Describe what you want in plain words…'}
+                                    placeholderTextColor={theme.colors.textSecondary}
                                     style={{
-                                        minHeight: 118,
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 8,
-                                        borderRadius: 9,
-                                        borderWidth: 1,
-                                        borderColor: theme.colors.divider,
-                                        backgroundColor: theme.colors.surface,
+                                        minHeight: 74,
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 10,
+                                        borderRadius: 14,
+                                        backgroundColor: subtleSurface,
                                         color: theme.colors.text,
-                                        fontSize: 12.5,
-                                        lineHeight: 18,
+                                        fontSize: 13.5,
+                                        lineHeight: 20,
                                         textAlignVertical: 'top',
                                         ...Typography.default(),
                                         ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
                                     }}
                                 />
-
-                                {result.improvements.length > 0 ? (
-                                    <View style={{ gap: 3 }}>
-                                        {result.improvements.map((imp, idx) => (
-                                            <View key={idx} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 5 }}>
-                                                <Ionicons name="checkmark-circle" size={13} color="#16A34A" style={{ marginTop: 1.5 }} />
-                                                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.text, flex: 1 }}>
-                                                    {imp}
-                                                </Text>
-                                            </View>
-                                        ))}
-                                    </View>
-                                ) : null}
-
-                                {result.tips.length > 0 ? (
-                                    <View
-                                        style={{
-                                            flexDirection: 'row',
-                                            alignItems: 'flex-start',
-                                            gap: 5,
-                                            paddingHorizontal: 8,
-                                            paddingVertical: 6,
-                                            borderRadius: 8,
-                                            backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)',
-                                        }}
-                                    >
-                                        <Ionicons name="bulb-outline" size={13} color={colors.brandInk} style={{ marginTop: 1 }} />
-                                        <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, flex: 1 }}>
-                                            {result.tips.join(' ')}
-                                        </Text>
-                                    </View>
-                                ) : null}
+                                <View style={{ gap: 4 }}>
+                                    <Text style={{ fontSize: 11.5, color: colors.tertiary, paddingHorizontal: 2 }}>
+                                        {zh ? '试试一键体验' : 'Try an example'}
+                                    </Text>
+                                    {(zh ? QUICK_EXAMPLES_ZH : QUICK_EXAMPLES_EN).map((example) => (
+                                        <Pressable
+                                            key={example}
+                                            onPress={() => {
+                                                setDraftInput(example);
+                                                void runOptimize(example, mode);
+                                            }}
+                                            style={({ pressed }) => ({
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 8,
+                                                paddingHorizontal: 10,
+                                                paddingVertical: 7.5,
+                                                borderRadius: 10,
+                                                backgroundColor: pressed ? colors.rowSelected : 'transparent',
+                                            })}
+                                        >
+                                            <Ionicons name="sparkles-outline" size={13.5} color={colors.brandInk} />
+                                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: theme.colors.text }}>
+                                                {example}
+                                            </Text>
+                                        </Pressable>
+                                    ))}
+                                </View>
                             </View>
-                        ) : null}
+                        ) : optimizing && !editedOptimized ? (
+                            <View style={{ paddingVertical: 26, alignItems: 'center', gap: 10 }}>
+                                <ActivityIndicator size="small" color={colors.brandInk} />
+                                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
+                                    {zh ? '正在为你润色指令…' : 'Polishing your prompt…'}
+                                </Text>
+                            </View>
+                        ) : (
+                            <View style={{ gap: 8 }}>
+                                {optimizeError ? (
+                                    <Text style={{ fontSize: 12, color: theme.colors.textDestructive }}>{optimizeError}</Text>
+                                ) : null}
+                                <TextInput
+                                    testID="prompt-optimizer-result-input"
+                                    value={editedOptimized || draftInput}
+                                    onChangeText={(next) => {
+                                        if (result) {
+                                            setEditedOptimized(next);
+                                        } else {
+                                            setDraftInput(next);
+                                        }
+                                    }}
+                                    multiline
+                                    numberOfLines={6}
+                                    style={{
+                                        minHeight: 132,
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 10,
+                                        borderRadius: 14,
+                                        backgroundColor: subtleSurface,
+                                        color: theme.colors.text,
+                                        fontSize: 13.5,
+                                        lineHeight: 20.5,
+                                        textAlignVertical: 'top',
+                                        ...Typography.default(),
+                                        ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+                                    }}
+                                />
+                                {notesCount > 0 && (
+                                    <View style={{ gap: 6 }}>
+                                        <Pressable
+                                            accessibilityRole="button"
+                                            onPress={() => setShowNotes((v) => !v)}
+                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 2, paddingVertical: 2 }}
+                                        >
+                                            <Ionicons name={showNotes ? 'chevron-down' : 'chevron-forward'} size={13} color={colors.tertiary} />
+                                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                                {zh ? `查看润色要点 (${notesCount})` : `View polish notes (${notesCount})`}
+                                            </Text>
+                                        </Pressable>
+                                        {showNotes && (
+                                            <View style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: subtleSurface, gap: 4 }}>
+                                                {result?.improvements.map((imp, idx) => (
+                                                    <Text key={`imp-${idx}`} style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                                        · {imp}
+                                                    </Text>
+                                                ))}
+                                                {result?.tips.map((tip, idx) => (
+                                                    <Text key={`tip-${idx}`} style={{ fontSize: 12, lineHeight: 17, color: colors.tertiary }}>
+                                                        · {tip}
+                                                    </Text>
+                                                ))}
+                                            </View>
+                                        )}
+                                    </View>
+                                )}
+                            </View>
+                        )}
                     </ScrollView>
 
-                    {/* Optimizer Footer */}
+                    {/* Clean Minimal Footer */}
                     <View
                         style={{
                             flexDirection: 'row',
@@ -743,41 +774,74 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                             paddingHorizontal: 14,
                             paddingVertical: 10,
                             borderTopWidth: 1,
-                            borderTopColor: theme.colors.divider,
+                            borderTopColor: hairlineColor,
                         }}
                     >
-                        <View>
-                            {undoSnapshot !== null ? (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {undoSnapshot !== null && (
                                 <Pressable
                                     testID="prompt-optimizer-undo-button"
                                     onPress={handleUndoLastApply}
-                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4 }}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        paddingHorizontal: 10,
+                                        height: 32,
+                                        borderRadius: 999,
+                                        backgroundColor: pressed ? colors.rowSelected : subtleSurface,
+                                    })}
                                 >
-                                    <Ionicons name="arrow-undo-outline" size={13.5} color={theme.colors.textSecondary} />
-                                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                        {zh ? '撤销替换' : 'Undo'}
+                                    <Ionicons name="arrow-undo-outline" size={14} color={theme.colors.textSecondary} />
+                                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                        {zh ? '撤回' : 'Undo'}
                                     </Text>
                                 </Pressable>
-                            ) : null}
+                            )}
+                            <Pressable
+                                testID="prompt-optimizer-run-button"
+                                disabled={optimizing || !draftInput.trim()}
+                                onPress={() => void runOptimize(draftInput, mode)}
+                                accessibilityRole="button"
+                                accessibilityLabel={zh ? '重新润色' : 'Re-polish'}
+                                style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    paddingHorizontal: 10,
+                                    height: 32,
+                                    borderRadius: 999,
+                                    backgroundColor: pressed ? colors.rowSelected : subtleSurface,
+                                    opacity: optimizing || !draftInput.trim() ? 0.42 : 1,
+                                })}
+                            >
+                                {optimizing
+                                    ? <ActivityIndicator size="small" color={colors.brandInk} />
+                                    : <Ionicons name="refresh-outline" size={14} color={theme.colors.textSecondary} />}
+                                <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                    {zh ? '重写' : 'Rewrite'}
+                                </Text>
+                            </Pressable>
                         </View>
+
                         <Pressable
                             testID="prompt-optimizer-apply-button"
                             disabled={!editedOptimized.trim()}
                             onPress={handleApplyOptimized}
-                            style={{
+                            style={({ pressed }) => ({
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 5,
-                                paddingHorizontal: 13,
-                                paddingVertical: 7,
-                                borderRadius: 9,
-                                backgroundColor: colors.brand,
-                                opacity: editedOptimized.trim() ? 1 : 0.45,
-                            }}
+                                paddingHorizontal: 15,
+                                height: 32,
+                                borderRadius: 999,
+                                backgroundColor: theme.dark ? '#F5F5F5' : '#111111',
+                                opacity: !editedOptimized.trim() ? 0.35 : pressed ? 0.8 : 1,
+                            })}
                         >
-                            <Ionicons name="checkmark" size={14.5} color="#FFFFFF" />
-                            <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
-                                {zh ? '采用并填入' : 'Apply'}
+                            <Ionicons name="checkmark" size={14.5} color={theme.dark ? '#111111' : '#FFFFFF'} />
+                            <Text style={{ fontSize: 12.5, color: theme.dark ? '#111111' : '#FFFFFF', ...Typography.default('semiBold') }}>
+                                {zh ? '填入输入框' : 'Use Prompt'}
                             </Text>
                         </Pressable>
                     </View>
@@ -834,8 +898,8 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     };
 
     const tooltip = hasText
-        ? (zh ? '优化提示词（点开也可切到提示词建议）' : 'Optimize prompt (or browse suggestions)')
-        : (zh ? '提示词建议（输入内容后自动切换为优化提示词）' : 'Prompt suggestions (switches to optimizer once typing)');
+        ? (zh ? '润色提示词（点开也可浏览灵感模板）' : 'Polish prompt (or browse templates)')
+        : (zh ? '灵感模板（输入内容后自动切换为润色）' : 'Prompt templates (switches to polish once typing)');
 
     return (
         <>
@@ -843,7 +907,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                 <Pressable
                     testID="composer-prompt-assistant-button"
                     accessibilityRole="button"
-                    accessibilityLabel={hasText ? (zh ? '优化提示词' : 'Optimize Prompt') : (zh ? '提示词建议' : 'Prompt Suggestions')}
+                    accessibilityLabel={hasText ? (zh ? '润色提示词' : 'Polish Prompt') : (zh ? '灵感模板' : 'Prompt Templates')}
                     {...(Platform.OS === 'web'
                         ? ({
                             title: tooltip,
