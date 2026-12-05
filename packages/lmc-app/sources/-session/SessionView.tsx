@@ -920,13 +920,26 @@ export const SessionView = React.memo((props: { id: string }) => {
                                     />
                                     {headerRight}
                                 </View>
-                            ) : (
+                            ) : !session && showsSessionHeader && (!isTablet || windowWidth < 680) ? (
+                                <View
+                                    pointerEvents="none"
+                                    accessibilityElementsHidden
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 2, opacity: 0.34 }}
+                                >
+                                    <View style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+                                        <SidebarIcon name="grid-outline" size={19} color={theme.colors.header.tint} />
+                                    </View>
+                                    <View style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+                                        <SidebarIcon name="ellipsis-horizontal" size={20} color={theme.colors.header.tint} />
+                                    </View>
+                                </View>
+                            ) : session ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
                                     <HubWorkersHeaderPill sessionId={sessionId} />
                                     {headerRight}
                                     {(!isTablet || Platform.OS === 'web') && paneActions}
                                 </View>
-                            )
+                            ) : null
                         }
                         onTitlePress={session ? () => openSessionInfo(sessionId) : undefined}
                         onBackPress={() => router.back()}

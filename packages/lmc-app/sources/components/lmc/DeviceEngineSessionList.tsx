@@ -1014,12 +1014,15 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                 )}
             </ScrollView>
             {!hideSearch && searchPlacement === 'bottom' && (
-                <View style={{ paddingTop: 6, paddingBottom: 2 }}>
+                <View style={{ paddingTop: 6, paddingBottom: 7 }}>
                     <SessionSearchRow query={query} onQueryChange={setQuery} onNavigate={onNavigate} />
                 </View>
             )}
             {!hideAccount && (
-                <View {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'drawer-account-settings' } } : {})} style={styles.footer}>
+                <View
+                    {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'drawer-account-settings' } } : {})}
+                    style={[styles.footer, searchPlacement === 'bottom' && { paddingTop: 3 }]}
+                >
                     <AccountSettingsRow onNavigate={onNavigate} menuPanelRef={accountMenuPanelRef} />
                 </View>
             )}

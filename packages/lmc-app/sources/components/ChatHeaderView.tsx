@@ -396,10 +396,12 @@ const styles = StyleSheet.create((theme) => ({
     },
     webMobileHeaderCapsule: {
         height: 38,
+        minWidth: 38,
         borderRadius: 999,
         paddingHorizontal: 3,
         flexDirection: 'row',
         alignItems: 'center',
+        justifyContent: 'center',
         backgroundColor: theme.colors.surface,
         ...lmcSurfaceBorder(theme),
         ...lmcElevation(theme, 1),

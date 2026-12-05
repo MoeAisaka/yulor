@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.89 — Tighter Drawer Top Spacing, Composer-Aligned Prompt & `+` Popovers, Tab-Switch Animations & Desktop PC Polish",
+  "latestTitle": "Yulor 2.0.90 — Complete Mobile Header Capsule During Loading & Centered Drawer Bottom Divider",
   "entries": [
+    {
+      "title": "Yulor 2.0.90 — Complete Mobile Header Capsule During Loading & Centered Drawer Bottom Divider",
+      "summary": "2026-12-06 · Replaced the collapsed 6px empty capsule sliver in the mobile session header while loading with a balanced muted placeholder capsule, and vertically centered the hairline divider between New Session and the account footer.",
+      "markdown": "- **Intact Top-Right Capsule While Loading**: Rendered a subtle full-width muted placeholder capsule (toolbox + more icons) in `SessionView` until the session hydrates—preventing the empty 6px sliver—and added a `minWidth: 38` guard to `webMobileHeaderCapsule`.\n- **Vertically Centered Drawer Footer Divider**: Balanced the spacing above and below the hairline divider between the bottom New Session bar and the account footer row (`11px / 11px`)."
+    },
     {
       "title": "Yulor 2.0.89 — Tighter Drawer Top Spacing, Composer-Aligned Prompt & `+` Popovers, Tab-Switch Animations & Desktop PC Polish",
       "summary": "2026-12-06 · Tightened top spacing in both the phone session drawer and desktop sidebar list, anchored Prompt Assistant and `+` sheets cleanly above the composer card without clipping category pills, and added sliding active indicators and pane transitions across Prompt Assistant and desktop/mobile Settings.",
