@@ -1072,6 +1072,7 @@ export async function startDaemon(): Promise<void> {
       getChildren: getCurrentChildren,
       stopSession,
       spawnSession,
+      resumeSession,
       requestShutdown: () => requestShutdown('happy-cli'),
       onHappySessionWebhook
     });

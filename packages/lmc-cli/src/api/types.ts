@@ -357,11 +357,24 @@ export type MessageContent = z.infer<typeof MessageContentSchema>
 
 /**
  * One side of a hub-and-workers binding. `by` records whether the hub spawned
- * the worker or a person bound it. A worker's duty is not a field here: the
- * hub decides it and writes it into the worker's title (「【编码】…」), where
- * both the list and the hub itself read it. One place, no second truth.
+ * the worker or a person bound it. Optional descriptor fields (`duty`, `title`,
+ * `directory`, `machine`, `agent`, `model`, `effort`) are cached on the hub
+ * side so an auto-archived worker can be matched and woken on reuse even after
+ * it leaves the live session directory.
  */
-export type OrchestrationBinding = { sessionId: string, boundAt: number, by: 'auto' | 'manual', autonomy?: boolean };
+export type OrchestrationBinding = {
+  sessionId: string,
+  boundAt: number,
+  by: 'auto' | 'manual',
+  autonomy?: boolean,
+  duty?: string,
+  title?: string,
+  directory?: string,
+  machine?: string,
+  agent?: 'claude' | 'codex' | 'agy',
+  model?: string,
+  effort?: string,
+};
 /**
  * One task as the board records it. Maintained by the runner from the
  * envelopes it sends and receives, so every device reads the same board
@@ -411,6 +424,8 @@ export type SpawnRequest = {
   worktreeBranch?: string,
   /** Full title for the worker, duty prefix included: 【编码】… */
   title: string,
+  /** When set, the relay wakes this archived worker session instead of spawning a new one (falling back to spawn if unavailable). */
+  resumeSessionId?: string,
   requestedAt: number,
   state: 'pending' | 'claimed' | 'done' | 'failed',
   claimedAt?: number,

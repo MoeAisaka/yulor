@@ -29,7 +29,7 @@ function LmcHome() {
         if (!focused) { redirected.current = false; return; }
         if (!ready || redirected.current) return;
         redirected.current = true;
-        const sessions = Object.values(storage.getState().sessions).filter((s) => !s.metadata?.isSideChat && !isArchivedForList(s));
+        const sessions = Object.values(storage.getState().sessions).filter((s) => !s.metadata?.isSideChat && s.metadata?.orchestration?.role !== 'worker' && !isArchivedForList(s));
         const latest = sessions.sort((a, b) => getSessionActivityAt(b) - getSessionActivityAt(a))[0];
         router.replace(latest ? `/session/${encodeURIComponent(latest.id)}` : '/new');
     }, [focused, ready, router]);

@@ -36,6 +36,13 @@ export interface SpawnLocalOptions {
     hubSessionId: string;
     title: string;
 }
+export interface ResumeLocalOptions {
+    sessionId: string;
+    model?: string;
+    effort?: string;
+    permissionMode?: string;
+    engine?: 'claude' | 'codex' | 'agy';
+}
 export interface OrchestrationPort {
     selfId: string;
     metadata: () => Metadata | null;
@@ -48,6 +55,10 @@ export interface OrchestrationPort {
     /** How this machine is named in list_sessions, so `machine` can match either. */
     machineName: () => string;
     spawnLocal: (options: SpawnLocalOptions) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
+    /** Optional same-machine resume hook to wake an auto-archived bound worker with its native context intact. */
+    resumeLocal?: (options: ResumeLocalOptions) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
+    /** Called on a worker after report_task(done) succeeds so its idle auto-archive fallback timer arms. */
+    onReportDone?: () => void;
     sendMail: (sessionId: string, text: string) => Promise<{ ok: true } | { ok: false; error: string }>;
     transcript: (opts: { limit: number }) => Promise<{ entries: TranscriptEntry[] }>;
     /** The live sessions on the account, to tell a standing worker from a dead one. */
@@ -97,28 +108,151 @@ export function workerTitle(duty: string, name: string | undefined, directory: s
     return `【${clean}】${(name ?? basename(directory)).trim()}`.slice(0, 120);
 }
 
+function normalizeDuty(duty: string): string {
+    return duty.replace(/^【|】$/g, '').trim();
+}
+
+function bindingMatchesDuty(binding: { duty?: string; title?: string }, cleanDuty: string): boolean {
+    if (binding.duty && normalizeDuty(binding.duty) === cleanDuty) return true;
+    if (binding.title && binding.title.startsWith(`【${cleanDuty}】`)) return true;
+    return false;
+}
+
+function bindingMatchesMachine(bindingMachine: string | undefined, isLocal: boolean, port: OrchestrationPort, requestedMachine: string | undefined): boolean {
+    if (!bindingMachine) return isLocal;
+    if (isLocal) {
+        return bindingMachine === port.machineId || bindingMachine.toLowerCase() === port.machineName().toLowerCase();
+    }
+    return !!requestedMachine && bindingMachine.toLowerCase() === requestedMachine.toLowerCase();
+}
+
 export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs): Promise<ToolResult> {
-    if (!args.model || /\s|·/.test(args.model) || args.model === 'default' || !args.effort || /\s|·/.test(args.effort)) return fail('DIRECT is the default. Delegation requires an explicit model and effort; no inherited model.');
+    if (!args.model || /\s|·/.test(args.model) || args.model === 'default' || !args.effort || /\s|·/.test(args.effort)) return fail('Delegation requires an explicit model and effort; no inherited model.');
     const metadata = port.metadata();
     if ((metadata as Metadata & { delegationMigration?: unknown } | null)?.delegationMigration !== undefined) {
         return fail('Hub migration is pending. Preserve its ledger and finish the migration before delegating.');
     }
     if (metadata?.orchestration?.role === 'worker') return fail('You are a worker, not a hub; workers do not start workers. Ask your hub.');
-    // A standing team, not a worker per task: with a live worker of this duty
-    // the answer is to assign, not to hire.
-    if (!args.force) {
-        const existing = await standingWorkers(port, args.duty);
-        if (existing.length) {
-            return fail(`You already have a live 【${args.duty.replace(/^【|】$/g, '').trim()}】 worker: ${existing.map((w) => `${w.sessionId} (${w.title})`).join(', ')}. Reuse it — assign_task to it, or configure_worker to change its model or effort. Workers are a standing team; start another only if this one is out of quota or must run on a different machine, and then pass force: true.`);
-        }
-    }
+
+    const cleanDuty = normalizeDuty(args.duty);
     const directory = args.directory?.trim() || port.cwd;
     const agent = args.agent ?? 'claude';
     const title = workerTitle(args.duty, args.name, directory);
     const machine = args.machine?.trim();
     const isLocal = !machine || machine === port.machineId || machine.toLowerCase() === port.machineName().toLowerCase();
-    // Becoming a hub by hiring: a session that starts a worker is one.
+    // Becoming a hub by hiring: every user session is implicitly a hub by default.
     const becomeHub = (m: Metadata): Metadata => m.orchestration?.role === 'hub' ? m : { ...m, orchestration: { role: 'hub', workers: [] } };
+
+    // Wake-first reuse: unless `force: true` or requesting a fresh isolated worktree,
+    // reuse an idle live worker of the same duty first, then wake an auto-archived
+    // worker of the same duty/directory/machine before spawning a brand-new session.
+    if (!args.force && args.isolation !== 'worktree') {
+        const existingLive = await standingWorkers(port, args.duty);
+        const busyWorkerIds = new Set(
+            boardOf(metadata?.orchestration)
+                .filter((e) => e.state === 'dispatched' && e.counterpart)
+                .map((e) => e.counterpart!),
+        );
+        const bindingsById = new Map(
+            (metadata?.orchestration?.role === 'hub' ? metadata.orchestration.workers : []).map((w) => [w.sessionId, w]),
+        );
+
+        // 1. Live idle worker of the same duty on the target machine/directory -> reuse seamlessly.
+        const reusableLive = existingLive.find((w) => {
+            if (busyWorkerIds.has(w.sessionId)) return false;
+            const binding = bindingsById.get(w.sessionId);
+            if (!bindingMatchesMachine(binding?.machine, isLocal, port, machine)) return false;
+            if (binding?.directory && binding.directory !== directory) return false;
+            return true;
+        });
+        if (reusableLive) {
+            const binding = bindingsById.get(reusableLive.sessionId);
+            const configChanged = (binding?.model && binding.model !== args.model)
+                || (binding?.effort && binding.effort !== args.effort)
+                || Boolean(args.permission_mode);
+            if (configChanged) {
+                await port.sendMail(
+                    reusableLive.sessionId,
+                    formatConfigMail(reusableLive.sessionId, {
+                        model: args.model,
+                        effort: args.effort,
+                        permissionMode: args.permission_mode,
+                    }),
+                ).catch(() => undefined);
+            }
+            return ok(`Reusing live 【${cleanDuty}】 worker ${reusableLive.sessionId} (${reusableLive.title}) — already online and bound to you. Dispatch immediately with assign_task.`);
+        }
+        // If all live workers of this duty are busy, keep the clear guard unless `force: true` was passed.
+        if (existingLive.length > 0 && existingLive.every((w) => busyWorkerIds.has(w.sessionId))) {
+            return fail(`Your live 【${cleanDuty}】 worker (${existingLive.map((w) => `${w.sessionId} (${w.title})`).join(', ')}) is currently busy on an in-flight task. Wait for it to finish and reuse it, or pass force: true (with isolation: "worktree" for parallel code edits) to start an additional worker.`);
+        }
+
+        // 2. Dormant / auto-archived worker of the same duty -> wake and reuse with native context intact!
+        if (metadata?.orchestration?.role === 'hub') {
+            const liveIds = new Set(existingLive.map((w) => w.sessionId));
+            let allLiveIds = liveIds;
+            if (port.listPeers) {
+                try {
+                    allLiveIds = new Set((await port.listPeers()).map((p) => p.sessionId));
+                } catch { /* fallback to standing live set */ }
+            }
+            const dormantCandidates = [...metadata.orchestration.workers]
+                .sort((a, b) => b.boundAt - a.boundAt)
+                .filter((w) =>
+                    !allLiveIds.has(w.sessionId)
+                    && bindingMatchesDuty(w, cleanDuty)
+                    && bindingMatchesMachine(w.machine, isLocal, port, machine)
+                    && (!w.directory || w.directory === directory)
+                    && (!w.agent || w.agent === agent),
+                );
+            const dormant = dormantCandidates[0];
+            if (dormant) {
+                if (isLocal && port.resumeLocal) {
+                    const woken = await port.resumeLocal({
+                        sessionId: dormant.sessionId,
+                        model: args.model,
+                        effort: args.effort,
+                        permissionMode: args.permission_mode,
+                        engine: agent,
+                    });
+                    if (woken.success) {
+                        const sid = woken.sessionId ?? dormant.sessionId;
+                        await port.updateMetadata((m) => {
+                            const hub = becomeHub(m);
+                            const o = hub.orchestration!;
+                            if (o.role !== 'hub') return hub;
+                            return {
+                                ...hub,
+                                orchestration: {
+                                    ...o,
+                                    workers: o.workers.map((w) => w.sessionId === sid
+                                        ? { ...w, duty: cleanDuty, title: w.title ?? title, directory: w.directory ?? directory, machine: port.machineId, agent, model: args.model, effort: args.effort }
+                                        : w),
+                                },
+                            };
+                        }).catch(() => undefined);
+                        return ok(`Woke and reused archived 【${cleanDuty}】 worker ${sid} (${dormant.title ?? title}, ${agent} · ${args.model}) — native context preserved. Give it a moment to reconnect, then dispatch with assign_task.`);
+                    }
+                    // Resume failed (e.g. session no longer tracked locally) — fall through seamlessly to fresh spawn.
+                } else if (!isLocal) {
+                    const wakeRequest: SpawnRequest = {
+                        id: randomUUID().slice(0, 8), machine: machine!, directory, agent, model: args.model, effort: args.effort, permissionMode: args.permission_mode,
+                        title: dormant.title ?? title,
+                        resumeSessionId: dormant.sessionId,
+                        requestedAt: port.now?.() ?? Date.now(), state: 'pending',
+                    };
+                    await port.updateMetadata((m) => {
+                        const hub = becomeHub(m);
+                        const o = hub.orchestration!;
+                        if (o.role !== 'hub') return hub;
+                        const rest = (o.spawnRequests ?? []).filter((r) => r.state === 'pending' || r.state === 'claimed' || (r.requestedAt > wakeRequest.requestedAt - 24 * 3600_000)).slice(-19);
+                        return { ...hub, orchestration: { ...o, spawnRequests: [...rest, wakeRequest] } };
+                    });
+                    return ok(`Requested wake-and-reuse of archived 【${cleanDuty}】 worker ${dormant.sessionId} on machine "${machine}" (request ${wakeRequest.id}). An app on the account will resume it (or spawn a replacement if unavailable) and notify you once ready.`);
+                }
+            }
+        }
+    }
 
     if (isLocal) {
         if (port.confinedRoot && !isInsideRoot(directory, port.confinedRoot)) {
@@ -158,7 +292,27 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
             const hub = becomeHub(m);
             const o = hub.orchestration!;
             if (o.role !== 'hub') return hub;
-            return { ...hub, orchestration: { ...o, workers: [...o.workers.filter((w) => w.sessionId !== sessionId), { sessionId, boundAt, by: 'auto' as const }] } };
+            return {
+                ...hub,
+                orchestration: {
+                    ...o,
+                    workers: [
+                        ...o.workers.filter((w) => w.sessionId !== sessionId),
+                        {
+                            sessionId,
+                            boundAt,
+                            by: 'auto' as const,
+                            duty: cleanDuty,
+                            title,
+                            directory: targetDirectory,
+                            machine: port.machineId,
+                            agent,
+                            model: args.model,
+                            effort: args.effort,
+                        },
+                    ],
+                },
+            };
         }); } catch {
             return fail(`Worker ${sessionId} was started, but its hub binding was not confirmed. No default permission grant was sent. Preserve this SID; do not repeat spawn_worker to recover the binding.`);
         }
@@ -294,7 +448,7 @@ function extractReportFromTranscript(entries: TranscriptEntry[], id: string, att
 
 export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs = {}): Promise<ToolResult> {
     const initial = port.metadata();
-    if (initial?.orchestration?.role !== 'hub') return fail('Only a hub awaits worker reports. This session is not a hub.');
+    if (initial?.orchestration?.role === 'worker') return fail('Workers cannot await worker reports; only a hub awaits worker reports.');
     const taskId = args.id?.trim() || undefined;
     if (taskId && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)) return fail('Invalid task id.');
     const timeoutSec = Math.min(600, Math.max(1, Math.trunc(args.timeout_seconds ?? 120)));
@@ -398,6 +552,9 @@ export async function reportTask(port: OrchestrationPort, args: ReportTaskArgs):
     const sent = await port.sendMail(hubId, text);
     if (!sent.ok) return fail(`Could not deliver the report to your hub: ${sent.error}`);
     await recordOnBoard(port, text, hubId);
+    if (status === 'done') {
+        port.onReportDone?.();
+    }
     return ok(`Report for ${args.id} (attempt ${attempt}, ${status}) delivered to your hub${evidence ? ' with transcript evidence attached' : ''}. Wait for its verdict or its next task; do not start further work on this task unasked.`);
 }
 
@@ -534,7 +691,7 @@ export function checksPass(checks: ReviewChecks): boolean {
 
 export async function reviewReport(port: OrchestrationPort, args: ReviewReportArgs): Promise<ToolResult> {
     const metadata = port.metadata();
-    if (metadata?.orchestration?.role !== 'hub') return fail('Only a hub reviews reports. This session is not a hub.');
+    if (metadata?.orchestration?.role === 'worker') return fail('Workers cannot review reports; only a hub reviews reports.');
     const entry = entryOf(metadata, args.id);
     if (!entry) return fail(`No task ${args.id} on the board. Dispatch it with assign_task first, or check the id.`);
     if (entry.state === 'dispatched') return fail(`Task ${args.id} has no report yet (attempt ${entry.attempt} is still dispatched). Wait for the worker's [report …].`);
@@ -563,7 +720,7 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
         return fail(`${repoDir} is not a git checkout; pass repo pointing at it (e.g. repo: "/path/to/the/repo") so ${args.branch} can be fetched and diffed.`);
     }
     // The last accepted task on the same branch says where this one's changes begin.
-    const previous = args.branch ? boardOf(metadata.orchestration).find((e) => e.id !== args.id && e.branch === args.branch && e.state === 'accepted' && !!e.sha) : undefined;
+    const previous = args.branch ? boardOf(metadata?.orchestration).find((e) => e.id !== args.id && e.branch === args.branch && e.state === 'accepted' && !!e.sha) : undefined;
     const checks: ReviewChecks = verdictOnly
         ? { files: [], outOfScope: [], runs: [], notes: [], unverifiable: [] }
         : await runReviewChecks(repoDir, args, entry.scope ? entry.scope.split('\n').map((s) => s.trim()).filter(Boolean) : null, previous?.sha ?? null, skipFileChecks);

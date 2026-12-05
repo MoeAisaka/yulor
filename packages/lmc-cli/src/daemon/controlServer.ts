@@ -18,6 +18,7 @@ export function startDaemonControlServer({
   getChildren,
   stopSession,
   spawnSession,
+  resumeSession,
   requestShutdown,
   onHappySessionWebhook,
   prepareSessionRefresh
@@ -26,6 +27,7 @@ export function startDaemonControlServer({
   getChildren: () => TrackedSession[];
   stopSession: (sessionId: string) => boolean;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
+  resumeSession?: (sessionId: string, options?: { model?: string; effort?: string; permissionMode?: string; engine?: 'claude' | 'codex' | 'agy' }) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   onHappySessionWebhook: (sessionId: string, metadata: Metadata, encryption?: SessionEncryptionData) => void;
 }): Promise<{ port: number; stop: () => Promise<void> }> {
@@ -214,6 +216,46 @@ export function startDaemonControlServer({
             error: result.errorMessage
           };
       }
+    });
+
+    // Resume an archived or stopped worker session on this machine
+    typed.post('/resume-session', {
+      schema: {
+        body: z.object({
+          sessionId: z.string().min(1),
+          model: z.string().optional(),
+          effort: z.string().optional(),
+          permissionMode: z.string().optional(),
+          engine: z.enum(['claude', 'codex', 'agy']).optional(),
+        }),
+        response: {
+          200: z.object({
+            success: z.boolean(),
+            sessionId: z.string().optional(),
+            error: z.string().optional(),
+          }),
+          500: z.object({
+            success: z.boolean(),
+            error: z.string().optional(),
+          }),
+        }
+      }
+    }, async (request, reply) => {
+      if (!resumeSession) {
+        reply.code(500);
+        return { success: false, error: 'Daemon does not support local session resume' };
+      }
+      const { sessionId, model, effort, permissionMode, engine } = request.body;
+      logger.debug(`[CONTROL SERVER] Resume session request: ${sessionId}`);
+      const result = await resumeSession(sessionId, { model, effort, permissionMode, engine });
+      if (result.type === 'success') {
+        return { success: true, sessionId: result.sessionId ?? sessionId };
+      }
+      reply.code(500);
+      return {
+        success: false,
+        error: result.type === 'error' ? result.errorMessage : 'Directory unavailable for session resume',
+      };
     });
 
     // Stop daemon

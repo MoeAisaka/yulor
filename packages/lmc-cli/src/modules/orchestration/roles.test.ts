@@ -10,8 +10,11 @@ describe('current execution policy in both role briefings', () => {
         expect(hub).toContain('model and effort explicitly');
         expect(hub + worker).not.toMatch(/gpt-\d|claude-(opus|sonnet)|Fable \d|Model matrix/);
     });
-    it('keeps DIRECT, one return and the quota-only handoff exception aligned', () => {
-        expect(hub).toContain('Default DIRECT');
+    it('treats ordinary sessions as implicit hubs and keeps wake-first reuse, one return and quota-only handoff aligned', () => {
+        const implicitHub = describeRole(undefined, 'fixture-default')!;
+        expect(implicitHub).toContain('Hub fixture-default');
+        expect(hub).toContain('Wake-first reuse & auto-archive');
+        expect(hub).toContain('Handle pure Q&A');
         for (const text of [hub, worker]) {
             expect(text).toContain('two attempts');
             expect(text).toContain('blocked: quota');

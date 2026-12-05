@@ -49,10 +49,13 @@ function rejectionReport(message: AgentMailMessage, rejection: string): string {
  * then uses the server's existing durable localId constraint. A crash at either
  * boundary reuses the same identity; it cannot repeat config, board or a turn.
  */
+export type ReliableMailLifecycleEvent = 'task' | 'review-accepted' | 'review-rejected' | 'user';
+
 export async function processReliableMail(
     session: InboxSession, mail: InboxMail, message: AgentMailMessage,
     validateConfig?: (config: WorkerConfig, metadata: Metadata) => Promise<void>,
     active: () => boolean = () => true,
+    onLifecycleEvent?: (event: ReliableMailLifecycleEvent) => void,
 ): Promise<void> {
     let receipt = inboxOf(session.getMetadata())[message.id];
     if (receipt?.phase === 'processed' || receipt?.phase === 'acked' || !active()) return;
@@ -96,13 +99,22 @@ export async function processReliableMail(
     }
     if (receipt.phase !== 'projected' || !active()) return;
     const localId = mailDeliveryId(message.id);
+    const envelope = message.invalid ? null : parseEnvelope(message.text);
     if (receipt.kind === 'event') {
         const text = receipt.invalid
             ? '[agent-mail] Mail ' + message.id + ' could not be decrypted or had an invalid body. Its ciphertext remains on the center; no model turn was started.'
             : receipt.rejection ? '[configuration] ' + receipt.rejection + ' 原设置保留，本条指令未启动模型回合。' : message.text;
         await session.sendSessionEvent({ type: 'message', message: text }, localId, { localId });
+        if (!receipt.invalid && !receipt.rejection && receipt.relation === 'hub' && envelope?.kind === 'review') {
+            onLifecycleEvent?.(envelope.status === 'accepted' ? 'review-accepted' : 'review-rejected');
+        }
     } else {
         await session.sendUserTextMessage(formatIncomingMail(message, receipt.relation), undefined, { localId });
+        if (receipt.relation === 'hub' && envelope?.kind === 'task') {
+            onLifecycleEvent?.('task');
+        } else {
+            onLifecycleEvent?.('user');
+        }
     }
     if (!active()) return;
     if (receipt.rejection && receipt.relation === 'hub') {

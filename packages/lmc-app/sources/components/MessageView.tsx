@@ -27,7 +27,7 @@ import { useMessageFlavor } from './MessageEngineContext';
 import { isHandoffDelivery } from '@/sync/engineHandoff';
 import { isEngineSwitchRequest, switchDurationEndingAt } from '@/sync/engineSwitchProgress';
 import { EngineSwitchCard } from './lmc/EngineSwitchCard';
-import { EnvelopeCard, MailBlock } from './lmc/OrchestrationCards';
+import { EnvelopeCard, MailBlock, WorkerPlumbingLine } from './lmc/OrchestrationCards';
 import { isMailDelivery } from '@/sync/orchestrationTasks';
 import { parseEnvelope, type Envelope } from '@/sync/orchestrationEnvelope';
 import { useSessionMessages, storage } from '@/sync/storage';
@@ -490,18 +490,39 @@ function ToolCallBlock(props: {
   if (!props.message.tool) {
     return null;
   }
+  // Compact 1-line plumbing rows for spawn_worker and await_report inside a Hub stream.
+  if (props.message.tool.name === 'spawn_worker' || props.message.tool.name.endsWith('__spawn_worker')) {
+    return (
+      <WorkerPlumbingLine
+        kind="spawn_worker"
+        input={props.message.tool.input}
+        state={props.message.tool.state}
+        result={props.message.tool.result}
+      />
+    );
+  }
+  if (props.message.tool.name === 'await_report' || props.message.tool.name.endsWith('__await_report')) {
+    return (
+      <WorkerPlumbingLine
+        kind="await_report"
+        input={props.message.tool.input}
+        state={props.message.tool.state}
+        result={props.message.tool.result}
+      />
+    );
+  }
   // A task or report this session sent through agent mail: the envelope is
   // the message, so it is drawn as one rather than as a tool call.
   if (props.message.tool.name.endsWith('send_to_session') && typeof props.message.tool.input?.text === 'string') {
     const envelope = parseEnvelope(props.message.tool.input.text);
     if (envelope) {
-      return <EnvelopeCard sessionId={props.sessionId} envelope={envelope} direction="out" counterpartId={typeof props.message.tool.input.sessionId === 'string' ? props.message.tool.input.sessionId : null} />;
+      return <EnvelopeCard sessionId={props.sessionId} envelope={envelope} direction="out" counterpartId={typeof props.message.tool.input.sessionId === 'string' ? props.message.tool.input.sessionId : null} createdAt={props.message.createdAt} />;
     }
   }
   // The structured tools carry the envelope as fields; drawn as the same card.
   const structured = envelopeFromToolInput(props.message.tool.name, props.message.tool.input);
   if (structured) {
-    return <EnvelopeCard sessionId={props.sessionId} envelope={structured.envelope} direction="out" counterpartId={structured.counterpartId} />;
+    return <EnvelopeCard sessionId={props.sessionId} envelope={structured.envelope} direction="out" counterpartId={structured.counterpartId} createdAt={props.message.createdAt} />;
   }
   return (
     <View style={styles.toolContainer}>

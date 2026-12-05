@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { sync } from './sync';
-import { machineSpawnNewSession, sessionUpdateMetadata } from './ops';
+import { machineResumeSession, machineSpawnNewSession, sessionUpdateMetadata } from './ops';
 import { useAllMachines, useAllSessions } from './storage';
 import type { Machine, Session, SpawnRequest } from './storageTypes';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
@@ -69,11 +69,34 @@ export async function fulfilSpawnRequest(hub: Session, request: SpawnRequest, ma
             await finish({ state: 'failed', error: 'no machine' }, `[notice] ${t('lmc.orchestration.spawnFailed', { title: request.title, machine: request.machine, error: t('lmc.orchestration.spawnNoMachine') })} (request ${request.id})`);
             return;
         }
-        const result = await machineSpawnNewSession({
-            machineId: machine.id, directory: request.directory, agent: request.agent, approvedNewDirectoryCreation: true,
-            modelMode: request.model, effortLevel: request.effort, permissionMode: request.permissionMode,
-            hubSessionId: hub.id, title: request.title,
-        });
+        const dutyMatch = request.title.match(/^【([^】]+)】/);
+        const duty = dutyMatch ? dutyMatch[1].trim() : undefined;
+        let result: Awaited<ReturnType<typeof machineSpawnNewSession>>;
+        let wasWoken = false;
+        if (request.resumeSessionId) {
+            const wakeRes = await machineResumeSession({
+                machineId: machine.id,
+                sessionId: request.resumeSessionId,
+                model: request.model,
+                permissionMode: request.permissionMode,
+            });
+            if (wakeRes.type === 'success') {
+                result = wakeRes;
+                wasWoken = true;
+            } else {
+                result = await machineSpawnNewSession({
+                    machineId: machine.id, directory: request.directory, agent: request.agent, approvedNewDirectoryCreation: true,
+                    modelMode: request.model, effortLevel: request.effort, permissionMode: request.permissionMode,
+                    hubSessionId: hub.id, title: request.title,
+                });
+            }
+        } else {
+            result = await machineSpawnNewSession({
+                machineId: machine.id, directory: request.directory, agent: request.agent, approvedNewDirectoryCreation: true,
+                modelMode: request.model, effortLevel: request.effort, permissionMode: request.permissionMode,
+                hubSessionId: hub.id, title: request.title,
+            });
+        }
         if (result.type !== 'success') {
             const error = result.type === 'error' ? result.errorMessage : `directory ${request.directory} does not exist there`;
             await finish({ state: 'failed', error }, `[notice] ${t('lmc.orchestration.spawnFailed', { title: request.title, machine: machineDisplayName(machine, request.machine), error })} (request ${request.id})`);
@@ -83,12 +106,27 @@ export async function fulfilSpawnRequest(hub: Session, request: SpawnRequest, ma
         // The worker was born naming this hub; the hub's side of the binding
         // is ours to write, since the worker cannot open the hub's row.
         await sessionUpdateMetadata(hub.id, (metadata) => {
-            const orchestration = metadata.orchestration as { role: string; workers: { sessionId: string; boundAt: number; by: 'auto' | 'manual' }[] } | undefined;
+            const orchestration = metadata.orchestration as { role: string; workers: Array<Record<string, unknown>> } | undefined;
             if (orchestration?.role !== 'hub') return metadata;
-            return { ...metadata, orchestration: { ...orchestration, workers: [...orchestration.workers.filter((w) => w.sessionId !== workerId), { sessionId: workerId, boundAt: Date.now(), by: 'auto' }] } };
+            const prev = orchestration.workers.find((w) => w.sessionId === workerId);
+            const nextBinding = {
+                ...(prev ?? {}),
+                sessionId: workerId,
+                boundAt: typeof prev?.boundAt === 'number' ? prev.boundAt : Date.now(),
+                by: 'auto' as const,
+                ...(duty ? { duty } : {}),
+                title: request.title,
+                directory: request.directory,
+                machine: machine.id,
+                agent: request.agent,
+                ...(request.model ? { model: request.model } : {}),
+                ...(request.effort ? { effort: request.effort } : {}),
+            };
+            return { ...metadata, orchestration: { ...orchestration, workers: [...orchestration.workers.filter((w) => w.sessionId !== workerId), nextBinding] } };
         }).catch(() => undefined);
         try { await sync.refreshSessions(); } catch { /* broadcast sync will hydrate */ }
-        await finish({ state: 'done', sessionId: workerId }, `[notice] ${t('lmc.orchestration.spawnStarted', { title: request.title, machine: machineDisplayName(machine, request.machine) })}: worker session id ${workerId}, bound to you. Give it a moment to come up, then dispatch with assign_task. (request ${request.id})`);
+        const verb = wasWoken ? 'Woke and reused archived worker' : t('lmc.orchestration.spawnStarted', { title: request.title, machine: machineDisplayName(machine, request.machine) });
+        await finish({ state: 'done', sessionId: workerId }, `[notice] ${verb}: worker session id ${workerId}, bound to you. Give it a moment to come up, then dispatch with assign_task. (request ${request.id})`);
     } finally {
         inFlight.delete(key);
     }

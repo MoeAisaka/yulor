@@ -22,7 +22,6 @@ vi.mock('@/sync/storage', () => ({
     useSetting: () => ({}),
 }));
 vi.mock('@/sync/sync', () => ({ sync: { applySettings: vi.fn() } }));
-vi.mock('@/components/lmc/CollaborationSheet', () => ({ openCollaborationSheet: vi.fn() }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 
 describe('useSessionRowMenu + SortableSessionRows on iPad browsers', () => {

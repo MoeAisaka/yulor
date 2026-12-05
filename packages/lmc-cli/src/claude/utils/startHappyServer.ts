@@ -13,7 +13,7 @@ import { relationTo, type Relation } from '@/modules/orchestration/roles';
 import { boardUpdate } from '@/modules/orchestration/board';
 import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 import { assignTask, awaitReport, configureWorker, reportTask, reviewReport, spawnWorker, type OrchestrationPort } from '@/modules/orchestration/tools';
-import { spawnDaemonSessionWith } from '@/daemon/controlClient';
+import { resumeDaemonSessionWith, spawnDaemonSessionWith } from '@/daemon/controlClient';
 import type { TaskMeter } from '@/modules/orchestration/meter';
 import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -232,16 +232,26 @@ export function createMcpServer(
     // with the tool set it had.
     if (mail) {
         mcp.registerTool('list_sessions', {
-            description: 'List the other live agent sessions on this account, so one can be written to with send_to_session.',
+            description: 'List the other live agent sessions (plus your archived reusable workers) on this account, so one can be written to with send_to_session or woken via spawn_worker.',
             title: 'List Agent Sessions',
             inputSchema: {},
         }, async () => {
             const entries = await mail.list();
-            if (entries.length === 0) {
-                return { content: [{ type: 'text', text: 'No other live sessions.' }], isError: false };
-            }
+            const liveIds = new Set(entries.map((entry) => entry.sessionId));
             const mark = (id: string) => { const r = relation(id); return r === 'hub' ? ' [your hub]' : r === 'worker' ? ' [your worker]' : ''; };
             const lines = entries.map((entry) => `${entry.sessionId}${mark(entry.sessionId)} — ${entry.descriptor.machine} · ${entry.descriptor.engine} · ${entry.descriptor.title}${entry.descriptor.path ? ` (${entry.descriptor.path})` : ''}`);
+            const meta = orchestration?.metadata();
+            if (meta?.orchestration?.role === 'hub') {
+                const dormant = meta.orchestration.workers.filter((w) => !liveIds.has(w.sessionId));
+                for (const w of dormant) {
+                    const label = w.title || (w.duty ? `【${w.duty}】` : 'worker');
+                    const detail = [w.machine, w.agent, label].filter(Boolean).join(' · ');
+                    lines.push(`${w.sessionId} [your worker · archived · auto-wake via spawn_worker] — ${detail}${w.directory ? ` (${w.directory})` : ''}`);
+                }
+            }
+            if (lines.length === 0) {
+                return { content: [{ type: 'text', text: 'No other live sessions.' }], isError: false };
+            }
             return { content: [{ type: 'text', text: lines.join('\n') }], isError: false };
         });
 
@@ -342,6 +352,7 @@ export interface OrchestrationHost {
     meter?: TaskMeter;
     pollMail?: () => Promise<void>;
     consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => void;
+    onReportDone?: () => void;
 }
 
 export async function startHappyServer(client: ApiSessionClient, mail: AgentMailClient | null = null, handoff: HandoffPort | null = null, host: OrchestrationHost | null = null) {
@@ -376,6 +387,8 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         machineId: host.machineId,
         machineName: () => { const m = client.getMetadata(); return m?.name || m?.host || host.machineId; },
         spawnLocal: (options) => spawnDaemonSessionWith(options),
+        resumeLocal: (options) => resumeDaemonSessionWith(options),
+        ...(host.onReportDone ? { onReportDone: host.onReportDone } : {}),
         sendMail: (sessionId, text) => mail.send(sessionId, text, 1),
         transcript: (opts) => client.readTranscript(opts),
         listPeers: async () => (await mail.list()).map((entry) => ({ sessionId: entry.sessionId, title: entry.descriptor.title })),

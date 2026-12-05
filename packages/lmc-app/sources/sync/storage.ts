@@ -366,9 +366,9 @@ function buildSessionListViewData(
     const archivedSessions: Session[] = [];
 
     Object.values(sessions).forEach(session => {
-        // Side chats are hidden children of another session — they render only
-        // inside the parent's sidebar panel, never in the top-level list.
-        if (session.metadata?.isSideChat) {
+        // Side chats and bound worker sessions are hidden children of another
+        // session — they render inline inside their parent/hub, never in the top-level list.
+        if (session.metadata?.isSideChat || session.metadata?.orchestration?.role === 'worker') {
             return;
         }
         // The archive is a flat chronological tail, not part of any project.

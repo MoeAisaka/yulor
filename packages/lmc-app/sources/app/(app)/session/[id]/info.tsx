@@ -5,8 +5,6 @@ import { DetailSummary } from '@/components/lmc/DetailSummary';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { Text } from '@/components/StyledText';
 import React, { useCallback } from 'react';
-import { useAllSessions } from '@/sync/storage';
-import { openCollaborationSheet } from '@/components/lmc/CollaborationSheet';
 import { View, Animated, Platform } from 'react-native';
 import { Switch } from '@/components/Switch';
 import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
@@ -454,7 +452,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                     </ItemGroup>
                 )}
 
-                {!isShared && <CollaborationGroup sessionId={session.id} />}
+                {/* Every session is a Hub by default; manual role switching has been removed. */}
 
                 {/* Quick Actions */}
                 <ItemGroup title={t('sessionInfo.quickActions')}>
@@ -845,37 +843,5 @@ function CopyableItem({ title, subtitle, icon, copyText }: { title: string; subt
                 setTimeout(() => setCopied(false), 2000);
             }}
         />
-    );
-}
-
-
-/**
- * The session's place among hubs and workers, folded into one row: its
- * detail names the current role, and opening it reaches the full
- * CollaborationSheet — the same sheet a worker uses to move to a new hub
- * when this one's is lost.
- */
-function CollaborationGroup({ sessionId }: { sessionId: string }) {
-    const sessions = useAllSessions();
-    const me = sessions.find((s) => s.id === sessionId);
-    const orchestration = me?.metadata?.orchestration;
-    const hub = orchestration?.role === 'worker' ? sessions.find((s) => s.id === orchestration.hub.sessionId) : null;
-    // A hub that is archived, gone from the list, or offline for good has left
-    // its workers with nobody to report to.
-    const hubLost = orchestration?.role === 'worker' && (!hub || hub.metadata?.lifecycleState === 'archived');
-    const detail = orchestration?.role === 'hub'
-        ? t('lmc.orchestration.hub')
-        : orchestration?.role === 'worker'
-            ? (hubLost ? t('lmc.orchestration.hubLost') : t('lmc.orchestration.belongsTo', { name: hub ? getSessionName(hub) : orchestration.hub.sessionId.slice(0, 8) }))
-            : t('lmc.orchestration.plain');
-    return (
-        <ItemGroup>
-            <Item
-                title={t('lmc.orchestration.section')}
-                detail={detail}
-                icon={<Ionicons name={hubLost ? 'alert-circle-outline' : 'disc-outline'} size={29} color={hubLost ? '#E08A00' : '#0060F0'} />}
-                onPress={() => openCollaborationSheet(sessionId)}
-            />
-        </ItemGroup>
     );
 }

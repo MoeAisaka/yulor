@@ -506,6 +506,12 @@ class Sync {
         }
     }
 
+    /** Hydrate messages for an inline worker card without altering the active viewed session. */
+    prefetchSessionMessages = (sessionId: string) => {
+        if (!sessionId) return;
+        this.getMessagesSync(sessionId).invalidate();
+    }
+
     private getMessagesSync(sessionId: string): InvalidateSync {
         let sync = this.messagesSync.get(sessionId);
         if (!sync) {

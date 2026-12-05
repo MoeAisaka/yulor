@@ -35,7 +35,10 @@ const SpawnRequestSchema = z.object({
     model: z.string().optional(),
     effort: z.string().optional(),
     permissionMode: z.string().optional(),
+    isolation: z.enum(['shared', 'worktree']).optional(),
+    worktreeBranch: z.string().optional(),
     title: z.string(),
+    resumeSessionId: z.string().optional(),
     requestedAt: z.number(),
     state: z.enum(['pending', 'claimed', 'done', 'failed']),
     claimedAt: z.number().optional(),
@@ -220,7 +223,24 @@ export const MetadataSchema = z.object({
     // session id, so it survives refreshes and engine switches; written on
     // both sides so either can rebuild the other. See sync/orchestration.ts.
     orchestration: z.discriminatedUnion('role', [
-        z.object({ role: z.literal('hub'), workers: z.array(z.object({ sessionId: z.string(), boundAt: z.number(), by: z.enum(['auto', 'manual']) })), board: z.array(BoardEntrySchema).optional(), spawnRequests: z.array(SpawnRequestSchema).optional() }),
+        z.object({
+            role: z.literal('hub'),
+            workers: z.array(z.object({
+                sessionId: z.string(),
+                boundAt: z.number(),
+                by: z.enum(['auto', 'manual']),
+                autonomy: z.boolean().optional(),
+                duty: z.string().optional(),
+                title: z.string().optional(),
+                directory: z.string().optional(),
+                machine: z.string().optional(),
+                agent: z.enum(['claude', 'codex', 'agy']).optional(),
+                model: z.string().optional(),
+                effort: z.string().optional(),
+            })),
+            board: z.array(BoardEntrySchema).optional(),
+            spawnRequests: z.array(SpawnRequestSchema).optional(),
+        }),
         z.object({ role: z.literal('worker'), hub: z.object({ sessionId: z.string(), boundAt: z.number(), by: z.enum(['auto', 'manual']), autonomy: z.boolean().optional() }), board: z.array(BoardEntrySchema).optional() }),
     ]).optional(),
     // Every engine-native conversation the session has had, oldest first;

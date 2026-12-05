@@ -648,12 +648,15 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         resolveAgySelection(model, effort, modelCatalog);
       } catch { throw new WorkerConfigValidationError('无法确认所选 Antigravity 模型和思考深度，请检查这台设备的原生模型目录后重试。'); }
     }
+  }, {
+    isBusy: () => turnActive || autonomousTurnActive,
   });
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
     cwd: process.cwd(),
     machineId: settings.machineId,
     pollMail: () => agentMail.pollNow(),
     consumeQueuedReport,
+    onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
   });
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
@@ -687,6 +690,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     shouldExit = true;
     messageQueue.close();
     await handleAbort();
+  });
+  session.on('archived', () => {
+    archiveRequested = true;
+    shouldExit = true;
+    messageQueue.close();
+    void handleAbort();
   });
   session.on('ownership-lost', () => {
     archiveRequested = false;

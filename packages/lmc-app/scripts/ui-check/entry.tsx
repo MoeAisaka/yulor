@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { Pressable, View, Text } from 'react-native';
 import { ModalProvider } from '@/modal/ModalProvider';
-import { openCollaborationSheet } from '@/components/lmc/CollaborationSheet';
 import { SortableHubGroups } from '@/components/lmc/SortableHubGroups.web';
 import { splitHubGroups } from '@/utils/lmc/hubGroups';
 import { useSessionRowMenu, SESSION_ROW_MENU_STYLE } from '@/hooks/useSessionRowMenu';
@@ -65,10 +64,7 @@ function App() {
     return (
         <ModalProvider>
             <div style={{ width: 380 }}>
-                <h3>LMC collaboration and hub sorting checks</h3>
-                {['P1', 'H1', 'W1'].map(id => (
-                    <button key={id} onClick={() => openCollaborationSheet(id)}>Open {id}</button>
-                ))}
+                <h3>LMC hub sorting checks</h3>
                 <input id="outside-sorter" aria-label="Focus outside sorter" />
                 <SortableHubGroups
                     storageKey="lmc:hubs"

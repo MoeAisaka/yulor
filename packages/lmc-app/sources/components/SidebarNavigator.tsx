@@ -23,7 +23,6 @@ import { canRouteForward, canUseRouteBack, getNavigatorCanGoBack } from '@/navig
 import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
 import { AccountMenuLayer } from './lmc/AccountMenu';
-import { OnboardingCoach } from './lmc/OnboardingCoach';
 import { ToastLayer } from './lmc/Toast';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 
@@ -116,7 +115,6 @@ export const SidebarNavigator = React.memo(() => {
             {/* Phone: the session list is a floating card over whatever screen is open. */}
             {auth.isAuthenticated && !isDesktopLayout && <FloatingSessionDrawer />}
             {auth.isAuthenticated && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
-            {auth.isAuthenticated && <OnboardingCoach />}
             <ToastLayer />
         </View>
     );

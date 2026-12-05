@@ -17,10 +17,7 @@ import {
 } from '@/keyboard/shortcuts';
 import { MobileGlassSurface } from './MobileGlass';
 import { AnimatedPopup, LocalBlurHalo } from './AnimatedOverlay';
-import { openCollaborationSheet } from './lmc/CollaborationSheet';
-import { useOnboardingRuntime } from './lmc/onboardingTourRuntime';
 import { isSecondaryPressEvent } from '@/utils/pointerEvents';
-import { t } from '@/text';
 
 export type SessionActionsAnchor =
     | {
@@ -147,15 +144,6 @@ export function SessionActionsPopover({
     const safeArea = useSafeAreaInsets();
     const { height: windowHeight, width: windowWidth } = useWindowDimensions();
     const session = useSession(sessionId);
-    const onCloseRef = React.useRef(onClose);
-    onCloseRef.current = onClose;
-    React.useEffect(() => {
-        if (!visible) return;
-        useOnboardingRuntime.getState().setSessionMenuOpen(true, () => onCloseRef.current());
-        return () => {
-            useOnboardingRuntime.getState().setSessionMenuOpen(false, null);
-        };
-    }, [visible]);
     const { actionItems: actions } = useSessionQuickActions(session!, {
         onAfterArchive,
         onAfterDelete,
@@ -169,7 +157,7 @@ export function SessionActionsPopover({
             return null;
         }
 
-        const estimatedHeight = (actions.length + 1) * WEB_MENU_ITEM_HEIGHT;
+        const estimatedHeight = actions.length * WEB_MENU_ITEM_HEIGHT;
         const leftBase = anchor.type === 'point'
             ? anchor.x
             : anchor.x + anchor.width - WEB_MENU_WIDTH;
@@ -305,25 +293,6 @@ export function SessionActionsPopover({
             </Pressable>
         );
     });
-
-    // "Collaboration…" carries no keyboard shortcut, so it is a hand-built row
-    // spliced into the rendered list rather than a member of `actions` — that
-    // array also drives the keydown matcher, which assumes every entry has one.
-    const renameIndex = actions.findIndex((action) => action.id === 'rename');
-    actionItems.splice(renameIndex >= 0 ? renameIndex + 1 : 0, 0, (
-        <Pressable
-            key="collaboration"
-            {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'session-action-collab' } } : {})}
-            accessibilityRole="button"
-            onPress={() => runWhenArmed(() => { onClose(); openCollaborationSheet(sessionId); })}
-            style={({ pressed }) => [styles.menuItem, styles.menuItemDivider, Platform.OS !== 'web' && pressed && styles.menuItemPressed]}
-        >
-            <Ionicons color={colors.text} name="people-outline" size={18} />
-            <Text numberOfLines={1} style={[styles.menuItemLabel, { color: colors.text }]}>
-                {t('lmc.orchestration.collaborationMenu')}
-            </Text>
-        </Pressable>
-    ));
 
     const nativeContent = (
         <>

@@ -10,7 +10,6 @@ import { useAuth } from '@/auth/AuthContext';
 import { lmcCompleteSetup, lmcLogin, lmcSetupStatus } from '@/auth/lmcAuth';
 import { t } from '@/text';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
-import { markPendingPostRegistrationOnboarding } from './lmc/onboardingTour';
 
 const USERNAME_PATTERN = /^[\p{L}\p{N}_-]{3,64}$/u;
 
@@ -131,7 +130,6 @@ export function LmcLogin() {
         try {
             if (isFirstRunSetup) {
                 const credentials = await lmcCompleteSetup(trimmedUsername, password, setupToken.trim() || undefined);
-                markPendingPostRegistrationOnboarding();
                 await auth.login(credentials.token, credentials.secret);
                 return;
             }

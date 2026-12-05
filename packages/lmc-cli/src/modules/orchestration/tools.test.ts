@@ -515,16 +515,75 @@ describe('reviewReport verdicts', () => {
     });
 });
 
-describe('standing team', () => {
-    it('refuses to hire a second worker of a duty that is already alive', async () => {
+describe('standing team & wake-first reuse', () => {
+    it('auto-reuses an idle live worker of the same duty without spawning, and guards when busy unless force is set', async () => {
         const { spawnWorker } = await import('./tools');
-        const p = port({ orchestration: { role: 'hub', workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto' }] } } as unknown as Metadata, { listPeers: async () => [{ sessionId: 'W1', title: '【编码】repo' }, { sessionId: 'X', title: '【编码】other hub\'s' }] });
-        const refused = await spawnWorker(p, { duty: '编码', model: 'claude-sonnet-5', effort: 'medium' });
-        expect(refused.isError).toBe(true);
-        expect(refused.text).toContain('W1');
+        const p = port({ orchestration: { role: 'hub', workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto', duty: '编码', title: '【编码】repo', directory: '/repo', machine: 'M1' }] } } as unknown as Metadata, { listPeers: async () => [{ sessionId: 'W1', title: '【编码】repo' }, { sessionId: 'X', title: '【编码】other hub\'s' }] });
+        const reused = await spawnWorker(p, { duty: '编码', model: 'claude-sonnet-5', effort: 'medium' });
+        expect(reused.isError).toBe(false);
+        expect(reused.text).toContain('Reusing live');
+        expect(reused.text).toContain('W1');
         expect(p.spawnLocal).not.toHaveBeenCalled();
-        expect((await spawnWorker(p, { duty: '评审', model: 'claude-sonnet-5', effort: 'medium' })).isError).toBe(false);
-        expect((await spawnWorker(p, { duty: '编码', force: true, model: 'claude-sonnet-5', effort: 'medium' })).isError).toBe(false);
+
+        // Busy live worker of same duty refuses without force, succeeds with force
+        const pBusy = port({
+            orchestration: {
+                role: 'hub',
+                workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto', duty: '编码', title: '【编码】repo', directory: '/repo', machine: 'M1' }],
+                board: [{ id: 't1', title: 'work', state: 'dispatched', attempt: 1, counterpart: 'W1', firstAt: 1, updatedAt: 2 }],
+            },
+        } as unknown as Metadata, { listPeers: async () => [{ sessionId: 'W1', title: '【编码】repo' }] });
+        expect((await spawnWorker(pBusy, { duty: '编码', model: 'claude-sonnet-5', effort: 'medium' })).isError).toBe(true);
+        expect((await spawnWorker(pBusy, { duty: '评审', model: 'claude-sonnet-5', effort: 'medium' })).isError).toBe(false);
+        expect((await spawnWorker(pBusy, { duty: '编码', force: true, model: 'claude-sonnet-5', effort: 'medium' })).isError).toBe(false);
+    });
+
+    it('wakes and reuses an auto-archived local worker of the same duty before spawning fresh, falling back cleanly if resume fails', async () => {
+        const { spawnWorker } = await import('./tools');
+        const resumeLocal = vi.fn(async () => ({ success: true, sessionId: 'W-ARCHIVED' }));
+        const p = port({
+            orchestration: {
+                role: 'hub',
+                workers: [{ sessionId: 'W-ARCHIVED', boundAt: 100, by: 'auto', duty: '前端', title: '【前端】repo', directory: '/repo', machine: 'M1', agent: 'claude' }],
+            },
+        } as unknown as Metadata, { listPeers: async () => [], resumeLocal });
+
+        const woken = await spawnWorker(p, { duty: '前端', agent: 'claude', model: 'claude-sonnet-5', effort: 'high' });
+        expect(woken.isError).toBe(false);
+        expect(woken.text).toContain('Woke and reused archived');
+        expect(woken.text).toContain('W-ARCHIVED');
+        expect(resumeLocal).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'W-ARCHIVED', model: 'claude-sonnet-5', effort: 'high', engine: 'claude' }));
+        expect(p.spawnLocal).not.toHaveBeenCalled();
+
+        // When resumeLocal fails, seamlessly fall back to spawning a fresh worker
+        const failResume = vi.fn(async () => ({ success: false, error: 'not tracked' }));
+        const p2 = port({
+            orchestration: {
+                role: 'hub',
+                workers: [{ sessionId: 'W-OLD', boundAt: 100, by: 'auto', duty: '前端', title: '【前端】repo', directory: '/repo', machine: 'M1', agent: 'claude' }],
+            },
+        } as unknown as Metadata, { listPeers: async () => [], resumeLocal: failResume });
+        const spawned = await spawnWorker(p2, { duty: '前端', agent: 'claude', model: 'claude-sonnet-5', effort: 'high' });
+        expect(spawned.isError).toBe(false);
+        expect(failResume).toHaveBeenCalledTimes(1);
+        expect(p2.spawnLocal).toHaveBeenCalledTimes(1);
+    });
+
+    it('enqueues a cross-machine wake SpawnRequest with resumeSessionId when a dormant remote worker matches', async () => {
+        const { spawnWorker } = await import('./tools');
+        const p = port({
+            orchestration: {
+                role: 'hub',
+                workers: [{ sessionId: 'W-REMOTE', boundAt: 200, by: 'auto', duty: '后端', title: '【后端】app', directory: '/srv/app', machine: 'MacBook', agent: 'codex' }],
+            },
+        } as unknown as Metadata, { listPeers: async () => [] });
+        const res = await spawnWorker(p, { duty: '后端', machine: 'MacBook', directory: '/srv/app', agent: 'codex', model: 'gpt-6-astra', effort: 'high' });
+        expect(res.isError).toBe(false);
+        expect(res.text).toContain('wake-and-reuse');
+        expect(res.text).toContain('W-REMOTE');
+        const orch = p.metadataNow().orchestration;
+        const reqs = orch?.role === 'hub' ? orch.spawnRequests : [];
+        expect(reqs?.[0]?.resumeSessionId).toBe('W-REMOTE');
     });
 });
 

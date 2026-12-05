@@ -49,6 +49,7 @@ import {
 } from '@/components/modelModeOptions';
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { ChatHeaderView } from '@/components/ChatHeaderView';
+import { HubWorkersHeaderPill } from '@/components/lmc/HubWorkersHeaderPill';
 import { ChatList } from '@/components/ChatList';
 import { SessionContentEnter, SessionContentSkeleton } from '@/components/lmc/SessionContentEnter';
 import { SESSION_PANE_DATASET, useSessionReveal } from '@/components/lmc/useSessionReveal';
@@ -886,6 +887,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         backdropVisible={headerBackdropVisible}
                         rightSlot={
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <HubWorkersHeaderPill sessionId={sessionId} />
                                 {headerRight}
                                 {(!isTablet || Platform.OS === 'web') && paneActions}
                             </View>

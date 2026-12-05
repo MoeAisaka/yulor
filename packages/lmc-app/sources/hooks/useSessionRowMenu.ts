@@ -5,7 +5,6 @@ import type { SessionActionsAnchor } from '@/components/SessionActionsPopover';
 import { isSecondaryPressEvent, isTouchInteraction, readEventPoint } from '@/utils/pointerEvents';
 import { Modal } from '@/modal';
 import { useSession } from '@/sync/storage';
-import { openCollaborationSheet } from '@/components/lmc/CollaborationSheet';
 import { t } from '@/text';
 
 // Matches react-native-web's own default; pinned here so the menu keeps the
@@ -1197,7 +1196,7 @@ export function useSessionRowMenu(sessionId: string): SessionRowMenu {
         openMenuAt(pointRef.current);
     }, [armClickSuppression, openMenuAt, pointRef]);
 
-    const showActionAlert = useSessionActionAlertWithCollaboration(sessionId);
+    const showActionAlert = useSessionActionAlert(sessionId);
 
     const menuProps = React.useMemo(() => (
         Platform.OS === 'web'
@@ -1220,31 +1219,17 @@ export function useSessionRowMenu(sessionId: string): SessionRowMenu {
     return { anchor, closeMenu, contextHitOverlay, menuProps, outerMenuProps, openMenuAt };
 }
 
-/**
- * The native action sheet, with "Collaboration…" spliced in next to rename —
- * the same addition the web popover makes to its own rendered list, since
- * this sheet's buttons come straight from `useSessionQuickActions` and carry
- * no seam of their own to extend.
- */
-function useSessionActionAlertWithCollaboration(sessionId: string) {
+function useSessionActionAlert(sessionId: string) {
     const session = useSession(sessionId);
     const { actionItems } = useSessionQuickActions(session!, {});
     return React.useCallback(() => {
         if (!session) return;
-        const renameIndex = actionItems.findIndex((item) => item.id === 'rename');
-        const items = [...actionItems];
-        items.splice(renameIndex >= 0 ? renameIndex + 1 : 0, 0, {
-            id: 'collaboration',
-            icon: 'people-outline',
-            label: t('lmc.orchestration.collaborationMenu'),
-            onPress: () => openCollaborationSheet(sessionId),
-        } as unknown as typeof actionItems[number]);
-        const buttons: { text: string; onPress?: () => void; style?: 'cancel' | 'destructive' }[] = items.map((item) => ({
+        const buttons: { text: string; onPress?: () => void; style?: 'cancel' | 'destructive' }[] = actionItems.map((item) => ({
             text: item.label,
             onPress: item.disabled ? undefined : item.onPress,
             style: item.destructive ? 'destructive' as const : undefined,
         }));
         buttons.push({ text: t('common.cancel'), style: 'cancel' as const });
         Modal.alert(t('localFeatures.session'), undefined, buttons);
-    }, [actionItems, session, sessionId]);
+    }, [actionItems, session]);
 }

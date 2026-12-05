@@ -816,6 +816,7 @@ export async function runCodex(opts: {
     };
 
     registerKillSessionHandler(session.rpcHandlerManager, handleKillSession);
+    session.on('archived', () => { void handleKillSession(); });
     session.on('ownership-lost', () => { void handleYieldSession(); });
 
     //
@@ -1259,6 +1260,7 @@ export async function runCodex(opts: {
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport,
+        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
     });
     // Taking a session over: same door as agent mail, for the same reason.
     const inherited = await consumePendingHandoff(session);

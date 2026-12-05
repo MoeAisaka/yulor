@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.68 — Declutter Sidebar by Removing Redundant \"Needs You\" Card",
+  "latestTitle": "Yulor 2.0.70 — Zero-Config Hub-by-Default, Inline Live Worker Cards, Auto-Archive & Wake-First Reuse (Agent 1.2.201)",
   "entries": [
+    {
+      "title": "Yulor 2.0.70 — Zero-Config Hub-by-Default, Inline Live Worker Cards, Auto-Archive & Wake-First Reuse (Agent 1.2.201)",
+      "summary": "2026-12-05 · Every user-created session now acts as a Hub by default. Removed manual Hub/Worker setup sheets, sidebar drag-to-bind groups, and onboarding tour overlays; bound worker sessions are hidden from the sidebar, rendered inline as live read-only expandable cards inside the Hub stream, auto-archived after completion to free RAM, and woken/reused first by duty.",
+      "markdown": "- **Zero-Config Hub-by-Default & Cleaner Sidebar**: Every user session is implicitly a Hub with no manual role switching required. Removed the Collaboration setup modal, sidebar Hub drag-to-bind sections, and Onboarding Tour overlays; bound worker sessions are completely hidden from both active and archived sidebar lists.\n- **Inline Live Read-Only Worker Activity Cards & Header Pill**: Worker dispatches now render inline inside the Hub conversation stream with live elapsed timer, tool/file/command counters, expandable read-only Reasoning + tool + reply log, and a lightweight Stop button while working; a compact header pill opens a read-only overview of active, idle, and archived-reusable workers.\n- **Auto-Archive & Wake-First Duty Reuse (Agent `1.2.201`)**: Workers automatically archive 45s after `review_report(accepted)` (cancelled immediately on new tasks or revisions, with a 3-minute post-`report_task(done)` idle fallback) to free process memory; subsequent `spawn_worker` calls prefer reusing an idle same-duty live worker, then waking an archived same-duty worker via local `POST /resume-session` or cross-machine relay with preserved native context before spawning fresh."
+    },
     {
       "title": "Yulor 2.0.68 — Declutter Sidebar by Removing Redundant \"Needs You\" Card",
       "summary": "2026-12-05 · Removed the top-of-sidebar \"Needs You\" summary card that duplicated existing session list status rings, reclaiming vertical space on both desktop sidebars and mobile drawers.",

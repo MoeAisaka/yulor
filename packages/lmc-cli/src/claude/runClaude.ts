@@ -586,6 +586,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport: (id, attempt, dispatchId) => consumeQueuedReport?.(id, attempt, dispatchId),
+        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
     });
     // Taking a session over: the briefing goes in the same way agent mail does,
     // as a user message, because that is the only door into a running engine.

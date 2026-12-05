@@ -80,8 +80,8 @@ export const reviewReportSchema = {
 
 export const ORCHESTRATION_TOOL_DEFS: Record<OrchestrationToolName, { title: string; description: string; inputSchema: Record<string, z.ZodTypeAny> }> = {
     spawn_worker: {
-        title: 'Start A Worker Session',
-        description: 'Start a new agent session bound to this one as your worker, titled 【duty】name. Workers are a standing team: one per duty (编码 / 评审 / 回归部署 …), reused for every task of that duty, usually on a cheaper model. Call this only when you have no live worker for the duty (check list_sessions for [your worker] marks); the tool refuses otherwise unless force is set. On this machine the worker is up within seconds and its id is returned; on another machine an app on the account starts it and you receive a message with the id.',
+        title: 'Start Or Wake A Worker Session',
+        description: 'Get a bound worker session for the given duty (titled 【duty】name). Every user session is a Hub by default. Wake-first reuse: automatically reuses an idle live 【duty】 worker or wakes an auto-archived 【duty】 worker (preserving its native context) before spawning a new one. Workers auto-archive 45s after review_report(accepted) (or 3m idle after report_task). Pass force: true only when you intentionally need an additional parallel worker of the same duty.',
         inputSchema: spawnWorkerSchema,
     },
     assign_task: {

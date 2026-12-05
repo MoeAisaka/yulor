@@ -19,7 +19,6 @@ import { MarketplacePane } from './MarketplacePane';
 import { AboutPane } from './AboutPane';
 import { lmcColors } from '../lmcColors';
 import { useSetting } from '@/sync/storage';
-import { useOnboardingRuntime } from '../onboardingTourRuntime';
 import { lmcElevation, lmcSurfaceBorder } from '../elevation';
 import { FlatSettingsContext } from './flatSettings';
 import {
@@ -282,19 +281,6 @@ export function LmcSettingsDialog({
     const tabLabel = (item: typeof current) => item.key === 'devices' ? t('settings.machines')
         : item.key === 'account' ? t('settings.account') : item.label;
     const activeSubpage = subpages[subpages.length - 1];
-    const activeSubpageKey = activeSubpage?.key ?? null;
-
-    React.useEffect(() => {
-        useOnboardingRuntime.getState().setSettingsState({
-            open: true,
-            section,
-            subpageKey: activeSubpageKey,
-            selectSection: (next) => select(next),
-        });
-    }, [section, activeSubpageKey, select]);
-    React.useEffect(() => () => {
-        useOnboardingRuntime.getState().setSettingsState({ open: false });
-    }, []);
 
     const pane = section === 'general' ? <GeneralSettingsScreen />
         : section === 'appearance' ? <AppearanceSettingsScreen />

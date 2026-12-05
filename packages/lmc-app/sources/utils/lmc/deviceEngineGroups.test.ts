@@ -167,6 +167,17 @@ describe('buildDeviceEngineGroups', () => {
         expect(collectArchivedSessions(rows).map(s => s.id)).toEqual(expected);
         expect(collectArchivedSessions(rows.map(s => ({ ...s, lastMessageSentAt: undefined }))).map(s => s.id)).toEqual(expected);
     });
+
+    it('hides bound worker sessions from both active device groups and archived lists', () => {
+        const hub = session('hub-1', 'm1', 'claude', { active: true, metadata: { orchestration: { role: 'hub', workers: [{ sessionId: 'w-live', boundAt: 1, by: 'auto' }, { sessionId: 'w-arch', boundAt: 2, by: 'auto' }] } } as any });
+        const liveWorker = session('w-live', 'm1', 'codex', { active: true, metadata: { orchestration: { role: 'worker', hub: { sessionId: 'hub-1', boundAt: 1, by: 'auto' } } } as any });
+        const archivedWorker = session('w-arch', 'm1', 'codex', { active: false, metadata: { lifecycleState: 'archived', orchestration: { role: 'worker', hub: { sessionId: 'hub-1', boundAt: 2, by: 'auto' } } } as any });
+        const archivedHub = session('hub-old', 'm1', 'claude', { active: false, metadata: { lifecycleState: 'archived' } as any });
+
+        const groups = buildDeviceEngineGroups([hub, liveWorker, archivedWorker, archivedHub], [{ id: 'm1', active: true, metadata: { host: 'MacMini' } } as any]);
+        expect(groups.flatMap(g => g.engines.flatMap(e => e.sessions.map(s => s.id)))).toEqual(['hub-1']);
+        expect(collectArchivedSessions([hub, liveWorker, archivedWorker, archivedHub]).map(s => s.id)).toEqual(['hub-old']);
+    });
 });
 
 describe('flattenDeviceSessions', () => {

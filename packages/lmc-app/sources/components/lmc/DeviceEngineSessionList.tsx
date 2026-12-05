@@ -12,7 +12,7 @@ import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming
 import { Text } from '@/components/StyledText';
 import { HorizontalScrollView } from '@/components/HorizontalScrollView';
 import { Typography } from '@/constants/Typography';
-import { storage, useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useSessionUnread, useSetting } from '@/sync/storage';
+import { useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useSessionUnread, useSetting } from '@/sync/storage';
 import { openSessionInSplitView } from '@/utils/lmc/splitPane';
 import { useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import { openLockedChatsPinModal } from './LockedChatsPinModal';
@@ -21,31 +21,13 @@ import { getSessionName } from '@/utils/sessionUtils';
 import { Image } from 'expo-image';
 import { ProjectAvatarButton } from '@/components/ProjectAvatarButton';
 import { SortableSessionRows } from '@/components/SortableSessionRows';
-import { SortableHubGroups } from './SortableHubGroups';
-import { buildDeviceEngineGroups, collectArchivedSessions, engineKeyForSession, flattenDeviceSessions, machineDisplayName, type LmcDeviceGroup, type LmcEngineGroup } from '@/utils/lmc/deviceEngineGroups';
-import { splitHubGroups, type LmcHubGroup } from '@/utils/lmc/hubGroups';
+import { buildDeviceEngineGroups, collectArchivedSessions, engineKeyForSession, flattenDeviceSessions, isHiddenWorkerSession, type LmcDeviceGroup, type LmcEngineGroup } from '@/utils/lmc/deviceEngineGroups';
 import { listArchiveRule } from '@/sync/sessionArchive';
-import { bindWorker, unbindWorker } from '@/sync/orchestration';
-import { sessionUpdateMetadata } from '@/sync/ops';
-import { applyDutyPrefix, parseDutyPrefix } from './collaborationDuty';
-import { armPendingDuty, clearPendingDuty, PENDING_DUTY_MS, type PendingDutyState } from './pendingDuty';
-import { DutyChipRow, fail as reportFailure, showUndoToast } from './CollaborationSheet';
-import { useDragTarget } from './dragTargetStore';
-import { Modal } from '@/modal';
-import type { BoardEntry, Machine } from '@/sync/storageTypes';
-import { isClosedState } from './orchestrationTone';
-import { hasTaskAttention, resolveSessionRowTone, taskRowTone } from './sessionRowTone';
+import { resolveSessionRowTone } from './sessionRowTone';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { useMachine } from '@/sync/storage';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 
-/** Keys built at runtime have no static parameter type. */
-const tk = (key: string): string => (t as unknown as (k: string) => string)(key);
-/** Whether each hub's task list is open; module-level so it survives the list remounting. */
-const tasksOpenByWorker = new Map<string, boolean>();
-// Which hubs are collapsed, kept outside the component so the choice survives
-// the list re-sorting or re-mounting a group, like the task-open map above.
-const hubCollapsedById = new Map<string, boolean>();
 const deviceCollapsedById = new Map<string, boolean>();
 import { describeLmcSessionStatus } from '@/utils/lmc/sessionStatusLine';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
@@ -58,18 +40,6 @@ import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { t } from '@/text';
 
 const TOGGLE_SIZE = 44;
-
-// Board titles are the dispatch goal's first paragraph, often the whole task
-// contract. Use the named stage and stable task ID in this compact list.
-function taskStepName(entry: BoardEntry): string {
-    const stage = entry.stage?.trim();
-    const label = stage === 'build' ? t('lmc.orchestration.dutyCoding')
-        : stage === 'review' ? t('lmc.orchestration.dutyReview')
-        : stage === 'verify' ? t('lmc.orchestration.field.verification')
-        : stage === 'deploy' ? t('lmc.orchestration.dutyRelease')
-        : stage || t('lmc.orchestration.task');
-    return `${label} · ${entry.id}`;
-}
 
 /**
  * A full-width opening bracket carries half a character of blank on its left,
@@ -440,7 +410,7 @@ const EngineHeader = React.memo(({ group, engine }: { group: LmcDeviceGroup; eng
     );
 });
 
-const DeviceSection = React.memo(({ group, selectedSessionId, now, onNavigate, onDropOn, forceExpanded = false }: { group: LmcDeviceGroup; selectedSessionId?: string; now: number; onNavigate?: () => void; onDropOn?: (sessionId: string, target: string) => void; forceExpanded?: boolean }) => {
+const DeviceSection = React.memo(({ group, selectedSessionId, now, onNavigate, forceExpanded = false }: { group: LmcDeviceGroup; selectedSessionId?: string; now: number; onNavigate?: () => void; forceExpanded?: boolean }) => {
     const { theme } = useUnistyles();
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
     const catalogMachine = useMachine(group.machineId ?? '');
@@ -538,8 +508,6 @@ const DeviceSection = React.memo(({ group, selectedSessionId, now, onNavigate, o
                             groupId={`lmc:${group.machineId ?? 'unknown'}:${engine.key}`}
                             sessions={engine.sessions}
                             highlightInset={24}
-                            ownDropTarget="ungroup"
-                            onDropOn={onDropOn}
                             renderRow={(session) => (
                                 <SessionRow key={session.id} session={session} selected={session.id === selectedSessionId} now={now} onNavigate={onNavigate} meta={buildRowMeta(session, false)} />
                             )}
@@ -559,8 +527,6 @@ const DeviceSection = React.memo(({ group, selectedSessionId, now, onNavigate, o
                         groupId={`lmc:${group.machineId ?? 'unknown'}`}
                         sessions={flattenDeviceSessions(group)}
                         highlightInset={24}
-                        ownDropTarget="ungroup"
-                        onDropOn={onDropOn}
                         renderRow={(session) => (
                             <SessionRow key={session.id} session={session} selected={session.id === selectedSessionId} now={now} onNavigate={onNavigate} meta={buildRowMeta(session, true)} />
                         )}
@@ -570,228 +536,6 @@ const DeviceSection = React.memo(({ group, selectedSessionId, now, onNavigate, o
             )}
             {group.engines.length === 0 && (
                 <Text style={[styles.status, { color: colors.placeholder, paddingLeft: 14, paddingBottom: 6 }]}>{t('lmc.list.noSessionsOnDevice')}</Text>
-            )}
-            </View>
-            </Animated.View>
-        </View>
-    );
-});
-
-/**
- * A hub and its workers, at the top of the list whatever devices they run on.
- *
- * The hub row names the session and how many workers it has; each worker row
- * keeps its own title (its duty is the 【…】 prefix the hub gave it) and wears
- * its device and engine as a suffix, since the group no longer says where a
- * session lives. While a row is being dragged over this group the whole group
- * becomes the drop target — releasing binds the row as a worker.
- */
-const HubSection = React.memo(({ group, machines, selectedSessionId, now, onNavigate, onDropOn, dragHandleProps, pendingDuty, onPickDuty, forceExpanded = false }: { group: LmcHubGroup; machines: Machine[]; selectedSessionId?: string; now: number; onNavigate?: () => void; onDropOn: (sessionId: string, target: string) => void; /** Spread onto the hub header row, the handle for whole-group reordering. */ dragHandleProps?: Record<string, unknown>; /** Workers just bound by a drag, still waiting on a duty pick, keyed by their session id. */ pendingDuty: PendingDutyState; onPickDuty: (workerId: string, duty: string) => void; forceExpanded?: boolean }) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const navigate = useNavigateToSession();
-    const target = `hub:${group.hub.id}`;
-    const hovered = useDragTarget((state) => state.target) === target;
-    // The same right-click / long-press menu every ordinary row gets.
-    const { anchor: headerAnchor, closeMenu: closeHeaderMenu, contextHitOverlay: headerHitOverlay, menuProps: headerMenuProps, outerMenuProps: headerOuterMenuProps } = useSessionRowMenu(group.hub.id);
-    const [headerHovered, setHeaderHovered] = React.useState(false);
-    const headerHoverProps = Platform.OS === 'web'
-        ? ({
-            onMouseEnter: () => setHeaderHovered(true),
-            onMouseLeave: () => setHeaderHovered(false),
-            ...headerOuterMenuProps,
-        } as any)
-        : {};
-    const deviceOf = (session: Session) => machineDisplayName(machines.find((m) => m.id === session.metadata?.machineId), session.metadata?.host ?? '');
-    const engineOf = (session: Session): 'claude' | 'codex' | 'agy' | null => { const k = engineKeyForSession(session); return k === 'other' ? null : k; };
-    const hubSelected = group.hub.id === selectedSessionId;
-    const agentDefaultOverrides = useSetting('agentDefaultOverrides');
-    const { modelName: hubModel, effortName: hubEffort, fastMode: hubFastMode } = resolveSessionModelDisplay(group.hub, agentDefaultOverrides, t as any, machines.find(machine => machine.id === group.hub.metadata?.machineId)?.metadata);
-    const orchestration = group.hub.metadata?.orchestration;
-    const board: BoardEntry[] = orchestration?.role === 'hub' ? (orchestration.board ?? []) : [];
-    const [, bump] = React.useState(0);
-    // Each worker's tasks, newest first: everything in progress, then the last few done.
-    const tasksOf = (workerId: string | null) => {
-        const mine = board.filter((e) => e.counterpart === workerId);
-        return [...mine.filter((e) => !isClosedState(e.state)), ...mine.filter((e) => isClosedState(e.state)).slice(0, 3)].sort((a, b) => b.updatedAt - a.updatedAt);
-    };
-    // Closed by default: the row says what matters (its status mark); the
-    // tasks are there for whoever wants to look.
-    const isOpen = (workerId: string) => tasksOpenByWorker.get(workerId) ?? false;
-    const toggle = (workerId: string) => { tasksOpenByWorker.set(workerId, !isOpen(workerId)); bump((n) => n + 1); };
-    // Tasks wear the same three-state mark as sessions: in progress, done, needs a person.
-    const taskTone = taskRowTone;
-    const needsPerson = hasTaskAttention;
-    const unassigned = tasksOf(null);
-    const hubLine = describeLmcSessionStatus(group.hub, now);
-    const hubUnread = useSessionUnread(group.hub.id);
-    const hubTone = hubLine.tone === 'idle' && hubUnread ? 'done' : hubLine.tone;
-
-    // Collapsing a hub hides its workers the way a device group hides its rows:
-    // same animation, same chevron, so the two levels behave alike.
-    const [collapsed, setCollapsed] = React.useState(() => (forceExpanded ? false : (hubCollapsedById.get(group.hub.id) ?? true)));
-    const effectiveCollapsed = forceExpanded ? false : collapsed;
-    const [bodyHeight, setBodyHeight] = React.useState(0);
-    const [expandedSettled, setExpandedSettled] = React.useState(!effectiveCollapsed);
-    const motion = usePersonalizationMotion();
-    const progress = useSharedValue(effectiveCollapsed ? 0 : 1);
-    React.useEffect(() => {
-        if (effectiveCollapsed) setExpandedSettled(false);
-        progress.value = withTiming(
-            effectiveCollapsed ? 0 : 1,
-            { duration: motionDuration(motion, effectiveCollapsed ? 200 : 260), easing: Easing.out(Easing.cubic) },
-            (done) => { if (done && !effectiveCollapsed) runOnJS(setExpandedSettled)(true); },
-        );
-    }, [effectiveCollapsed, progress, motion]);
-    // Once open the wrapper hands height back, so a dragged row can lift out
-    // of the group without being clipped.
-    const hubBodyStyle = useAnimatedStyle(() => (expandedSettled
-        // 'auto', not an omitted key: Reanimated keeps the last height it
-        // wrote, so a group whose rows were archived kept its old height as
-        // a blank gap until reload.
-        ? { height: 'auto' as const, opacity: 1 }
-        : { height: bodyHeight ? progress.value * bodyHeight : effectiveCollapsed ? 0 : undefined, opacity: progress.value }));
-    const hubChevronStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${-90 + progress.value * 90}deg` }] }));
-    const toggleCollapsed = () => {
-        if (forceExpanded) return;
-        setCollapsed((value) => { hubCollapsedById.set(group.hub.id, !value); return !value; });
-    };
-    const hubRingTone = hubTone === 'working' || hubTone === 'attention' || hubTone === 'done' ? hubTone : null;
-    // One slot, shared: the status mark holds it, and pointing at the row swaps
-    // in the chevron. Without a mark there is nothing to yield to, and off the
-    // web there is no hover at all — either way the chevron simply stays.
-    const showHubChevron = Platform.OS === 'web' ? (headerHovered || headerAnchor !== null || !hubRingTone) : true;
-
-    // Render directly: a nested component type would remount on every ticker
-    // update and reset the user's horizontal scroll position.
-    const renderTaskRows = (tasks: BoardEntry[], indent: number) => (
-        <>
-            {tasks.map((entry) => {
-                return (
-                    <View
-                        key={entry.id}
-                        testID="worker-task-step"
-                        {...(Platform.OS === 'web' ? { dataSet: { sessionSortIgnore: 'true' } } : {})}
-                        style={[styles.taskRow, { marginLeft: indent }]}
-                    >
-                        <HorizontalScrollView testID="worker-task-name-scroll" style={styles.taskScroll} contentContainerStyle={{ alignItems: 'center' }}>
-                            <Text selectable numberOfLines={1} style={styles.taskTitle}>{taskStepName(entry)}</Text>
-                        </HorizontalScrollView>
-                        <View style={{ flexShrink: 0 }}><SessionStatusRing tone={taskTone(entry)} size={10} /></View>
-                    </View>
-                );
-            })}
-        </>
-    );
-
-    return (
-        <View
-            {...(Platform.OS === 'web' ? ({ dataSet: { dropTarget: target } } as any) : {})}
-            style={[styles.hubGroup, hovered && { backgroundColor: colors.brandInk + '14', borderColor: colors.brandInk, borderStyle: 'dashed' }]}
-        >
-            <View {...headerHoverProps}>
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${getSessionName(group.hub)}，${t('lmc.orchestration.hubCount', { n: group.workers.length })}`}
-                    onPress={() => { onNavigate?.(); navigate(group.hub.id); }}
-                    style={({ pressed }) => [styles.hubHeader, (hubSelected || pressed) && { backgroundColor: hubSelected ? colors.rowSelected : theme.colors.surfacePressed }, SESSION_ROW_MENU_STYLE]}
-                    {...headerMenuProps}
-                    {...dragHandleProps}
-                >
-                    {headerHitOverlay}
-                    <View pointerEvents={Platform.OS === 'web' ? 'none' : undefined} style={styles.hubIcon}>
-                        <Ionicons name="disc-outline" size={18} color={colors.brandInk} />
-                    </View>
-                    <View pointerEvents={Platform.OS === 'web' ? 'none' : undefined} style={styles.hubHeaderBody}>
-                        <View style={styles.rowLine}>
-                            <Text numberOfLines={1} style={[styles.hubName, { flexShrink: 1 }, bracketTrim(getSessionName(group.hub))]}>{getSessionName(group.hub)}</Text>
-                        </View>
-                        <View style={styles.rowLine}>
-                            <Ionicons name="laptop-outline" size={12} color={colors.tertiary} />
-                            <Text numberOfLines={1} style={[styles.metaText, { color: colors.tertiary, maxWidth: 96 }]}>{deviceOf(group.hub)}</Text>
-                            {engineOf(group.hub) && <ProviderIcon kind={engineOf(group.hub)} size={12} />}
-                            {hubModel && (
-                                <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.metaText, { color: colors.tertiary, flexShrink: 1 }]}>
-                                    {hubModel}{hubEffort ? ` · ${hubEffort}` : ''}
-                                </Text>
-                            )}
-                            {hubFastMode && <SessionFastModeIcon />}
-                        </View>
-                    </View>
-                    <View pointerEvents={Platform.OS === 'web' ? (showHubChevron ? 'box-none' : 'none') : undefined} style={[styles.dots, Platform.OS === 'web' ? ({ zIndex: 2 } as any) : null]}>
-                        {!showHubChevron && hubRingTone && <SessionStatusRing tone={hubRingTone} size={14} />}
-                        {showHubChevron && (
-                            <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={collapsed ? t('lmc.list.expand') : t('lmc.list.collapse')}
-                                accessibilityState={{ expanded: !collapsed }}
-                                aria-expanded={!collapsed}
-                                onPress={(e) => { e.stopPropagation?.(); toggleCollapsed(); }}
-                                hitSlop={8}
-                                style={({ pressed }) => [styles.hubChevron, pressed && { opacity: 0.6 }]}
-                            >
-                                <Animated.View style={hubChevronStyle}>
-                                    <Ionicons name="chevron-down" size={16} color={theme.colors.textSecondary} />
-                                </Animated.View>
-                            </Pressable>
-                        )}
-                    </View>
-                </Pressable>
-                {Platform.OS === 'web' && (
-                    <SessionActionsPopover anchor={headerAnchor} onClose={closeHeaderMenu} sessionId={group.hub.id} visible={headerAnchor !== null} />
-                )}
-            </View>
-            {hovered && <Text style={[styles.dropHint, { color: colors.brandInk }]}>{t('lmc.orchestration.dropToBind')}</Text>}
-            <Animated.View pointerEvents={collapsed ? 'none' : 'auto'} aria-hidden={collapsed} importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'} style={[{ overflow: expandedSettled ? 'visible' : 'hidden' }, hubBodyStyle]}>
-            <View onLayout={(event) => {
-                const next = Math.round(event.nativeEvent.layout.height);
-                setBodyHeight((current) => (Math.abs(current - next) < 1 ? current : next));
-            }}>
-            <View style={styles.engineGroup}>
-                <SortableSessionRows
-                    groupId={`lmc:hub:${group.hub.id}`}
-                    sessions={group.workers}
-                    highlightInset={28}
-                    ownDropTarget={target}
-                    onDropOn={onDropOn}
-                    renderRow={(session) => {
-                        const tasks = tasksOf(session.id);
-                        const open = isOpen(session.id);
-                        const { modelName, effortName, fastMode } = resolveSessionModelDisplay(session, agentDefaultOverrides, t as any, machines.find(machine => machine.id === session.metadata?.machineId)?.metadata);
-                        const modelSummary = [modelName, effortName].filter(Boolean).join(' · ');
-                        return (
-                            <View key={session.id}>
-                                <SessionRow
-                                    session={session}
-                                    selected={session.id === selectedSessionId}
-                                    now={now}
-                                    onNavigate={onNavigate}
-                                    indent={28}
-                                    alert={needsPerson(tasks)}
-                                    meta={{ device: deviceOf(session), engine: engineOf(session), extras: modelSummary ? [modelSummary] : [], fastMode, toggle: tasks.length ? { open, onToggle: () => toggle(session.id) } : null }}
-                                />
-                                {open && renderTaskRows(tasks, 48)}
-                                {pendingDuty.has(session.id) && (
-                                    <DutyChipRow
-                                        compact
-                                        style={{ paddingHorizontal: 0, marginLeft: 32, marginBottom: 6 }}
-                                        onPick={(duty) => onPickDuty(session.id, duty)}
-                                    />
-                                )}
-                            </View>
-                        );
-                    }}
-                />
-                {group.workers.length > 0 && <View pointerEvents="none" style={[styles.engineGuide, { left: 21 }, { backgroundColor: theme.colors.divider }]} />}
-            </View>
-            {unassigned.length > 0 && (
-                <>
-                    <Text style={[styles.metaText, { color: colors.tertiary, paddingLeft: 48, paddingTop: 6 }]}>{t('lmc.orchestration.unassigned')}</Text>
-                    {renderTaskRows(unassigned, 48)}
-                </>
-            )}
-            {group.workers.length === 0 && !hovered && (
-                <Text style={[styles.status, { color: colors.placeholder, paddingLeft: 30, paddingBottom: 8 }]}>{t('lmc.orchestration.dropToBind')}</Text>
             )}
             </View>
             </Animated.View>
@@ -902,89 +646,25 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const [ownQuery, setQuery] = React.useState('');
     const query = controlledQuery ?? ownQuery;
 
-    const hubOrder = useSetting('sessionProjectOrder')['lmc:hubs'];
     const lockedSessionIds = useSetting('lockedSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const lockedUnlocked = useLockedChatsStore((state) => state.unlocked);
     const [archivedOpen, setArchivedOpen] = React.useState(false);
-    const { hubs, groups, archived, lockedSessions } = React.useMemo(() => {
+    const { groups, archived, lockedSessions } = React.useMemo(() => {
         const isArchived = listArchiveRule(machines);
         const lockedSet = new Set(lockedSessionIds);
-        const lockedList = sessions.filter((s) => lockedSet.has(s.id));
-        const unlockedList = sessions.filter((s) => !lockedSet.has(s.id));
+        const nonWorkerSessions = sessions.filter((s) => !isHiddenWorkerSession(s));
+        const lockedList = nonWorkerSessions.filter((s) => lockedSet.has(s.id));
+        const unlockedList = nonWorkerSessions.filter((s) => !lockedSet.has(s.id));
         const q = query.trim().toLowerCase();
         const visible = q ? unlockedList.filter((s) => getSessionName(s).toLowerCase().includes(q) || (s.metadata?.path ?? '').toLowerCase().includes(q)) : unlockedList;
-        const { hubs: splitHubs, rest } = splitHubGroups(visible, hubOrder, isArchived);
-        const built = buildDeviceEngineGroups(rest, machines, { includeArchived: false, isArchived });
+        const built = buildDeviceEngineGroups(visible, machines, { includeArchived: false, isArchived });
         return {
-            hubs: splitHubs,
             groups: q ? built.filter((g) => g.engines.length > 0) : built,
             archived: collectArchivedSessions(visible, isArchived),
             lockedSessions: lockedList,
         };
-    }, [sessions, machines, query, hubOrder, lockedSessionIds]);
-
-    // Workers just bound by a drag, with no duty of their own yet: each row
-    // grows a pick-a-duty chip strip for a few seconds, then gives up
-    // quietly — independently per worker, so two drops landing close
-    // together never clear or clobber each other's offer.
-    const [pendingDuty, setPendingDuty] = React.useState<PendingDutyState>(() => new Map());
-    const pendingDutyTimers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
-    const clearPendingDutyFor = React.useCallback((workerId: string) => {
-        const timer = pendingDutyTimers.current.get(workerId);
-        if (timer) { clearTimeout(timer); pendingDutyTimers.current.delete(workerId); }
-        setPendingDuty((state) => clearPendingDuty(state, workerId));
-    }, []);
-    const armPendingDutyFor = React.useCallback((workerId: string) => {
-        const existing = pendingDutyTimers.current.get(workerId);
-        if (existing) clearTimeout(existing);
-        setPendingDuty((state) => armPendingDuty(state, workerId, Date.now()));
-        pendingDutyTimers.current.set(workerId, setTimeout(() => {
-            pendingDutyTimers.current.delete(workerId);
-            setPendingDuty((state) => clearPendingDuty(state, workerId));
-        }, PENDING_DUTY_MS));
-    }, []);
-    React.useEffect(() => () => {
-        for (const timer of pendingDutyTimers.current.values()) clearTimeout(timer);
-        pendingDutyTimers.current.clear();
-    }, []);
-    const onPickDuty = React.useCallback((workerId: string, duty: string) => {
-        clearPendingDutyFor(workerId);
-        const worker = storage.getState().sessions[workerId];
-        if (!worker) return;
-        sessionUpdateMetadata(workerId, (metadata) => ({
-            ...metadata,
-            summary: { text: applyDutyPrefix(getSessionName(worker), duty), updatedAt: Date.now() },
-        })).catch(reportFailure);
-    }, [clearPendingDutyFor]);
-
-    // A row released over another group. `hub:<id>` binds it as that hub's
-    // worker — freshly bound and unnamed, it offers a duty pick right under
-    // its new row. `ungroup` releases a worker back to its device; unbinding
-    // takes effect at once, with an undo toast rather than a confirm, since
-    // it is reversible for as long as the toast is up.
-    const onDropOn = React.useCallback((sessionId: string, target: string) => {
-        const dragged = storage.getState().sessions[sessionId];
-        const orchestration = dragged?.metadata?.orchestration;
-        const role = orchestration?.role;
-        void (async () => {
-            try {
-                if (target.startsWith('hub:')) {
-                    const hubId = target.slice(4);
-                    if (hubId === sessionId) return;
-                    if (role === 'hub') { Modal.alert(t('lmc.orchestration.failed'), t('lmc.orchestration.cannotBindHub')); return; }
-                    await bindWorker(hubId, sessionId, 'manual');
-                    if (!parseDutyPrefix(getSessionName(dragged!))) armPendingDutyFor(sessionId);
-                } else if (target === 'ungroup' && orchestration?.role === 'worker') {
-                    const hubId = orchestration.hub.sessionId;
-                    await unbindWorker(sessionId);
-                    showUndoToast(t('lmc.orchestration.toastUnbound', { name: getSessionName(dragged!) }), () => bindWorker(hubId, sessionId, 'manual'));
-                }
-            } catch (error) {
-                Modal.alert(t('lmc.orchestration.failed'), error instanceof Error ? error.message : String(error));
-            }
-        })();
-    }, [armPendingDutyFor]);
+    }, [sessions, machines, query, lockedSessionIds]);
 
     const anyWorking = React.useMemo(() => sessions.some((s) => s.thinking && s.presence === 'online'), [sessions]);
     const now = useTicker(anyWorking);
@@ -1023,34 +703,12 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         ))}
                     </View>
                 )}
-                {isDataReady && groups.length === 0 && hubs.length === 0 && (
+                {isDataReady && groups.length === 0 && (
                     <Text style={styles.empty}>{query ? t('lmc.list.noMatches') : t('lmc.list.noDevices')}</Text>
                 )}
-                {isDataReady && hubs.length > 0 && (
-                    <SortableHubGroups
-                        storageKey="lmc:hubs"
-                        items={hubs}
-                        getId={(group) => group.hub.id}
-                        renderItem={(group, dragHandleProps) => (
-                            <HubSection
-                                key={`hub:${group.hub.id}`}
-                                group={group}
-                                machines={machines}
-                                selectedSessionId={selectedSessionId}
-                                now={now}
-                                onNavigate={onNavigate}
-                                onDropOn={onDropOn}
-                                dragHandleProps={dragHandleProps}
-                                pendingDuty={pendingDuty}
-                                onPickDuty={onPickDuty}
-                                forceExpanded={Boolean(query.trim())}
-                            />
-                        )}
-                    />
-                )}
-                <View {...(Platform.OS === 'web' ? ({ dataSet: { dropTarget: 'ungroup' } } as any) : {})}>
+                <View>
                 {isDataReady && groups.map((group) => (
-                    <DeviceSection key={group.machineId ?? 'unknown'} group={group} selectedSessionId={selectedSessionId} now={now} onNavigate={onNavigate} onDropOn={onDropOn} forceExpanded={Boolean(query.trim())} />
+                    <DeviceSection key={group.machineId ?? 'unknown'} group={group} selectedSessionId={selectedSessionId} now={now} onNavigate={onNavigate} forceExpanded={Boolean(query.trim())} />
                 ))}
                 </View>
                 {archived.length > 0 && (

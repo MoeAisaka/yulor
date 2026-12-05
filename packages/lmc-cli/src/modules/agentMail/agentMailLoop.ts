@@ -7,7 +7,9 @@ import { boardUpdate } from '@/modules/orchestration/board';
 import { formatReportEnvelope, parseEnvelope } from '@/modules/orchestration/envelope';
 import { applyWorkerConfig, configDirectives, hasConfig, isConfigMail, WorkerConfigValidationError, type WorkerConfig } from '@/modules/orchestration/workerConfig';
 import type { Metadata } from '@/api/types';
-import { acknowledgeProcessedMail, processReliableMail } from './reliableInbox';
+import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecycleEvent } from './reliableInbox';
+import { createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
+import { configuration } from '@/configuration';
 
 const POLL_MS = 10_000;
 
@@ -24,8 +26,20 @@ const POLL_MS = 10_000;
  * request per tick and nothing else.
  */
 export function startAgentMail(session: ApiSessionClient, token: string, describe: () => AgentDescriptor,
-    validateConfig?: (config: WorkerConfig, metadata: Metadata) => Promise<void>) {
+    validateConfig?: (config: WorkerConfig, metadata: Metadata) => Promise<void>,
+    autoArchiveOptions?: { isBusy?: () => boolean; onArchiveExit?: () => void }) {
     const mail = new AgentMailClient(token, session.sessionId);
+    const autoArchive: WorkerAutoArchiveController = createWorkerAutoArchive({
+        session,
+        token,
+        serverUrl: configuration.serverUrl,
+        isBusy: autoArchiveOptions?.isBusy,
+        onArchiveExit: autoArchiveOptions?.onArchiveExit,
+    });
+    const handleLifecycleEvent = (event: ReliableMailLifecycleEvent) => {
+        if (event === 'review-accepted') autoArchive.scheduleAfterAccepted();
+        else autoArchive.cancel(event);
+    };
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let inFlightTick: Promise<void> | null = null;
@@ -99,7 +113,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 for (const message of await mail.receive()) {
                     if (stopped) break;
                     if (reliable) {
-                        try { await processReliableMail(session, mail, message, validateConfig, () => !stopped); }
+                        try { await processReliableMail(session, mail, message, validateConfig, () => !stopped, handleLifecycleEvent); }
                         catch { logger.debug('[agent-mail] Processing is unconfirmed; retain this mail and its persistent identity'); }
                         continue;
                     }
@@ -139,8 +153,12 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                         // Store/notify only. A review or configuration is not a
                         // fresh assignment and must not bill another model turn.
                         session.sendSessionEvent({ type: 'message', message: message.text });
+                        if (envelope?.kind === 'review') {
+                            handleLifecycleEvent(envelope.status === 'accepted' ? 'review-accepted' : 'review-rejected');
+                        }
                     } else {
                         session.sendUserTextMessage(formatIncomingMail(message, relation), undefined);
+                        handleLifecycleEvent(relation === 'hub' && envelope?.kind === 'task' ? 'task' : 'user');
                     }
                     if (projectionError) throw projectionError;
                     } catch (error) {
@@ -204,9 +222,11 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
 
     return {
         mail,
+        autoArchive,
         pollNow: tick,
         stop: () => {
             stopped = true;
+            autoArchive.stop();
             session.setHubRequestHandler?.(null);
             if (timer) clearTimeout(timer);
         },

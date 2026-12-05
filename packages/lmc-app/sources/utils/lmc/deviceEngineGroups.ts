@@ -52,13 +52,22 @@ export function machineAgentVersion(machine: Machine | undefined): string | null
 
 export { isArchivedForList };
 
+/**
+ * Bound worker sessions render inline inside their Hub's conversation stream
+ * and auto-archive when done; keep them hidden from both active and archived
+ * sidebar session lists so the user stays in one clean conversation list.
+ */
+export function isHiddenWorkerSession(session: Session): boolean {
+    return session.metadata?.orchestration?.role === 'worker';
+}
+
 /** Archived sessions, newest first, for the collapsed section under the device groups. */
 export function collectArchivedSessions(sessions: Session[], isArchived: (session: Session) => boolean = isArchivedForList): Session[] {
     // lastMessageSentAt is local to the sending device. Only shared fields
     // can determine the archive order consistently on phone and desktop.
     const activityAt = (session: Session) => session.metadata?.lastMeaningfulMessageAt ?? session.createdAt;
     return sessions
-        .filter((s) => !s.metadata?.isSideChat && isArchived(s))
+        .filter((s) => !s.metadata?.isSideChat && !isHiddenWorkerSession(s) && isArchived(s))
         .sort((a, b) => activityAt(b) - activityAt(a) || compareStableIds(a.id, b.id));
 }
 
@@ -91,6 +100,7 @@ export function buildDeviceEngineGroups(
     const buckets = new Map<string | null, Map<LmcEngineKey, Session[]>>();
     for (const session of sessions) {
         if (session.metadata?.isSideChat && !session.shared) continue;
+        if (isHiddenWorkerSession(session)) continue;
         if (!options.includeArchived && (options.isArchived ?? isArchivedForList)(session)) continue;
         const machineId = session.shared ? SHARED_GROUP : session.metadata?.machineId ?? null;
         const engines = buckets.get(machineId) ?? new Map<LmcEngineKey, Session[]>();
