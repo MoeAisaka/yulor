@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.87 — Visual & Motion Polish (Fluid Streaming, Bottom Search, Dual-Tier `+` Sheet, Collapsing Settings) + Minimalist Prompt Assistant Redesign",
+  "latestTitle": "Yulor 2.0.88 — Fix Account Menu Open/Close Misalignment & Async Segmented Tab Pill Pop-In",
   "entries": [
+    {
+      "title": "Yulor 2.0.88 — Fix Account Menu Open/Close Misalignment & Async Segmented Tab Pill Pop-In",
+      "summary": "2026-12-06 · Eliminated horizontal drift and double-card misalignment when opening or closing the Account Menu over the phone drawer or desktop sidebar, and fixed Frame-0 segmented pill delay and scaled panel height jitter.",
+      "markdown": "- **Pixel-Locked Account Menu Motion**: Moved `AccountMenuLayer` enter/exit transitions from the full-viewport wrapper directly onto the positioned menu card; flush mobile drawer panels now slide purely vertically with zero horizontal scale drift, while desktop popovers scale cleanly from their bottom-left anchor.\n- **Instant Frame-0 Segmented Tab Indicator**: Switched Web `SegmentedTabs` active pill sizing and offset to synchronous CSS `calc(...)`, removing the async `onLayout` delay that caused the active white pill to pop in late.\n- **Unscaled Tab Panel Height Measurement**: Updated `StableTabPanels` to measure unscaled layout `offsetHeight` instead of `getBoundingClientRect().height` and arm height transitions only after initial mount, preventing transient height bounce inside opening popovers."
+    },
     {
       "title": "Yulor 2.0.87 — Visual & Motion Polish (Fluid Streaming, Bottom Search, Dual-Tier `+` Sheet, Collapsing Settings) + Minimalist Prompt Assistant Redesign",
       "summary": "2026-12-06 · Kept Yulor's clean unified elevated surface design while adding message launch & streaming reveal motion, tidied mobile header capsules, ambient new-session canvas mist, thumb-zone bottom search, dual-tier `+` composer sheet, collapsing Settings title with soft grouped cards, and a minimalist Prompt Assistant redesign.",

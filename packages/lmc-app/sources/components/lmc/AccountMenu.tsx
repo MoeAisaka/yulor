@@ -19,6 +19,7 @@ import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useProfile } from '@/sync/storage';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
+import { popoverMotionDataSet, usePopoverPresence, type PopoverPhase } from './PopoverPresence';
 
 export interface AccountMenuAnchor {
     x: number;
@@ -84,10 +85,21 @@ const AccountMenuQuotaSection = React.memo(function AccountMenuQuotaSection() {
 });
 
 /**
- * The account popover behind the sidebar avatar row (desktop). Shown through
- * the modal layer so the backdrop closes it; positioned just above the row.
+ * The account popover behind the sidebar avatar row (desktop) or phone drawer.
+ * Motion styles/attributes are attached directly to the positioned card (never
+ * a full-screen wrapper) so left/right edges stay locked to the trigger card.
  */
-export function AccountMenu({ anchor, onClose }: { anchor: AccountMenuAnchor; onClose?: () => void }) {
+export function AccountMenu({
+    anchor,
+    onClose,
+    webMotionPhase,
+    nativeMotionStyle,
+}: {
+    anchor: AccountMenuAnchor;
+    onClose?: () => void;
+    webMotionPhase?: PopoverPhase;
+    nativeMotionStyle?: any;
+}) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const auth = useAuth();
@@ -118,12 +130,24 @@ export function AccountMenu({ anchor, onClose }: { anchor: AccountMenuAnchor; on
         try { await auth.logout(); } catch { Modal.alert(t('lmc.menu.signOutFailed'), t('lmc.menu.retryHint')); }
     });
 
-    // The modal layer centres its child; a window-sized root makes absolute coordinates match the screen.
-    return (
-        <View style={{ width: windowWidth, height }} pointerEvents="box-none">
-            <View
-                style={[styles.menu, { left, width: menuWidth, maxHeight, bottom, borderRadius: anchor.cardRadius ?? 24 }]}
-            >
+    const isFlushDrawerPanel = anchor.panelTop !== undefined;
+    const webPopoverMotion = Platform.OS === 'web' && webMotionPhase
+        ? popoverMotionDataSet(webMotionPhase, isFlushDrawerPanel ? 'bottom-center' : 'bottom-left', 'up')
+        : undefined;
+    const cardDataSet = webPopoverMotion
+        ? {
+            dataSet: {
+                ...webPopoverMotion.dataSet,
+                ...(isFlushDrawerPanel ? { flush: 'true' } : {}),
+            },
+        }
+        : {};
+    const cardPositionStyle = [
+        styles.menu,
+        { left, width: menuWidth, maxHeight, bottom, borderRadius: anchor.cardRadius ?? 24 },
+    ];
+    const cardBody = (
+        <>
                 {/* Keep content at its original 12px inset, with the overlay scrollbar
                     in the outer 8px lane instead of on top of quota cards. */}
                 <ScrollView testID="account-menu-scroll" showsVerticalScrollIndicator style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 2 }}>
@@ -153,7 +177,21 @@ export function AccountMenu({ anchor, onClose }: { anchor: AccountMenuAnchor; on
                 <View style={styles.divider} />
                 <AccountMenuItem icon="log-out-outline" label={t('lmc.menu.signOut')} onPress={logout} destructive />
                 </ScrollView>
-            </View>
+        </>
+    );
+
+    // The modal layer centres its child; a full-viewport root keeps absolute coordinates matching measureInWindow.
+    return (
+        <View style={{ width: windowWidth, height }} pointerEvents="box-none">
+            {nativeMotionStyle ? (
+                <Animated.View testID="account-menu-card" style={[...cardPositionStyle, nativeMotionStyle]}>
+                    {cardBody}
+                </Animated.View>
+            ) : (
+                <View testID="account-menu-card" {...(cardDataSet as any)} style={cardPositionStyle}>
+                    {cardBody}
+                </View>
+            )}
         </View>
     );
 }
@@ -163,37 +201,76 @@ export function openAccountMenu(anchor: AccountMenuAnchor) {
 }
 
 /**
- * Hosts the popover above everything on desktop: a transparent scrim that
- * closes on click, and the menu sliding up from the avatar row.
+ * Hosts the popover above everything on desktop and mobile web: a transparent
+ * scrim that closes on click, and the menu animating directly on its own card
+ * bounds so it never drifts horizontally off the left sidebar / phone drawer.
  */
 export function AccountMenuLayer() {
     const anchor = useAccountMenu((s) => s.anchor);
     const close = useAccountMenu((s) => s.close);
-    const [shown, setShown] = React.useState<AccountMenuAnchor | null>(null);
+    const lastAnchorRef = React.useRef<AccountMenuAnchor | null>(null);
+    if (anchor) {
+        lastAnchorRef.current = anchor;
+    }
+
+    // Web path: pure GPU CSS transitions anchored directly to the menu card.
+    const webPresence = usePopoverPresence(Platform.OS === 'web' && Boolean(anchor), 145);
+
+    // Native path: Reanimated timing applied directly to the card (not the full-screen wrapper).
+    const [nativeShown, setNativeShown] = React.useState<AccountMenuAnchor | null>(null);
     const progress = useSharedValue(0);
     React.useEffect(() => {
+        if (Platform.OS === 'web') return;
         if (anchor) {
-            setShown(anchor);
+            setNativeShown(anchor);
             progress.value = 0;
             progress.value = withTiming(1, { duration: 200, easing: Easing.out(Easing.cubic) });
-        } else if (shown) {
-            progress.value = withTiming(0, { duration: 140, easing: Easing.in(Easing.cubic) }, (done) => { if (done) runOnJS(setShown)(null); });
+        } else if (nativeShown) {
+            progress.value = withTiming(0, { duration: 140, easing: Easing.in(Easing.cubic) }, (done) => { if (done) runOnJS(setNativeShown)(null); });
         }
     }, [anchor]);
-    const style = useAnimatedStyle(() => ({
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || !anchor || typeof document === 'undefined') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                close();
+            }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+    }, [anchor, close]);
+
+    const nativeFlush = Boolean((anchor ?? nativeShown)?.panelTop !== undefined);
+    const nativeCardStyle = useAnimatedStyle(() => ({
         opacity: progress.value,
-        transform: [
-            { translateY: (1 - progress.value) * 10 },
-            { scale: 0.955 + progress.value * 0.045 },
-        ],
+        transform: nativeFlush
+            ? [{ translateY: (1 - progress.value) * 10 }]
+            : [
+                { translateY: (1 - progress.value) * 8 },
+                { scale: 0.96 + progress.value * 0.04 },
+            ],
     }));
-    if (!shown) return null;
+
+    if (Platform.OS === 'web') {
+        const activeAnchor = anchor ?? lastAnchorRef.current;
+        if (!webPresence.mounted || !activeAnchor) return null;
+        return (
+            <View
+                pointerEvents={webPresence.phase === 'closing' ? 'none' : 'auto'}
+                style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 3000 }}
+            >
+                <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.menu.close')} onPress={close} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+                <AccountMenu anchor={activeAnchor} onClose={close} webMotionPhase={webPresence.phase} />
+            </View>
+        );
+    }
+
+    if (!nativeShown) return null;
     return (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 3000 }}>
             <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.menu.close')} onPress={close} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
-            <Animated.View style={[{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }, style]} pointerEvents="box-none">
-                <AccountMenu anchor={shown} onClose={close} />
-            </Animated.View>
+            <AccountMenu anchor={nativeShown} onClose={close} nativeMotionStyle={nativeCardStyle} />
         </View>
     );
 }

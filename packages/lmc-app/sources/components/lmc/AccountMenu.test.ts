@@ -150,7 +150,7 @@ vi.mock('@/text', () => ({
     }[key] ?? key),
 }));
 
-import { AccountMenu } from './AccountMenu';
+import { AccountMenu, AccountMenuLayer, useAccountMenu } from './AccountMenu';
 import AccountSettings from '@/app/(app)/settings/account';
 import { AboutPane } from './settings/AboutPane';
 import { Switch } from '@/components/Switch';
@@ -221,6 +221,40 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(memberTitles).toContain('我的共享');
         expect(memberTitles).not.toContain('成员与权限');
         await act(async () => memberTree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('anchors Web motion directly to account-menu-card with flush vertical mode inside phone drawer', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        useAccountMenu.getState().close();
+        let tree: any;
+        await act(async () => {
+            useAccountMenu.getState().open({ x: 12, y: 660, width: 310, panelTop: 96, cardRadius: 24 });
+            tree = create(React.createElement(AccountMenuLayer));
+        });
+        const card = tree.root.findByProps({ testID: 'account-menu-card' });
+        expect(card.props.dataSet).toMatchObject({
+            yulorPopover: 'true',
+            dir: 'up',
+            origin: 'bottom-center',
+            flush: 'true',
+        });
+
+        await act(async () => {
+            useAccountMenu.getState().open({ x: 12, y: 700, width: 280, cardRadius: 16 });
+        });
+        const desktopCard = tree.root.findByProps({ testID: 'account-menu-card' });
+        expect(desktopCard.props.dataSet).toMatchObject({
+            yulorPopover: 'true',
+            dir: 'up',
+            origin: 'bottom-left',
+        });
+        expect(desktopCard.props.dataSet.flush).toBeUndefined();
+
+        await act(async () => {
+            useAccountMenu.getState().close();
+            tree.unmount();
+        });
         vi.unstubAllGlobals();
     });
 });

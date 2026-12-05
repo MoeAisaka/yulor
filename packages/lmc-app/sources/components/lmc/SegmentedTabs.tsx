@@ -23,13 +23,28 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
     const { theme } = useUnistyles();
     const motion = usePersonalizationMotion();
     const [width, setWidth] = React.useState(0);
+    const [webTransitionReady, setWebTransitionReady] = React.useState(false);
     const refs = React.useRef<Array<View | null>>([]);
+    const count = Math.max(1, items.length);
     const index = Math.max(0, items.findIndex(item => item.value === selected));
-    const segmentWidth = Math.max(0, (width - 6 - 4 * (items.length - 1)) / items.length);
+    const segmentWidth = Math.max(0, (width - 6 - 4 * (count - 1)) / count);
+    const duration = motionDuration(motion, 200);
     const progress = useDerivedValue(() => withTiming(index, {
-        duration: motionDuration(motion, 200), easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System,
-    }), [index, motion]);
+        duration, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System,
+    }), [index, duration]);
     const indicatorStyle = useAnimatedStyle(() => ({ transform: [{ translateX: progress.value * (segmentWidth + 4) }] }));
+
+    // Arm the Web CSS slide transition only after initial mount so the active
+    // pill renders at its exact Frame-0 width & position without waiting for onLayout.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        if (typeof requestAnimationFrame !== 'function') {
+            setWebTransitionReady(true);
+            return;
+        }
+        const id = requestAnimationFrame(() => setWebTransitionReady(true));
+        return () => cancelAnimationFrame(id);
+    }, []);
 
     const keyDown = (event: React.KeyboardEvent, current: number) => {
         let next: number;
@@ -43,10 +58,32 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
         onSelect(items[next].value);
     };
 
-    return <View accessibilityRole="tablist" testID={testID} onLayout={event => setWidth(event.nativeEvent.layout.width)}
+    return <View accessibilityRole="tablist" testID={testID} onLayout={Platform.OS === 'web' ? undefined : event => setWidth(event.nativeEvent.layout.width)}
         style={{ flexDirection: 'row', gap: 4, padding: 3, borderRadius: 12, backgroundColor: theme.colors.surfaceHigh }}>
-        <Animated.View pointerEvents="none" testID={testID ? `${testID}-indicator` : undefined}
-            style={[{ position: 'absolute', left: 3, top: 3, bottom: 3, width: segmentWidth, borderRadius: 9, backgroundColor: theme.colors.surface }, indicatorStyle]} />
+        {Platform.OS === 'web' ? (
+            <div
+                aria-hidden="true"
+                data-testid={testID ? `${testID}-indicator` : undefined}
+                style={{
+                    position: 'absolute',
+                    left: 3,
+                    top: 3,
+                    bottom: 3,
+                    pointerEvents: 'none',
+                    width: `calc((100% - ${6 + 4 * (count - 1)}px) / ${count})`,
+                    borderRadius: 9,
+                    backgroundColor: theme.colors.surface,
+                    transform: `translateX(calc(${index * 100}% + ${index * 4}px))`,
+                    transition: webTransitionReady && duration > 0
+                        ? `transform ${duration}ms cubic-bezier(.215, .61, .355, 1)`
+                        : 'none',
+                    willChange: 'transform',
+                }}
+            />
+        ) : (
+            <Animated.View pointerEvents="none" testID={testID ? `${testID}-indicator` : undefined}
+                style={[{ position: 'absolute', left: 3, top: 3, bottom: 3, width: segmentWidth, borderRadius: 9, backgroundColor: theme.colors.surface }, indicatorStyle]} />
+        )}
         {items.map((item, i) => <InteractionPressable key={item.value} ref={node => { refs.current[i] = node; }}
             interaction="none" dataSet={{ 'yulor-tab': 'true' }}
             nativeID={idPrefix ? `${idPrefix}-tab-${item.value}` : undefined}
@@ -78,20 +115,35 @@ export function StableTabPanels<T extends string>({ items, selected, idPrefix, t
     const index = Math.max(0, items.findIndex(item => item.value === selected));
     const activePanel = React.useRef<HTMLDivElement | null>(null);
     const [activeHeight, setActiveHeight] = React.useState<number>();
+    const [heightTransitionReady, setHeightTransitionReady] = React.useState(false);
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || !fitContent || !activePanel.current) return;
         const panel = activePanel.current;
-        const measure = () => setActiveHeight(panel.getBoundingClientRect().height);
+        // Read unscaled layout height (offsetHeight) rather than getBoundingClientRect().height
+        // so opening inside a scaled popover never captures a shrunk transient height.
+        const measure = () => {
+            const next = panel.offsetHeight || panel.scrollHeight || panel.getBoundingClientRect().height;
+            if (next > 0) setActiveHeight(next);
+        };
         measure();
         if (typeof ResizeObserver === 'undefined') return;
         const observer = new ResizeObserver(measure);
         observer.observe(panel);
         return () => observer.disconnect();
     }, [selected, fitContent]);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || !fitContent) return;
+        if (typeof requestAnimationFrame !== 'function') {
+            setHeightTransitionReady(true);
+            return;
+        }
+        const id = requestAnimationFrame(() => setHeightTransitionReady(true));
+        return () => cancelAnimationFrame(id);
+    }, [fitContent]);
     if (Platform.OS !== 'web') return <View>{items[index]?.children}</View>;
     const duration = motionDuration(motion, 200);
     return <div data-testid={testID} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', alignItems: 'start', minWidth: 0, overflow: 'hidden',
-        height: fitContent ? activeHeight : undefined, transition: fitContent ? `height ${duration}ms cubic-bezier(.215,.61,.355,1)` : undefined }}>
+        height: fitContent ? activeHeight : undefined, transition: fitContent && heightTransitionReady && duration > 0 ? `height ${duration}ms cubic-bezier(.215,.61,.355,1)` : undefined }}>
         {items.map((item, i) => <div key={item.value} ref={i === index ? activePanel : undefined} id={`${idPrefix}-panel-${item.value}`} role="tabpanel" aria-labelledby={`${idPrefix}-tab-${item.value}`}
             aria-hidden={selected !== item.value} inert={selected !== item.value}
             style={{ gridArea: '1 / 1', width: '100%', minWidth: 0, boxSizing: 'border-box', pointerEvents: selected === item.value ? 'auto' : 'none',
