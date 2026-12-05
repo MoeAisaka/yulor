@@ -119,8 +119,9 @@ const HubWorkersDialog = React.memo(function HubWorkersDialog({
             title={isZh ? `本会话执行节点 (${workers.length})` : `Session Workers (${workers.length})`}
             onClose={onClose}
             maxWidth={500}
+            fitContent
         >
-            <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={styles.dialogBody}>
+            <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={styles.dialogBody}>
                 <Text style={[styles.dialogHint, { color: theme.colors.textSecondary }]}>
                     {isZh
                         ? (workingCount > 0

@@ -101,6 +101,7 @@ export const CustomCliEnginesDialog = React.memo(function CustomCliEnginesDialog
     }, [reload, selectedMachineId]);
 
     const inputStyle = {
+        minWidth: 0,
         height: 36,
         borderRadius: 9,
         borderWidth: 1,
@@ -114,7 +115,7 @@ export const CustomCliEnginesDialog = React.memo(function CustomCliEnginesDialog
 
     return (
         <UtilityDialog title={zh ? '自定义 CLI 引擎插件槽位' : 'Custom CLI Agent Engines'} onClose={onClose} maxWidth={700}>
-            <ScrollView style={{ maxHeight: 580 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
                 <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {zh
                         ? '除内置的 Claude Code / Codex / Antigravity 外，可在宿主机注册 Qwen Code、Kimi CLI、OpenCode、Gemini CLI 或任意自定义终端 Agent（配置保存在宿主机 ~/.lmc/custom-engines.json）。'
@@ -167,7 +168,7 @@ export const CustomCliEnginesDialog = React.memo(function CustomCliEnginesDialog
                                     return (
                                         <View key={preset.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surfaceHigh }}>
                                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                                     <Text style={{ ...Typography.default('semiBold'), fontSize: 13.5, color: theme.colors.text }}>
                                                         {preset.name}
                                                     </Text>
@@ -241,13 +242,13 @@ export const CustomCliEnginesDialog = React.memo(function CustomCliEnginesDialog
                             <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: theme.colors.text }}>
                                 {zh ? '添加自定义终端 Agent 命令' : 'Add Custom CLI Command'}
                             </Text>
-                            <View style={{ flexDirection: 'row', gap: 8 }}>
-                                <TextInput value={idDraft} onChangeText={setIdDraft} placeholder={zh ? 'ID（如 my-cli）' : 'ID (e.g. my-cli)'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flex: 1 }]} />
-                                <TextInput value={nameDraft} onChangeText={setNameDraft} placeholder={zh ? '显示名称' : 'Display name'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flex: 1 }]} />
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                <TextInput value={idDraft} onChangeText={setIdDraft} placeholder={zh ? 'ID（如 my-cli）' : 'ID (e.g. my-cli)'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 }]} />
+                                <TextInput value={nameDraft} onChangeText={setNameDraft} placeholder={zh ? '显示名称' : 'Display name'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 }]} />
                             </View>
-                            <View style={{ flexDirection: 'row', gap: 8 }}>
-                                <TextInput value={cmdDraft} onChangeText={setCmdDraft} placeholder={zh ? '可执行命令（如 qwen）' : 'Binary command'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flex: 1 }]} />
-                                <TextInput value={argsDraft} onChangeText={setArgsDraft} placeholder={zh ? '默认参数（可选，空格分隔）' : 'Args (optional)'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flex: 1 }]} />
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                <TextInput value={cmdDraft} onChangeText={setCmdDraft} placeholder={zh ? '可执行命令（如 qwen）' : 'Binary command'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 }]} />
+                                <TextInput value={argsDraft} onChangeText={setArgsDraft} placeholder={zh ? '默认参数（可选，空格分隔）' : 'Args (optional)'} placeholderTextColor={theme.colors.textSecondary} style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 }]} />
                             </View>
                             <Pressable
                                 disabled={!idDraft.trim() || !nameDraft.trim() || !cmdDraft.trim() || saving}

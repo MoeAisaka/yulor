@@ -72,7 +72,7 @@ describe('orchestrationTools', () => {
         })).toBeNull();
     });
 
-    it('flags Living Desk & plumbing calls as standalone while keeping review_report and normal MCP tools grouped', () => {
+    it('flags Living Desk & report/mail envelopes as standalone while keeping spawn_worker, await_report, review_report and normal MCP tools grouped', () => {
         expect(isStandaloneOrchestrationToolCall(makeToolMsg('call_mcp_tool', {
             ServerName: 'lmc',
             ToolName: 'assign_task',
@@ -80,9 +80,19 @@ describe('orchestrationTools', () => {
         }))).toBe(true);
         expect(isStandaloneOrchestrationToolCall(makeToolMsg('call_mcp_tool', {
             ServerName: 'lmc',
+            ToolName: 'report_task',
+            Arguments: { id: 't1', status: 'done', summary: 'Shipped' },
+        }))).toBe(true);
+        expect(isStandaloneOrchestrationToolCall(makeToolMsg('call_mcp_tool', {
+            ServerName: 'lmc',
             ToolName: 'spawn_worker',
             Arguments: { duty: '视觉' },
-        }))).toBe(true);
+        }))).toBe(false);
+        expect(isStandaloneOrchestrationToolCall(makeToolMsg('call_mcp_tool', {
+            ServerName: 'lmc',
+            ToolName: 'await_report',
+            Arguments: { id: 't1' },
+        }))).toBe(false);
         expect(isStandaloneOrchestrationToolCall(makeToolMsg('call_mcp_tool', {
             ServerName: 'lmc',
             ToolName: 'review_report',

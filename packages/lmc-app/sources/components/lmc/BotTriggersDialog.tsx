@@ -158,7 +158,7 @@ export const BotTriggersDialog = React.memo(function BotTriggersDialog({ onClose
 
     return (
         <UtilityDialog title={zh ? '外部事件触发器（Webhook / 机器人）' : 'External Event Bot Triggers'} onClose={onClose} maxWidth={760}>
-            <ScrollView style={{ maxHeight: 620 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
                 <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {zh
                         ? '接收钉钉机器人、云效或 GitHub Webhook 签名事件，自动在指定宿主机拉起隔离 Worktree（自动执行 yulor.yaml）与 Agent 会话，实时同步执行进度与结果。'
@@ -328,7 +328,7 @@ export const BotTriggersDialog = React.memo(function BotTriggersDialog({ onClose
                             <Text numberOfLines={1} style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
                                 {`${tr.directory} · ${zh ? '累计触发' : 'Runs'}: ${tr.triggerCount}`}
                             </Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 2 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingTop: 2 }}>
                                 <Pressable onPress={() => { void copyText(tr.webhookUrl, 'Webhook URL'); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 7, borderWidth: 1, borderColor: theme.colors.divider }}>
                                     <Text style={{ fontSize: 11.5, color: theme.colors.text }}>{zh ? '复制 URL' : 'Copy URL'}</Text>
                                 </Pressable>

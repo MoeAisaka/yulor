@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -97,6 +97,8 @@ const styles = StyleSheet.create((theme) => ({
     },
     hintText: {
         flex: 1,
+        flexShrink: 1,
+        minWidth: 0,
         fontSize: 12,
         color: theme.colors.textSecondary,
         ...Typography.default(),
@@ -113,6 +115,8 @@ const styles = StyleSheet.create((theme) => ({
     },
     actionText: {
         flex: 1,
+        flexShrink: 1,
+        minWidth: 0,
         fontSize: 12.5,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
@@ -277,6 +281,12 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
         <View style={styles.pane} testID="desktop-split-pane">
             {tabCount > 1 && (
                 <View style={styles.tabsRow}>
+                    <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        style={{ flex: 1, minWidth: 0 }}
+                        contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                    >
                     {hasSplitSession && (
                         <Pressable
                             accessibilityRole="tab"
@@ -373,6 +383,7 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
                             </Text>
                         </Pressable>
                     )}
+                    </ScrollView>
                 </View>
             )}
 

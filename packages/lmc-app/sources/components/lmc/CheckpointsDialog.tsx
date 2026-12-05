@@ -144,7 +144,7 @@ export const CheckpointsDialog = React.memo(function CheckpointsDialog({
             maxWidth={720}
             testID="checkpoints-dialog"
         >
-            <View style={{ padding: 14, gap: 12, maxHeight: 560 }}>
+            <View style={{ flex: 1, minHeight: 0, padding: 14, gap: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <TextInput
                         value={label}
@@ -154,6 +154,7 @@ export const CheckpointsDialog = React.memo(function CheckpointsDialog({
                         onSubmitEditing={handleCreate}
                         style={{
                             flex: 1,
+                            minWidth: 0,
                             height: 36,
                             borderRadius: 10,
                             borderWidth: 1,
@@ -215,7 +216,7 @@ export const CheckpointsDialog = React.memo(function CheckpointsDialog({
                         </Text>
                     </View>
                 ) : (
-                    <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+                    <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
                         {checkpoints.map((cp) => {
                             const isExpanded = expandedDiffId === cp.id;
                             const diffEntry = diffCache[cp.id];
@@ -233,8 +234,8 @@ export const CheckpointsDialog = React.memo(function CheckpointsDialog({
                                         gap: 8,
                                     }}
                                 >
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                        <View style={{ flex: 1, gap: 3 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                                 <Text style={{ ...Typography.default('semiBold'), fontSize: 13.5, color: theme.colors.text }}>
                                                     {cp.label}

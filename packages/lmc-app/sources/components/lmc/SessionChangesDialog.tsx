@@ -9,7 +9,7 @@ export function SessionChangesDialog({ sessionId, onClose }: { sessionId: string
     useGitStatusFiles(sessionId);
     const [controls, setControls] = React.useState<React.ReactNode>(null);
     return <UtilityDialog title={t('lmc.dialogs.sessionChanges')} onClose={onClose} maxWidth={1100} testID="session-changes-dialog">
-        <View style={{ padding: 12, flexDirection: 'row', justifyContent: 'flex-end' }}>{controls}</View>
+        {controls ? <View style={{ padding: 12, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>{controls}</View> : null}
         <AllFilesDiffView sessionId={sessionId} onHeaderRightSlotChange={setControls} onAfterSendComments={onClose} />
     </UtilityDialog>;
 }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, ActivityIndicator, Platform, ScrollView } from 'react-native';
+import { View, ActivityIndicator, Platform, ScrollView, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
@@ -70,6 +70,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
 }: AllFilesDiffViewProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const { width: windowWidth } = useWindowDimensions();
     const gitStatusFiles = useSessionGitStatusFiles(sessionId);
     const { messages } = useSessionMessages(sessionId);
     const [diffStyle, setDiffStyle] = useSettingMutable('diffStyle');
@@ -514,7 +515,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                 <DiffFilesList
                     items={diffItems}
                     scrollToPath={scrollToFile ?? null}
-                    split={Platform.OS === 'web' && diffStyle === 'split'}
+                    split={Platform.OS === 'web' && diffStyle === 'split' && windowWidth >= 768}
                     emptyText={t('files.noChanges')}
                     onExpandContext={expandContext}
                     defaultCollapsed
@@ -532,6 +533,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                     testID="diff-comments-submit-bar"
                     style={{
                         flexDirection: 'row',
+                        flexWrap: 'wrap',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: 10,
@@ -548,7 +550,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                             {t('lmc.workspace.diffAddComment')} · {comments.length}
                         </Text>
                     </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                         <Pressable
                             onPress={() => setComments([])}
                             style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
@@ -626,6 +628,9 @@ const DiffHeaderRight = React.memo(function DiffHeaderRight({
     onOpenCheckpoints?: () => void;
 }) {
     const { theme } = useUnistyles();
+    const { width: windowWidth } = useWindowDimensions();
+    const compactCount = windowWidth < 520;
+    const showDiffStyleToggle = Platform.OS === 'web' && windowWidth >= 768;
     return (
         <>
             {onOpenCheckpoints ? (
@@ -672,10 +677,14 @@ const DiffHeaderRight = React.memo(function DiffHeaderRight({
                     {'\u00B7\u2192'}
                 </Text>
             </Pressable>
-            <Text style={[styles.headerRightCount, { color: theme.colors.textSecondary }]}>
-                {t('files.changedFiles', { count: fileCount })}
+            <Text
+                numberOfLines={1}
+                accessibilityLabel={t('files.changedFiles', { count: fileCount })}
+                style={[styles.headerRightCount, { color: theme.colors.textSecondary }]}
+            >
+                {compactCount ? `${fileCount}` : t('files.changedFiles', { count: fileCount })}
             </Text>
-            {Platform.OS === 'web' && (
+            {showDiffStyleToggle && (
                 <DiffStyleToggle value={diffStyle} onChange={onDiffStyleChange} />
             )}
         </>

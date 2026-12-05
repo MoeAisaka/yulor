@@ -144,7 +144,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
     const aspectRatio = snapshot ? snapshot.viewport.width / Math.max(1, snapshot.viewport.height) : (viewportPreset === 'mobile' ? 390 / 844 : 1280 / 800);
 
     return (
-        <View testID="live-preview-pane" style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+        <View testID="live-preview-pane" style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface }}>
             {/* Top URL & controls bar */}
             <View
                 style={{
@@ -166,6 +166,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                         editable={!isSharedRestricted}
                         style={{
                             flex: 1,
+                            minWidth: 0,
                             height: 32,
                             borderRadius: 8,
                             borderWidth: 1,
@@ -367,7 +368,8 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                                         height: e.nativeEvent.layout.height,
                                     })}
                                     style={{
-                                        width: viewportPreset === 'mobile' ? Math.min(340, canvasLayout.width || 340) : '100%',
+                                        width: '100%',
+                                        maxWidth: viewportPreset === 'mobile' ? 340 : undefined,
                                         aspectRatio,
                                         borderRadius: 10,
                                         overflow: 'hidden',
@@ -550,7 +552,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
 function LivePreviewDialog({ sessionId, onClose }: { sessionId: string; onClose?: () => void }) {
     return (
         <UtilityDialog title={t('lmc.workspace.previewPaneTitle')} onClose={onClose} maxWidth={960} testID="live-preview-dialog">
-            <View style={{ height: 600 }}>
+            <View style={{ flex: 1, minHeight: 0 }}>
                 <LivePreviewPane sessionId={sessionId} />
             </View>
         </UtilityDialog>

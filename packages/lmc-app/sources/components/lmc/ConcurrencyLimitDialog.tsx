@@ -246,8 +246,8 @@ export const ConcurrencyLimitDialog = React.memo(function ConcurrencyLimitDialog
         : (theme.dark ? '#FBBF24' : '#D97706');
 
     return (
-        <UtilityDialog title={t('lmc.concurrency.dialogTitle')} onClose={onClose} maxWidth={540}>
-            <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={styles.body}>
+        <UtilityDialog title={t('lmc.concurrency.dialogTitle')} onClose={onClose} maxWidth={540} fitContent>
+            <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={styles.body}>
                 <View style={[styles.banner, { backgroundColor: toneBg, borderColor: toneBorder }]}>
                     <View style={styles.bannerHead}>
                         <Ionicons

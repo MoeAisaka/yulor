@@ -17,12 +17,14 @@ import { sessionAbort } from '@/sync/ops';
 import { getSessionName } from '@/utils/sessionUtils';
 import { engineKeyForSession } from '@/utils/lmc/deviceEngineGroups';
 import {
+    formatWorkerCompactToolCount,
     formatWorkerElapsed,
     formatWorkerLiveVoice,
     formatWorkerToolSummary,
     resolveWorkerDeskIdentity,
     sliceWorkerMessagesForTask,
 } from './inlineWorkerActivity';
+import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { showToast } from './Toast';
 import { lmcColors } from './lmcColors';
 import { orchestrationTone } from './orchestrationTone';
@@ -129,6 +131,7 @@ export function InlineWorkerRunCard({
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const isZh = isChineseLanguage();
+    React.useEffect(installLmcRainbow, []);
     const hubSession = useSession(hubSessionId ?? '');
     const workerSession = useSession(workerId ?? '');
     const { messages: workerMessages } = useSessionMessages(workerId ?? '');
@@ -198,9 +201,7 @@ export function InlineWorkerRunCard({
         ? now
         : (activity.lastActivityAt ?? boardEntry?.updatedAt ?? startMs);
     const elapsedMs = startMs > 0 ? Math.max(0, endMs - startMs) : 0;
-    const elapsedText = isWorking
-        ? (isZh ? `工作中 ${formatWorkerElapsed(elapsedMs, true)}` : `Working ${formatWorkerElapsed(elapsedMs, false)}`)
-        : (isZh ? `工作了 ${formatWorkerElapsed(elapsedMs, true)}` : `Worked ${formatWorkerElapsed(elapsedMs, false)}`);
+    const elapsedText = startMs > 0 ? formatWorkerElapsed(elapsedMs, isZh) : '';
 
     const goalPreview = (envelope.fields.goal ?? '').trim().split('\n')[0] ?? '';
     const identity = React.useMemo(
@@ -220,6 +221,8 @@ export function InlineWorkerRunCard({
     );
 
     const toolSummaryText = formatWorkerToolSummary(activity.toolCounts, isZh);
+    const compactToolCount = formatWorkerCompactToolCount(activity.toolCounts, isZh);
+    const footMetaItems = [modelLabel, elapsedText, compactToolCount].filter(Boolean);
 
     type DeskStatusKind = 'working' | 'accepted' | 'archived' | 'done' | 'rework' | 'blocked' | 'failed' | 'dispatched';
     const statusMeta: { kind: DeskStatusKind; label: string; bg: string; fg: string } = (() => {
@@ -275,14 +278,6 @@ export function InlineWorkerRunCard({
         };
     })();
 
-    const staticAvatarBorder = (() => {
-        if (statusMeta.kind === 'accepted') return theme.dark ? '#34D399' : '#1D8A4D';
-        if (statusMeta.kind === 'failed' || statusMeta.kind === 'rework') return theme.colors.status.error;
-        if (statusMeta.kind === 'blocked') return colors.attention;
-        if (statusMeta.kind === 'archived') return theme.colors.divider;
-        return identity.accentBorder;
-    })();
-
     const cardBorderColor = (() => {
         if (isWorking) return identity.accentBorder;
         if (statusMeta.kind === 'blocked') return theme.dark ? 'rgba(232,89,12,0.38)' : 'rgba(232,89,12,0.28)';
@@ -304,24 +299,30 @@ export function InlineWorkerRunCard({
         }
     };
 
-    const showFootGoal = !toolSummaryText && !!goalPreview && goalPreview !== liveVoice;
-
     return (
         <View
             {...{ dataSet: { lmcMail: 'task', lmcInlineWorker: workerId ?? 'unknown' } }}
             style={styles.inlineWrap}
         >
-            {/* Line 1: compact handoff cue */}
-            <View style={styles.handoffCue}>
-                <Ionicons name="return-down-forward-outline" size={13} color={theme.colors.textSecondary} />
-                <Text numberOfLines={1} style={[styles.handoffText, { color: theme.colors.textSecondary }]}>
-                    {isZh ? `派发给 ${workerLabel}` : `Dispatched to ${workerLabel}`}
-                    {modelLabel ? ` · ${modelLabel}` : ''}
-                    {envelope.attempt > 1 ? ` · ${t('lmc.orchestration.attempt', { n: envelope.attempt })}` : ''}
-                </Text>
-            </View>
+            {/* Composer-identical rainbow aurora marquee around the working Living Desk card */}
+            {isWorking && Platform.OS === 'web' && (
+                <>
+                    <View
+                        pointerEvents="none"
+                        {...({ dataSet: { lmcBloom: 'true' } } as any)}
+                        style={{ position: 'absolute', left: -12, right: -12, top: -12, bottom: -12 }}
+                    />
+                    <View
+                        pointerEvents="none"
+                        {...({ dataSet: { lmcGlow: 'true' } } as any)}
+                        style={{ position: 'absolute', left: -1.5, right: -1.5, top: -1.5, bottom: -1.5, borderRadius: 17.5, overflow: 'hidden' }}
+                    >
+                        <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
+                    </View>
+                </>
+            )}
 
-            {/* Line 2: Living Desk collapsible live worker card */}
+            {/* Living Desk collapsible live worker card */}
             <View
                 style={[
                     styles.inlineCard,
@@ -330,131 +331,71 @@ export function InlineWorkerRunCard({
                         borderColor: cardBorderColor,
                         opacity: statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
                     },
+                    isWorking && Platform.OS === 'web' && ({
+                        borderColor: theme.dark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.09)',
+                        backgroundClip: 'padding-box',
+                    } as any),
                 ]}
             >
                 <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={isZh ? `${workerLabel}，${statusMeta.label}` : `${workerLabel}, ${statusMeta.label}`}
+                    accessibilityLabel={isZh ? `${identity.dutyLabel}，${statusMeta.label}` : `${identity.dutyLabel}, ${statusMeta.label}`}
                     accessibilityState={{ expanded }}
                     aria-expanded={expanded}
                     onPress={() => setExpanded((v) => !v)}
                     style={({ pressed }) => [styles.deskHead, pressed && { opacity: 0.82 }]}
                 >
-                    {/* Left 38x38 avatar cluster (stationary orbital frame + solid inner plate + corner engine badge) */}
-                    <View style={styles.avatarCluster}>
-                        {isWorking ? (
-                            <View
-                                {...(Platform.OS === 'web' ? ({ dataSet: { lmcWorkerOrbitFrame: 'true' } } as any) : {})}
-                                style={[styles.orbitFrame, { backgroundColor: identity.accentBorder }]}
-                            >
-                                {Platform.OS === 'web' && (
-                                    <View
-                                        pointerEvents="none"
-                                        {...({ dataSet: { lmcWorkerOrbitBeam: 'true' } } as any)}
-                                        style={[
-                                            styles.orbitBeam,
-                                            {
-                                                backgroundImage: `conic-gradient(from 0deg, transparent 0deg, transparent 210deg, ${identity.accentBorder} 275deg, ${identity.accent} 336deg, #38BDF8 354deg, transparent 360deg)`,
-                                            } as any,
-                                        ]}
-                                    />
-                                )}
-                                <View style={[styles.orbitInnerPlate, { backgroundColor: theme.colors.surface }]}>
-                                    <View style={[styles.orbitInnerTint, { backgroundColor: identity.accentSoft }]}>
-                                        <Text style={[styles.monogramText, { color: identity.accent }]}>
-                                            {identity.monogram}
-                                        </Text>
-                                    </View>
-                                </View>
-                            </View>
-                        ) : (
-                            <View
-                                style={[
-                                    styles.staticAvatarFrame,
-                                    {
-                                        backgroundColor: theme.colors.surface,
-                                        borderColor: staticAvatarBorder,
-                                    },
-                                ]}
-                            >
-                                <View
-                                    style={[
-                                        styles.staticAvatarTint,
-                                        {
-                                            backgroundColor: statusMeta.kind === 'archived'
-                                                ? (theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.04)')
-                                                : identity.accentSoft,
-                                        },
-                                    ]}
-                                >
-                                    <Text
-                                        style={[
-                                            styles.monogramText,
-                                            { color: statusMeta.kind === 'archived' ? theme.colors.textSecondary : identity.accent },
-                                        ]}
-                                    >
-                                        {identity.monogram}
-                                    </Text>
-                                </View>
-                            </View>
-                        )}
-
-                        <View
-                            style={[
-                                styles.engineCornerBadge,
-                                {
-                                    backgroundColor: theme.colors.surface,
-                                    borderColor: theme.colors.divider,
-                                },
-                            ]}
-                        >
-                            {engine
-                                ? <ProviderIcon kind={engine} size={10} />
-                                : <Ionicons name="hardware-chip-outline" size={10} color={theme.colors.textSecondary} />}
-                        </View>
+                    {/* Left 34x34 semantic-tinted rounded squircle with centered CLI engine icon */}
+                    <View
+                        style={[
+                            styles.engineSquircle,
+                            {
+                                backgroundColor: statusMeta.kind === 'archived'
+                                    ? (theme.dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)')
+                                    : identity.accentSoft,
+                                borderColor: statusMeta.kind === 'archived'
+                                    ? theme.colors.divider
+                                    : identity.accentBorder,
+                            },
+                        ]}
+                    >
+                        {engine
+                            ? <ProviderIcon kind={engine} size={18} />
+                            : <Ionicons name="hardware-chip-outline" size={18} color={statusMeta.kind === 'archived' ? theme.colors.textSecondary : identity.accent} />}
                     </View>
 
                     {/* Right content column */}
                     <View style={styles.deskContent}>
-                        {/* Row 1: worker name + compact model + status pill + stop + chevron */}
+                        {/* Row 1: clean duty title + right controls (Stop while working; status pill when idle/terminal) + chevron */}
                         <View style={styles.deskTopRow}>
                             <View style={styles.deskTitleGroup}>
                                 <Text numberOfLines={1} style={[styles.workerNameText, { color: theme.colors.text }]}>
-                                    {workerLabel}
+                                    {identity.dutyLabel}
                                 </Text>
-                                {!!modelLabel && (
-                                    <Text numberOfLines={1} style={[styles.modelTagText, { color: theme.colors.textSecondary }]}>
-                                        {modelLabel}
-                                    </Text>
-                                )}
                             </View>
                             <View style={styles.inlineHeadRight}>
-                                <View
-                                    {...(Platform.OS === 'web' && statusMeta.kind === 'accepted'
-                                        ? ({ dataSet: { lmcWorkerStamp: 'true' } } as any)
-                                        : {})}
-                                    style={[styles.statusPill, { backgroundColor: statusMeta.bg }]}
-                                >
-                                    {statusMeta.kind === 'working' && (
-                                        <View
-                                            {...(Platform.OS === 'web' ? ({ dataSet: { lmcDotPulse: 'true' } } as any) : {})}
-                                            style={[styles.workingDot, { backgroundColor: statusMeta.fg }]}
-                                        />
-                                    )}
-                                    {statusMeta.kind === 'accepted' && (
-                                        <Ionicons name="checkmark-circle" size={12} color={statusMeta.fg} />
-                                    )}
-                                    {statusMeta.kind === 'archived' && (
-                                        <Ionicons name="moon-outline" size={11} color={statusMeta.fg} />
-                                    )}
-                                    {statusMeta.kind === 'rework' && (
-                                        <Ionicons name="refresh-outline" size={11} color={statusMeta.fg} />
-                                    )}
-                                    {(statusMeta.kind === 'blocked' || statusMeta.kind === 'failed') && (
-                                        <Ionicons name="alert-circle-outline" size={12} color={statusMeta.fg} />
-                                    )}
-                                    <Text style={[styles.pillText, { color: statusMeta.fg }]}>{statusMeta.label}</Text>
-                                </View>
+                                {!isWorking && (
+                                    <View
+                                        {...(Platform.OS === 'web' && statusMeta.kind === 'accepted'
+                                            ? ({ dataSet: { lmcWorkerStamp: 'true' } } as any)
+                                            : {})}
+                                        style={[styles.statusPill, { backgroundColor: statusMeta.bg }]}
+                                    >
+                                        {statusMeta.kind === 'accepted' && (
+                                            <Ionicons name="checkmark-circle" size={12} color={statusMeta.fg} />
+                                        )}
+                                        {statusMeta.kind === 'archived' && (
+                                            <Ionicons name="moon-outline" size={11} color={statusMeta.fg} />
+                                        )}
+                                        {statusMeta.kind === 'rework' && (
+                                            <Ionicons name="refresh-outline" size={11} color={statusMeta.fg} />
+                                        )}
+                                        {(statusMeta.kind === 'blocked' || statusMeta.kind === 'failed') && (
+                                            <Ionicons name="alert-circle-outline" size={12} color={statusMeta.fg} />
+                                        )}
+                                        <Text style={[styles.pillText, { color: statusMeta.fg }]}>{statusMeta.label}</Text>
+                                    </View>
+                                )}
                                 {isWorking && workerId && (
                                     <Pressable
                                         accessibilityRole="button"
@@ -484,9 +425,9 @@ export function InlineWorkerRunCard({
                             </View>
                         </View>
 
-                        {/* Row 2: always-visible live status voice */}
+                        {/* Row 2: single-line crisp live status */}
                         <Text
-                            numberOfLines={expanded ? 1 : 2}
+                            numberOfLines={1}
                             {...(Platform.OS === 'web' && isWorking ? ({ dataSet: { lmcWorkerShimmer: 'true' } } as any) : {})}
                             style={[
                                 styles.liveVoiceText,
@@ -496,33 +437,21 @@ export function InlineWorkerRunCard({
                             {liveVoice}
                         </Text>
 
-                        {/* Row 3: compact foot row (elapsed duration + tool summary or goal preview) */}
-                        <View style={styles.deskFootRow}>
-                            <View style={styles.footItem}>
-                                <Ionicons name="time-outline" size={11} color={theme.colors.textSecondary} />
-                                <Text numberOfLines={1} style={[styles.elapsedText, { color: theme.colors.textSecondary }]}>
-                                    {elapsedText}
-                                </Text>
-                            </View>
-                            {toolSummaryText ? (
-                                <>
-                                    <Text style={[styles.footSep, { color: theme.colors.textSecondary }]}>·</Text>
-                                    <View style={styles.footSummaryItem}>
-                                        <Ionicons name="construct-outline" size={11} color={theme.colors.textSecondary} />
-                                        <Text numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
-                                            {toolSummaryText}
+                        {/* Row 3: calm compact metadata line (full model name · elapsed · compact tool count) */}
+                        {footMetaItems.length > 0 && (
+                            <View style={styles.deskFootRow}>
+                                {footMetaItems.map((item, idx) => (
+                                    <React.Fragment key={`${idx}-${item}`}>
+                                        {idx > 0 && (
+                                            <Text style={[styles.footSep, { color: theme.colors.textSecondary }]}>·</Text>
+                                        )}
+                                        <Text style={[styles.footMetaText, { color: theme.colors.textSecondary }]}>
+                                            {item}
                                         </Text>
-                                    </View>
-                                </>
-                            ) : showFootGoal ? (
-                                <>
-                                    <Text style={[styles.footSep, { color: theme.colors.textSecondary }]}>·</Text>
-                                    <Text numberOfLines={1} style={[styles.footGoalText, { color: theme.colors.textSecondary }]}>
-                                        {goalPreview}
-                                    </Text>
-                                </>
-                            ) : null}
-                        </View>
+                                    </React.Fragment>
+                                ))}
+                            </View>
+                        )}
                     </View>
                 </Pressable>
 
@@ -830,27 +759,17 @@ const styles = StyleSheet.create(() => ({
     },
     inlineWrap: {
         marginHorizontal: 16,
-        marginVertical: 6,
-        gap: 4,
+        marginVertical: 12,
+        position: 'relative',
         minWidth: 0,
-    },
-    handoffCue: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 5,
-        paddingHorizontal: 4,
-    },
-    handoffText: {
-        fontSize: 12,
-        lineHeight: 16,
-        flexShrink: 1,
-        ...Typography.default(),
     },
     inlineCard: {
-        borderRadius: 14,
-        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: 16,
+        borderWidth: 1,
         overflow: 'hidden',
         minWidth: 0,
+        position: 'relative',
+        zIndex: 1,
     },
     deskHead: {
         flexDirection: 'row',
@@ -859,81 +778,20 @@ const styles = StyleSheet.create(() => ({
         paddingHorizontal: 12,
         paddingVertical: 11,
     },
-    avatarCluster: {
-        width: 38,
-        height: 38,
-        position: 'relative',
+    engineSquircle: {
+        width: 34,
+        height: 34,
+        borderRadius: 11,
+        borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
         flexShrink: 0,
         marginTop: 1,
     },
-    orbitFrame: {
-        width: 38,
-        height: 38,
-        borderRadius: 13,
-        padding: 2,
-        overflow: 'hidden',
-        position: 'relative',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    orbitBeam: {
-        position: 'absolute',
-        top: '50%',
-        left: '50%',
-        width: 76,
-        height: 76,
-        borderRadius: 38,
-    },
-    orbitInnerPlate: {
-        width: 34,
-        height: 34,
-        borderRadius: 11,
-        overflow: 'hidden',
-        zIndex: 1,
-    },
-    orbitInnerTint: {
-        width: 34,
-        height: 34,
-        borderRadius: 11,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    staticAvatarFrame: {
-        width: 36,
-        height: 36,
-        borderRadius: 11,
-        borderWidth: 1.5,
-        overflow: 'hidden',
-    },
-    staticAvatarTint: {
-        flex: 1,
-        width: '100%',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    monogramText: {
-        fontSize: 15,
-        lineHeight: 19,
-        ...Typography.default('semiBold'),
-    },
-    engineCornerBadge: {
-        position: 'absolute',
-        right: -3,
-        bottom: -3,
-        width: 16,
-        height: 16,
-        borderRadius: 8,
-        borderWidth: 1.5,
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 3,
-    },
     deskContent: {
         flex: 1,
         minWidth: 0,
-        gap: 4,
+        gap: 3,
     },
     deskTopRow: {
         flexDirection: 'row',
@@ -944,8 +802,7 @@ const styles = StyleSheet.create(() => ({
     },
     deskTitleGroup: {
         flexDirection: 'row',
-        alignItems: 'baseline',
-        gap: 6,
+        alignItems: 'center',
         flex: 1,
         minWidth: 0,
     },
@@ -961,14 +818,6 @@ const styles = StyleSheet.create(() => ({
         flexShrink: 1,
         ...Typography.default('semiBold'),
     },
-    modelTagText: {
-        fontSize: 11.5,
-        lineHeight: 16,
-        flexShrink: 2,
-        maxWidth: 120,
-        opacity: 0.78,
-        ...Typography.default(),
-    },
     statusPill: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -976,11 +825,6 @@ const styles = StyleSheet.create(() => ({
         paddingHorizontal: 7,
         paddingVertical: 2,
         borderRadius: 999,
-    },
-    workingDot: {
-        width: 6,
-        height: 6,
-        borderRadius: 3,
     },
     liveVoiceText: {
         fontSize: 12.5,
@@ -990,37 +834,19 @@ const styles = StyleSheet.create(() => ({
     deskFootRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
+        flexWrap: 'wrap',
+        columnGap: 6,
+        rowGap: 2,
         minWidth: 0,
         marginTop: 1,
-    },
-    footItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-        flexShrink: 0,
-    },
-    footSummaryItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-        flex: 1,
-        minWidth: 0,
     },
     footSep: {
         fontSize: 11,
         lineHeight: 15,
-        opacity: 0.6,
+        opacity: 0.55,
         flexShrink: 0,
     },
-    footGoalText: {
-        fontSize: 11.5,
-        lineHeight: 16,
-        flex: 1,
-        minWidth: 0,
-        ...Typography.default(),
-    },
-    elapsedText: {
+    footMetaText: {
         fontSize: 11.5,
         lineHeight: 16,
         flexShrink: 0,

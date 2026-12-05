@@ -416,13 +416,20 @@ export default React.memo(function FileScreen() {
                 alignItems: 'center'
             }}>
                 <FileIcon fileName={fileName} size={20} />
-                <Text style={{
-                    fontSize: 14,
-                    color: theme.colors.textSecondary,
-                    marginLeft: 8,
-                    flex: 1,
-                    ...Typography.mono()
-                }}>
+                <Text
+                    numberOfLines={2}
+                    ellipsizeMode="middle"
+                    style={{
+                        fontSize: 14,
+                        color: theme.colors.textSecondary,
+                        marginLeft: 8,
+                        flex: 1,
+                        minWidth: 0,
+                        flexShrink: 1,
+                        ...Typography.mono(),
+                        ...(Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as any) : {}),
+                    }}
+                >
                     {requestedLine !== null && requestedLine > 0
                         ? `${filePath}:${requestedLine}${requestedColumn !== null && requestedColumn > 0 ? `:${requestedColumn}` : ''}`
                         : filePath}

@@ -956,6 +956,8 @@ const AgentInputContextChips = React.memo(function AgentInputContextChips(p: Con
                     style={(s) => ({
                         flexDirection: 'row',
                         alignItems: 'center',
+                        minWidth: 0,
+                        maxWidth: '100%',
                         borderRadius: Platform.select({ default: 16, android: 20 }),
                         paddingHorizontal: 10,
                         paddingVertical: 6,
@@ -964,13 +966,19 @@ const AgentInputContextChips = React.memo(function AgentInputContextChips(p: Con
                         gap: 6,
                     })}
                 >
-                    <Ionicons name="desktop-outline" size={14} color={theme.colors.textSecondary} />
-                    <Text style={{
-                        fontSize: 13,
-                        color: theme.colors.text,
-                        fontWeight: '600',
-                        ...Typography.default('semiBold'),
-                    }}>
+                    <Ionicons name="desktop-outline" size={14} color={theme.colors.textSecondary} style={{ flexShrink: 0 }} />
+                    <Text
+                        numberOfLines={1}
+                        ellipsizeMode="middle"
+                        style={{
+                            fontSize: 13,
+                            color: theme.colors.text,
+                            fontWeight: '600',
+                            minWidth: 0,
+                            flexShrink: 1,
+                            ...Typography.default('semiBold'),
+                        }}
+                    >
                         {p.machineName === null ? t('agentInput.noMachinesAvailable') : p.machineName}
                     </Text>
                 </BubblePressable>
@@ -986,6 +994,8 @@ const AgentInputContextChips = React.memo(function AgentInputContextChips(p: Con
                     style={(s) => ({
                         flexDirection: 'row',
                         alignItems: 'center',
+                        minWidth: 0,
+                        maxWidth: '100%',
                         borderRadius: Platform.select({ default: 16, android: 20 }),
                         paddingHorizontal: 10,
                         paddingVertical: 6,
@@ -994,13 +1004,19 @@ const AgentInputContextChips = React.memo(function AgentInputContextChips(p: Con
                         gap: 6,
                     })}
                 >
-                    <Ionicons name="folder-outline" size={14} color={theme.colors.textSecondary} />
-                    <Text style={{
-                        fontSize: 13,
-                        color: theme.colors.text,
-                        fontWeight: '600',
-                        ...Typography.default('semiBold'),
-                    }}>
+                    <Ionicons name="folder-outline" size={14} color={theme.colors.textSecondary} style={{ flexShrink: 0 }} />
+                    <Text
+                        numberOfLines={1}
+                        ellipsizeMode="middle"
+                        style={{
+                            fontSize: 13,
+                            color: theme.colors.text,
+                            fontWeight: '600',
+                            minWidth: 0,
+                            flexShrink: 1,
+                            ...Typography.default('semiBold'),
+                        }}
+                    >
                         {p.currentPath}
                     </Text>
                 </BubblePressable>

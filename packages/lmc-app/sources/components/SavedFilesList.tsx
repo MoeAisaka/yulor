@@ -21,7 +21,7 @@ export function SavedFilesList({ onOpen }: { onOpen?: (id: string) => void }) {
         finally { if (alive.current) setLoading(false); }
     };
     React.useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, []);
-    return <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+    return <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface }}>
         <ScrollView contentContainerStyle={{ padding: 20, gap: 12, width: '100%', maxWidth: 900, alignSelf: 'center' }}>
             <Text style={{ color: theme.colors.textSecondary }}>{t('lmc.savedFiles.listIntro')}</Text>
             {files.map(file => <SavedFileCard onOpen={onOpen} key={file.manifest.id} id={file.manifest.id} name={file.manifest.name} size={file.manifest.size} />)}

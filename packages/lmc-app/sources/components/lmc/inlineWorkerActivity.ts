@@ -162,19 +162,31 @@ export function formatWorkerToolSummary(
     return parts.join(' · ');
 }
 
+export function formatWorkerCompactToolCount(
+    counts: { total: number },
+    isZh: boolean,
+): string | null {
+    if (counts.total <= 0) return null;
+    return isZh
+        ? `${counts.total} 工具`
+        : `${counts.total} tool${counts.total === 1 ? '' : 's'}`;
+}
+
 export function formatWorkerElapsed(ms: number, isZh: boolean): string {
     const safeSec = Math.max(0, Math.floor(ms / 1000));
-    if (safeSec < 60) return isZh ? `${safeSec} 秒` : `${safeSec}s`;
+    if (safeSec < 60) return isZh ? `${safeSec}秒` : `${safeSec}s`;
     const mins = Math.floor(safeSec / 60);
     const secs = safeSec % 60;
     if (mins < 60) {
         return isZh
-            ? (secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分钟`)
-            : (secs > 0 ? `${mins}m ${secs}s` : `${mins}m`);
+            ? (secs > 0 ? `${mins}分${secs}秒` : `${mins}分`)
+            : (secs > 0 ? `${mins}m${secs}s` : `${mins}m`);
     }
     const hours = Math.floor(mins / 60);
     const remMins = mins % 60;
-    return isZh ? `${hours} 小时 ${remMins} 分` : `${hours}h ${remMins}m`;
+    return isZh
+        ? (remMins > 0 ? `${hours}时${remMins}分` : `${hours}小时`)
+        : (remMins > 0 ? `${hours}h${remMins}m` : `${hours}h`);
 }
 
 export interface WorkerDeskIdentity {
@@ -422,21 +434,21 @@ export function formatWorkerLiveVoice({
     if (boardState === 'failed') {
         return isZh ? '任务执行失败，请查看详情' : 'Run failed — inspect details';
     }
-    if (boardState === 'accepted' || (isArchived && boardState === 'done')) {
-        const reply = latestCleanReply(activity);
-        if (reply) return reply;
+    if (boardState === 'accepted') {
         if (isArchived) {
             return isZh ? '任务已完成并验收归档' : 'Completed, accepted, and archived';
         }
         return isZh ? '任务已完成并通过验收' : 'Completed and accepted';
     }
     if (boardState === 'done') {
-        const reply = latestCleanReply(activity);
-        if (reply) return reply;
+        if (isArchived) {
+            return isZh ? '任务已完成并归档' : 'Completed and archived';
+        }
         return isZh ? '已完成交付，等待中枢验收' : 'Ready for Hub review';
     }
+    if (isArchived) {
+        return isZh ? '工位已归档' : 'Desk archived';
+    }
 
-    const cleanGoal = extractCleanFirstLine(goalPreview, 76);
-    if (cleanGoal) return cleanGoal;
-    return isZh ? '已接收任务，准备开工…' : 'Task received — getting started…';
+    return isZh ? '已接收任务，等待工位响应…' : 'Task dispatched — waiting for worker…';
 }

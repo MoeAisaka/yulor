@@ -33,6 +33,6 @@ export function UtilityDialog({ title, onClose, children, maxWidth = 900, fitCon
                 <Ionicons name="close" size={22} color={theme.colors.text} />
             </Pressable>
         </View>
-        <View style={fitContent ? { flexShrink: 1 } : { flex: 1, minHeight: 0 }}>{children}</View>
+        <View style={fitContent ? { flexShrink: 1, minHeight: 0 } : { flex: 1, minHeight: 0 }}>{children}</View>
     </View>;
 }

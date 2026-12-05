@@ -654,8 +654,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   handoffContainer: { marginHorizontal: 16, paddingVertical: 10, gap: 8 },
   handoffHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingVertical: 4, marginHorizontal: -8 },
-  handoffRule: { flex: 1, height: StyleSheet.hairlineWidth },
-  handoffLabel: { color: theme.colors.agentEventText, fontSize: 12 },
+  handoffRule: { flex: 1, minWidth: 16, height: StyleSheet.hairlineWidth },
+  handoffLabel: { color: theme.colors.agentEventText, fontSize: 12, flexShrink: 1, textAlign: 'center' },
   handoffBody: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12 },
   handoffText: { color: theme.colors.agentEventText, fontSize: 12, lineHeight: 18 },
   toolContainer: {

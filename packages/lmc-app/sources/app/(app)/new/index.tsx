@@ -2635,10 +2635,10 @@ function NewSessionScreen() {
                             area={composerAreaRef}
                             align="left"
                             width={348}
-                            maxHeight={480}
+                            maxHeight={Math.min(480, Math.max(160, windowHeight - 48))}
                             onClose={closePicker}
                         >
-                            <FloatingOverlay maxHeight={480}>
+                            <FloatingOverlay maxHeight={Math.min(480, Math.max(160, windowHeight - 48))}>
                                 {unifiedModelPanelNode}
                             </FloatingOverlay>
                         </CreationPicker>

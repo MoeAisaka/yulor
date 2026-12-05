@@ -496,6 +496,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     creationEngineTab: {
         flex: 1,
+        minWidth: 0,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
@@ -508,6 +509,7 @@ const styles = StyleSheet.create((theme) => ({
     creationEngineTabText: {
         fontSize: 12.5,
         lineHeight: 16,
+        flexShrink: 1,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },

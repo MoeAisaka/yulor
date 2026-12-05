@@ -62,7 +62,7 @@ export function SessionFilesDialog({ sessionId, onClose }: { sessionId: string; 
 
     return (
         <UtilityDialog title={t('lmc.dialogs.projectFiles')} onClose={onClose} maxWidth={splitPath ? 1420 : 1100} testID="session-files-dialog">
-            <View style={{ flex: 1, display: activePath ? 'none' : 'flex' }}>
+            <View style={{ flex: 1, minHeight: 0, display: activePath ? 'none' : 'flex' }}>
                 <FilesScreen sessionId={sessionId} onOpen={(p) => openInTab(p)} />
             </View>
             {activePath && (

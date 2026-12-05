@@ -85,6 +85,7 @@ const styles = StyleSheet.create((theme) => ({
     inputRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     input: {
         flex: 1,
+        minWidth: 0,
         minHeight: 34,
         paddingHorizontal: 10,
         paddingVertical: 6,
@@ -398,7 +399,7 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
 function PlanReviewDialog({ sessionId, onClose }: { sessionId: string; onClose?: () => void }) {
     return (
         <UtilityDialog title={t('lmc.workspace.planPaneTitle')} onClose={onClose} maxWidth={760} testID="plan-review-dialog">
-            <View style={{ flex: 1, minHeight: 420 }}>
+            <View style={{ flex: 1, minHeight: 0 }}>
                 <PlanReviewPane sessionId={sessionId} onDone={onClose} />
             </View>
         </UtilityDialog>

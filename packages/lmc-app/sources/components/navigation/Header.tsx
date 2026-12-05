@@ -147,10 +147,19 @@ export const Header = React.memo((props: HeaderProps) => {
         isDesktop && styles.desktopSubtitle,
         headerSubtitleStyle,
     ];
-    const titleContent = (
+    const titleContent = subtitle ? (
+        <View
+            style={[
+                styles.titleStack,
+                (centerMobileTitle || (isDesktop && Platform.OS === 'ios')) && styles.titleStackCentered,
+            ]}
+        >
+            {title}
+            <Text style={subtitleStyle} numberOfLines={1}>{subtitle}</Text>
+        </View>
+    ) : (
         <>
             {title}
-            {subtitle && <Text style={subtitleStyle} numberOfLines={1}>{subtitle}</Text>}
         </>
     );
 
@@ -470,7 +479,18 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: Platform.OS === 'web' ? 'center' : 'flex-start',
         justifyContent: Platform.OS === 'web' ? 'flex-start' : 'center',
         paddingHorizontal: Platform.OS === 'web' ? 12 : 0,
-        minWidth: Platform.OS === 'web' ? undefined : 0,
+        minWidth: 0,
+        overflow: 'hidden',
+    },
+    titleStack: {
+        flexDirection: 'column',
+        alignItems: 'flex-start',
+        justifyContent: 'center',
+        minWidth: 0,
+        maxWidth: '100%',
+    },
+    titleStackCentered: {
+        alignItems: 'center',
     },
     mobileCenteredTitleContainer: {
         position: 'absolute',
@@ -486,7 +506,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         justifyContent: Platform.OS === 'ios' ? 'center' : 'flex-start',
         paddingHorizontal: 12,
-        minWidth: undefined,
+        minWidth: 0,
+        overflow: 'hidden',
     },
     mobileTitlePill: {
         maxWidth: '100%',

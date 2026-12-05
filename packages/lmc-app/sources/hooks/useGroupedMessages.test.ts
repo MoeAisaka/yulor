@@ -472,7 +472,7 @@ describe('useGroupedMessages', () => {
         expect(items[0].messages.map((message) => message.id)).toEqual(['tool-only']);
     });
 
-    it('keeps Antigravity call_mcp_tool worker dispatches ungrouped in orchestration-only turns', () => {
+    it('keeps Antigravity call_mcp_tool worker dispatches ungrouped in assign-only turns while grouping spawn_worker into the turn timeline', () => {
         const spawn: ToolCallMessage = {
             ...toolMessage('spawn', 2),
             tool: {
@@ -492,11 +492,17 @@ describe('useGroupedMessages', () => {
         const answer: Message = { kind: 'agent-text', id: 'answer', localId: null, createdAt: 4, text: 'Dispatched' };
         const user: Message = { kind: 'user-text', id: 'user', localId: null, createdAt: 1, text: 'Do UI' };
 
-        const items = groupMessagesForDisplay([answer, assign, spawn, user], true, { timelineCurrentTurn: true });
-        expect(items.map((item) => ({ type: item.type, id: item.id }))).toEqual([
+        const assignOnlyItems = groupMessagesForDisplay([answer, assign, user], true, { timelineCurrentTurn: true });
+        expect(assignOnlyItems.map((item) => ({ type: item.type, id: item.id }))).toEqual([
             { type: 'message', id: 'answer' },
             { type: 'message', id: 'assign' },
-            { type: 'message', id: 'spawn' },
+            { type: 'message', id: 'user' },
+        ]);
+
+        const withSpawnItems = groupMessagesForDisplay([answer, assign, spawn, user], true, { timelineCurrentTurn: true });
+        expect(withSpawnItems.map((item) => ({ type: item.type, id: item.id }))).toEqual([
+            { type: 'message', id: 'answer' },
+            { type: 'agent-work-group', id: 'work-spawn' },
             { type: 'message', id: 'user' },
         ]);
     });

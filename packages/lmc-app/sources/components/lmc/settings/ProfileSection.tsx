@@ -136,15 +136,17 @@ export function ProfileSection({
                     onPress={pickAvatar}
                     style={({ pressed }) => ({ borderRadius: 999, opacity: busy ? 0.5 : pressed ? 0.72 : 1 })}
                 >
-                    <View style={{ width: 52, height: 52, borderRadius: 26, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand }}>
-                        {avatarUrl
-                            ? <Image source={{ uri: avatarUrl }} style={{ width: 52, height: 52 }} />
-                            : <Text style={{ fontSize: 21, color: '#fff', ...Typography.default('semiBold') }}>{resolvedName.trim().charAt(0).toUpperCase()}</Text>}
+                    <View style={{ position: 'relative', width: 52, height: 52 }}>
+                        <View style={{ width: 52, height: 52, borderRadius: 26, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand }}>
+                            {avatarUrl
+                                ? <Image source={{ uri: avatarUrl }} style={{ width: 52, height: 52 }} />
+                                : <Text style={{ fontSize: 21, color: '#fff', ...Typography.default('semiBold') }}>{resolvedName.trim().charAt(0).toUpperCase()}</Text>}
+                        </View>
                         <View
                             style={{
                                 position: 'absolute',
-                                right: 0,
-                                bottom: 0,
+                                right: -2,
+                                bottom: -2,
                                 width: 18,
                                 height: 18,
                                 borderRadius: 9,

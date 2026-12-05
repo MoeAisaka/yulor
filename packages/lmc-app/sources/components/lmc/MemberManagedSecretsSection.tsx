@@ -405,6 +405,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
     };
 
     const inputStyle = {
+        minWidth: 0,
         paddingHorizontal: 10,
         paddingVertical: 7,
         borderRadius: 8,
@@ -470,7 +471,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
             </Text>
 
             {/* Stable Sub-tabs (fixed fontWeight & no press scale jitter) */}
-            <View style={{ flexDirection: 'row', gap: 6 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 <Pressable
                     interaction="none"
                     testID="member-managed-tab-mcp"
@@ -556,7 +557,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                 gap: 8,
                             }}
                         >
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                                 <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                     {zh ? `预配 · ${selectedItem.name}` : `Provision · ${selectedItem.nameEn}`}
                                 </Text>
@@ -584,7 +585,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                 const st = selectedItem.fields.find((f) => f.key === spec.key);
                                 return (
                                     <View key={spec.key} style={{ gap: 4 }}>
-                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
                                             <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                                 {zh ? spec.label : (spec.labelEn || spec.label)}
                                             </Text>
@@ -727,8 +728,8 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                             gap: 9,
                         }}
                     >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold'), flexShrink: 1, minWidth: 0 }}>
                                 {isRotatingKey
                                     ? (zh ? `轮换或修改凭据 · ${isRotatingKey}` : `Rotate Credential · ${isRotatingKey}`)
                                     : (zh ? '新增成员托管凭据（支持 ${secret:KEY.字段} 引用）' : 'Provision Managed Credential')}
@@ -818,7 +819,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                             </>
                         ) : secretType === 'ssh' ? (
                             <>
-                                <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                     <TextInput
                                         testID="member-secret-ssh-alias"
                                         value={metaAlias}
@@ -827,7 +828,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? 'SSH 别名（如 prod-jump）' : 'SSH Host Alias'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                     <TextInput
                                         testID="member-secret-ssh-user"
@@ -837,10 +838,10 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? '登录用户名（如 deploy）' : 'Username (e.g. deploy)'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                 </View>
-                                <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                     <TextInput
                                         testID="member-secret-ssh-host"
                                         value={metaHost}
@@ -849,7 +850,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? '主机 IP 或域名（必填）' : 'Host IP or domain'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 2 }]}
+                                        style={[inputStyle, { flexGrow: 2, flexShrink: 1, flexBasis: 170, minWidth: 0 }]}
                                     />
                                     <TextInput
                                         value={metaPort}
@@ -857,10 +858,10 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         keyboardType="numeric"
                                         placeholder="22"
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 0.7 }]}
+                                        style={[inputStyle, { flexGrow: 0.7, flexShrink: 1, flexBasis: 76, minWidth: 0 }]}
                                     />
                                 </View>
-                                <View style={{ flexDirection: 'row', gap: 6 }}>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                                     {([
                                         { value: 'private_key', label: zh ? 'SSH 私钥认证（推荐）' : 'Private Key' },
                                         { value: 'password', label: zh ? 'SSH 密码认证' : 'Password' },
@@ -931,13 +932,13 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                             </>
                         ) : secretType === 'account' ? (
                             <>
-                                <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                     <TextInput
                                         value={metaService}
                                         onChangeText={setMetaService}
                                         placeholder={zh ? '平台/系统名（如 内部后台 / GitLab）' : 'Platform / Service'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                     <TextInput
                                         value={metaUsername}
@@ -946,7 +947,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? '登录账号 / 邮箱' : 'Username / Email'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                 </View>
                                 <TextInput
@@ -958,7 +959,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                     placeholderTextColor={colors.tertiary}
                                     style={inputStyle}
                                 />
-                                <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                     <TextInput
                                         testID="member-secret-account-password"
                                         value={secretPassword}
@@ -968,7 +969,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={isRotatingKey ? (zh ? '新密码（留空保持不变）' : 'New password') : (zh ? '登录密码（加密隐藏）' : 'Password (write-only)')}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                     <TextInput
                                         value={secretTotp}
@@ -978,7 +979,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? '2FA / TOTP 密钥（可选）' : '2FA TOTP secret (optional)'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                 </View>
                             </>
@@ -1037,7 +1038,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                     ))}
                                 </View>
 
-                                <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                     <TextInput
                                         value={metaHost}
                                         onChangeText={setMetaHost}
@@ -1045,7 +1046,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? '数据库地址（如 10.0.1.20）' : 'DB Host'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 2 }]}
+                                        style={[inputStyle, { flexGrow: 2, flexShrink: 1, flexBasis: 170, minWidth: 0 }]}
                                     />
                                     <TextInput
                                         value={metaPort}
@@ -1053,10 +1054,10 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         keyboardType="numeric"
                                         placeholder="3306"
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 0.8 }]}
+                                        style={[inputStyle, { flexGrow: 0.8, flexShrink: 1, flexBasis: 80, minWidth: 0 }]}
                                     />
                                 </View>
-                                <View style={{ flexDirection: 'row', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                     <TextInput
                                         value={metaDatabase}
                                         onChangeText={setMetaDatabase}
@@ -1064,7 +1065,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? '库名（如 orders_prod）' : 'Database name'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                     <TextInput
                                         value={metaUsername}
@@ -1073,7 +1074,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         autoCorrect={false}
                                         placeholder={zh ? '数据库账号（如 ro_analyst）' : 'DB Username'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 150, minWidth: 0 }]}
                                     />
                                 </View>
                                 <TextInput
@@ -1100,13 +1101,13 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                             </>
                         ) : (
                             <>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                     <TextInput
                                         value={metaService}
                                         onChangeText={setMetaService}
                                         placeholder={zh ? '所属用途/系统（可选）' : 'System / Purpose (optional)'}
                                         placeholderTextColor={colors.tertiary}
-                                        style={[inputStyle, { flex: 1 }]}
+                                        style={[inputStyle, { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 }]}
                                     />
                                     {(['text', 'json', 'pem'] as const).map((fmt) => (
                                         <Pressable

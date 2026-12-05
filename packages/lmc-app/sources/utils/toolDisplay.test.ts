@@ -11,8 +11,10 @@ import {
     shouldUseCompactToolRow,
 } from './toolDisplay';
 
+let mockChinese = false;
 vi.mock('@/text', () => ({
     t: (key: string, params?: { count?: number }) => `${key}:${params?.count ?? ''}`,
+    isChineseLanguage: () => mockChinese,
 }));
 
 function tool(name: string, input: unknown): ToolCall {
@@ -179,5 +181,46 @@ describe('D24 factual timeline titles', () => {
         expect(getTimelineToolLabel(tool('CodexPatch', { changes: { '/repo/app.ts': {} } }))).toBe('toolGroup.timeline.editAction: · app.ts');
         expect(getTimelineToolLabel(tool('Bash', { command: 'UNKNOWN=value /usr/bin/custom --deploy' }))).toBe('toolGroup.timeline.terminalAction: · custom');
         expect(getTimelineToolLabel(tool('Bash', { command: '$(unknown) --deploy' }))).toBe('toolGroup.timeline.terminalAction:');
+    });
+    it('formats update_steps and unwrapped orchestration MCP calls cleanly without stale Running prefixes', () => {
+        const updateSteps = tool('update_steps', { steps: [] });
+        updateSteps.description = 'Running update_steps';
+        mockChinese = false;
+        expect(getTimelineToolLabel(updateSteps)).toBe('Update steps');
+        expect(getToolActivityLabel(updateSteps)).toBe('Update steps');
+        expect(getTimelineToolLabel(tool('call_mcp_tool', {
+            ServerName: 'lmc',
+            ToolName: 'spawn_worker',
+            Arguments: { duty: 'UI审计' },
+        }))).toBe('Prepare worker · UI审计');
+        expect(getTimelineToolLabel(tool('call_mcp_tool', {
+            ServerName: 'lmc',
+            ToolName: 'await_report',
+            Arguments: { id: 't1' },
+        }))).toBe('Await worker report');
+        expect(getTimelineToolLabel(tool('call_mcp_tool', {
+            ServerName: 'lmc',
+            ToolName: 'review_report',
+            Arguments: { id: 't1', verdict: 'accepted' },
+        }))).toBe('Review worker report');
+
+        mockChinese = true;
+        expect(getTimelineToolLabel(updateSteps)).toBe('更新任务进度');
+        expect(getTimelineToolLabel(tool('call_mcp_tool', {
+            ServerName: 'lmc',
+            ToolName: 'spawn_worker',
+            Arguments: { duty: '【前端】' },
+        }))).toBe('准备工位 · 前端');
+        expect(getTimelineToolLabel(tool('call_mcp_tool', {
+            ServerName: 'lmc',
+            ToolName: 'await_report',
+            Arguments: { id: 't1' },
+        }))).toBe('等待节点回报');
+        expect(getTimelineToolLabel(tool('call_mcp_tool', {
+            ServerName: 'lmc',
+            ToolName: 'review_report',
+            Arguments: { id: 't1', verdict: 'accepted' },
+        }))).toBe('验收节点汇报');
+        mockChinese = false;
     });
 });

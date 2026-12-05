@@ -22,6 +22,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
 }));
 
+export const FloatingOverlayMaxHeightContext = React.createContext<number | undefined>(undefined);
+
 interface FloatingOverlayProps {
     children: React.ReactNode;
     maxHeight?: number;
@@ -33,19 +35,23 @@ interface FloatingOverlayProps {
 export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const inheritedMaxHeight = React.useContext(FloatingOverlayMaxHeightContext);
     const { 
         children, 
         maxHeight = 240, 
         showScrollIndicator = false, 
         keyboardShouldPersistTaps = 'handled' 
     } = props;
+    const effectiveMaxHeight = inheritedMaxHeight !== undefined
+        ? Math.min(maxHeight, inheritedMaxHeight)
+        : maxHeight;
 
     // Shared entry/exit feedback; desktop keeps its compact, unblurred surface.
     if (Platform.OS === 'web') {
         return (
-            <AnimatedPopup style={[styles.container, { maxHeight }]}>
+            <AnimatedPopup style={[styles.container, { maxHeight: effectiveMaxHeight }]}>
                 <Animated.ScrollView
-                    style={{ maxHeight }}
+                    style={{ maxHeight: effectiveMaxHeight }}
                     contentContainerStyle={props.contentContainerStyle}
                     keyboardShouldPersistTaps={keyboardShouldPersistTaps}
                     showsVerticalScrollIndicator={showScrollIndicator}
@@ -57,7 +63,7 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     }
 
     return (
-        <AnimatedPopup style={{ maxHeight }}>
+        <AnimatedPopup style={{ maxHeight: effectiveMaxHeight }}>
             <LocalBlurHalo borderRadius={24} />
             <MobileGlassSurface
                 enabled
@@ -65,10 +71,10 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
                 intensity={88}
                 glassEffectStyle="regular"
                 tintColor={theme.colors.glass.overlayTint}
-                style={[styles.container, { maxHeight }]}
+                style={[styles.container, { maxHeight: effectiveMaxHeight }]}
             >
                 <Animated.ScrollView
-                    style={{ maxHeight }}
+                    style={{ maxHeight: effectiveMaxHeight }}
                     contentContainerStyle={props.contentContainerStyle}
                     keyboardShouldPersistTaps={keyboardShouldPersistTaps}
                     showsVerticalScrollIndicator={showScrollIndicator}

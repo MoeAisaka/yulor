@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -20,6 +21,7 @@ function normalizeCompare(input?: string | null): string {
 export function WorkspaceDirDialog({ machineId, onClose }: { machineId: string; onClose?: () => void }) {
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
+    const insets = useSafeAreaInsets();
     const machine = useMachine(machineId);
     const currentPath = machine?.metadata?.defaultWorkspaceDir || machine?.metadata?.homeDir || '';
     const homeDir = machine?.metadata?.homeDir || '';
@@ -119,7 +121,7 @@ export function WorkspaceDirDialog({ machineId, onClose }: { machineId: string; 
 
     return (
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 16 }}>
-            <View testID="workspace-dir-dialog" style={{ width: Math.min(520, width - 32), maxHeight: height - 48, borderRadius: 20, backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), overflow: 'hidden' }}>
+            <View testID="workspace-dir-dialog" style={{ width: Math.min(520, Math.max(0, width - insets.left - insets.right - 32)), maxHeight: Math.max(0, height - insets.top - insets.bottom - 48), borderRadius: 20, backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), overflow: 'hidden' }}>
                 <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, gap: 14 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                         <View style={{ flex: 1 }}>

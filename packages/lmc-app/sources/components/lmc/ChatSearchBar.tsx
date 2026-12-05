@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, TextInput, View } from 'react-native';
+import { Platform, TextInput, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -21,6 +21,8 @@ export const ChatSearchBar = React.memo(function ChatSearchBar(props: {
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const { width: windowWidth } = useWindowDimensions();
+    const isNarrowMobile = windowWidth < 500;
     const inputRef = React.useRef<TextInput>(null);
 
     React.useEffect(() => {
@@ -41,10 +43,10 @@ export const ChatSearchBar = React.memo(function ChatSearchBar(props: {
             style={{
                 position: 'absolute',
                 top: props.topOffset ?? 12,
-                right: 16,
-                left: Platform.OS === 'web' ? undefined : 16,
-                width: Platform.OS === 'web' ? 320 : undefined,
-                maxWidth: '92%',
+                right: isNarrowMobile ? 12 : 16,
+                left: isNarrowMobile ? 12 : (Platform.OS === 'web' ? undefined : 16),
+                width: isNarrowMobile ? undefined : (Platform.OS === 'web' ? 320 : undefined),
+                maxWidth: isNarrowMobile ? undefined : '92%',
                 zIndex: 1100,
                 flexDirection: 'row',
                 alignItems: 'center',

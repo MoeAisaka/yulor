@@ -63,7 +63,7 @@ export function dialogAppearance(theme: Theme) {
         title: { fontSize: 18, lineHeight: 26, textAlign: 'left' as const, marginBottom: 4 },
         message: { fontSize: 14, lineHeight: 21, textAlign: 'left' as const, color: theme.colors.textSecondary },
         input: { minHeight: 44, height: 44, borderRadius: 10, paddingHorizontal: 12 },
-        buttonContainer: { borderTopWidth: 0, paddingHorizontal: 20, paddingBottom: 18, gap: 10, justifyContent: 'flex-end' as const, alignItems: 'center' as const, flexWrap: 'nowrap' as const },
+        buttonContainer: { borderTopWidth: 0, paddingHorizontal: 20, paddingBottom: 18, gap: 10, justifyContent: 'flex-end' as const, alignItems: 'center' as const, flexWrap: 'wrap' as const },
         button: { ...tokens.baseButton, backgroundColor: tokens.primaryBackground },
         cancelButton: tokens.cancelButton,
         primaryButton: tokens.primaryButton,

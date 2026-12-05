@@ -1,6 +1,6 @@
 import { ToolCall } from '@/sync/typesMessage';
-import { t } from '@/text';
-import { unwrapMcpToolCall } from '@/utils/lmc/orchestrationTools';
+import { isChineseLanguage, t } from '@/text';
+import { shortToolBaseName, unwrapMcpToolCall } from '@/utils/lmc/orchestrationTools';
 import { stringifyToolCommand } from './toolCommand';
 
 const TERMINAL_TOOL_NAMES = new Set([
@@ -218,15 +218,49 @@ export function getToolActivityLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
     return `${action}: ${detail}`;
 }
 
+function isZhLocale(): boolean {
+    return typeof isChineseLanguage === 'function' ? isChineseLanguage() : false;
+}
+
+function getKnownShortToolLabel(toolName: string, input?: unknown): string | null {
+    const base = shortToolBaseName(toolName);
+    const isZh = isZhLocale();
+    if (base === 'update_steps') {
+        return isZh ? '更新任务进度' : 'Update steps';
+    }
+    if (base === 'spawn_worker') {
+        const rawDuty = input && typeof input === 'object' && typeof (input as Record<string, unknown>).duty === 'string'
+            ? ((input as Record<string, unknown>).duty as string).replace(/^[【\[\(（]+|[】\]\)）]+$/g, '').trim()
+            : '';
+        if (isZh) return rawDuty ? `准备工位 · ${rawDuty}` : '准备工位';
+        return rawDuty ? `Prepare worker · ${rawDuty}` : 'Prepare worker';
+    }
+    if (base === 'await_report') {
+        return isZh ? '等待节点回报' : 'Await worker report';
+    }
+    if (base === 'review_report') {
+        return isZh ? '验收节点汇报' : 'Review worker report';
+    }
+    return null;
+}
+
 /** Timeline titles deliberately exclude raw arguments, paths and output. */
 export function getTimelineToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'description'>): string {
     if (tool.name === 'call_mcp_tool') {
         const unwrapped = unwrapMcpToolCall(tool.name, tool.input);
         if (unwrapped.wrapped && unwrapped.name) {
+            const knownMcpLabel = getKnownShortToolLabel(unwrapped.name, unwrapped.input);
+            if (knownMcpLabel) {
+                return knownMcpLabel;
+            }
             return unwrapped.serverName
                 ? `MCP: ${unwrapped.serverName} · ${unwrapped.name}`
                 : `MCP: ${unwrapped.name}`;
         }
+    }
+    const directKnownLabel = getKnownShortToolLabel(tool.name, tool.input);
+    if (directKnownLabel) {
+        return directKnownLabel;
     }
     const detail = getToolSummaryDetail({ ...tool, description: null });
     for (const description of [tool.input?.description, tool.description]) {
@@ -307,6 +341,7 @@ function getProviderActivityDescription(
     const normalizedDescription = normalizeActivityText(description);
     const genericDescriptions = new Set([
         normalizeActivityText(tool.name),
+        normalizeActivityText(`Running ${tool.name}`),
         normalizeActivityText(`Running ${formatToolName(tool.name)}`),
         'terminal',
         'bash',
@@ -346,10 +381,13 @@ function getToolActivityAction(category: ToolSummaryCategory, toolName: string):
             return toolName === 'Task' || toolName === 'Agent'
                 ? t('toolGroup.ranTasks', { count: 1 })
                 : formatToolName(toolName);
-        default:
+        default: {
+            const knownLabel = getKnownShortToolLabel(toolName);
+            if (knownLabel) return knownLabel;
             return toolName.startsWith('mcp__')
                 ? formatMCPTitle(toolName)
                 : formatToolName(toolName);
+        }
     }
 }
 
@@ -363,6 +401,7 @@ function isGenericToolDescription(toolName: string, value: string | null): boole
     }
     const normalized = normalizeActivityText(value);
     return normalized === normalizeActivityText(toolName)
+        || normalized === normalizeActivityText(`Running ${toolName}`)
         || normalized === normalizeActivityText(formatToolName(toolName))
         || normalized === normalizeActivityText(`Running ${formatToolName(toolName)}`);
 }

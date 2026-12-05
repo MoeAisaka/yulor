@@ -314,6 +314,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
     const panelBottom = anchorRect
         ? Math.max(12, height - anchorRect.y + 10)
         : 84;
+    const panelMaxHeight = Math.min(580, Math.max(160, height - panelBottom - 12));
 
     const renderUnifiedPanel = () => (
         <View
@@ -325,7 +326,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         left: panelLeft,
                         bottom: panelBottom,
                         width: panelWidth,
-                        maxHeight: Math.min(580, height - 96),
+                        maxHeight: panelMaxHeight,
                     }
                     : {
                         width: Math.min(470, width - 24),

@@ -19,17 +19,20 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
     const warningContainerStyle: ViewStyle = {
         flexDirection: 'row',
         alignItems: 'center',
+        maxWidth: '100%',
         paddingHorizontal: 12,
         paddingVertical: 4,
         backgroundColor: theme.colors.box.warning.background,
         borderRadius: 8,
-        marginHorizontal: 32,
+        marginHorizontal: 16,
         marginTop: 4,
     };
     const warningTextStyle: TextStyle = {
         fontSize: 12,
         color: theme.colors.box.warning.text,
         marginLeft: 6,
+        flexShrink: 1,
+        minWidth: 0,
         ...Typography.default()
     };
     return (
@@ -40,6 +43,7 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
                         name="information-circle" 
                         size={16} 
                         color={theme.colors.box.warning.text}
+                        style={{ flexShrink: 0 }}
                     />
                     <Text style={warningTextStyle}>
                         Permissions shown in terminal only. Reset or send a message to control from app.

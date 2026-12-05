@@ -134,7 +134,7 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
             maxWidth={740}
             testID="review-queue-dialog"
         >
-            <View style={{ padding: 14, gap: 12, maxHeight: 580 }}>
+            <View style={{ flex: 1, minHeight: 0, padding: 14, gap: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         {tabs.map((entry) => {
@@ -268,7 +268,7 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
                         </Text>
                     </View>
                 ) : (
-                    <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+                    <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
                         {visibleItems.map((item) => {
                             const accent = kindColor(item.kind, colors.brand);
                             const linkedSession = item.sessionId ? sessionMap.get(item.sessionId) : undefined;

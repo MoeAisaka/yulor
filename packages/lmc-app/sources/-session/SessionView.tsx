@@ -890,6 +890,20 @@ export const SessionView = React.memo((props: { id: string }) => {
                     right: rightSplitWidth,
                     zIndex: 1000
                 }}>
+                    {/* Keep the mobile web header band clean so scrolled chat text never bleeds behind the title. */}
+                    {Platform.OS === 'web' && !isTablet && (
+                        <View
+                            pointerEvents="none"
+                            style={{
+                                position: 'absolute',
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                height: safeArea.top + mobileHeaderHeight + 16,
+                                backgroundImage: `linear-gradient(to bottom, ${theme.colors.surface} 0%, ${theme.colors.surface} 78%, transparent 100%)`,
+                            } as any}
+                        />
+                    )}
                     <ChatHeaderView
                         title={headerReady && showsSessionHeader ? headerProps.title : ''}
                         folderName={headerProps.folderName}
@@ -966,7 +980,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             // 8pt the sidebar puts between its own.
                             ? { top: safeArea.top + STATUS_CARD_INSET, left: 0, width: statusCardWidth }
                             : {
-                                top: safeArea.top + mobileHeaderHeight + 8,
+                                top: safeArea.top + mobileHeaderHeight + 8 + (inChatSearchOpen ? 56 : 0),
                                 left: 0,
                                 right: 0,
                                 alignItems: 'center',
@@ -1003,6 +1017,8 @@ export const SessionView = React.memo((props: { id: string }) => {
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 8,
+                                maxWidth: '100%',
+                                minWidth: 0,
                                 paddingHorizontal: 10,
                                 paddingVertical: 7,
                                 borderRadius: 10,
@@ -1013,7 +1029,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             testID="session-active-plan-pill"
                         >
                             <SidebarIcon name="document-text-outline" size={14} color={lmcColors(theme).brandInk} />
-                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {t('lmc.workspace.planReviewPill', { version: liveActivePlan.version, title: liveActivePlan.title })}
                             </Text>
                             <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
@@ -1027,6 +1043,8 @@ export const SessionView = React.memo((props: { id: string }) => {
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 8,
+                                maxWidth: '100%',
+                                minWidth: 0,
                                 paddingHorizontal: 10,
                                 paddingVertical: 7,
                                 borderRadius: 10,
@@ -1037,7 +1055,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             testID="session-interactive-panel-pill"
                         >
                             <SidebarIcon name="browsers-outline" size={14} color={lmcColors(theme).brandInk} />
-                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {t('lmc.workspace.interactivePanelOpenPill', { title: liveInteractivePanel.title })}
                             </Text>
                             <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
@@ -1051,6 +1069,8 @@ export const SessionView = React.memo((props: { id: string }) => {
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 8,
+                                maxWidth: '100%',
+                                minWidth: 0,
                                 paddingHorizontal: 10,
                                 paddingVertical: 7,
                                 borderRadius: 10,
@@ -1061,7 +1081,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             testID="session-live-preview-pill"
                         >
                             <SidebarIcon name="globe-outline" size={14} color={lmcColors(theme).brandInk} />
-                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {`${t('lmc.workspace.previewPaneTitle')}: ${livePreview.url}`}
                             </Text>
                             <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
@@ -1075,17 +1095,19 @@ export const SessionView = React.memo((props: { id: string }) => {
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 8,
+                                maxWidth: '100%',
+                                minWidth: 0,
                                 paddingHorizontal: 10,
                                 paddingVertical: 7,
                                 borderRadius: 10,
                                 borderWidth: 1,
                                 borderColor: '#D97706',
-                                backgroundColor: 'rgba(217, 119, 6, 0.12)',
+                                backgroundColor: theme.colors.surfaceHigh,
                             }}
                             testID="session-terminal-handoff-pill"
                         >
                             <SidebarIcon name="terminal-outline" size={14} color="#D97706" />
-                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {`${t('lmc.workspace.terminalHandoffBanner')}${liveTerminal.reason ? ` · ${liveTerminal.reason}` : ''}`}
                             </Text>
                             <SidebarIcon name="chevron-forward" size={14} color="#D97706" />
@@ -1099,17 +1121,19 @@ export const SessionView = React.memo((props: { id: string }) => {
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 8,
+                                maxWidth: '100%',
+                                minWidth: 0,
                                 paddingHorizontal: 10,
                                 paddingVertical: 7,
                                 borderRadius: 10,
                                 borderWidth: 1,
                                 borderColor: '#D97706',
-                                backgroundColor: 'rgba(217, 119, 6, 0.12)',
+                                backgroundColor: theme.colors.surfaceHigh,
                             }}
                             testID="session-browser-handoff-pill"
                         >
                             <SidebarIcon name="browsers-outline" size={14} color="#D97706" />
-                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {`${t('lmc.workspace.browserHandoffBanner')}${liveBrowserHandoff.reason ? ` · ${liveBrowserHandoff.reason}` : ''}`}
                             </Text>
                             <SidebarIcon name="chevron-forward" size={14} color="#D97706" />
@@ -2043,15 +2067,16 @@ export function SessionViewLoaded({
                     onPress={handleDismissCliWarning}
                     style={{
                         position: 'absolute',
-                        top: 8, // Position at top of content area (padding handled by parent)
+                        top: (chatListTopContentInset ?? 12) + 8,
                         alignSelf: 'center',
+                        maxWidth: '92%',
                         backgroundColor: '#FFF3CD',
                         borderRadius: 100, // Fully rounded pill
                         paddingHorizontal: 14,
                         paddingVertical: 7,
                         flexDirection: 'row',
                         alignItems: 'center',
-                        zIndex: 998, // Below voice bar but above content
+                        zIndex: 1055,
                         shadowColor: '#000',
                         shadowOffset: { width: 0, height: 2 },
                         shadowOpacity: 0.15,
@@ -2059,15 +2084,16 @@ export function SessionViewLoaded({
                         elevation: 4,
                     }}
                 >
-                    <Ionicons name="warning-outline" size={14} color="#FF9500" style={{ marginRight: 6 }} />
+                    <Ionicons name="warning-outline" size={14} color="#FF9500" style={{ marginRight: 6, flexShrink: 0 }} />
                     <Text style={{
                         fontSize: 12,
                         color: '#856404',
-                        fontWeight: '600'
+                        fontWeight: '600',
+                        flexShrink: 1,
                     }}>
                         {t('sessionInfo.cliVersionOutdated')}
                     </Text>
-                    <Ionicons name="close" size={14} color="#856404" style={{ marginLeft: 8 }} />
+                    <Ionicons name="close" size={14} color="#856404" style={{ marginLeft: 8, flexShrink: 0 }} />
                 </Pressable>
             )}
 
@@ -2123,7 +2149,7 @@ export function SessionViewLoaded({
                         <Ionicons
                             name={Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back'}
                             size={Platform.select({ ios: 28, default: 24 })}
-                            color="#000"
+                            color={theme.colors.header.tint}
                         />
                     </Pressable>
                 )

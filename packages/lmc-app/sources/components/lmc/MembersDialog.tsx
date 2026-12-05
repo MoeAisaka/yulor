@@ -773,6 +773,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         style={{
                                             flexDirection: 'row',
                                             alignItems: 'center',
+                                            flexWrap: 'wrap',
                                             gap: 10,
                                             paddingVertical: 12,
                                             paddingHorizontal: 14,
@@ -787,7 +788,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         {invite.preset && invite.preset.extensions.length > 0
                                             ? renderBadge(t('lmc.sharing.onboardingInviteSummaryExtensions', { count: invite.preset.extensions.length }), 'neutral')
                                             : null}
-                                        <Text style={{ flex: 1, fontSize: 13, color: theme.colors.textSecondary }}>
+                                        <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: theme.colors.textSecondary }}>
                                             {new Date(invite.expiresAt).toLocaleString(locale)}
                                         </Text>
                                         {valid

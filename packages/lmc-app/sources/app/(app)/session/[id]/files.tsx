@@ -209,7 +209,9 @@ export default React.memo(function FilesScreen({ sessionId: suppliedId, onOpen }
                         placeholder={t('files.searchPlaceholder')}
                         style={{
                             flex: 1,
+                            minWidth: 0,
                             fontSize: 16,
+                            color: theme.colors.text,
                             ...Typography.default()
                         }}
                         placeholderTextColor={theme.colors.input.placeholder}
@@ -233,12 +235,17 @@ export default React.memo(function FilesScreen({ sessionId: suppliedId, onOpen }
                         marginBottom: 8
                     }}>
                         <Octicons name="git-branch" size={16} color={theme.colors.textSecondary} style={{ marginRight: 6 }} />
-                        <Text style={{
-                            fontSize: 16,
-                            fontWeight: '600',
-                            color: theme.colors.text,
-                            ...Typography.default()
-                        }}>
+                        <Text
+                            numberOfLines={1}
+                            style={{
+                                flexShrink: 1,
+                                minWidth: 0,
+                                fontSize: 16,
+                                fontWeight: '600',
+                                color: theme.colors.text,
+                                ...Typography.default()
+                            }}
+                        >
                             {gitStatusFiles.branch || t('files.detachedHead')}
                         </Text>
                     </View>
@@ -465,6 +472,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     fileListGlass: {
         flex: 1,
+        minHeight: 0,
         marginHorizontal: Platform.select({ web: 0, default: 12 }),
         marginBottom: Platform.select({ web: 0, default: 12 }),
         borderRadius: Platform.select({ web: 0, default: 22 }),

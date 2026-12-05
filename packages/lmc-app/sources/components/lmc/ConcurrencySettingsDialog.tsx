@@ -86,6 +86,8 @@ const styles = StyleSheet.create((theme) => ({
         gap: 8,
     },
     deviceName: {
+        flex: 1,
+        minWidth: 0,
         fontSize: 14,
         lineHeight: 20,
         color: theme.colors.text,
@@ -331,8 +333,8 @@ export const ConcurrencySettingsDialog = React.memo(function ConcurrencySettings
     const mutedBg = theme.dark ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.025)';
 
     return (
-        <UtilityDialog title={t('lmc.concurrency.settingsDialogTitle')} onClose={onClose} maxWidth={540}>
-            <ScrollView style={{ maxHeight: 500 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        <UtilityDialog title={t('lmc.concurrency.settingsDialogTitle')} onClose={onClose} maxWidth={540} fitContent>
+            <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
                 <View style={[styles.summaryCard, { backgroundColor: mutedBg }]}>
                     <View style={styles.summaryHead}>
                         <Text numberOfLines={1} style={styles.deviceName}>{deviceName}</Text>

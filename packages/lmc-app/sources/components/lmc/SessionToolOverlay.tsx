@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Ionicons } from '@expo/vector-icons';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useMessage, useSession, useSessionMessages } from '@/sync/storage';
@@ -57,6 +58,7 @@ export const SessionToolOverlay = React.memo(({ sessionId, messageId, filePath, 
     onClose: () => void;
 }) => {
     const { theme } = useUnistyles();
+    const insets = useSafeAreaInsets();
     const message = useMessage(sessionId, messageId ?? '');
     const session = useSession(sessionId);
     const { messages } = useSessionMessages(sessionId);
@@ -71,7 +73,18 @@ export const SessionToolOverlay = React.memo(({ sessionId, messageId, filePath, 
     const style = useAnimatedStyle(() => ({ opacity: progress.value, transform: [{ translateY: (1 - progress.value) * 10 }] }));
 
     return (
-        <View style={[styles.layer, { top }]} pointerEvents="box-none">
+        <View
+            style={[
+                styles.layer,
+                {
+                    top,
+                    paddingBottom: 12 + insets.bottom,
+                    paddingLeft: 12 + insets.left,
+                    paddingRight: 12 + insets.right,
+                },
+            ]}
+            pointerEvents="box-none"
+        >
             <Animated.View testID="session-tool-overlay" style={[styles.card, !filePath && styles.compactCard, style, { maxWidth: chatMaxWidth }, lmcSurfaceBorder(theme), lmcElevation(theme, 3)]}>
                 <View style={styles.header}>
                     <View style={{ flex: 1, minWidth: 0 }}>

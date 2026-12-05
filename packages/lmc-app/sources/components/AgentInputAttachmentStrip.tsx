@@ -170,7 +170,9 @@ const styles = StyleSheet.create(theme => ({
     stripContent: {
         flexDirection: 'row',
         gap: STRIP_GAP,
-        paddingHorizontal: 4,
+        paddingLeft: 4,
+        paddingTop: 8,
+        paddingRight: 8,
     },
     thumbContainer: {
         width: THUMB_SIZE,

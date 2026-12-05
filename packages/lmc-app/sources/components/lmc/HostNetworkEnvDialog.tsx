@@ -735,7 +735,7 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
             maxWidth={780}
         >
             <ScrollView
-                style={{ maxHeight: 640 }}
+                style={{ flex: 1 }}
                 contentContainerStyle={{ padding: 16, gap: 14 }}
                 showsVerticalScrollIndicator
             >

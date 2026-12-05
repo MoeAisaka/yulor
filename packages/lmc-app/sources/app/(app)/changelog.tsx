@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { layout } from '@/components/layout';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { MOBILE_GLASS_HEADER_HEIGHT } from '@/components/navigation/headerMetrics';
 import { getChangelogEntries, getLatestTitle, setLastViewedTitle } from '@/changelog';
@@ -394,7 +395,7 @@ export default function ChangelogScreen() {
             contentContainerStyle={[
                 styles.content,
                 {
-                    paddingTop: Platform.OS === 'ios' ? MOBILE_GLASS_HEADER_HEIGHT + 12 : 12,
+                    paddingTop: Platform.OS === 'ios' ? safeArea.top + MOBILE_GLASS_HEADER_HEIGHT + 12 : 12,
                     paddingBottom: Math.max(28, safeArea.bottom + 20),
                 },
             ]}
@@ -452,6 +453,9 @@ const styles = StyleSheet.create((theme) => ({
     },
     content: {
         paddingHorizontal: 16,
+        maxWidth: layout.maxWidth,
+        alignSelf: 'center',
+        width: '100%',
     },
     topBar: {
         flexDirection: 'row',
@@ -544,6 +548,8 @@ const styles = StyleSheet.create((theme) => ({
         gap: 8,
     },
     metaLeft: {
+        flex: 1,
+        minWidth: 0,
         flexDirection: 'row',
         alignItems: 'center',
         flexWrap: 'wrap',

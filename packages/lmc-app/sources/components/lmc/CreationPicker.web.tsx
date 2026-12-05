@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
+import { FloatingOverlayMaxHeightContext } from '@/components/FloatingOverlay';
 import { t } from '@/text';
 import type { CreationPickerProps } from './CreationPicker';
 /** Portal keeps the centered composer completely outside the menu's layout. */
@@ -14,9 +15,9 @@ export function CreationPicker({anchor,area,onClose,align='left',width:preferred
             const vw=v?.width??window.innerWidth,vh=v?.height??window.innerHeight;
             const ox=v?.offsetLeft??0,oy=v?.offsetTop??0;
             const width=Math.min(preferredWidth,vw-24);
-            const below=oy+vh-r.bottom-12,above=r.top-oy-12;
+            const below=oy+vh-r.bottom-20,above=r.top-oy-20;
             const openBelow=below>=preferredMaxHeight||below>=above;
-            const maxHeight=Math.max(180,Math.min(preferredMaxHeight,openBelow?below:above));
+            const maxHeight=Math.max(160,Math.min(preferredMaxHeight,openBelow?below:above));
             const rawLeft=align==='right'?r.right-width:r.left;
             const left=Math.max(ox+12,Math.min(rawLeft,ox+vw-width-12));
             if(openBelow){
@@ -34,5 +35,5 @@ export function CreationPicker({anchor,area,onClose,align='left',width:preferred
         return()=>{window.removeEventListener('resize',place);window.visualViewport?.removeEventListener('resize',place);window.removeEventListener('scroll',scroll,true);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',key);};
     },[anchor,area,onClose,align,preferredWidth,preferredMaxHeight]);
     if(!box)return null;
-    return createPortal(<div ref={root} data-yulor-surface="menu" data-testid="creation-picker-overlay" role="dialog" aria-label={t('lmc.dialogs.newSessionConfig')} style={{position:'fixed',...box,zIndex:10000,display:'flex',flexDirection:'column'}}>{children}</div>,document.body);
+    return createPortal(<div ref={root} data-yulor-surface="menu" data-testid="creation-picker-overlay" role="dialog" aria-label={t('lmc.dialogs.newSessionConfig')} style={{position:'fixed',...box,zIndex:10000,display:'flex',flexDirection:'column'}}><FloatingOverlayMaxHeightContext.Provider value={box.maxHeight}>{children}</FloatingOverlayMaxHeightContext.Provider></div>,document.body);
 }

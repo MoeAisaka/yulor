@@ -124,10 +124,11 @@ export function resolveOrchestrationToolCall(name: string, input: unknown): {
 }
 
 /**
- * Returns true for Hub/Worker visual blocks (Living Desk worker run cards,
- * spawn/await plumbing cues, and task/report envelopes) that must render directly
- * in the main conversation stream rather than being buried inside collapsed grey
- * tool groups or timeline rows.
+ * Returns true for Hub/Worker visual blocks (Living Desk worker run cards
+ * and task/report envelopes) that must render directly in the main conversation
+ * stream rather than being buried inside collapsed grey tool groups or timeline
+ * rows. Plumbing calls (`spawn_worker`, `await_report`, `review_report`) stay
+ * quiet inside the normal process timeline.
  */
 export function isStandaloneOrchestrationToolCall(msg: Message): boolean {
     if (msg.kind !== 'tool-call' || !msg.tool) return false;
@@ -135,8 +136,6 @@ export function isStandaloneOrchestrationToolCall(msg: Message): boolean {
     if (!resolved) return false;
     return (
         resolved.kind === 'assign_task'
-        || resolved.kind === 'spawn_worker'
-        || resolved.kind === 'await_report'
         || resolved.kind === 'report_task'
         || resolved.kind === 'send_to_session'
     );

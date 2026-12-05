@@ -1210,6 +1210,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
                                 placeholderTextColor={theme.colors.textSecondary}
                                 style={{
                                     flex: 1,
+                                    minWidth: 0,
                                     paddingVertical: 10,
                                     fontSize: 14,
                                     color: theme.colors.text,

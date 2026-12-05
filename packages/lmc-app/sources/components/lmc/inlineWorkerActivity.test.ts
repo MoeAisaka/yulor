@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@/sync/typesMessage';
 import {
+    formatWorkerCompactToolCount,
     formatWorkerElapsed,
     formatWorkerLiveVoice,
     formatWorkerToolSummary,
@@ -64,13 +65,19 @@ describe('inlineWorkerActivity', () => {
         expect(slice.replies.map((r) => r.text)).toEqual(['All checks passed.']);
     });
 
-    it('formats concise Chinese and English tool summaries and elapsed durations', () => {
+    it('formats concise Chinese and English tool summaries, compact tool counts, and elapsed durations', () => {
         expect(formatWorkerToolSummary({ total: 2, editedFiles: 2, commandsRun: 1 }, true)).toBe('已使用 2 个工具、已编辑 2 个文件并已运行 1 条命令');
         expect(formatWorkerToolSummary({ total: 3, editedFiles: 0, commandsRun: 0 }, true)).toBe('已使用 3 个工具');
         expect(formatWorkerToolSummary({ total: 2, editedFiles: 1, commandsRun: 1 }, false)).toBe('2 tools · 1 edit · 1 cmd');
-        expect(formatWorkerElapsed(30_000, true)).toBe('30 秒');
-        expect(formatWorkerElapsed(125_000, true)).toBe('2 分 5 秒');
-        expect(formatWorkerElapsed(125_000, false)).toBe('2m 5s');
+        expect(formatWorkerCompactToolCount({ total: 0 }, true)).toBeNull();
+        expect(formatWorkerCompactToolCount({ total: 124 }, true)).toBe('124 工具');
+        expect(formatWorkerCompactToolCount({ total: 1 }, false)).toBe('1 tool');
+        expect(formatWorkerCompactToolCount({ total: 124 }, false)).toBe('124 tools');
+        expect(formatWorkerElapsed(30_000, true)).toBe('30秒');
+        expect(formatWorkerElapsed(438_000, true)).toBe('7分18秒');
+        expect(formatWorkerElapsed(438_000, false)).toBe('7m18s');
+        expect(formatWorkerElapsed(125_000, true)).toBe('2分5秒');
+        expect(formatWorkerElapsed(125_000, false)).toBe('2m5s');
     });
 
     it('resolves semantic role palettes, clean duty labels, and monograms in light and dark themes', () => {
@@ -246,9 +253,11 @@ describe('inlineWorkerActivity', () => {
             isZh: true,
         })).toBe('任务执行失败，请查看详情');
 
-        // Accepted / archived / done
+        // Accepted / archived / done — always concise localized status (never dumps raw prompt/reply)
         expect(formatWorkerLiveVoice({
-            activity: emptyActivity(),
+            activity: emptyActivity({
+                replies: [{ id: 'r3', text: 'Raw English reply text that should not leak', createdAt: 200 }],
+            }),
             isWorking: false,
             isArchived: false,
             boardState: 'accepted',
@@ -263,13 +272,13 @@ describe('inlineWorkerActivity', () => {
         })).toBe('任务已完成并验收归档');
         expect(formatWorkerLiveVoice({
             activity: emptyActivity({
-                replies: [{ id: 'r3', text: '所有检查均已通过，卡片样式已升级。', createdAt: 200 }],
+                replies: [{ id: 'r3', text: 'Raw reply', createdAt: 200 }],
             }),
             isWorking: false,
             isArchived: true,
             boardState: 'done',
             isZh: true,
-        })).toBe('所有检查均已通过，卡片样式已升级。');
+        })).toBe('任务已完成并归档');
         expect(formatWorkerLiveVoice({
             activity: emptyActivity(),
             isWorking: false,
@@ -277,8 +286,16 @@ describe('inlineWorkerActivity', () => {
             boardState: 'done',
             isZh: false,
         })).toBe('Ready for Hub review');
+        expect(formatWorkerLiveVoice({
+            activity: emptyActivity(),
+            isWorking: false,
+            isArchived: true,
+            boardState: undefined,
+            goalPreview: 'Overhaul the Living Desk inline worker card...',
+            isZh: true,
+        })).toBe('工位已归档');
 
-        // Dispatched fallback
+        // Dispatched fallback — never dumps raw goal prompt text
         expect(formatWorkerLiveVoice({
             activity: emptyActivity(),
             isWorking: false,
@@ -286,7 +303,7 @@ describe('inlineWorkerActivity', () => {
             boardState: 'dispatched',
             goalPreview: 'Upgrade Living Desk UI',
             isZh: false,
-        })).toBe('Upgrade Living Desk UI');
+        })).toBe('Task dispatched — waiting for worker…');
         expect(formatWorkerLiveVoice({
             activity: emptyActivity(),
             isWorking: false,
@@ -294,6 +311,6 @@ describe('inlineWorkerActivity', () => {
             boardState: 'dispatched',
             goalPreview: '',
             isZh: true,
-        })).toBe('已接收任务，准备开工…');
+        })).toBe('已接收任务，等待工位响应…');
     });
 });

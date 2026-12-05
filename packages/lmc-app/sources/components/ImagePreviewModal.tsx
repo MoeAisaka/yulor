@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet } from 'react-native-unistyles';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Modal } from '@/modal';
 import { Text } from './StyledText';
 import { t } from '@/text';
@@ -18,8 +19,9 @@ const initialPose: Pose = { scale: 1, x: 0, y: 0 };
 
 export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label: string; onClose: () => void }) {
     const window = useWindowDimensions();
-    const width = Math.max(1, Math.min(1400, window.width - 24));
-    const height = Math.max(1, Math.min(1000, window.height - 32));
+    const insets = useSafeAreaInsets();
+    const width = Math.max(1, Math.min(1400, window.width - insets.left - insets.right - 24));
+    const height = Math.max(1, Math.min(1000, window.height - insets.top - insets.bottom - 32));
     const frameHeight = Math.max(1, height - 100);
     const [size, setSize] = React.useState({ width: 1, height: 1 });
     const [pose, setPose] = React.useState(initialPose);

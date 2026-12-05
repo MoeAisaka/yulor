@@ -41,6 +41,19 @@ import {
     type ParsedMcpCandidate,
 } from '@/utils/lmc/customCapabilityParser';
 
+const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+let resolvedUseSafeAreaInsets: (() => { top: number; right: number; bottom: number; left: number }) | null = null;
+try {
+    const mod = require('react-native-safe-area-context') as {
+        useSafeAreaInsets?: () => { top: number; right: number; bottom: number; left: number };
+    };
+    if (typeof mod?.useSafeAreaInsets === 'function') {
+        resolvedUseSafeAreaInsets = mod.useSafeAreaInsets;
+    }
+} catch {
+    resolvedUseSafeAreaInsets = null;
+}
+
 function FloatingBlurShell({
     visible,
     title,
@@ -60,6 +73,7 @@ function FloatingBlurShell({
 }) {
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
+    const insets = resolvedUseSafeAreaInsets ? resolvedUseSafeAreaInsets() : ZERO_INSETS;
 
     React.useEffect(() => {
         if (!visible || Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -80,8 +94,8 @@ function FloatingBlurShell({
         <View
             testID={testID}
             style={{
-                width: Math.min(maxWidth, width - 28),
-                maxHeight: Math.min(680, height - 48),
+                width: Math.min(maxWidth, Math.max(0, width - insets.left - insets.right - 28)),
+                maxHeight: Math.min(680, Math.max(0, height - insets.top - insets.bottom - 48)),
                 borderRadius: 16,
                 overflow: 'hidden',
                 backgroundColor: theme.colors.surface,
@@ -128,7 +142,7 @@ function FloatingBlurShell({
                 </Pressable>
             </View>
             <ScrollView
-                style={{ flexGrow: 0 }}
+                style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
                 contentContainerStyle={{ padding: 18, gap: 14 }}
                 keyboardShouldPersistTaps="handled"
             >
@@ -852,7 +866,7 @@ export function CustomExtensionOverlay({
                     </Pressable>
                 ))}
                 {isAdmin ? (
-                    <View style={{ flexDirection: 'row', gap: 6, marginLeft: 'auto' as any }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginLeft: 'auto' as any }}>
                         <Pressable onPress={() => setPublishScope('personal')} style={pillBtn(publishScope === 'personal')}>
                             <Text style={{ fontSize: 12, color: publishScope === 'personal' ? colors.brand : theme.colors.textSecondary }}>
                                 {zh ? '仅我可见' : 'Personal'}
@@ -868,7 +882,7 @@ export function CustomExtensionOverlay({
             </View>
 
             {isAdmin && publishScope === 'team' ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                     <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>{zh ? '全员默认策略：' : 'Default Policy:'}</Text>
                     {(['optional', 'required'] as MarketplacePolicy[]).map((p) => (
                         <Pressable key={p} onPress={() => setTeamPolicy(p)} style={pillBtn(teamPolicy === p)}>
@@ -970,7 +984,7 @@ export function CustomExtensionOverlay({
                                 ? '或直接粘贴 Cursor / Claude / Codex 的 mcpServers JSON、npx/uvx 命令、https:// 地址：'
                                 : 'Or paste mcpServers JSON, an npx/uvx/claude mcp add command, or an https:// URL:'}
                         </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
                             <TextInput
                                 testID="marketplace-custom-mcp-smart-paste"
                                 value={smartPasteText}
@@ -981,7 +995,7 @@ export function CustomExtensionOverlay({
                                 autoCorrect={false}
                                 placeholder={zh ? '例：{"mcpServers":{"fetch":{"command":"uvx","args":["mcp-server-fetch"]}}} 或 npx -y ...' : '{"mcpServers":{...}} or npx -y ... or https://...'}
                                 placeholderTextColor={colors.tertiary}
-                                style={[inputStyle, { flex: 1, minHeight: 46, maxHeight: 88, textAlignVertical: 'top', fontSize: 12 }]}
+                                style={[inputStyle, { flex: 1, minWidth: 0, minHeight: 46, maxHeight: 88, textAlignVertical: 'top', fontSize: 12 }]}
                             />
                             <Pressable
                                 testID="marketplace-custom-mcp-parse"
@@ -1118,7 +1132,7 @@ export function CustomExtensionOverlay({
             ) : (
                 <>
                     <View style={{ gap: 6 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                             <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {kind === 'workflow'
                                     ? (zh ? 'Workflow 指令模板 (Markdown) *' : 'Workflow Prompt Template *')
@@ -1191,8 +1205,8 @@ export function CustomExtensionOverlay({
 
                     {/* Clean auto-generated slug preview with optional inline edit */}
                     <View style={{ gap: 6 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                            <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: theme.colors.textSecondary }}>
                                 {kind === 'workflow'
                                     ? (zh ? `斜杠命令：/${effectiveSlug}${slug.trim() ? '' : '（自动生成）'}` : `Slash command: /${effectiveSlug}${slug.trim() ? '' : ' (auto)'}`)
                                     : (zh ? `能力标识：${effectiveSlug}${slug.trim() ? '' : '（自动生成）'}` : `Identifier: ${effectiveSlug}${slug.trim() ? '' : ' (auto)'}`)}

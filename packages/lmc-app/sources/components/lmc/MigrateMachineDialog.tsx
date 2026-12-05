@@ -56,7 +56,7 @@ const styles = StyleSheet.create((theme) => ({
     dot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
     cardMain: { flex: 1, minWidth: 0, gap: 3 },
     cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    cardTitle: { fontSize: 14.5, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
+    cardTitle: { flexShrink: 1, minWidth: 0, fontSize: 14.5, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
     platformBadge: {
         fontSize: 10.5,
         lineHeight: 14,

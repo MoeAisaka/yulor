@@ -148,7 +148,7 @@ export const SharedTerminalPane = React.memo(function SharedTerminalPane({
     }
 
     return (
-        <View testID="shared-terminal-pane" style={{ flex: 1, backgroundColor: '#0D1117' }}>
+        <View testID="shared-terminal-pane" style={{ flex: 1, minHeight: 0, backgroundColor: '#0D1117' }}>
             {/* Top control bar */}
             <View
                 style={{
@@ -285,6 +285,7 @@ export const SharedTerminalPane = React.memo(function SharedTerminalPane({
                             placeholderTextColor="#8B949E"
                             style={{
                                 flex: 1,
+                                minWidth: 0,
                                 height: 30,
                                 borderRadius: 7,
                                 borderWidth: 1,
@@ -378,6 +379,7 @@ export const SharedTerminalPane = React.memo(function SharedTerminalPane({
                         autoCorrect={false}
                         style={{
                             flex: 1,
+                            minWidth: 0,
                             height: 32,
                             borderRadius: 7,
                             borderWidth: 1,
@@ -413,7 +415,7 @@ export const SharedTerminalPane = React.memo(function SharedTerminalPane({
 function SharedTerminalDialog({ sessionId, onClose }: { sessionId: string; onClose?: () => void }) {
     return (
         <UtilityDialog title={t('lmc.workspace.terminalPaneTitle')} onClose={onClose} maxWidth={860} testID="shared-terminal-dialog">
-            <View style={{ height: 540 }}>
+            <View style={{ flex: 1, minHeight: 0 }}>
                 <SharedTerminalPane sessionId={sessionId} />
             </View>
         </UtilityDialog>

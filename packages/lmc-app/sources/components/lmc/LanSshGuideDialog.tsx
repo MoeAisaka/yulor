@@ -520,7 +520,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         >
             <ScrollView
                 ref={scrollRef}
-                style={{ maxHeight: 620 }}
+                style={{ flex: 1 }}
                 contentContainerStyle={{ padding: 16, gap: 14 }}
                 showsVerticalScrollIndicator
             >
@@ -639,8 +639,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                 </View>
                             ) : sshStatus ? (
                                 <View style={{ gap: 6 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, flexShrink: 1, minWidth: 0 }}>
                                             {t('lmc.lanSsh.fingerprintLabel')}: {sshStatus.fingerprint || '—'}
                                         </Text>
                                         <Pressable
@@ -681,7 +681,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                     <View style={cardStyle}>
                         {renderStepBadge(2, t('lmc.lanSsh.step2Title'))}
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                            <View style={{ flexDirection: 'row', gap: 6 }}>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                                 {([
                                     { key: 'windows', label: 'Windows (PowerShell)' },
                                     { key: 'macos', label: 'macOS' },
@@ -745,7 +745,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                     : t('lmc.lanSsh.linuxHint')}
                         </Text>
 
-                        <ScrollView horizontal showsHorizontalScrollIndicator style={{ maxHeight: 200 }}>
+                        <ScrollView horizontal showsHorizontalScrollIndicator>
                             <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
                                 {setupScript}
                             </Text>

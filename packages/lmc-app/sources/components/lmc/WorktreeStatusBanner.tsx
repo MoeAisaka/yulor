@@ -22,6 +22,8 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         flexWrap: 'wrap',
         gap: 8,
+        maxWidth: '100%',
+        minWidth: 0,
         paddingHorizontal: 10,
         paddingVertical: 7,
         borderRadius: 10,
@@ -29,7 +31,7 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.colors.divider,
         backgroundColor: theme.colors.surfaceHigh,
     },
-    text: { flex: 1, minWidth: 120, fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') },
+    text: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') },
     sub: { fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.mono() },
     btn: {
         flexDirection: 'row',

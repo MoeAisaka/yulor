@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, Image, Platform, ScrollView, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -39,11 +39,14 @@ import { UtilityDialog } from './UtilityDialog';
 export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     sessionId,
     onClose,
+    hideToolbarClose = false,
 }: {
     sessionId: string;
     onClose?: () => void;
+    hideToolbarClose?: boolean;
 }) {
     const { theme } = useUnistyles();
+    const { width: windowWidth } = useWindowDimensions();
     const colors = lmcColors(theme);
     const session = useSession(sessionId);
     const handoffMeta = session?.metadata?.activeBrowserHandoff;
@@ -61,6 +64,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     const [typeInput, setTypeInput] = React.useState<string>('');
     const [maskTypeInput, setMaskTypeInput] = React.useState<boolean>(true);
     const [canvasSize, setCanvasSize] = React.useState<{ width: number; height: number }>({ width: 0, height: 0 });
+    const [paneWidth, setPaneWidth] = React.useState<number>(0);
     const [designMode, setDesignMode] = React.useState<boolean>(false);
     const [inspecting, setInspecting] = React.useState<boolean>(false);
     const [inspectedElement, setInspectedElement] = React.useState<InspectedBrowserElement | null>(null);
@@ -434,9 +438,162 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     }, [isReadOnlyShared, handoffMeta?.status, sessionId, onClose]);
 
     const aspectRatio = viewport.width / Math.max(1, viewport.height);
+    const isCompactToolbar = (paneWidth > 0 ? paneWidth : windowWidth) < 520;
+    const showToolbarClose = Boolean(onClose && !hideToolbarClose);
+
+    const navButtons = (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Back"
+                disabled={isReadOnlyShared}
+                onPress={() => { void sendInput({ type: 'back' }); }}
+                style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
+            >
+                <Ionicons name="arrow-back" size={15} color={theme.colors.textSecondary} />
+            </Pressable>
+            <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Forward"
+                disabled={isReadOnlyShared}
+                onPress={() => { void sendInput({ type: 'forward' }); }}
+                style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
+            >
+                <Ionicons name="arrow-forward" size={15} color={theme.colors.textSecondary} />
+            </Pressable>
+            <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Reload"
+                disabled={isReadOnlyShared}
+                onPress={() => { void sendInput({ type: 'reload' }); }}
+                style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
+            >
+                <Ionicons name="refresh" size={15} color={theme.colors.textSecondary} />
+            </Pressable>
+        </View>
+    );
+
+    const urlInputEl = (
+        <TextInput
+            value={urlDraft}
+            onChangeText={setUrlDraft}
+            onFocus={() => { urlEditingRef.current = true; }}
+            onBlur={() => { urlEditingRef.current = false; }}
+            onSubmitEditing={handleNavigate}
+            placeholder={t('lmc.workspace.browserUrlPlaceholder')}
+            placeholderTextColor={theme.colors.textSecondary}
+            editable={!isReadOnlyShared}
+            autoComplete="off"
+            autoCorrect={false}
+            autoCapitalize="none"
+            textContentType="none"
+            {...(Platform.OS === 'web'
+                ? ({
+                    name: 'yulor-remote-browser-url',
+                    'data-lpignore': 'true',
+                    'data-1p-ignore': 'true',
+                    'data-form-type': 'other',
+                  } as any)
+                : {})}
+            style={{
+                flex: 1,
+                minWidth: 0,
+                height: 30,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.divider,
+                backgroundColor: theme.colors.surface,
+                color: theme.colors.text,
+                paddingHorizontal: 9,
+                fontSize: 12,
+                ...Typography.mono(),
+            }}
+        />
+    );
+
+    const goButtonEl = (
+        <Pressable
+            accessibilityRole="button"
+            disabled={isReadOnlyShared}
+            onPress={handleNavigate}
+            style={({ pressed }) => ({
+                height: 30,
+                paddingHorizontal: 10,
+                borderRadius: 8,
+                backgroundColor: colors.brand,
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: isReadOnlyShared ? 0.45 : pressed ? 0.8 : 1,
+            })}
+        >
+            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                {t('lmc.workspace.browserGo')}
+            </Text>
+        </Pressable>
+    );
+
+    const designModeButtonEl = (
+        <Pressable
+            testID="remote-browser-design-mode-toggle"
+            accessibilityRole="button"
+            accessibilityState={{ selected: designMode }}
+            onPress={() => {
+                setDesignMode((prev) => {
+                    const next = !prev;
+                    if (!next) setInspectedElement(null);
+                    return next;
+                });
+            }}
+            style={({ pressed }) => ({
+                height: 30,
+                paddingHorizontal: 9,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: designMode ? colors.brand : theme.colors.divider,
+                backgroundColor: designMode ? `${colors.brand}1C` : theme.colors.surface,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                opacity: pressed ? 0.78 : 1,
+            })}
+        >
+            <Ionicons
+                name="color-wand-outline"
+                size={14}
+                color={designMode ? colors.brand : theme.colors.textSecondary}
+            />
+            <Text
+                numberOfLines={1}
+                style={{
+                    ...Typography.default('semiBold'),
+                    fontSize: 11.5,
+                    color: designMode ? colors.brand : theme.colors.textSecondary,
+                }}
+            >
+                {t('lmc.workspace.browserDesignMode')}
+            </Text>
+        </Pressable>
+    );
+
+    const closeButtonEl = showToolbarClose ? (
+        <Pressable
+            accessibilityRole="button"
+            onPress={handleClosePane}
+            style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' }}
+        >
+            <Ionicons name="close-outline" size={18} color={theme.colors.textSecondary} />
+        </Pressable>
+    ) : null;
 
     return (
-        <View testID="remote-browser-pane" style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+        <View
+            testID="remote-browser-pane"
+            onLayout={(e) => {
+                const nextWidth = e.nativeEvent.layout.width;
+                if (nextWidth > 0) setPaneWidth((prev) => (Math.abs(prev - nextWidth) > 1 ? nextWidth : prev));
+            }}
+            style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface }}
+        >
             {/* Top navigation bar */}
             <View
                 style={{
@@ -448,137 +605,27 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                     gap: 8,
                 }}
             >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Back"
-                        disabled={isReadOnlyShared}
-                        onPress={() => { void sendInput({ type: 'back' }); }}
-                        style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
-                    >
-                        <Ionicons name="arrow-back" size={15} color={theme.colors.textSecondary} />
-                    </Pressable>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Forward"
-                        disabled={isReadOnlyShared}
-                        onPress={() => { void sendInput({ type: 'forward' }); }}
-                        style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
-                    >
-                        <Ionicons name="arrow-forward" size={15} color={theme.colors.textSecondary} />
-                    </Pressable>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Reload"
-                        disabled={isReadOnlyShared}
-                        onPress={() => { void sendInput({ type: 'reload' }); }}
-                        style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
-                    >
-                        <Ionicons name="refresh" size={15} color={theme.colors.textSecondary} />
-                    </Pressable>
-
-                    <TextInput
-                        value={urlDraft}
-                        onChangeText={setUrlDraft}
-                        onFocus={() => { urlEditingRef.current = true; }}
-                        onBlur={() => { urlEditingRef.current = false; }}
-                        onSubmitEditing={handleNavigate}
-                        placeholder={t('lmc.workspace.browserUrlPlaceholder')}
-                        placeholderTextColor={theme.colors.textSecondary}
-                        editable={!isReadOnlyShared}
-                        autoComplete="off"
-                        autoCorrect={false}
-                        autoCapitalize="none"
-                        textContentType="none"
-                        {...(Platform.OS === 'web'
-                            ? ({
-                                name: 'yulor-remote-browser-url',
-                                'data-lpignore': 'true',
-                                'data-1p-ignore': 'true',
-                                'data-form-type': 'other',
-                              } as any)
-                            : {})}
-                        style={{
-                            flex: 1,
-                            height: 30,
-                            borderRadius: 8,
-                            borderWidth: 1,
-                            borderColor: theme.colors.divider,
-                            backgroundColor: theme.colors.surface,
-                            color: theme.colors.text,
-                            paddingHorizontal: 9,
-                            fontSize: 12,
-                            ...Typography.mono(),
-                        }}
-                    />
-                    <Pressable
-                        accessibilityRole="button"
-                        disabled={isReadOnlyShared}
-                        onPress={handleNavigate}
-                        style={({ pressed }) => ({
-                            height: 30,
-                            paddingHorizontal: 10,
-                            borderRadius: 8,
-                            backgroundColor: colors.brand,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            opacity: isReadOnlyShared ? 0.45 : pressed ? 0.8 : 1,
-                        })}
-                    >
-                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
-                            {t('lmc.workspace.browserGo')}
-                        </Text>
-                    </Pressable>
-                    <Pressable
-                        testID="remote-browser-design-mode-toggle"
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: designMode }}
-                        onPress={() => {
-                            setDesignMode((prev) => {
-                                const next = !prev;
-                                if (!next) setInspectedElement(null);
-                                return next;
-                            });
-                        }}
-                        style={({ pressed }) => ({
-                            height: 30,
-                            paddingHorizontal: 9,
-                            borderRadius: 8,
-                            borderWidth: 1,
-                            borderColor: designMode ? colors.brand : theme.colors.divider,
-                            backgroundColor: designMode ? `${colors.brand}1C` : theme.colors.surface,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 4,
-                            opacity: pressed ? 0.78 : 1,
-                        })}
-                    >
-                        <Ionicons
-                            name="color-wand-outline"
-                            size={14}
-                            color={designMode ? colors.brand : theme.colors.textSecondary}
-                        />
-                        <Text
-                            numberOfLines={1}
-                            style={{
-                                ...Typography.default('semiBold'),
-                                fontSize: 11.5,
-                                color: designMode ? colors.brand : theme.colors.textSecondary,
-                            }}
-                        >
-                            {t('lmc.workspace.browserDesignMode')}
-                        </Text>
-                    </Pressable>
-                    {onClose && (
-                        <Pressable
-                            accessibilityRole="button"
-                            onPress={handleClosePane}
-                            style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' }}
-                        >
-                            <Ionicons name="close-outline" size={18} color={theme.colors.textSecondary} />
-                        </Pressable>
-                    )}
-                </View>
+                {isCompactToolbar ? (
+                    <View style={{ gap: 6 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {urlInputEl}
+                            {goButtonEl}
+                            {closeButtonEl}
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                            {navButtons}
+                            {designModeButtonEl}
+                        </View>
+                    </View>
+                ) : (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {navButtons}
+                        {urlInputEl}
+                        {goButtonEl}
+                        {designModeButtonEl}
+                        {closeButtonEl}
+                    </View>
+                )}
 
                 {/* Tab strip */}
                 {tabs.length > 0 && (
@@ -831,7 +878,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         </View>
 
                         {!isReadOnlyShared && (
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                 <TextInput
                                     testID="remote-browser-design-instruction"
                                     value={designInstruction}
@@ -841,6 +888,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                     placeholderTextColor={theme.colors.textSecondary}
                                     style={{
                                         flex: 1,
+                                        minWidth: 0,
                                         height: 32,
                                         borderRadius: 8,
                                         borderWidth: 1,
@@ -906,7 +954,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
 
                 {/* Direct secret-safe text/IME/password sender (never goes into chat or logs) */}
                 {!isReadOnlyShared && (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                         <TextInput
                             value={typeInput}
                             onChangeText={setTypeInput}
@@ -928,6 +976,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                 : {})}
                             style={{
                                 flex: 1,
+                                minWidth: 0,
                                 height: 34,
                                 borderRadius: 8,
                                 borderWidth: 1,
@@ -1010,6 +1059,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         placeholderTextColor={theme.colors.textSecondary}
                         style={{
                             flex: 1,
+                            minWidth: 0,
                             height: 34,
                             borderRadius: 8,
                             borderWidth: 1,
@@ -1054,8 +1104,8 @@ export function openRemoteBrowserDialog(sessionId: string): void {
         component: function RemoteBrowserDialog({ onClose }: { onClose?: () => void }) {
             return (
                 <UtilityDialog title={t('lmc.workspace.browserPaneTitle')} onClose={onClose} maxWidth={960}>
-                    <View style={{ height: 640 }}>
-                        <RemoteBrowserPane sessionId={sessionId} onClose={onClose} />
+                    <View style={{ flex: 1, minHeight: 0 }}>
+                        <RemoteBrowserPane sessionId={sessionId} onClose={onClose} hideToolbarClose />
                     </View>
                 </UtilityDialog>
             );

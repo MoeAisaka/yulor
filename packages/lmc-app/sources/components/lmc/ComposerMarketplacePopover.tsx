@@ -142,6 +142,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     const bottom = anchorRect
         ? Math.max(12, height - anchorRect.y + 8)
         : 84;
+    const maxHeight = Math.min(440, Math.max(160, height - bottom - 12));
 
     const renderPopover = () => {
         if (!open) return null;
@@ -153,7 +154,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                     left,
                     bottom,
                     width: popoverWidth,
-                    maxHeight: Math.min(440, height - 110),
+                    maxHeight,
                     borderRadius: 16,
                     overflow: 'hidden',
                     backgroundColor: theme.colors.surface,
