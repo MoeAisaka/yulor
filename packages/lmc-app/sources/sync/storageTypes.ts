@@ -691,11 +691,6 @@ export const MachineMetadataSchema = z.object({
     systemDiagnostics: MachineSystemDiagnosticsSchema.optional().catch(undefined),
     accountQuota: z.boolean().optional(),
     cliAccounts: CliAccountsMetadataSchema.optional().catch(undefined),
-    concurrencyLimits: z.object({
-        owner: z.number(),
-        sharedAccount: z.number(),
-        machineTotal: z.number(),
-    }).optional().catch(undefined),
     sessionMigration: z.boolean().optional(),
     poeBalance: z.boolean().optional(),
     engineLogin: z.object({ claude: z.boolean(), codex: z.boolean(), agy: z.boolean().optional() }).optional(),
