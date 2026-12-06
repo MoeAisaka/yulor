@@ -685,15 +685,21 @@ const ChatListInternal = React.memo((props: {
                 />
             )}
             {showScrollButton && (
-                <View style={[
-                    styles.scrollButtonContainer,
-                    {
-                        bottom: props.scrollButtonInset != null
-                            ? SCROLL_BUTTON_COMPOSER_GAP + props.scrollButtonInset
-                            : SCROLL_BUTTON_DOCK_GAP + (props.bottomContentInset ?? 0),
-                    },
-                ]}>
+                <View
+                    pointerEvents="box-none"
+                    testID="chat-scroll-to-bottom-container"
+                    style={[
+                        styles.scrollButtonContainer,
+                        {
+                            bottom: props.scrollButtonInset != null
+                                ? SCROLL_BUTTON_COMPOSER_GAP + props.scrollButtonInset
+                                : SCROLL_BUTTON_DOCK_GAP + (props.bottomContentInset ?? 0),
+                        },
+                    ]}
+                >
                     <Pressable
+                        testID="chat-scroll-to-bottom-button"
+                        accessibilityRole="button"
                         style={({ pressed }) => [
                             styles.scrollButton,
                             pressed ? styles.scrollButtonPressed : styles.scrollButtonDefault
@@ -717,12 +723,13 @@ function isCollapsibleDisplayItem(item: DisplayItem): item is ToolGroupItem | Ex
 const styles = StyleSheet.create((theme) => ({
     scrollButtonContainer: {
         position: 'absolute',
-        left: 0,
-        right: 0,
+        left: '50%',
+        marginLeft: -16,
         bottom: SCROLL_BUTTON_DOCK_GAP,
+        width: 32,
+        height: 32,
         alignItems: 'center',
         justifyContent: 'center',
-        pointerEvents: 'box-none',
     },
     scrollButton: {
         borderRadius: 16,

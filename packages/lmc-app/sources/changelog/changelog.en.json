@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.0 — End-to-End Guided Deployment: Server Wizards, Visual Config Generator, Web 0-to-1 Onboarding & Auto-Start",
+  "latestTitle": "Yulor 2.2.1 — Fix Horizontal Scroll Dead Zone Aligned with the Scroll-to-Bottom Button",
   "entries": [
+    {
+      "title": "Yulor 2.2.1 — Fix Horizontal Scroll Dead Zone Aligned with the Scroll-to-Bottom Button",
+      "summary": "2026-12-06 · Fixed an invisible full-width overlay around the floating scroll-to-bottom button in `ChatList` that blocked touch and wheel scrolling across the entire horizontal strip aligned with the button on Web and mobile browsers.",
+      "markdown": "- **Eliminate Scroll-to-Bottom Horizontal Dead Zone**: Replaced the full-width `left: 0; right: 0` container and invalid CSS `pointerEvents: 'box-none'` style rule on `ChatList`'s scroll-to-bottom button with a tightly bounded centered `32x32` wrapper (`left: '50%'`, `marginLeft: -16`) and a proper JSX `pointerEvents=\"box-none\"` prop so touch swipes and wheel scrolls beside the button pass straight through to the message list."
+    },
     {
       "title": "Yulor 2.2.0 — End-to-End Guided Deployment: Server Wizards, Visual Config Generator, Web 0-to-1 Onboarding & Auto-Start",
       "summary": "2026-12-06 · Shipped an end-to-end zero-to-first-session guided deployment experience (Agent 1.2.206): bilingual interactive server setup wizards, a zero-dependency visual config generator page, pre-auth 11-language switcher, a live 4-step Web onboarding workbench, `yulor setup`, CLI readiness checks, and user-level boot auto-start.",
