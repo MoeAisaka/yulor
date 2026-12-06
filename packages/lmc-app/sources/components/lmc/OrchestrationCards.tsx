@@ -3,6 +3,7 @@ import { conversationFontSize, conversationLineHeight } from '@/constants/Person
 import { Text } from '@/components/StyledText';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ProviderIcon } from '@/components/ProviderIcon';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import * as React from 'react';
 import { ActivityIndicator, Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -489,8 +490,9 @@ export function InlineWorkerRunCard({
                                         <StopSquareGlyph size={8} color="#FFFFFF" />
                                     </Pressable>
                                 )}
-                                <Ionicons
-                                    name={expanded ? 'chevron-down' : 'chevron-forward'}
+                                <SmoothChevron
+                                    expanded={expanded}
+                                    mode="forward-down"
                                     size={14}
                                     color={theme.colors.textSecondary}
                                 />
@@ -528,7 +530,7 @@ export function InlineWorkerRunCard({
                 </Pressable>
 
                 {/* Expanded live read-only worker stream (no input box!) */}
-                {expanded && (
+                <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
                     <View
                         style={[
                             styles.expandedBody,
@@ -548,9 +550,9 @@ export function InlineWorkerRunCard({
                                     <Text numberOfLines={1} style={[styles.subToggleText, { color: theme.colors.textSecondary }]}>
                                         {isZh ? `任务：${goalPreview}` : `Goal: ${goalPreview}`}
                                     </Text>
-                                    <Ionicons name={showBrief ? 'chevron-down' : 'chevron-forward'} size={12} color={theme.colors.textSecondary} />
+                                    <SmoothChevron expanded={showBrief} mode="forward-down" size={12} color={theme.colors.textSecondary} />
                                 </Pressable>
-                                {showBrief && (
+                                <SmoothCollapsible expanded={showBrief}>
                                     <View style={[styles.subBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                         {envelope.fields.goal && <MarkdownView markdown={envelope.fields.goal} sessionId={hubSessionId} />}
                                         {envelope.fields.scope && (
@@ -559,7 +561,7 @@ export function InlineWorkerRunCard({
                                             </Text>
                                         )}
                                     </View>
-                                )}
+                                </SmoothCollapsible>
                             </View>
                         )}
 
@@ -575,9 +577,9 @@ export function InlineWorkerRunCard({
                                     <Text style={[styles.subToggleText, { color: theme.colors.textSecondary }]}>
                                         {isZh ? `思考过程 (${activity.reasoning.length})` : `Reasoning (${activity.reasoning.length})`}
                                     </Text>
-                                    <Ionicons name={showReasoning ? 'chevron-down' : 'chevron-forward'} size={12} color={theme.colors.textSecondary} />
+                                    <SmoothChevron expanded={showReasoning} mode="forward-down" size={12} color={theme.colors.textSecondary} />
                                 </Pressable>
-                                {showReasoning && (
+                                <SmoothCollapsible expanded={showReasoning} unmountWhenCollapsed>
                                     <View style={[styles.subBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                         {activity.reasoning.map((item) => (
                                             <Text key={item.id} selectable style={[styles.reasoningText, { color: theme.colors.textSecondary }]}>
@@ -585,7 +587,7 @@ export function InlineWorkerRunCard({
                                             </Text>
                                         ))}
                                     </View>
-                                )}
+                                </SmoothCollapsible>
                             </View>
                         )}
 
@@ -601,9 +603,9 @@ export function InlineWorkerRunCard({
                                     <Text numberOfLines={1} style={[styles.subToggleText, { color: theme.colors.textSecondary }]}>
                                         {toolSummaryText}
                                     </Text>
-                                    <Ionicons name={showTools ? 'chevron-down' : 'chevron-forward'} size={12} color={theme.colors.textSecondary} />
+                                    <SmoothChevron expanded={showTools} mode="forward-down" size={12} color={theme.colors.textSecondary} />
                                 </Pressable>
-                                {showTools && (
+                                <SmoothCollapsible expanded={showTools} unmountWhenCollapsed>
                                     <View style={[styles.subBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                         {activity.tools.map((tool) => (
                                             <View key={tool.id} style={styles.toolItemRow}>
@@ -623,7 +625,7 @@ export function InlineWorkerRunCard({
                                             </View>
                                         ))}
                                     </View>
-                                )}
+                                </SmoothCollapsible>
                             </View>
                         )}
 
@@ -647,7 +649,7 @@ export function InlineWorkerRunCard({
                             </Text>
                         )}
                     </View>
-                )}
+                </SmoothCollapsible>
             </View>
         </View>
     );
@@ -768,19 +770,21 @@ function CompactEnvelopeCard({
                             <Text style={[styles.pillText, { color: pill.fg }]}>{tk(`lmc.orchestration.state.${status}`)}</Text>
                         </View>
                     )}
-                    <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} size={14} color={theme.colors.textSecondary} />
+                    <SmoothChevron expanded={expanded} mode="forward-down" size={14} color={theme.colors.textSecondary} />
                 </View>
             </Pressable>
 
-            {!expanded && !!previewText && (
-                <Pressable onPress={() => setExpanded(true)} style={styles.collapsedPreview}>
-                    <Text numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
-                        {previewText}
-                    </Text>
-                </Pressable>
+            {!!previewText && (
+                <SmoothCollapsible expanded={!expanded}>
+                    <Pressable onPress={() => setExpanded(true)} style={styles.collapsedPreview}>
+                        <Text numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
+                            {previewText}
+                        </Text>
+                    </Pressable>
+                </SmoothCollapsible>
             )}
 
-            {expanded && (
+            <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
                 <View style={[styles.compactBody, { borderTopColor: theme.colors.divider }]}>
                     <View style={styles.fields}>
                         {fields.map(([name, value]) => {
@@ -805,18 +809,18 @@ function CompactEnvelopeCard({
                                 onPress={() => setShowEvidence((v) => !v)}
                                 style={[{ borderRadius: 8 }, styles.evidenceToggle]}
                             >
-                                <Ionicons accessible={false} name={showEvidence ? 'chevron-down' : 'chevron-forward'} size={12} color={theme.colors.textSecondary} />
+                                <SmoothChevron expanded={showEvidence} mode="forward-down" size={12} color={theme.colors.textSecondary} />
                                 <Text style={[styles.evidenceLabel, { color: theme.colors.textSecondary }]}>{showEvidence ? t('lmc.orchestration.hideEvidence') : t('lmc.orchestration.showEvidence')}</Text>
                             </Pressable>
-                            {showEvidence && (
+                            <SmoothCollapsible expanded={showEvidence} unmountWhenCollapsed>
                                 <View style={[styles.evidenceBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                     <Text selectable style={[styles.evidenceText, { color: theme.colors.textSecondary }]}>{evidence}</Text>
                                 </View>
-                            )}
+                            </SmoothCollapsible>
                         </View>
                     )}
                 </View>
-            )}
+            </SmoothCollapsible>
         </View>
     );
 }

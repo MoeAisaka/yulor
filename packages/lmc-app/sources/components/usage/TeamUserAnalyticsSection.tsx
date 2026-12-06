@@ -6,6 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { compactTokens, type UsageTimeRange } from '@/sync/usageAnalytics';
 import { fetchTeamUsageBreakdown, type TeamUserUsageRow } from '@/sync/apiUsage';
 import { t } from '@/text';
@@ -141,8 +142,9 @@ export function TeamUserAnalyticsSection({
                             {/* Header row: user identity + core KPI pills */}
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 10, columnGap: 12 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>
-                                    <Ionicons
-                                        name={expanded ? 'chevron-down' : 'chevron-forward'}
+                                    <SmoothChevron
+                                        expanded={expanded}
+                                        mode="forward-down"
                                         size={15}
                                         color={theme.colors.textSecondary}
                                     />
@@ -199,7 +201,7 @@ export function TeamUserAnalyticsSection({
                             </View>
                         </Pressable>
 
-                        {expanded && (
+                        <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
                             <View
                                 style={{
                                     paddingHorizontal: 14,
@@ -357,7 +359,7 @@ export function TeamUserAnalyticsSection({
                                     </View>
                                 </View>
                             </View>
-                        )}
+                        </SmoothCollapsible>
                     </View>
                 );
             })}

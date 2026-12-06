@@ -7,6 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { FileIcon } from '@/components/FileIcon';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { t } from '@/text';
 import {
     searchRepoContent,
@@ -215,8 +216,9 @@ export const RepoSearchTab = React.memo(function RepoSearchTab({
                                     onPress={() => toggleFile(group.path)}
                                     style={({ pressed }) => [styles.fileRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
                                 >
-                                    <Octicons
-                                        name={isCollapsed ? 'chevron-right' : 'chevron-down'}
+                                    <SmoothChevron
+                                        expanded={!isCollapsed}
+                                        mode="forward-down"
                                         size={12}
                                         color={theme.colors.textSecondary}
                                     />
@@ -238,27 +240,29 @@ export const RepoSearchTab = React.memo(function RepoSearchTab({
                                     </View>
                                 </Pressable>
 
-                                {!isCollapsed && group.hits.map((hit, idx) => (
-                                    <Pressable
-                                        key={`${hit.path}:${hit.line}:${hit.column}:${idx}`}
-                                        onPress={() => onOpenFileAtLine?.(hit.path, hit.line)}
-                                        style={({ pressed }) => [styles.hitRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
-                                    >
-                                        <Text style={[styles.lineNum, { color: theme.colors.textSecondary }]}>
-                                            {hit.line}
-                                        </Text>
-                                        <Text numberOfLines={1} style={[styles.hitText, { color: theme.colors.text }]}>
-                                            {splitHighlightParts(hit.text.trim(), query, { caseSensitive, regex }).map((part, i) => (
-                                                <Text
-                                                    key={i}
-                                                    style={part.match ? { backgroundColor: `${colors.brand}1F`, color: colors.brandInk, fontWeight: '600' } : undefined}
-                                                >
-                                                    {part.text}
-                                                </Text>
-                                            ))}
-                                        </Text>
-                                    </Pressable>
-                                ))}
+                                <SmoothCollapsible expanded={!isCollapsed} unmountWhenCollapsed>
+                                    {group.hits.map((hit, idx) => (
+                                        <Pressable
+                                            key={`${hit.path}:${hit.line}:${hit.column}:${idx}`}
+                                            onPress={() => onOpenFileAtLine?.(hit.path, hit.line)}
+                                            style={({ pressed }) => [styles.hitRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
+                                        >
+                                            <Text style={[styles.lineNum, { color: theme.colors.textSecondary }]}>
+                                                {hit.line}
+                                            </Text>
+                                            <Text numberOfLines={1} style={[styles.hitText, { color: theme.colors.text }]}>
+                                                {splitHighlightParts(hit.text.trim(), query, { caseSensitive, regex }).map((part, i) => (
+                                                    <Text
+                                                        key={i}
+                                                        style={part.match ? { backgroundColor: `${colors.brand}1F`, color: colors.brandInk, fontWeight: '600' } : undefined}
+                                                    >
+                                                        {part.text}
+                                                    </Text>
+                                                ))}
+                                            </Text>
+                                        </Pressable>
+                                    ))}
+                                </SmoothCollapsible>
                             </View>
                         );
                     })

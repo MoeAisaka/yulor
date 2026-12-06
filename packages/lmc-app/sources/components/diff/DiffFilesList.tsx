@@ -24,6 +24,7 @@ import { t } from '@/text';
 import { layout } from '@/components/layout';
 import { DiffFileHeader, type DiffFileSummary } from './DiffFileHeader';
 import { DiffFileView } from './DiffFileView';
+import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { useDiffPalette } from './DiffPalette';
 import { useDiffDocument, type DiffSource } from './useDiffDocument';
 import { DiffImageView } from './DiffImageView';
@@ -362,43 +363,45 @@ const FileSection = React.memo(function FileSection({
             }}
         >
             <DiffFileHeader file={item} collapsed={collapsed} onToggle={onToggle} right={headerRight} />
-            {collapsed ? (
-                showSizeHint ? (
+            {showSizeHint && (
+                <SmoothCollapsible expanded={collapsed}>
                     <Pressable onPress={onToggle} style={{ marginHorizontal: 8, paddingHorizontal: 12, paddingVertical: 12, borderRadius: 8, alignItems: 'center' }}>
                         <Text style={{ ...Typography.default(), fontSize: 13, color: palette.textSecondary }}>
                             {t('diff.tapToExpand', { count: item.additions + item.deletions })}
                         </Text>
                     </Pressable>
-                ) : null
-            ) : item.error ? (
-                <Message text={item.error} />
-            ) : item.image ? (
-                <DiffImageView before={item.image.before} after={item.image.after} />
-            ) : !item.source ? (
-                <View style={{ paddingVertical: 16, alignItems: 'center' }}>
-                    <ActivityIndicator size="small" color={palette.textSecondary} />
-                </View>
-            ) : doc.files.length === 0 ? (
-                <Message text={t('diff.noChanges')} />
-            ) : (
-                <>
-                    {doc.files.map((file, i) => (
-                        <DiffFileView
-                            key={`${file.path}:${i}`}
-                            file={file}
-                            showLineNumbers={showLineNumbers}
-                            wrap={wrap}
-                            split={split}
-                            fontSize={fontSize}
-                            collapseAfter={600}
-                            selectable={Platform.OS !== 'android'}
-                            onExpandContext={onExpandContext ? () => onExpandContext(item.path) : undefined}
-                            commentedLines={commentedLines.size > 0 ? commentedLines : undefined}
-                            onLineComment={onAddComment ? (target) => setDraftTarget(target) : undefined}
-                            onRevertHunk={item.source?.kind === 'patch' ? onRevertHunk : undefined}
-                        />
-                    ))}
-                    {(draftTarget || comments.length > 0) && (
+                </SmoothCollapsible>
+            )}
+            <SmoothCollapsible expanded={!collapsed} unmountWhenCollapsed>
+                {item.error ? (
+                    <Message text={item.error} />
+                ) : item.image ? (
+                    <DiffImageView before={item.image.before} after={item.image.after} />
+                ) : !item.source ? (
+                    <View style={{ paddingVertical: 16, alignItems: 'center' }}>
+                        <ActivityIndicator size="small" color={palette.textSecondary} />
+                    </View>
+                ) : doc.files.length === 0 ? (
+                    <Message text={t('diff.noChanges')} />
+                ) : (
+                    <>
+                        {doc.files.map((file, i) => (
+                            <DiffFileView
+                                key={`${file.path}:${i}`}
+                                file={file}
+                                showLineNumbers={showLineNumbers}
+                                wrap={wrap}
+                                split={split}
+                                fontSize={fontSize}
+                                collapseAfter={600}
+                                selectable={Platform.OS !== 'android'}
+                                onExpandContext={onExpandContext ? () => onExpandContext(item.path) : undefined}
+                                commentedLines={commentedLines.size > 0 ? commentedLines : undefined}
+                                onLineComment={onAddComment ? (target) => setDraftTarget(target) : undefined}
+                                onRevertHunk={item.source?.kind === 'patch' ? onRevertHunk : undefined}
+                            />
+                        ))}
+                        {(draftTarget || comments.length > 0) && (
                         <View
                             style={{
                                 borderTopWidth: 1,
@@ -513,8 +516,9 @@ const FileSection = React.memo(function FileSection({
                             )}
                         </View>
                     )}
-                </>
-            )}
+                    </>
+                )}
+            </SmoothCollapsible>
         </View>
     );
 });

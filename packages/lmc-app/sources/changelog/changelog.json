@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.0 — 任务进度清单回归每轮正文运行链下方 & 修复置底按钮被排队卡片遮挡",
+  "latestTitle": "Yulor 2.1.1 — 全站展开与收起统一升级为 60fps 丝滑过渡动效",
   "entries": [
+    {
+      "title": "Yulor 2.1.1 — 全站展开与收起统一升级为 60fps 丝滑过渡动效",
+      "summary": "2026-12-06 · 抽离支持任意嵌套的全局平滑折叠原语 SmoothCollapsible 与平滑旋转指示箭头 SmoothChevron，将对话运行时间线、工具分组、执行单元卡片、文件树/Diff/代码检索、更新日志、用量分析与设置抽屉等全站 20 余处生硬显隐切换统一升级为 60fps 丝滑展开与收起动效。",
+      "markdown": "- **全局通用 60fps 丝滑折叠原语**：新增 `SmoothCollapsible` 与 `SmoothChevron`（Web 端基于零抖动 CSS Grid `0fr ↔ 1fr` 高度过渡、严格直接子元素选择器以安全支持多层嵌套，叠加轻柔淡入微位移与箭头旋转；原生端支持 Reanimated 平滑过渡），对重型子树按需延迟卸载（`unmountWhenCollapsed`）兼顾零常驻开销，并完整适配「温和动效 / 关闭动效 / 系统减弱动态效果」。\n- **对话流与执行卡片全面丝滑衔接**：覆盖 `TurnTimeline` 运行过程折叠、`ToolGroupView` 工具组、`LiveStepChecklistBar` 任务进度清单、`OrchestrationCards` 执行单元卡片及其嵌套任务简报/推理/工具区、Markdown `<details>` 折叠块、引擎交接卡片、原生审批详情以及输入区 `+` 快捷工作流与提示词助手说明区。\n- **侧栏、代码检视、更新日志与设置面板全面统一**：覆盖左侧会话嵌套展开与加密会话区、`FilesSidebar` 目录树、`DiffFilesList` 与 `DiffFileHeader` 代码差异、`GitHistoryView` / `RepoSearchTab` / `ProblemsTab` 代码检索与问题分组、`changelog` 版本记录、`UsageSessionDetails` / `TeamUserAnalyticsSection` 用量统计，以及账号设备列表、成员权限与迁移面板、分组选择器。"
+    },
     {
       "title": "Yulor 2.1.0 — 任务进度清单回归每轮正文运行链下方 & 修复置底按钮被排队卡片遮挡",
       "summary": "2026-12-06 · 彻底移除底部悬浮任务进度条及倒置列表动态占位，将任务进度卡片直接内联嵌入每一轮对话正文的运行链最下方、正式结果文本正上方，彻底根除 iOS 滚动回弹/乱跳与无法下滑问题；同步修复存在排队消息时置底 `↓` 按钮被排队卡片遮挡的问题。",

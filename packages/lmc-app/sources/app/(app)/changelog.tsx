@@ -9,6 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { layout } from '@/components/layout';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { MOBILE_GLASS_HEADER_HEIGHT } from '@/components/navigation/headerMetrics';
 import { getChangelogEntries, getLatestTitle, setLastViewedTitle } from '@/changelog';
 import {
@@ -227,8 +228,9 @@ const ReleaseCard = React.memo(function ReleaseCard({
                                     {t('lmc.changelog.changeCount', { count: itemCount })}
                                 </Text>
                             ) : null}
-                            <Ionicons
-                                name={expanded ? 'chevron-up' : 'chevron-down'}
+                            <SmoothChevron
+                                expanded={expanded}
+                                mode="down-up"
                                 size={15}
                                 color={theme.colors.textSecondary}
                             />
@@ -247,33 +249,37 @@ const ReleaseCard = React.memo(function ReleaseCard({
                         ) : null}
                     </View>
 
-                    {!expanded && previewChips.length > 0 ? (
-                        <View style={styles.chipRow}>
-                            {previewChips.slice(0, 3).map((chip, idx) => {
-                                const meta = getKindMeta(chip.kind, theme.dark);
-                                return (
-                                    <View key={idx} style={styles.previewChip}>
-                                        <View style={[styles.previewDot, { backgroundColor: meta.dot }]} />
-                                        <Text numberOfLines={1} style={styles.previewChipText}>
-                                            {chip.label}
-                                        </Text>
-                                    </View>
-                                );
-                            })}
-                            {previewChips.length > 3 ? (
-                                <View style={styles.previewMoreChip}>
-                                    <Text style={styles.previewMoreText}>{`+${previewChips.length - 3}`}</Text>
+                    {(previewChips.length > 0 || Boolean(entry.lead)) ? (
+                        <SmoothCollapsible expanded={!expanded}>
+                            {previewChips.length > 0 ? (
+                                <View style={styles.chipRow}>
+                                    {previewChips.slice(0, 3).map((chip, idx) => {
+                                        const meta = getKindMeta(chip.kind, theme.dark);
+                                        return (
+                                            <View key={idx} style={styles.previewChip}>
+                                                <View style={[styles.previewDot, { backgroundColor: meta.dot }]} />
+                                                <Text numberOfLines={1} style={styles.previewChipText}>
+                                                    {chip.label}
+                                                </Text>
+                                            </View>
+                                        );
+                                    })}
+                                    {previewChips.length > 3 ? (
+                                        <View style={styles.previewMoreChip}>
+                                            <Text style={styles.previewMoreText}>{`+${previewChips.length - 3}`}</Text>
+                                        </View>
+                                    ) : null}
                                 </View>
+                            ) : entry.lead ? (
+                                <Text numberOfLines={2} style={styles.collapsedSummary}>
+                                    {entry.lead}
+                                </Text>
                             ) : null}
-                        </View>
-                    ) : !expanded && entry.lead ? (
-                        <Text numberOfLines={2} style={styles.collapsedSummary}>
-                            {entry.lead}
-                        </Text>
+                        </SmoothCollapsible>
                     ) : null}
                 </Pressable>
 
-                {expanded && (
+                <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
                     <View style={styles.cardBody}>
                         <View style={styles.cardDivider} />
                         {entry.lead ? (
@@ -335,7 +341,7 @@ const ReleaseCard = React.memo(function ReleaseCard({
                             </View>
                         )}
                     </View>
-                )}
+                </SmoothCollapsible>
             </View>
         </View>
     );

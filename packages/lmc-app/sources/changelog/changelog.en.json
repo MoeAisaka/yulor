@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.0 — Inline Per-Turn Task Checklist Below Execution Chain & Queue-Safe Scroll-to-Bottom Button",
+  "latestTitle": "Yulor 2.1.1 — Unified 60fps Smooth Expand & Collapse Motion Across Yulor",
   "entries": [
+    {
+      "title": "Yulor 2.1.1 — Unified 60fps Smooth Expand & Collapse Motion Across Yulor",
+      "summary": "2026-12-06 · Introduced nesting-safe SmoothCollapsible and SmoothChevron primitives and upgraded 20+ abrupt expand/collapse surfaces across the chat timeline, tool groups, worker cards, file/diff/code-reader trees, changelog, usage analytics, and settings panels to silky 60fps transitions.",
+      "markdown": "- **Universal Nesting-Safe Collapsible Primitives**: Added `SmoothCollapsible` and `SmoothChevron` using zero-jank CSS Grid `0fr ↔ 1fr` height transitions with strict direct-child selectors (safe for arbitrary nesting), subtle fade/slide motion, rotating chevrons, Reanimated native transitions, and `unmountWhenCollapsed` for zero-cost heavy subtrees—while honoring gentle, off, and `prefers-reduced-motion` preferences.\n- **Chat Stream & Orchestration Surfaces**: Upgraded `TurnTimeline` process folds, `ToolGroupView`, `LiveStepChecklistBar`, `OrchestrationCards` (including nested brief, reasoning, tools, and evidence sections), Markdown `<details>` blocks, engine handoff blocks, native approval details, and composer workflow/notes accordions.\n- **Sidebar, Code Reader, Changelog & Settings**: Upgraded nested sidebar session toggles and locked-session sections, `FilesSidebar` folder trees, `DiffFilesList` / `DiffFileHeader`, `GitHistoryView`, `RepoSearchTab`, `ProblemsTab`, changelog entries, usage analytics cards, account device lists, member governance panels, and grouped list selectors."
+    },
     {
       "title": "Yulor 2.1.0 — Inline Per-Turn Task Checklist Below Execution Chain & Queue-Safe Scroll-to-Bottom Button",
       "summary": "2026-12-06 · Removed the floating bottom-dock checklist bar and inverted-list spacer to eliminate iOS scroll bounce/jump and stuck-scroll glitches, embedding the collapsible task checklist inline at the bottom of each turn's execution chain directly above the formal answer text; fixed the scroll-to-bottom button being covered by queued message strips.",

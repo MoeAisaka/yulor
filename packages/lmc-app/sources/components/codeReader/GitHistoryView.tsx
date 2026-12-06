@@ -7,6 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { DiffChunk } from '@/components/diff/DiffChunk';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { t } from '@/text';
 import {
     fetchCommitFileDiff,
@@ -108,14 +109,15 @@ export const GitHistoryView = React.memo(function GitHistoryView({
                                     {commit.author} · {formatRelativeUnixTime(commit.timestamp)}
                                 </Text>
                             </View>
-                            <Ionicons
-                                name={isExpanded ? 'chevron-up' : 'chevron-down'}
+                            <SmoothChevron
+                                expanded={isExpanded}
+                                mode="down-up"
                                 size={16}
                                 color={theme.colors.textSecondary}
                             />
                         </Pressable>
 
-                        {isExpanded && (
+                        <SmoothCollapsible expanded={isExpanded} unmountWhenCollapsed>
                             <View style={[styles.diffBody, { borderTopColor: theme.colors.divider }]}>
                                 {diffState?.loading ? (
                                     <View style={{ padding: 16, alignItems: 'center' }}>
@@ -129,7 +131,7 @@ export const GitHistoryView = React.memo(function GitHistoryView({
                                     <DiffChunk fileName={filePath} patch={diffState.patch} collapseAfter={500} />
                                 )}
                             </View>
-                        )}
+                        </SmoothCollapsible>
                     </View>
                 );
             })}

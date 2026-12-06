@@ -20,6 +20,7 @@ import { Modal } from '@/modal';
 import { isMachineOnline } from '@/utils/machineUtils';
 import type { Machine } from '@/sync/storageTypes';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import {
     SHARED_ENGINE_LABELS,
     SHARED_MACHINE_ENGINES,
@@ -445,14 +446,15 @@ export function MemberGovernanceEditor({
                                 {t('lmc.sharing.memberMigrateTitle')}
                             </Text>
                         </View>
-                        <Ionicons
-                            name={migrateOpen ? 'chevron-up' : 'chevron-down'}
+                        <SmoothChevron
+                            expanded={migrateOpen}
+                            mode="down-up"
                             size={15}
                             color={theme.colors.textSecondary}
                         />
                     </Pressable>
 
-                    {migrateOpen && (
+                    <SmoothCollapsible expanded={migrateOpen} unmountWhenCollapsed>
                         <View style={{ gap: 10 }}>
                             <Text style={{ fontSize: 11.5, lineHeight: 17, color: theme.colors.textSecondary }}>
                                 {t('lmc.sharing.memberMigrateHint')}
@@ -597,7 +599,7 @@ export function MemberGovernanceEditor({
                                 </Pressable>
                             </View>
                         </View>
-                    )}
+                    </SmoothCollapsible>
                 </View>
             )}
 

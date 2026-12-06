@@ -11,6 +11,7 @@ import { ProfileSection } from '@/components/lmc/settings/ProfileSection';
 import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
 import { openMembers } from '@/components/lmc/MembersDialog';
 import { openResourceSharingList } from '@/components/lmc/ResourceSharingDialog';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Modal } from '@/modal';
 import { accountMe, type AccountCapabilities } from '@/sync/apiAccounts';
 import { getServerUrl } from '@/sync/serverConfig';
@@ -94,15 +95,16 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
                 showChevron={false}
                 showDivider={devicesExpanded}
                 rightElement={
-                    <Ionicons
-                        name={devicesExpanded ? 'chevron-up' : 'chevron-down'}
+                    <SmoothChevron
+                        expanded={devicesExpanded}
+                        mode="down-up"
                         size={16}
                         color={theme.colors.groupped.chevron}
                     />
                 }
                 onPress={() => setDevicesExpanded((prev) => !prev)}
             />
-            {devicesExpanded && (
+            <SmoothCollapsible expanded={devicesExpanded} unmountWhenCollapsed>
                 <View style={{ paddingLeft: 16 }}>
                     <Item title={t('lmc.account.refresh')} onPress={reload} loading={busy} disabled={busy} />
                     {devices.length === 0
@@ -118,7 +120,7 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
                             />
                         ))}
                 </View>
-            )}
+            </SmoothCollapsible>
         </ItemGroup>
         <ItemGroup title={t('lmc.account.signInSection')}>
             <Item title={t('lmc.menu.signOut')} destructive showChevron={false} onPress={async () => {

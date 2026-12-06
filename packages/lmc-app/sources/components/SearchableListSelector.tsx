@@ -12,6 +12,7 @@ import { MultiTextInput } from '@/components/MultiTextInput';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { StatusDot } from '@/components/StatusDot';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 
 /**
  * Configuration object for customizing the SearchableListSelector component.
@@ -525,14 +526,15 @@ export function SearchableListSelector<T>(props: SearchableListSelectorProps<T>)
                         onPress={toggleRecentSection}
                     >
                         <Text style={styles.sectionHeaderText}>{config.recentSectionTitle}</Text>
-                        <Ionicons
-                            name={showRecentSection ? "chevron-up" : "chevron-down"}
+                        <SmoothChevron
+                            expanded={showRecentSection}
+                            mode="down-up"
                             size={20}
                             color={theme.colors.text}
                         />
                     </Pressable>
 
-                    {showRecentSection && (
+                    <SmoothCollapsible expanded={showRecentSection}>
                         <ItemGroup title="">
                             {itemsToShow.map((item, index, arr) => {
                                 const itemId = config.getItemId(item);
@@ -564,7 +566,7 @@ export function SearchableListSelector<T>(props: SearchableListSelectorProps<T>)
                                 />
                             )}
                         </ItemGroup>
-                    )}
+                    </SmoothCollapsible>
                 </>
             )}
 
@@ -576,14 +578,15 @@ export function SearchableListSelector<T>(props: SearchableListSelectorProps<T>)
                         onPress={toggleFavoritesSection}
                     >
                         <Text style={styles.sectionHeaderText}>{config.favoritesSectionTitle}</Text>
-                        <Ionicons
-                            name={showFavoritesSection ? "chevron-up" : "chevron-down"}
+                        <SmoothChevron
+                            expanded={showFavoritesSection}
+                            mode="down-up"
                             size={20}
                             color={theme.colors.text}
                         />
                     </Pressable>
 
-                    {showFavoritesSection && (
+                    <SmoothCollapsible expanded={showFavoritesSection}>
                         <ItemGroup title="">
                             {filteredFavoriteItems.map((item, index) => {
                                 const itemId = config.getItemId(item);
@@ -640,7 +643,7 @@ export function SearchableListSelector<T>(props: SearchableListSelectorProps<T>)
                                 );
                             })}
                         </ItemGroup>
-                    )}
+                    </SmoothCollapsible>
                 </>
             )}
 
@@ -654,14 +657,15 @@ export function SearchableListSelector<T>(props: SearchableListSelectorProps<T>)
                         <Text style={styles.sectionHeaderText}>
                             {config.recentSectionTitle.replace('Recent ', 'All ')}
                         </Text>
-                        <Ionicons
-                            name={showAllItemsSection ? "chevron-up" : "chevron-down"}
+                        <SmoothChevron
+                            expanded={showAllItemsSection}
+                            mode="down-up"
                             size={20}
                             color={theme.colors.text}
                         />
                     </Pressable>
 
-                    {showAllItemsSection && (
+                    <SmoothCollapsible expanded={showAllItemsSection} unmountWhenCollapsed>
                         <ItemGroup title="">
                             {items.map((item, index) => {
                                 const itemId = config.getItemId(item);
@@ -672,7 +676,7 @@ export function SearchableListSelector<T>(props: SearchableListSelectorProps<T>)
                                 return renderItem(item, isSelected, isLast, !isLast, false);
                             })}
                         </ItemGroup>
-                    )}
+                    </SmoothCollapsible>
                 </>
             )}
         </>

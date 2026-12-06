@@ -21,6 +21,7 @@ import { t } from '@/text';
 import { SideChatPanel } from './SideChatPanel';
 import { RepoSearchTab } from '@/components/codeReader/RepoSearchTab';
 import { ProblemsTab } from '@/components/codeReader/ProblemsTab';
+import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import type { Session } from '@/sync/storageTypes';
 import {
     formatShortcutChord,
@@ -768,8 +769,8 @@ const ProjectTreeNodeRow = React.memo(function ProjectTreeNodeRow({
                     </View>
                     <Text style={styles.dirName} numberOfLines={1}>{node.name}</Text>
                 </Pressable>
-                {!isCollapsed
-                    ? node.children.map((child) => (
+                <SmoothCollapsible expanded={!isCollapsed} unmountWhenCollapsed>
+                    {node.children.map((child) => (
                         <ProjectTreeNodeRow
                             key={child.path}
                             node={child}
@@ -779,8 +780,8 @@ const ProjectTreeNodeRow = React.memo(function ProjectTreeNodeRow({
                             onToggleDir={onToggleDir}
                             onFilePress={onFilePress}
                         />
-                    ))
-                    : null}
+                    ))}
+                </SmoothCollapsible>
             </View>
         );
     }
@@ -833,8 +834,8 @@ const TreeNodeRow = React.memo(function TreeNodeRow({ node, depth, selectedPath,
                     </View>
                     <Text style={styles.dirName} numberOfLines={1}>{node.name}</Text>
                 </Pressable>
-                {!isCollapsed
-                    ? node.children.map((child) => (
+                <SmoothCollapsible expanded={!isCollapsed} unmountWhenCollapsed>
+                    {node.children.map((child) => (
                         <TreeNodeRow
                             key={child.path}
                             node={child}
@@ -844,8 +845,8 @@ const TreeNodeRow = React.memo(function TreeNodeRow({ node, depth, selectedPath,
                             onToggleDir={onToggleDir}
                             onFilePress={onFilePress}
                         />
-                    ))
-                    : null}
+                    ))}
+                </SmoothCollapsible>
             </View>
         );
     }

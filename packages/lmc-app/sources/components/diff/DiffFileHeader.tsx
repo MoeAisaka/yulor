@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { FileIcon } from '@/components/FileIcon';
+import { SmoothChevron } from '@/components/lmc/SmoothCollapsible';
 import { Typography } from '@/constants/Typography';
 import { useDiffPalette } from './DiffPalette';
 import type { FileChangeKind } from './engine/types';
@@ -52,8 +53,9 @@ export const DiffFileHeader = React.memo(function DiffFileHeader({
             }}
         >
             {onToggle ? (
-                <Ionicons
-                    name={collapsed ? 'chevron-forward' : 'chevron-down'}
+                <SmoothChevron
+                    expanded={!collapsed}
+                    mode="forward-down"
                     size={14}
                     color={palette.textSecondary}
                 />

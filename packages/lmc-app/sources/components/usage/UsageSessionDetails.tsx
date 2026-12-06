@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { usageTotal, type UsageTokens } from 'lmc-wire';
 import { Text } from '@/components/StyledText';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { compactTokens as fmt, type UsageGroup } from '@/sync/usageAnalytics';
 import { groupUsageByHub, type UsageSessionRole } from '@/sync/usageSessionGroups';
 import { t } from '@/text';
@@ -101,16 +102,18 @@ export function UsageSessionDetails({ sessions, roles = {}, names, total, ready,
                         : <Text style={[styles.heading, { flex: 1 }]}>{title}</Text>}
                     <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.toggleGroupA11y', { open, title })} accessibilityHint={t('lmc.usage.groupTotalHint', { tokens: usageTotal(group.tokens).toLocaleString() })} accessibilityState={{ expanded: open }} onPress={() => setExpanded(current => ({ ...current, [group.id]: !open }))} style={[{ borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, marginRight: -8 }, styles.row, { flexShrink: 0 }]}>
                         <View style={{ alignItems: 'flex-end', gap: 2 }}><Text style={styles.amount}>{fmt(usageTotal(group.tokens))}</Text><Text style={styles.muted}>{t('lmc.usage.tokensAndSessions', { count: group.sessions.length })}</Text></View>
-                        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={theme.colors.textSecondary} />
+                        <SmoothChevron expanded={open} mode="down-up" size={16} color={theme.colors.textSecondary} />
                     </Pressable>
                 </View>
                 {group.hubId ? <View style={styles.breakdown}><Text style={styles.muted}>{t('lmc.usage.hubOwnAmount', { amount: fmt(usageTotal(group.ownTokens)) })}</Text><Text style={styles.muted}>{t('lmc.usage.workerAmount', { amount: fmt(usageTotal(group.workerTokens)) })}</Text></View>
                     : <Text style={styles.muted}>{t('lmc.usage.otherSessionsNote')}</Text>}
                 <Breakdown tokens={group.tokens} />
-                {open && <View {...(Platform.OS === 'web' ? { dataSet: { 'yulor-disclosure': 'content' } } : {})} style={styles.members}>
-                    {group.sessions.slice(0, memberLimit).map(renderSession)}
-                    {group.sessions.length > memberLimit && <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.showMoreGroupSessionsA11y', { title })} onPress={() => setMemberPages(p => ({ ...p, [group.id]: (p[group.id] ?? 1) + 1 }))} style={styles.choice}><Text style={styles.muted}>{t('lmc.usage.showMoreSessionsCount', { count: group.sessions.length - memberLimit })}</Text></Pressable>}
-                </View>}
+                <SmoothCollapsible expanded={open} unmountWhenCollapsed>
+                    <View style={styles.members}>
+                        {group.sessions.slice(0, memberLimit).map(renderSession)}
+                        {group.sessions.length > memberLimit && <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.showMoreGroupSessionsA11y', { title })} onPress={() => setMemberPages(p => ({ ...p, [group.id]: (p[group.id] ?? 1) + 1 }))} style={styles.choice}><Text style={styles.muted}>{t('lmc.usage.showMoreSessionsCount', { count: group.sessions.length - memberLimit })}</Text></Pressable>}
+                    </View>
+                </SmoothCollapsible>
             </View>;
         })}
         {!count && <Text style={styles.muted}>{!ready ? t('lmc.usage.emptyNotReady') : query ? t('lmc.usage.emptyNoMatch') : t('lmc.usage.emptyFiltered')}</Text>}

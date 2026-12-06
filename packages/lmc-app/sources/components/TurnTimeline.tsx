@@ -12,6 +12,7 @@ import { formatWorkDuration, type AgentWorkGroupItem } from '@/hooks/useGroupedM
 import type { Metadata } from '@/sync/storageTypes';
 import { openToolDetail } from './lmc/toolOverlayStore';
 import { LiveStepChecklistBar } from './lmc/LiveStepChecklistBar';
+import { SmoothCollapsible } from './lmc/SmoothCollapsible';
 import { MessageView } from './MessageView';
 import { extractTurnStepChecklist } from '@/utils/liveSteps';
 import { t } from '@/text';
@@ -25,8 +26,9 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
 }) {
     const [showEarlier, setShowEarlier] = React.useState(false);
     const [selected, setSelected] = React.useState<string | null>(null);
-    const items = React.useMemo(() => buildTurnTimeline(group.messages, group.startedAt, group.completedAt === null, now), [group, now]);
-    const selection = selectTimelineItems(items, expanded, group.completedAt === null, showEarlier);
+    const active = group.completedAt === null;
+    const items = React.useMemo(() => buildTurnTimeline(group.messages, group.startedAt, active, now), [group, active, now]);
+    const expandedSelection = selectTimelineItems(items, true, active, showEarlier);
     const turnChecklist = React.useMemo(() => extractTurnStepChecklist(group.messages), [group.messages]);
     const router = useRouter();
     const open = React.useCallback((id: string) => {
@@ -38,24 +40,53 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
             selected={selected === step.id} onPress={() => open(step.id)} metadata={metadata} sessionId={sessionId} />
     );
     // Progress prose stays outside process surfaces and never disappears on fold.
-    // Split only at prose boundaries, preserving the original transcript order.
+    // Completed steps glide smoothly open/shut inside SmoothCollapsible while the
+    // header and any active/error/waiting steps remain stably anchored.
     const sections: React.ReactNode[] = [];
-    let process: React.ReactNode[] = [header];
+    let hasHeader = true;
+    let alwaysVisibleRows: React.ReactNode[] = [];
+    let foldableRows: React.ReactNode[] = [];
     let sectionKey = 'header';
-    if (expanded && selection.hiddenCount > 0) process.push(
-        <Pressable key="earlier" accessibilityRole="button" onPress={() => setShowEarlier(true)} style={styles.earlier}>
-            <Text style={styles.earlierText}>{t('toolGroup.timeline.earlier', { count: selection.hiddenCount })}</Text>
-        </Pressable>
-    );
+    if (expandedSelection.hiddenCount > 0) {
+        foldableRows.push(
+            <Pressable key="earlier" accessibilityRole="button" onPress={() => setShowEarlier(true)} style={styles.earlier}>
+                <Text style={styles.earlierText}>{t('toolGroup.timeline.earlier', { count: expandedSelection.hiddenCount })}</Text>
+            </Pressable>,
+        );
+    }
     let lastProcessSectionIndex = -1;
     const flush = () => {
-        if (process.length) {
-            sections.push(<View key={sectionKey} style={styles.process} testID="timeline-process">{process}</View>);
-            lastProcessSectionIndex = sections.length - 1;
+        if (!hasHeader && alwaysVisibleRows.length === 0 && foldableRows.length === 0) {
+            return;
         }
-        process = [];
+        const onlyFoldable = !hasHeader && alwaysVisibleRows.length === 0;
+        if (onlyFoldable) {
+            sections.push(
+                <SmoothCollapsible key={sectionKey} expanded={expanded} unmountWhenCollapsed>
+                    <View style={styles.process} testID="timeline-process">
+                        {foldableRows}
+                    </View>
+                </SmoothCollapsible>,
+            );
+        } else {
+            sections.push(
+                <View key={sectionKey} style={styles.process} testID="timeline-process">
+                    {hasHeader ? header : null}
+                    {alwaysVisibleRows}
+                    {foldableRows.length > 0 && (
+                        <SmoothCollapsible expanded={expanded} unmountWhenCollapsed contentStyle={styles.foldableContent}>
+                            {foldableRows}
+                        </SmoothCollapsible>
+                    )}
+                </View>,
+            );
+        }
+        lastProcessSectionIndex = sections.length - 1;
+        hasHeader = false;
+        alwaysVisibleRows = [];
+        foldableRows = [];
     };
-    for (const item of selection.items) {
+    for (const item of expandedSelection.items) {
         if (item.type === 'message') {
             flush();
             sections.push(
@@ -63,14 +94,24 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
             );
             continue;
         }
-        if (!process.length) sectionKey = item.id;
-        if (item.type === 'step') process.push(renderStep(item));
-        else process.push(
-            <View key={item.id} style={styles.parallel} testID="timeline-parallel">
-                <Text style={styles.parallelTitle}>{t('toolGroup.timeline.parallel', { count: item.steps.length })}</Text>
-                {item.steps.map(renderStep)}
-            </View>
-        );
+        if (!hasHeader && alwaysVisibleRows.length === 0 && foldableRows.length === 0) {
+            sectionKey = item.id;
+        }
+        if (item.type === 'step') {
+            const node = renderStep(item);
+            if (item.status === 'completed') foldableRows.push(node);
+            else alwaysVisibleRows.push(node);
+        } else {
+            const nonCompletedSteps = item.steps.filter((s) => s.status !== 'completed');
+            const node = (
+                <View key={item.id} style={styles.parallel} testID="timeline-parallel">
+                    <Text style={styles.parallelTitle}>{t('toolGroup.timeline.parallel', { count: item.steps.length })}</Text>
+                    {item.steps.map(renderStep)}
+                </View>
+            );
+            if (nonCompletedSteps.length === 0) foldableRows.push(node);
+            else alwaysVisibleRows.push(node);
+        }
     }
     flush();
     if (turnChecklist) {
@@ -135,6 +176,7 @@ function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
 
 const styles = StyleSheet.create(theme => ({
     process: { marginHorizontal: 16, marginVertical: 4, paddingHorizontal: 14, paddingVertical: 10, gap: 4, borderRadius: 10, backgroundColor: theme.colors.processSurface },
+    foldableContent: { gap: 4 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 34, borderRadius: 6, paddingHorizontal: 8 },
     highlight: { backgroundColor: theme.colors.surfacePressed },
     subdued: { opacity: 0.45 },

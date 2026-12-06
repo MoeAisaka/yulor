@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from './StyledText';
 import { openClaudeNative } from './ClaudeNativeDialog';
 import { lmcSurfaceBorder } from './lmc/elevation';
+import { SmoothCollapsible } from './lmc/SmoothCollapsible';
 import { t } from '@/text';
 import type { NativeApprovalState } from '@/sync/nativeAppApproval';
 
@@ -44,7 +45,9 @@ export function NativeAppApprovalCard({ sessionId, state, respond, maxWidth }: {
                 <Text style={[text, { color: theme.colors.textSecondary }]}>{t('localFeatures.nativeApprovalScope')}</Text>
                 {prompt.hiddenApps !== null && prompt.hiddenApps > 0 && <Text style={[text, { color: theme.colors.textSecondary }]}>{t('localFeatures.nativeApprovalHidden', { count: prompt.hiddenApps })}</Text>}
             </> : <Text style={text}>{t('localFeatures.nativeApprovalUnknown')}</Text>}
-            {(expanded || !prompt.choices) && <Text testID="native-approval-raw" selectable style={[text, { color: theme.colors.textSecondary }]}>{prompt.raw}</Text>}
+            <SmoothCollapsible expanded={expanded || !prompt.choices} unmountWhenCollapsed>
+                <Text testID="native-approval-raw" selectable style={[text, { color: theme.colors.textSecondary }]}>{prompt.raw}</Text>
+            </SmoothCollapsible>
         </ScrollView>
         {!!status && <Text testID="native-approval-status" style={[text, { color: theme.colors.textSecondary }]}>{t(`localFeatures.${status}`)}</Text>}
         {prompt.choices && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

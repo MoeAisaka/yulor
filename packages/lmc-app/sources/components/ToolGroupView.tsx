@@ -22,6 +22,7 @@ import { useRouter } from 'expo-router';
 import { TurnTimeline } from './TurnTimeline';
 import { getTimelineStatus, isTimelineExpanded } from '@/utils/turnTimeline';
 import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Typography } from '@/constants/Typography';
 
 interface ToolGroupViewProps {
@@ -96,10 +97,12 @@ export const ToolGroupView = React.memo<ToolGroupViewProps>((props) => {
                 category={summaryCategory}
                 showChevron
             />
-            {expanded && !suppressChildren && (
-                <View style={styles.content}>
-                    {group.messages.map(renderGroupMessage)}
-                </View>
+            {!suppressChildren && (
+                <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
+                    <View style={styles.content}>
+                        {group.messages.map(renderGroupMessage)}
+                    </View>
+                </SmoothCollapsible>
             )}
         </View>
     );
@@ -208,8 +211,9 @@ function CollapseHeader(props: {
                 />
             )}
             {showChevron ? (
-                <Ionicons
-                    name={props.expanded ? 'chevron-down' : 'chevron-forward'}
+                <SmoothChevron
+                    expanded={props.expanded}
+                    mode="forward-down"
                     size={13}
                     color={theme.colors.textSecondary}
                 />

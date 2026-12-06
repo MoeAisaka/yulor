@@ -12,6 +12,7 @@ import { t, getDateLocale } from '@/text';
 import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@/sync/typesMessage";
 import { Metadata } from "@/sync/storageTypes";
 import { ToolView } from "./tools/ToolView";
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
 import { useSetting } from '@/sync/storage';
@@ -442,14 +443,14 @@ function EngineHandoffBlock(props: { from: string; source: 'engine' | 'compiled'
             : t('message.handoffCompiled', { engine: props.from })}
           {took != null ? ` · ${t('lmc.engineSwitch.took', { seconds: Math.max(1, Math.round(took / 1000)) })}` : ''}
         </Text>
-        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={13} color={theme.colors.agentEventText} />
+        <SmoothChevron expanded={open} mode="down-up" size={13} color={theme.colors.agentEventText} />
         <View style={[styles.handoffRule, { backgroundColor: theme.colors.divider }]} />
       </Pressable>
-      {open && (
+      <SmoothCollapsible expanded={open} unmountWhenCollapsed>
         <View style={[styles.handoffBody, { borderColor: theme.colors.divider }]}>
           <Text selectable style={styles.handoffText}>{props.briefing}</Text>
         </View>
-      )}
+      </SmoothCollapsible>
     </View>
   );
 }

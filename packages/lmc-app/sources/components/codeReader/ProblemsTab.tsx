@@ -7,6 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { FileIcon } from '@/components/FileIcon';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
 import { showToast } from '@/components/lmc/Toast';
 import { t } from '@/text';
@@ -242,8 +243,9 @@ export const ProblemsTab = React.memo(function ProblemsTab({
                                         onPress={() => toggleFile(filePath)}
                                         style={styles.fileHeaderMain}
                                     >
-                                        <Octicons
-                                            name={collapsed ? 'chevron-right' : 'chevron-down'}
+                                        <SmoothChevron
+                                            expanded={!collapsed}
+                                            mode="forward-down"
                                             size={12}
                                             color={theme.colors.textSecondary}
                                         />
@@ -270,50 +272,52 @@ export const ProblemsTab = React.memo(function ProblemsTab({
                                     </Pressable>
                                 </View>
 
-                                {!collapsed && items.map((diag) => (
-                                    <View key={diag.id} style={styles.diagRow}>
-                                        <Pressable
-                                            onPress={() => onOpenFileAtLine?.(diag.filePath, diag.line)}
-                                            style={styles.diagMain}
-                                        >
-                                            <Ionicons
-                                                name={diag.severity === 'error' ? 'close-circle' : diag.severity === 'warning' ? 'warning' : 'information-circle'}
-                                                size={13}
-                                                color={
-                                                    diag.severity === 'error'
-                                                        ? theme.colors.textDestructive
-                                                        : diag.severity === 'warning'
-                                                            ? theme.colors.warning
-                                                            : colors.brandInk
-                                                }
-                                                style={{ marginTop: 2 }}
-                                            />
-                                            <View style={styles.diagBody}>
-                                                <Text numberOfLines={2} style={[styles.diagMessage, { color: theme.colors.text }]}>
-                                                    {diag.message}
-                                                </Text>
-                                                <View style={styles.diagMeta}>
-                                                    <Text style={[styles.diagLoc, { color: colors.brandInk }]}>
-                                                        L{diag.line}:{diag.column}
+                                <SmoothCollapsible expanded={!collapsed} unmountWhenCollapsed>
+                                    {items.map((diag) => (
+                                        <View key={diag.id} style={styles.diagRow}>
+                                            <Pressable
+                                                onPress={() => onOpenFileAtLine?.(diag.filePath, diag.line)}
+                                                style={styles.diagMain}
+                                            >
+                                                <Ionicons
+                                                    name={diag.severity === 'error' ? 'close-circle' : diag.severity === 'warning' ? 'warning' : 'information-circle'}
+                                                    size={13}
+                                                    color={
+                                                        diag.severity === 'error'
+                                                            ? theme.colors.textDestructive
+                                                            : diag.severity === 'warning'
+                                                                ? theme.colors.warning
+                                                                : colors.brandInk
+                                                    }
+                                                    style={{ marginTop: 2 }}
+                                                />
+                                                <View style={styles.diagBody}>
+                                                    <Text numberOfLines={2} style={[styles.diagMessage, { color: theme.colors.text }]}>
+                                                        {diag.message}
                                                     </Text>
-                                                    {diag.code ? (
-                                                        <Text style={[styles.diagCode, { color: theme.colors.textSecondary }]}>
-                                                            {diag.code}
+                                                    <View style={styles.diagMeta}>
+                                                        <Text style={[styles.diagLoc, { color: colors.brandInk }]}>
+                                                            L{diag.line}:{diag.column}
                                                         </Text>
-                                                    ) : null}
+                                                        {diag.code ? (
+                                                            <Text style={[styles.diagCode, { color: theme.colors.textSecondary }]}>
+                                                                {diag.code}
+                                                            </Text>
+                                                        ) : null}
+                                                    </View>
                                                 </View>
-                                            </View>
-                                        </Pressable>
-                                        <Pressable
-                                            accessibilityRole="button"
-                                            accessibilityLabel={t('codeReader.fixWithAgent')}
-                                            onPress={() => sendFixPrompt(buildFixDiagnosticPrompt(diag, t('codeReader.fixPromptPrefix')))}
-                                            style={styles.inlineFixBtn}
-                                        >
-                                            <Ionicons name="sparkles-outline" size={13} color={colors.brandInk} />
-                                        </Pressable>
-                                    </View>
-                                ))}
+                                            </Pressable>
+                                            <Pressable
+                                                accessibilityRole="button"
+                                                accessibilityLabel={t('codeReader.fixWithAgent')}
+                                                onPress={() => sendFixPrompt(buildFixDiagnosticPrompt(diag, t('codeReader.fixPromptPrefix')))}
+                                                style={styles.inlineFixBtn}
+                                            >
+                                                <Ionicons name="sparkles-outline" size={13} color={colors.brandInk} />
+                                            </Pressable>
+                                        </View>
+                                    ))}
+                                </SmoothCollapsible>
                             </View>
                         );
                     })

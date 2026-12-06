@@ -7,6 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { lmcColors } from './lmcColors';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { openLmcSettings } from './settings/LmcSettingsDialog';
 import { refreshMarketplaceStore, useMarketplaceStore } from '@/sync/apiMarketplace';
@@ -363,15 +364,14 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                             {row.subtitle}
                                         </Text>
                                     </View>
-                                    <Ionicons
-                                        name={row.id === 'workflows' && onInsertWorkflowCommand
-                                            ? (workflowsExpanded ? 'chevron-down' : 'chevron-forward')
-                                            : 'chevron-forward'}
-                                        size={14}
-                                        color={colors.tertiary}
-                                    />
+                                    {row.id === 'workflows' && onInsertWorkflowCommand ? (
+                                        <SmoothChevron expanded={workflowsExpanded} mode="forward-down" size={14} color={colors.tertiary} />
+                                    ) : (
+                                        <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                                    )}
                                 </Pressable>
-                                {row.id === 'workflows' && onInsertWorkflowCommand && workflowsExpanded && (
+                                {row.id === 'workflows' && onInsertWorkflowCommand && (
+                                    <SmoothCollapsible expanded={workflowsExpanded}>
                                     <View style={{ paddingLeft: 12, paddingRight: 6, paddingTop: 2, paddingBottom: 6 }}>
                                         {enabledWorkflows.length === 0 ? (
                                             <Pressable
@@ -418,6 +418,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                             </ScrollView>
                                         )}
                                     </View>
+                                    </SmoothCollapsible>
                                 )}
                             </React.Fragment>
                         ))}

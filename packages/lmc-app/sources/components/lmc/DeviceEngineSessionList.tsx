@@ -27,6 +27,7 @@ import { listArchiveRule } from '@/sync/sessionArchive';
 import type { Machine } from '@/sync/storageTypes';
 import { resolveSessionRowTone } from './sessionRowTone';
 import { ProviderIcon } from '@/components/ProviderIcon';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 
 const accountCollapsedById = new Map<string, boolean>();
@@ -379,7 +380,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                             {meta!.toggle && (
                                 <Pressable accessibilityRole="button" accessibilityState={{ expanded: meta!.toggle.open }} onPress={(e) => { e.stopPropagation?.(); meta!.toggle!.onToggle(); }} hitSlop={6} style={({ pressed }) => [{ borderRadius: 6 }, styles.toggle, pressed && { opacity: 0.6 }]}>
                                     {!!meta!.toggle.label && <Text style={[styles.metaText, { color: colors.tertiary }]}>{meta!.toggle.label}</Text>}
-                                    <Ionicons name={meta!.toggle.open ? 'chevron-down' : 'chevron-forward'} size={12} color={colors.tertiary} />
+                                    <SmoothChevron expanded={meta!.toggle.open} mode="forward-down" size={12} color={colors.tertiary} />
                                 </Pressable>
                             )}
                         </View>
@@ -1029,16 +1030,18 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                                 </Pressable>
                             )}
                         </View>
-                        {lockedUnlocked && lockedSessions.map((session) => (
-                            <SessionRow
-                                key={session.id}
-                                session={session}
-                                selected={session.id === selectedSessionId}
-                                now={now}
-                                onNavigate={onNavigate}
-                                engineBadge
-                            />
-                        ))}
+                        <SmoothCollapsible expanded={lockedUnlocked} unmountWhenCollapsed>
+                            {lockedSessions.map((session) => (
+                                <SessionRow
+                                    key={session.id}
+                                    session={session}
+                                    selected={session.id === selectedSessionId}
+                                    now={now}
+                                    onNavigate={onNavigate}
+                                    engineBadge
+                                />
+                            ))}
+                        </SmoothCollapsible>
                     </View>
                 )}
             </ScrollView>

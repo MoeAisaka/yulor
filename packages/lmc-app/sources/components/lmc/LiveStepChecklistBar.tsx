@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
@@ -9,6 +8,7 @@ import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import type { LiveStepChecklist, LiveStepItem } from '@/utils/liveSteps';
 import { lmcColors } from './lmcColors';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 
 export interface LiveStepChecklistBarProps {
     checklist: LiveStepChecklist;
@@ -23,26 +23,6 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const colors = lmcColors(theme);
     const zh = isChineseLanguage(getCurrentLanguage());
     const [collapsed, setCollapsed] = React.useState(defaultCollapsed);
-
-    // Native smooth height + chevron animation (Web uses zero-jitter CSS grid 0fr <-> 1fr in interaction.css).
-    const [nativeBodyHeight, setNativeBodyHeight] = React.useState(0);
-    const expandProgress = useSharedValue(defaultCollapsed ? 0 : 1);
-    React.useEffect(() => {
-        if (Platform.OS === 'web') return;
-        expandProgress.value = withTiming(collapsed ? 0 : 1, {
-            duration: collapsed ? 180 : 220,
-            easing: Easing.out(Easing.cubic),
-        });
-    }, [collapsed, expandProgress]);
-
-    const nativeBodyStyle = useAnimatedStyle(() => ({
-        height: nativeBodyHeight > 0 ? expandProgress.value * nativeBodyHeight : (collapsed ? 0 : undefined),
-        opacity: expandProgress.value,
-    }), [nativeBodyHeight, collapsed]);
-
-    const nativeChevronStyle = useAnimatedStyle(() => ({
-        transform: [{ rotate: `${(1 - expandProgress.value) * 180}deg` }],
-    }));
 
     const isAllDone = checklist.allTerminal && !checklist.hasFailed;
     const progressRatio = checklist.totalCount > 0
@@ -140,19 +120,6 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
         );
     };
 
-    const stepsList = (
-        <View
-            style={{
-                paddingHorizontal: 14,
-                paddingTop: 2,
-                paddingBottom: 10,
-                gap: 3,
-            }}
-        >
-            {checklist.steps.map(renderStepRow)}
-        </View>
-    );
-
     return (
         <View
             testID="live-step-checklist-bar"
@@ -242,68 +209,21 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                         {`${checklist.completedCount}/${checklist.totalCount}`}
                     </Text>
                 </View>
-                {Platform.OS === 'web' ? (
-                    <View
-                        {...({
-                            dataSet: {
-                                yulorChecklistChevron: 'true',
-                                collapsed: collapsed ? 'true' : 'false',
-                            },
-                        } as object)}
-                        style={{ flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}
-                    >
-                        <Ionicons
-                            name="chevron-down"
-                            size={14}
-                            color={theme.colors.textSecondary}
-                        />
-                    </View>
-                ) : (
-                    <Animated.View style={[{ flexShrink: 0, alignItems: 'center', justifyContent: 'center' }, nativeChevronStyle]}>
-                        <Ionicons
-                            name="chevron-down"
-                            size={14}
-                            color={theme.colors.textSecondary}
-                        />
-                    </Animated.View>
-                )}
+                <SmoothChevron expanded={!collapsed} mode="up-down" size={14} color={theme.colors.textSecondary} />
             </Pressable>
 
-            {Platform.OS === 'web' ? (
+            <SmoothCollapsible expanded={!collapsed}>
                 <View
-                    {...({
-                        dataSet: {
-                            yulorChecklistBody: 'true',
-                            collapsed: collapsed ? 'true' : 'false',
-                        },
-                    } as object)}
-                    accessibilityElementsHidden={collapsed}
-                    importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'}
+                    style={{
+                        paddingHorizontal: 14,
+                        paddingTop: 2,
+                        paddingBottom: 10,
+                        gap: 3,
+                    }}
                 >
-                    <View
-                        {...({ dataSet: { yulorChecklistInner: 'true' } } as object)}
-                        pointerEvents={collapsed ? 'none' : 'auto'}
-                    >
-                        {stepsList}
-                    </View>
+                    {checklist.steps.map(renderStepRow)}
                 </View>
-            ) : (
-                <Animated.View
-                    style={[{ overflow: 'hidden' }, nativeBodyStyle]}
-                    pointerEvents={collapsed ? 'none' : 'auto'}
-                    accessibilityElementsHidden={collapsed}
-                    importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'}
-                >
-                    <View
-                        onLayout={(event) => {
-                            const next = Math.round(event.nativeEvent.layout.height);
-                            setNativeBodyHeight((current) => (Math.abs(current - next) < 1 ? current : next));
-                        }}
-                    >
-                        {stepsList}
-                    </View>
-                </Animated.View>
-            )}
+            </SmoothCollapsible>
         </View>
     );
 });

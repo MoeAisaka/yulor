@@ -9,6 +9,7 @@ import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
 import { lmcSurfaceBorder } from './elevation';
 import { lmcColors } from './lmcColors';
+import { SmoothCollapsible } from './SmoothCollapsible';
 import { useSettingsNavigation } from './settings/settingsNavigation';
 import {
     accountMe,
@@ -706,7 +707,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             },
                                         )}
                                     </View>
-                                    {expandedPolicyMemberId === member.id && (
+                                    <SmoothCollapsible expanded={expandedPolicyMemberId === member.id} unmountWhenCollapsed>
                                         <MemberGovernanceEditor
                                             member={member}
                                             isSelf={isSelf}
@@ -714,7 +715,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             onSaved={() => run(load)}
                                             onClose={() => setExpandedPolicyMemberId(null)}
                                         />
-                                    )}
+                                    </SmoothCollapsible>
                                 </View>
                             );
                         })}

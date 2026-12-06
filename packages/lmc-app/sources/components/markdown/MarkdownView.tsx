@@ -19,6 +19,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '../StyledText';
 import { Typography } from '@/constants/Typography';
 import { SimpleSyntaxHighlighter } from '../SimpleSyntaxHighlighter';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Modal } from '@/modal';
 import { useSetting } from '@/sync/storage';
 import { storeTempText } from '@/sync/persistence';
@@ -283,14 +284,16 @@ function RenderDetailsBlock({ block, children, forceExpanded, first, last, selec
                 onPress={() => setExpanded(value => !value)}
                 style={({ pressed }) => [style.detailsSummary, pressed && { opacity: 0.7 }]}
             >
-                <Ionicons accessible={false} name={expanded ? 'chevron-down' : 'chevron-forward'} size={16} color={theme.colors.textSecondary} />
+                <SmoothChevron expanded={expanded} mode="forward-down" size={16} color={theme.colors.textSecondary} />
                 <Text style={style.detailsTitle}>
                     {block.summary.length ? (
                         <RenderSpans spans={block.summary} baseStyle={style.detailsTitle} selectable={selectable} onLinkPress={onLinkPress} />
                     ) : label}
                 </Text>
             </Pressable>
-            {expanded && <View style={style.detailsBody}>{children}</View>}
+            <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
+                <View style={style.detailsBody}>{children}</View>
+            </SmoothCollapsible>
         </View>
     );
 }

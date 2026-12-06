@@ -15,6 +15,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from './lmcColors';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import {
     computeAnchoredPopoverBox,
@@ -841,12 +842,12 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                             onPress={() => setShowNotes((v) => !v)}
                                             style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 2, paddingVertical: 2 }}
                                         >
-                                            <Ionicons name={showNotes ? 'chevron-down' : 'chevron-forward'} size={13} color={colors.tertiary} />
+                                            <SmoothChevron expanded={showNotes} mode="forward-down" size={13} color={colors.tertiary} />
                                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                                                 {zh ? `查看润色要点 (${notesCount})` : `View polish notes (${notesCount})`}
                                             </Text>
                                         </Pressable>
-                                        {showNotes && (
+                                        <SmoothCollapsible expanded={showNotes}>
                                             <View style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: subtleSurface, gap: 4 }}>
                                                 {result?.improvements.map((imp, idx) => (
                                                     <Text key={`imp-${idx}`} style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
@@ -859,7 +860,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                                     </Text>
                                                 ))}
                                             </View>
-                                        )}
+                                        </SmoothCollapsible>
                                     </View>
                                 )}
                             </View>
