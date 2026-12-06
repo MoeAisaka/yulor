@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.99 — 修复新建会话启动期并发元数据版本冲突报错",
+  "latestTitle": "Yulor 2.1.0 — 任务进度清单回归每轮正文运行链下方 & 修复置底按钮被排队卡片遮挡",
   "entries": [
+    {
+      "title": "Yulor 2.1.0 — 任务进度清单回归每轮正文运行链下方 & 修复置底按钮被排队卡片遮挡",
+      "summary": "2026-12-06 · 彻底移除底部悬浮任务进度条及倒置列表动态占位，将任务进度卡片直接内联嵌入每一轮对话正文的运行链最下方、正式结果文本正上方，彻底根除 iOS 滚动回弹/乱跳与无法下滑问题；同步修复存在排队消息时置底 `↓` 按钮被排队卡片遮挡的问题。",
+      "markdown": "- **任务进度清单内联至每轮运行正文**：彻底移除输入栏上方悬浮的 `LiveStepChecklistBar` 与 `ChatList` 动态 `ChecklistSpacer`，改为通过 `extractTurnStepChecklist` 直接嵌入 `TurnTimeline` 的运行链最下方、正式结果文本正上方（流式输出到回合结束位置零跳变，全部完成后保留绿色勾选清单并支持平滑折叠/展开），彻底恢复原生 iOS/桌面端顺滑滚动。\n- **修复置底按钮被排队卡片遮挡**：将 `AgentInput` 的 `handleActionAreaLayout` 锚点上移至同时包裹 `QueueStrip` 与输入卡片的容器顶部，存在待发送排队提示词时，置底 `↓` 按钮自动上抬停靠在排队卡片正上方 16px 处，不再被遮挡。"
+    },
     {
       "title": "Yulor 2.0.99 — 修复新建会话启动期并发元数据版本冲突报错",
       "summary": "2026-12-06 · 修复新建会话刚启动时因 Agent 连续写入启动态元数据导致前端 `sessionSetAgentModes` 仅无间隔重试 3 次即报「Failed to update session metadata after 3 retries due to version conflicts」的问题，现已按会话串行化元数据写入并升级为 8 次带短退避重试。",

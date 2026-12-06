@@ -74,8 +74,6 @@ import { queueSteerState, sessionDequeue, sessionPromoteQueued, sessionSetQueueM
 import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSideChatSessions } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { getSessionForkSource } from '@/utils/sessionFork';
-import { extractLatestLiveStepChecklist } from '@/utils/liveSteps';
-import { LiveStepChecklistBar } from '@/components/lmc/LiveStepChecklistBar';
 import { useLmcAction } from '@/hooks/useLmcAction';
 import { LmcError } from '@/utils/errors';
 import { Session } from '@/sync/storageTypes';
@@ -1332,7 +1330,6 @@ export function SessionViewLoaded({
         && (Platform.OS === 'web'
             || (deviceType === 'phone' && !isRunningOnMac() && !isLandscape));
     const [bottomDockInset, setBottomDockInset] = React.useState(0);
-    const [checklistExtraHeight, setChecklistExtraHeight] = React.useState(0);
     const [composerY, setComposerY] = React.useState(0);
     // Offset of the composer card inside AgentInput — the faded status rows
     // above it keep their space, so anchoring to the dock top floats the
@@ -1358,9 +1355,6 @@ export function SessionViewLoaded({
         setBottomDockInset((currentInset) => (
             Math.abs(currentInset - nextInset) < 1 ? currentInset : nextInset
         ));
-    }, []);
-    const handleChecklistExtraHeightChange = React.useCallback((nextHeight: number) => {
-        setChecklistExtraHeight((current) => (Math.abs(current - nextHeight) < 1 ? current : nextHeight));
     }, []);
     const handleComposerLayout = React.useCallback((event: LayoutChangeEvent) => {
         const nextY = Math.ceil(event.nativeEvent.layout.y);
@@ -1907,10 +1901,6 @@ export function SessionViewLoaded({
     // Opening from the list grows this pane out of the pressed row (web).
     const revealRef = React.useRef<View>(null);
     useSessionReveal(revealRef, sessionId);
-    const liveStepChecklist = React.useMemo(
-        () => extractLatestLiveStepChecklist(messages, { sessionThinking: session.thinking }),
-        [messages, session.thinking],
-    );
 
     let content = (
         <>
@@ -1922,7 +1912,6 @@ export function SessionViewLoaded({
                         promptNavigation={!embedded && isTablet}
                         topContentInset={chatListTopContentInset}
                         bottomContentInset={usesFloatingMobileDock ? bottomDockInset : undefined}
-                        checklistSpacerHeight={liveStepChecklist && showBottomDockDetails ? checklistExtraHeight : 0}
                         scrollButtonInset={usesFloatingMobileDock ? scrollButtonInset : undefined}
                         headerOverlayHeight={safeArea.top + MOBILE_GLASS_HEADER_HEIGHT}
                         onHeaderBackdropVisibilityChange={onHeaderBackdropVisibilityChange}
@@ -2061,16 +2050,6 @@ export function SessionViewLoaded({
                     <AgentQuestionBanner sessionId={sessionId} />
                 </CenteredInputWidth>
             </AnimatedFade>
-            {liveStepChecklist && (
-                <AnimatedFade visible={showBottomDockDetails}>
-                    <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                        <LiveStepChecklistBar
-                            checklist={liveStepChecklist}
-                            onExpandedHeightChange={handleChecklistExtraHeightChange}
-                        />
-                    </CenteredInputWidth>
-                </AnimatedFade>
-            )}
             <AnimatedFade visible={showBottomDockDetails}>
                 <RigActivityBar metadata={session.metadata} />
             </AnimatedFade>

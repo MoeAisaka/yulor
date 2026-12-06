@@ -135,9 +135,22 @@ function findLatestChecklistInMessages(
 }
 
 /**
+ * Extracts the latest `update_steps` (Antigravity) or `TodoWrite` (Claude Code)
+ * checklist snapshot inside a single turn's messages for inline display at the
+ * bottom of that turn's execution chain (right above the final answer text).
+ * Unlike the old floating dock bar, completed checklists remain visible in the turn.
+ */
+export function extractTurnStepChecklist(
+    messages: readonly Message[],
+): LiveStepChecklist | null {
+    const found = findLatestChecklistInMessages(messages);
+    return found ? found.checklist : null;
+}
+
+/**
  * Extracts the latest active `update_steps` (Antigravity) or `TodoWrite` (Claude Code)
- * checklist to pin right above the composer, automatically hiding once every step is
- * completed/skipped or once a failed checklist has been superseded by a newer user turn.
+ * checklist, returning null once every step is completed/skipped or once a failed
+ * checklist has been superseded by a newer user turn.
  */
 export function extractLatestLiveStepChecklist(
     messages: readonly Message[],

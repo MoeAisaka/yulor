@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.99 — Fix New-Session Startup Metadata Version-Conflict Toast",
+  "latestTitle": "Yulor 2.1.0 — Inline Per-Turn Task Checklist Below Execution Chain & Queue-Safe Scroll-to-Bottom Button",
   "entries": [
+    {
+      "title": "Yulor 2.1.0 — Inline Per-Turn Task Checklist Below Execution Chain & Queue-Safe Scroll-to-Bottom Button",
+      "summary": "2026-12-06 · Removed the floating bottom-dock checklist bar and inverted-list spacer to eliminate iOS scroll bounce/jump and stuck-scroll glitches, embedding the collapsible task checklist inline at the bottom of each turn's execution chain directly above the formal answer text; fixed the scroll-to-bottom button being covered by queued message strips.",
+      "markdown": "- **Inline Per-Turn Task Checklist**: Removed the bottom-dock `LiveStepChecklistBar` overlay and `ChatList` `ChecklistSpacer` completely. Each turn now renders its latest `update_steps` / `TodoWrite` checklist inline inside `TurnTimeline` at the bottom of the execution chain right above the final response text (zero shift from streaming to completion, keeping completed green checkmarks visible and smoothly collapsible) while restoring native iOS and desktop scrolling.\n- **Queue-Safe Scroll-to-Bottom Clearance**: Moved `AgentInput`'s `handleActionAreaLayout` anchor to wrap both `QueueStrip` and the composer card so the scroll-to-bottom `↓` button always floats cleanly 16px above queued prompts rather than behind them."
+    },
     {
       "title": "Yulor 2.0.99 — Fix New-Session Startup Metadata Version-Conflict Toast",
       "summary": "2026-12-06 · Fixed spurious \"Failed to update session metadata after 3 retries due to version conflicts\" errors when starting a brand-new session while the agent emits rapid startup metadata writes, by serializing per-session metadata writes and upgrading conflict recovery to 8 retries with short jittered backoff.",

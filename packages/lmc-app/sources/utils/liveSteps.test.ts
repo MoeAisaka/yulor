@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@/sync/typesMessage';
-import { extractLatestLiveStepChecklist } from './liveSteps';
+import { extractLatestLiveStepChecklist, extractTurnStepChecklist } from './liveSteps';
 
 function stepToolMessage(
     id: string,
@@ -108,5 +108,36 @@ describe('extractLatestLiveStepChecklist', () => {
         expect(checklist?.sourceTool).toBe('TodoWrite');
         expect(checklist?.completedCount).toBe(1);
         expect(checklist?.inProgressStep?.title).toBe('Shipping release');
+    });
+});
+
+describe('extractTurnStepChecklist', () => {
+    it('keeps completed all-done checklists visible for inline per-turn display', () => {
+        const messages: Message[] = [
+            stepToolMessage('t1', 200, 'update_steps', {
+                steps: [
+                    { title: 'Inspect flow', status: 'done' },
+                    { title: 'Verify live', status: 'in_progress' },
+                ],
+            }),
+            stepToolMessage('t2', 300, 'update_steps', {
+                steps: [
+                    { title: 'Inspect flow', status: 'done' },
+                    { title: 'Verify live', status: 'done' },
+                ],
+            }),
+        ];
+
+        const checklist = extractTurnStepChecklist(messages);
+        expect(checklist).not.toBeNull();
+        expect(checklist?.sourceId).toBe('call-t2');
+        expect(checklist?.completedCount).toBe(2);
+        expect(checklist?.totalCount).toBe(2);
+        expect(checklist?.allTerminal).toBe(true);
+        expect(checklist?.hasFailed).toBe(false);
+    });
+
+    it('returns null when a turn has no step checklist tool call', () => {
+        expect(extractTurnStepChecklist([userMessage('u1', 100, 'Hello')])).toBeNull();
     });
 });

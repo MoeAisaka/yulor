@@ -2042,14 +2042,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     />
                 </AnimatedFade>
 
-                {/* Waiting prompts, above the card and outside the working glow. */}
-                {props.queue && (
-                    <View style={styles.composerGutter}>
-                        <QueueStrip {...props.queue} />
-                    </View>
-                )}
-                {/* Box 2: Action Area (Input + Send) */}
-                <Shaker ref={sendBlockShakerRef} onLayout={handleActionAreaLayout}>
+                {/* Waiting prompts + Action Area share one measured top anchor so
+                    scrollButtonInset sits cleanly above QueueStrip whenever prompts
+                    are queued, while still skipping faded status chips above. */}
+                <View onLayout={handleActionAreaLayout}>
+                    {/* Waiting prompts, above the card and outside the working glow. */}
+                    {props.queue && (
+                        <View style={styles.composerGutter}>
+                            <QueueStrip {...props.queue} />
+                        </View>
+                    )}
+                    {/* Box 2: Action Area (Input + Send) */}
+                    <Shaker ref={sendBlockShakerRef}>
                     {props.agentWorking && Platform.OS === 'web' && (
                         /* Tight 12px contour-hugging bloom (static 9-slice Gaussian SVG mask,
                            zero per-frame filter: blur) paired with a delicate 1.5px perimeter rim. */
@@ -2362,7 +2366,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     ) : desktopActionControls}
                         </MobileGlassSurface>
                     </View>
-                </Shaker>
+                    </Shaker>
+                </View>
 
                 <View onLayout={onBottomSpacingChange ? handleUsageLayout : undefined}>
                     <AnimatedFade visible={props.showStatusDetails !== false}>

@@ -11,7 +11,9 @@ import { getTimelineToolLabel, getToolSummaryCategory, type ToolSummaryCategory 
 import { formatWorkDuration, type AgentWorkGroupItem } from '@/hooks/useGroupedMessages';
 import type { Metadata } from '@/sync/storageTypes';
 import { openToolDetail } from './lmc/toolOverlayStore';
+import { LiveStepChecklistBar } from './lmc/LiveStepChecklistBar';
 import { MessageView } from './MessageView';
+import { extractTurnStepChecklist } from '@/utils/liveSteps';
 import { t } from '@/text';
 
 export function timelineStatusLabel(status: TimelineStatus): string {
@@ -25,6 +27,7 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
     const [selected, setSelected] = React.useState<string | null>(null);
     const items = React.useMemo(() => buildTurnTimeline(group.messages, group.startedAt, group.completedAt === null, now), [group, now]);
     const selection = selectTimelineItems(items, expanded, group.completedAt === null, showEarlier);
+    const turnChecklist = React.useMemo(() => extractTurnStepChecklist(group.messages), [group.messages]);
     const router = useRouter();
     const open = React.useCallback((id: string) => {
         setSelected(id);
@@ -44,8 +47,12 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
             <Text style={styles.earlierText}>{t('toolGroup.timeline.earlier', { count: selection.hiddenCount })}</Text>
         </Pressable>
     );
+    let lastProcessSectionIndex = -1;
     const flush = () => {
-        if (process.length) sections.push(<View key={sectionKey} style={styles.process} testID="timeline-process">{process}</View>);
+        if (process.length) {
+            sections.push(<View key={sectionKey} style={styles.process} testID="timeline-process">{process}</View>);
+            lastProcessSectionIndex = sections.length - 1;
+        }
         process = [];
     };
     for (const item of selection.items) {
@@ -66,6 +73,14 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
         );
     }
     flush();
+    if (turnChecklist) {
+        // Place the checklist at the bottom of this turn's execution chain, directly
+        // above the formal final response text (both while streaming and once completed).
+        const insertAt = group.completedAt !== null
+            ? sections.length
+            : (lastProcessSectionIndex >= 0 ? Math.min(sections.length, lastProcessSectionIndex + 1) : sections.length);
+        sections.splice(insertAt, 0, <LiveStepChecklistBar key={`checklist-${turnChecklist.sourceId}`} checklist={turnChecklist} />);
+    }
     return <View testID="turn-timeline">{sections}</View>;
 
 });
