@@ -6,6 +6,7 @@ import type { TurnElapsed } from '@/utils/turnElapsed';
 import { CHAT_WIDE_WIDTH, useChatMaxWidth } from './ChatWidthContext';
 import { PickerMenuDivider, PickerMenuEmpty, PickerMenuRow, PickerMenuTitle } from './lmc/PickerMenu';
 import { Ionicons, Octicons } from '@expo/vector-icons';
+import { YulorIcon } from './lmc/YulorIcon';
 import Svg, { Circle } from 'react-native-svg';
 import * as React from 'react';
 import { Keyboard, View, Platform, useWindowDimensions, ActivityIndicator, TouchableWithoutFeedback, LayoutChangeEvent } from 'react-native';
@@ -1595,7 +1596,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 {modelLabel}
             </Text>
             {fastActive && (
-                <Ionicons name="flash" size={12} color={theme.dark ? '#FBBF24' : '#D97706'} />
+                <YulorIcon name="zap" size={12} color={theme.dark ? '#FBBF24' : '#D97706'} />
             )}
         </View>
     );
@@ -1623,7 +1624,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             {permissionShortLabel}
         </Text>
     ) : (
-        <Ionicons name="shield-outline" size={18} color={theme.colors.text} />
+        <YulorIcon name="shield" size={16.5} color={theme.colors.text} />
     ));
 
     // Handle keyboard navigation
@@ -1736,7 +1737,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 style={{ width: 40, height: 40 }}
                             >
                                 <View style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}>
-                                    <Octicons name="gear" size={16} color={theme.colors.button.secondary.tint} />
+                                    <YulorIcon name="settings" size={16} color={theme.colors.button.secondary.tint} />
                                 </View>
                             </NativeSettingsMenu>
                         )}
@@ -1750,7 +1751,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
                                 style={(p) => [styles.lmcChip, { maxWidth: 380, opacity: (!canOpenSettingsPanel && !props.onAgentClick) ? 0.72 : (p.pressed ? 0.7 : 1) }]}
                             >
-                                {chipEngineIcon ?? <Ionicons name="sparkles-outline" size={14} color={theme.colors.text} />}
+                                {chipEngineIcon ?? <YulorIcon name="sparkles" size={14} color={theme.colors.text} />}
                                 <Text numberOfLines={1} style={styles.lmcChipText}>
                                     {[
                                         // The mark already said which engine this is.
@@ -1761,13 +1762,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     ].filter(Boolean).join(' · ')}
                                 </Text>
                                 {fastActive && (
-                                    <Ionicons
-                                        name="flash"
+                                    <YulorIcon
+                                        name="zap"
                                         size={12.5}
                                         color={theme.dark ? '#FBBF24' : '#D97706'}
                                     />
                                 )}
-                                {canOpenSettingsPanel && <Ionicons name="chevron-down" size={13} color={theme.colors.textSecondary} />}
+                                {canOpenSettingsPanel && <YulorIcon name="chevron-down" size={13} color={theme.colors.textSecondary} />}
                             </Pressable>
                         )}
 
@@ -1834,11 +1835,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             {primaryMorph.exitingKey === 'stop' ? (
                                                 <StopSquareGlyph size={10} color="#FFFFFF" />
                                             ) : (
-                                                <Octicons
+                                                <YulorIcon
                                                     name="arrow-up"
                                                     size={16}
+                                                    strokeWidth={2.1}
                                                     color={desktopSendIconColor}
-                                                    style={{ color: desktopSendIconColor }}
                                                 />
                                             )}
                                         </View>
@@ -1860,7 +1861,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     ) : props.isSending ? (
                                         <ActivityIndicator size="small" color={desktopSendIconColor} />
                                     ) : isSendBlocked ? (
-                                        <Ionicons name="lock-closed" size={15} color={theme.colors.textSecondary} />
+                                        <YulorIcon name="lock" size={14.5} color={theme.colors.textSecondary} />
                                     ) : hasComposerContent ? (
                                         <View
                                             {...(Platform.OS === 'web' && primaryMorph.enteringKey === 'send'
@@ -1868,11 +1869,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 : {})}
                                             style={{ alignItems: 'center', justifyContent: 'center' }}
                                         >
-                                            <Octicons
+                                            <YulorIcon
                                                 name="arrow-up"
                                                 size={16}
+                                                strokeWidth={2.1}
                                                 color={sendActiveIconColor}
-                                                style={{ color: sendActiveIconColor }}
                                             />
                                         </View>
                                     ) : props.onMicPress && !props.isMicActive ? (
@@ -1888,11 +1889,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 : {})}
                                             style={{ alignItems: 'center', justifyContent: 'center' }}
                                         >
-                                            <Octicons
+                                            <YulorIcon
                                                 name="arrow-up"
                                                 size={16}
+                                                strokeWidth={2.1}
                                                 color={sendInactiveIconColor}
-                                                style={{ color: sendInactiveIconColor }}
                                             />
                                         </View>
                                     )}
@@ -2142,9 +2143,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 accessibilityRole="button"
                                 accessibilityLabel="Add photo"
                             >
-                                <Ionicons
-                                    name="add"
-                                    size={MOBILE_COMPOSER_METRICS.addIconSize}
+                                <YulorIcon
+                                    name="plus"
+                                    size={MOBILE_COMPOSER_METRICS.addIconSize - 2}
                                     color={(props.selectedImages?.length ?? 0) > 0
                                         ? theme.colors.radio.active
                                         : theme.colors.text}
@@ -2160,8 +2161,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 accessibilityRole="button"
                                 accessibilityLabel={t('lmc.common.pasteImage')}
                             >
-                                <Ionicons
-                                    name="clipboard-outline"
+                                <YulorIcon
+                                    name="clipboard"
                                     size={MOBILE_COMPOSER_METRICS.addIconSize - 3}
                                     color={theme.colors.text}
                                 />
@@ -2203,13 +2204,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         <Text style={styles.mobileModeText} numberOfLines={1}>{composerSummary}</Text>
                                     ) : renderPermissionValue()}
                                     {fastActive && (
-                                        <Ionicons
-                                            name="flash"
+                                        <YulorIcon
+                                            name="zap"
                                             size={12}
                                             color={theme.dark ? '#FBBF24' : '#D97706'}
                                         />
                                     )}
-                                    {canOpenSettingsPanel && <Ionicons name="chevron-down" size={13} color={theme.colors.textSecondary} />}
+                                    {canOpenSettingsPanel && <YulorIcon name="chevron-down" size={13} color={theme.colors.textSecondary} />}
                                 </BubblePressable>
                             )
                         )}
@@ -2325,8 +2326,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     ) : shouldShowStopButton ? (
                                         <StopSquareGlyph size={10} color="#FFFFFF" />
                                     ) : isSendBlocked ? (
-                                        <Ionicons
-                                            name="lock-closed"
+                                        <YulorIcon
+                                            name="lock"
                                             size={14}
                                             color={theme.colors.textSecondary}
                                         />
@@ -2341,22 +2342,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             />
                                         )
                                     ) : (
-                                        <Octicons
+                                        <YulorIcon
                                             name="arrow-up"
                                             size={16}
+                                            strokeWidth={2.1}
                                             color={canPressSendButton ? activeSendIconColor : theme.colors.textSecondary}
-                                            // The color has to travel in `style`, not just the
-                                            // `color` prop: @expo/vector-icons builds
-                                            // `[styleDefaults, style, ...]` (create-icon-set.js),
-                                            // so a `style` entry always wins over `color`. With
-                                            // styles.sendButtonIcon here — it hardcodes the
-                                            // primary tint (white) — the computed color was
-                                            // discarded and the arrow painted white on the
-                                            // near-white glass composer, i.e. invisible.
-                                            style={{
-                                                color: canPressSendButton ? activeSendIconColor : theme.colors.textSecondary,
-                                                marginTop: Platform.OS === 'web' ? 2 : 0,
-                                            }}
                                         />
                                     )}
                                 </BubblePressable>

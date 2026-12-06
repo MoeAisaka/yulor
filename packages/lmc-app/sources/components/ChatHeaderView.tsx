@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Animated, View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon } from './lmc/YulorIcon';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Typography } from '@/constants/Typography';
 import { isRunningOnMac } from '@/utils/platform';
@@ -123,7 +124,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                                 accessibilityLabel={t('lmc.common.sessionList')}
                                 style={styles.webMobileHeaderCircle}
                             >
-                                <Ionicons name="menu-outline" size={21} color={theme.colors.header.tint} />
+                                <YulorIcon name="panel-left" size={19} color={theme.colors.header.tint} strokeWidth={1.75} />
                             </Pressable>
                         ) : showBackButton && (
                             <Pressable

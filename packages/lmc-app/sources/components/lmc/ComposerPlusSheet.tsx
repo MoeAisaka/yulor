@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon, type YulorIconName } from './YulorIcon';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -21,14 +21,14 @@ import {
 
 interface QuickAttachCard {
     id: string;
-    icon: keyof typeof Ionicons.glyphMap;
+    icon: YulorIconName;
     label: string;
     onPress: () => void;
 }
 
 interface ActionRowItem {
     id: string;
-    icon: keyof typeof Ionicons.glyphMap;
+    icon: YulorIconName;
     title: string;
     subtitle: string;
     accent?: boolean;
@@ -145,7 +145,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     if (onPickImages) {
         attachCards.push({
             id: 'images',
-            icon: 'images-outline',
+            icon: 'image',
             label: zh ? '照片/视频' : 'Media',
             onPress: () => runAction(onPickImages),
         });
@@ -153,7 +153,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     if (onPickFiles) {
         attachCards.push({
             id: 'files',
-            icon: 'document-attach-outline',
+            icon: 'file-plus',
             label: zh ? '文件' : 'Files',
             onPress: () => runAction(onPickFiles),
         });
@@ -161,7 +161,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     if (clipboardAvailable && onPasteImage) {
         attachCards.push({
             id: 'paste',
-            icon: 'clipboard-outline',
+            icon: 'clipboard',
             label: zh ? '粘贴图片' : 'Paste',
             onPress: () => runAction(onPasteImage),
         });
@@ -171,7 +171,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     if (onTriggerSlashWorkflow) {
         capabilityRows.push({
             id: 'workflows',
-            icon: 'flash-outline',
+            icon: 'zap',
             title: zh ? '快捷工作流' : 'Quick Workflows',
             subtitle: zh ? '插入 / 快速检索已启用工作流与命令' : 'Insert / to run enabled workflows & commands',
             onPress: () => runAction(onTriggerSlashWorkflow),
@@ -179,7 +179,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     } else if (onInsertWorkflowCommand) {
         capabilityRows.push({
             id: 'workflows',
-            icon: 'flash-outline',
+            icon: 'zap',
             title: zh ? '快捷工作流' : 'Quick Workflows',
             subtitle: enabledWorkflows.length > 0
                 ? (zh ? `已启用 ${enabledWorkflows.length} 个工作流，点选直接插入` : `${enabledWorkflows.length} enabled — tap to insert`)
@@ -189,7 +189,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     }
     capabilityRows.push({
         id: 'marketplace',
-        icon: 'storefront-outline',
+        icon: 'blocks-plus',
         title: t('lmc.settings.marketplace'),
         subtitle: zh ? '管理 MCP 工具、技能与固定上下文' : 'Manage MCP servers, Skills & pinned contexts',
         onPress: () => runAction(() => openLmcSettings('marketplace')),
@@ -280,7 +280,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                         gap: 6,
                                     })}
                                 >
-                                    <Ionicons name={card.icon} size={22} color={theme.colors.text} />
+                                    <YulorIcon name={card.icon} size={20} color={theme.colors.text} />
                                     <Text
                                         numberOfLines={1}
                                         style={{
@@ -338,7 +338,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                             flexShrink: 0,
                                         }}
                                     >
-                                        <Ionicons name={row.icon} size={17} color={row.accent ? colors.brandInk : theme.colors.text} />
+                                        <YulorIcon name={row.icon} size={16.5} color={row.accent ? colors.brandInk : theme.colors.text} />
                                     </View>
                                     <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                                         <Text
@@ -367,7 +367,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                     {row.id === 'workflows' && onInsertWorkflowCommand ? (
                                         <SmoothChevron expanded={workflowsExpanded} mode="forward-down" size={14} color={colors.tertiary} />
                                     ) : (
-                                        <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                                        <YulorIcon name="chevron-right" size={14} color={colors.tertiary} />
                                     )}
                                 </Pressable>
                                 {row.id === 'workflows' && onInsertWorkflowCommand && (
@@ -450,9 +450,9 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                         },
                     ]}
                 >
-                    <Ionicons
-                        name="add"
-                        size={20}
+                    <YulorIcon
+                        name="plus"
+                        size={18}
                         color={hasSelectedImages || open ? theme.colors.radio.active : theme.colors.text}
                     />
                 </Pressable>

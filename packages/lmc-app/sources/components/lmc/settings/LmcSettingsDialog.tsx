@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Keyboard, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon, type YulorIconName } from '../YulorIcon';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -35,15 +35,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 export type LmcSettingsSection = 'general' | 'appearance' | 'conversation' | 'devices' | 'agents' | 'marketplace' | 'account' | 'about';
 
 // Resolve labels when read so account language restoration also reaches the tabs.
-export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: keyof typeof Ionicons.glyphMap; keywords: string }[] = [
-    { key: 'general', get label() { return t('lmc.settings.general'); }, icon: 'settings-outline', get keywords() { return t('lmc.settings.generalKeywords'); } },
-    { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'color-palette-outline', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
-    { key: 'conversation', get label() { return t('lmc.settings.conversation'); }, icon: 'chatbubbles-outline', get keywords() { return t('lmc.settings.conversationKeywords'); } },
-    { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop-outline', get keywords() { return t('lmc.settings.devicesKeywords'); } },
-    { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'options-outline', get keywords() { return t('lmc.settings.agentsKeywords'); } },
-    { key: 'marketplace', get label() { return t('lmc.settings.marketplace'); }, icon: 'storefront-outline', get keywords() { return t('lmc.settings.marketplaceKeywords'); } },
-    { key: 'account', get label() { return t('lmc.settings.account'); }, icon: 'person-circle-outline', get keywords() { return t('lmc.settings.accountKeywords'); } },
-    { key: 'about', get label() { return t('lmc.settings.about'); }, icon: 'information-circle-outline', get keywords() { return t('lmc.settings.aboutKeywords'); } },
+export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: YulorIconName; keywords: string }[] = [
+    { key: 'general', get label() { return t('lmc.settings.general'); }, icon: 'settings', get keywords() { return t('lmc.settings.generalKeywords'); } },
+    { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'contrast', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
+    { key: 'conversation', get label() { return t('lmc.settings.conversation'); }, icon: 'message-circle', get keywords() { return t('lmc.settings.conversationKeywords'); } },
+    { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
+    { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
+    { key: 'marketplace', get label() { return t('lmc.settings.marketplace'); }, icon: 'blocks-plus', get keywords() { return t('lmc.settings.marketplaceKeywords'); } },
+    { key: 'account', get label() { return t('lmc.settings.account'); }, icon: 'user-circle', get keywords() { return t('lmc.settings.accountKeywords'); } },
+    { key: 'about', get label() { return t('lmc.settings.about'); }, icon: 'info', get keywords() { return t('lmc.settings.aboutKeywords'); } },
 ];
 
 const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = [
@@ -368,7 +368,7 @@ export function LmcSettingsDialog({
                 onPress={popSubpage}
                 style={({ pressed }) => [styles.backButton, pressed && { backgroundColor: colors.rowSelected }]}
             >
-                <Ionicons name="chevron-back" size={17} color={theme.colors.textLink ?? colors.brand} />
+                <YulorIcon name="chevron-left" size={16} color={theme.colors.textLink ?? colors.brand} />
                 <Text style={[styles.backLabel, { color: theme.colors.textLink ?? colors.brand }]}>{t('common.back')}</Text>
             </Pressable>
             <View style={styles.breadcrumbs}>
@@ -381,7 +381,7 @@ export function LmcSettingsDialog({
                 </Pressable>
                 {subpages.slice(0, -1).map((entry, idx) => (
                     <React.Fragment key={entry.id}>
-                        <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                        <YulorIcon name="chevron-right" size={14} color={colors.tertiary} />
                         <Pressable
                             accessibilityRole="button"
                             onPress={() => popToIndex(idx)}
@@ -391,7 +391,7 @@ export function LmcSettingsDialog({
                         </Pressable>
                     </React.Fragment>
                 ))}
-                <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                <YulorIcon name="chevron-right" size={14} color={colors.tertiary} />
                 <Text accessibilityRole="header" numberOfLines={1} style={styles.subpageTitle}>{activeSubpage.title}</Text>
             </View>
         </>
@@ -401,12 +401,12 @@ export function LmcSettingsDialog({
         <ScrollView contentContainerStyle={styles.results} keyboardShouldPersistTaps="handled">
             {visible.map((item, idx) => <React.Fragment key={item.key}>
                 <Pressable accessibilityRole="button" onPress={() => select(item.key)} style={({ pressed }) => [styles.result, Platform.OS !== 'web' && pressed && { opacity: 0.6 }]}>
-                    <Ionicons name={item.icon} size={19} color={theme.colors.text} />
+                    <YulorIcon name={item.icon} size={18} color={theme.colors.text} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.navLabel}>{item.label}</Text>
                         <Text style={styles.resultHint}>{terms[item.key].filter(text => text.toLowerCase().includes(q)).join(' · ') || item.keywords}</Text>
                     </View>
-                    <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
+                    <YulorIcon name="chevron-right" size={15} color={theme.colors.textSecondary} />
                 </Pressable>
                 {idx < visible.length - 1 && <View style={styles.resultDivider} />}
             </React.Fragment>)}
@@ -470,7 +470,7 @@ export function LmcSettingsDialog({
 
     const closeButtonNode = (
         <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.settings.close')} onPress={close} style={({ pressed }) => [styles.close, pressed && { backgroundColor: colors.rowSelected }]}>
-            <Ionicons name="close" size={20} color={theme.colors.text} />
+            <YulorIcon name="x" size={18} color={theme.colors.text} />
         </Pressable>
     );
 
@@ -481,7 +481,7 @@ export function LmcSettingsDialog({
                     <View style={styles.sidebar}>
                         <Text accessibilityRole="header" style={styles.sidebarTitle}>{t('settings.title')}</Text>
                         <View {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.sidebarSearch}>
-                            <Ionicons name="search-outline" size={15} color={colors.tertiary} />
+                            <YulorIcon name="search" size={14} color={colors.tertiary} />
                             <TextInput
                                 accessibilityLabel={t('lmc.settings.search')}
                                 placeholder={t('lmc.settings.search')}
@@ -545,9 +545,9 @@ export function LmcSettingsDialog({
                                                         pressed && !isSelected && { opacity: 0.72 },
                                                     ]}
                                                 >
-                                                    <Ionicons
+                                                    <YulorIcon
                                                         name={item.icon}
-                                                        size={17}
+                                                        size={16.5}
                                                         color={isSelected ? theme.colors.text : theme.colors.textSecondary}
                                                     />
                                                     <Text
@@ -603,7 +603,7 @@ export function LmcSettingsDialog({
             </View>
             {section !== 'marketplace' || Boolean(q) ? (
                 <View {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.search}>
-                    <Ionicons name="search-outline" size={18} color={colors.tertiary} />
+                    <YulorIcon name="search" size={16} color={colors.tertiary} />
                     <TextInput accessibilityLabel={t('lmc.settings.search')} placeholder={t('lmc.settings.search')} placeholderTextColor={colors.tertiary} value={query} onChangeText={setQuery} autoCorrect={false} autoCapitalize="none" style={styles.searchInput} />
                 </View>
             ) : null}
@@ -655,7 +655,7 @@ export function LmcSettingsDialog({
                                 pressed && { opacity: 0.7 },
                             ]}
                         >
-                            <Ionicons name={item.icon} size={17} color={theme.colors.text} />
+                            <YulorIcon name={item.icon} size={16.5} color={theme.colors.text} />
                             <Text numberOfLines={1} style={styles.navLabel}>{tabLabel(item)}</Text>
                         </Pressable>
                     );

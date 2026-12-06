@@ -5,7 +5,6 @@ import { View, ActivityIndicator } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { openSessionFile, openToolDetail } from '@/components/lmc/toolOverlayStore';
-import { Ionicons, Octicons } from '@expo/vector-icons';
 import {
     AgentWorkGroupItem,
     ToolGroupItem,
@@ -18,6 +17,7 @@ import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { t } from '@/text';
 import { Message, ToolCallMessage } from '@/sync/typesMessage';
 import { getToolActivityLabel, getToolSummaryCategory, isInteractiveQuestionToolName, ToolSummaryCategory } from '@/utils/toolDisplay';
+import { YulorIcon, type YulorIconName } from './lmc/YulorIcon';
 import { useRouter } from 'expo-router';
 import { TurnTimeline } from './TurnTimeline';
 import { getTimelineStatus, isTimelineExpanded } from '@/utils/turnTimeline';
@@ -370,26 +370,18 @@ function ToolSummaryIcon(props: {
     size?: number;
     toolName?: string;
 }) {
-    const size = props.size ?? 12;
-    if (props.toolName === 'WebSearch') {
-        return <Ionicons name="globe-outline" size={size + 1} color={props.color} />;
-    }
-    switch (props.category) {
-        case 'terminal':
-            return <Octicons name="terminal" size={size} color={props.color} />;
-        case 'edit':
-            return <Octicons name="file-diff" size={size} color={props.color} />;
-        case 'read':
-            return <Octicons name="eye" size={size} color={props.color} />;
-        case 'search':
-            return <Octicons name="search" size={size} color={props.color} />;
-        case 'web':
-            return <Ionicons name="globe-outline" size={size + 1} color={props.color} />;
-        case 'task':
-            return <Octicons name="rocket" size={size} color={props.color} />;
-        default:
-            return <Ionicons name="construct-outline" size={size + 1} color={props.color} />;
-    }
+    const size = (props.size ?? 12) + 1.5;
+    const map: Record<ToolSummaryCategory, YulorIconName> = {
+        terminal: 'terminal',
+        edit: 'pencil',
+        read: 'file-text',
+        search: 'search',
+        web: 'globe',
+        task: 'layers',
+        other: 'wrench',
+    };
+    const name: YulorIconName = props.toolName === 'WebSearch' ? 'globe' : map[props.category];
+    return <YulorIcon name={name} size={size} color={props.color} strokeWidth={1.75} />;
 }
 
 function getGroupSummaryCategory(messages: Message[]): ToolSummaryCategory | null {

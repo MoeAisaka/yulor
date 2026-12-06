@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, type View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon } from './lmc/YulorIcon';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { SessionActionsPopover, type SessionActionsAnchor } from './SessionActionsPopover';
@@ -18,7 +18,7 @@ export function SessionHeaderActions({ sessionId }: { sessionId: string }) {
             accessibilityState={{ expanded: anchor !== null }}
             style={{ borderRadius: 12, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
             onPress={() => button.current?.measureInWindow((x, y, width, height) => setAnchor({ type: 'rect', x, y, width, height }))}>
-            <Ionicons name="ellipsis-horizontal" size={24} color={theme.colors.text} />
+            <YulorIcon name="ellipsis" size={20} color={theme.colors.text} strokeWidth={1.75} />
         </Pressable>
         <SessionActionsPopover sessionId={sessionId} anchor={anchor} visible={anchor !== null} onClose={() => setAnchor(null)} />
     </>;

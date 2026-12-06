@@ -2,8 +2,8 @@ import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { YulorIcon, type YulorIconName } from './lmc/YulorIcon';
 import { useRouter } from 'expo-router';
 import { Typography } from '@/constants/Typography';
 import { buildTurnTimeline, selectTimelineItems, type TimelineStep, type TimelineStatus } from '@/utils/turnTimeline';
@@ -126,9 +126,9 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
 
 });
 
-const typeIcons: Record<ToolSummaryCategory, React.ComponentProps<typeof Ionicons>['name']> = {
-    read: 'document-outline', search: 'search-outline', edit: 'create-outline',
-    terminal: 'terminal-outline', web: 'globe-outline', task: 'rocket-outline', other: 'construct-outline',
+const typeIcons: Record<ToolSummaryCategory, YulorIconName> = {
+    read: 'file-text', search: 'search', edit: 'pencil',
+    terminal: 'terminal', web: 'globe', task: 'layers', other: 'wrench',
 };
 
 function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
@@ -144,8 +144,8 @@ function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
     const color = step.status === 'error' ? theme.colors.textDestructive
         : running || step.status === 'waiting' ? theme.colors.textLink : theme.colors.textSecondary;
     const typeIcon = typeIcons[tool.name === 'WebSearch' ? 'web' : getToolSummaryCategory(tool.name)];
-    const icon = step.status === 'completed' ? 'checkmark' : step.status === 'error' ? 'close-circle-outline'
-        : step.status === 'waiting' ? 'time-outline' : step.status === 'stopped' ? 'stop-circle-outline' : 'help-circle-outline';
+    const icon: YulorIconName = step.status === 'completed' ? 'check' : step.status === 'error' ? 'x-circle'
+        : step.status === 'waiting' ? 'clock' : step.status === 'stopped' ? 'square' : 'help-circle';
     return (
         <View>
             <Pressable onPress={onPress} accessibilityRole="button"
@@ -154,10 +154,10 @@ function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
                 testID={`timeline-step-${step.id}`}>
                 <View style={[styles.status, step.status === 'completed' && styles.subdued]} testID={`timeline-status-${step.id}`}>
                     {running ? <View style={styles.spinner}><ActivityIndicator size="small" color={color} style={styles.spinnerScale} /></View>
-                        : <Ionicons name={icon} size={14} color={color} />}
+                        : <YulorIcon name={icon} size={13.5} color={color} strokeWidth={1.85} />}
                 </View>
                 <View testID={`timeline-type-${step.id}`} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.typeIcon}>
-                    <Ionicons name={typeIcon} size={14} color={theme.colors.textSecondary} />
+                    <YulorIcon name={typeIcon} size={14.5} color={theme.colors.textSecondary} strokeWidth={1.75} />
                 </View>
                 <View style={styles.body}>
                     <Text style={styles.title} numberOfLines={1}>{title}</Text>
@@ -165,7 +165,9 @@ function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
                         {timelineStatusLabel(step.status)}
                     </Text>}
                 </View>
-                <Ionicons name="chevron-forward" size={14} color={theme.colors.textSecondary} style={styles.subdued} />
+                <View style={styles.subdued}>
+                    <YulorIcon name="chevron-right" size={14} color={theme.colors.textSecondary} strokeWidth={1.75} />
+                </View>
             </Pressable>
             {step.status === 'waiting' && (
                 <MessageView message={step.message} metadata={metadata} sessionId={sessionId} />

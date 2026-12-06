@@ -2,7 +2,7 @@ import { openUsage } from '@/components/lmc/UsageDialog';
 import * as React from 'react';
 import { NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
@@ -86,7 +86,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                         title={section.label}
                         subtitle={subtitles[section.key]}
                         subtitleLines={1}
-                        icon={<Ionicons name={section.icon} size={22} color={theme.colors.textSecondary} />}
+                        icon={<YulorIcon name={section.icon} size={20} color={theme.colors.textSecondary} />}
                         onPress={() => openLmcSettings(section.key)}
                     />
                 ))}
@@ -97,7 +97,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                     <Item
                         title={t('lmc.menu.usage')}
                         subtitle={t('lmc.menu.usageSubtitle')}
-                        icon={<Ionicons name="analytics-outline" size={22} color={theme.colors.textSecondary} />}
+                        icon={<YulorIcon name="bar-chart" size={20} color={theme.colors.textSecondary} />}
                         onPress={() => openUsage()}
                     />
                 </ItemGroup>
@@ -107,7 +107,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                 <ItemGroup>
                     <Item
                         title={t('settings.eula')}
-                        icon={<Ionicons name="document-text-outline" size={22} color={theme.colors.textSecondary} />}
+                        icon={<YulorIcon name="file-text" size={20} color={theme.colors.textSecondary} />}
                         onPress={() => openExternalUrl('https://www.apple.com/legal/internet-services/itunes/dev/stdeula/')}
                     />
                 </ItemGroup>

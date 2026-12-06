@@ -9,7 +9,7 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon, type YulorIconName } from './YulorIcon';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -111,18 +111,18 @@ const CATEGORY_TABS: Array<{ key: CategoryFilter; labelZh: string; labelEn: stri
     { key: 'workflow', labelZh: '工作流', labelEn: 'Workflows' },
 ];
 
-function categoryIcon(cat: PromptSuggestionCategory): keyof typeof Ionicons.glyphMap {
+function categoryIcon(cat: PromptSuggestionCategory): YulorIconName {
     switch (cat) {
         case 'docs':
-            return 'document-text-outline';
+            return 'file-text';
         case 'engineering':
-            return 'code-slash-outline';
+            return 'code';
         case 'product':
-            return 'layers-outline';
+            return 'layers';
         case 'workflow':
-            return 'flash-outline';
+            return 'zap';
         default:
-            return 'bulb-outline';
+            return 'lightbulb';
     }
 }
 
@@ -460,7 +460,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         {
                             key: 'suggest' as const,
                             label: zh ? '灵感模板' : 'Templates',
-                            icon: 'bulb-outline' as const,
+                            icon: 'lightbulb' as const,
                         },
                         {
                             key: 'optimize' as const,
@@ -493,7 +493,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     ...(Platform.OS !== 'web' && active && !theme.dark ? lmcElevation(theme, 1) : {}),
                                 }}
                             >
-                                <Ionicons
+                                <YulorIcon
                                     name={tab.icon}
                                     size={13.5}
                                     color={active ? colors.brandInk : theme.colors.textSecondary}
@@ -527,7 +527,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                         flexShrink: 0,
                     })}
                 >
-                    <Ionicons name="close" size={15} color={theme.colors.textSecondary} />
+                    <YulorIcon name="x" size={14} color={theme.colors.textSecondary} />
                 </Pressable>
             </View>
 
@@ -634,7 +634,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                                 flexShrink: 0,
                                             }}
                                         >
-                                            <Ionicons name={categoryIcon(item.category)} size={16} color={colors.brandInk} />
+                                            <YulorIcon name={categoryIcon(item.category)} size={15.5} color={colors.brandInk} />
                                         </View>
                                         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                                             <Text
@@ -660,7 +660,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                                 {zh ? item.tip : item.tipEn}
                                             </Text>
                                         </View>
-                                        <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                                        <YulorIcon name="chevron-right" size={14} color={colors.tertiary} />
                                     </Pressable>
                                 </React.Fragment>
                             ))
@@ -789,7 +789,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                                 backgroundColor: pressed ? colors.rowSelected : 'transparent',
                                             })}
                                         >
-                                            <Ionicons name="sparkles-outline" size={13.5} color={colors.brandInk} />
+                                            <YulorIcon name="sparkles" size={13.5} color={colors.brandInk} />
                                             <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: theme.colors.text }}>
                                                 {example}
                                             </Text>
@@ -896,7 +896,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                         backgroundColor: pressed ? colors.rowSelected : subtleSurface,
                                     })}
                                 >
-                                    <Ionicons name="arrow-undo-outline" size={14} color={theme.colors.textSecondary} />
+                                    <YulorIcon name="undo" size={14} color={theme.colors.textSecondary} />
                                     <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                                         {zh ? '撤回' : 'Undo'}
                                     </Text>
@@ -921,7 +921,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                             >
                                 {optimizing
                                     ? <ActivityIndicator size="small" color={colors.brandInk} />
-                                    : <Ionicons name="refresh-outline" size={14} color={theme.colors.textSecondary} />}
+                                    : <YulorIcon name="refresh" size={13.5} color={theme.colors.textSecondary} />}
                                 <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                                     {zh ? '重写' : 'Rewrite'}
                                 </Text>
@@ -943,7 +943,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                 opacity: !editedOptimized.trim() ? 0.35 : pressed ? 0.8 : 1,
                             })}
                         >
-                            <Ionicons name="checkmark" size={14.5} color={theme.dark ? '#111111' : '#FFFFFF'} />
+                            <YulorIcon name="check" size={14} strokeWidth={2} color={theme.dark ? '#111111' : '#FFFFFF'} />
                             <Text style={{ fontSize: 12.5, color: theme.dark ? '#111111' : '#FFFFFF', ...Typography.default('semiBold') }}>
                                 {zh ? '填入输入框' : 'Use Prompt'}
                             </Text>
@@ -1044,9 +1044,9 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                             {...({ dataSet: { yulorGlyphOut: 'true' } } as any)}
                             style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}
                         >
-                            <Ionicons
-                                name={triggerMorph.exitingKey === 'sparkles' ? 'sparkles' : 'bulb-outline'}
-                                size={triggerMorph.exitingKey === 'sparkles' ? 15 : 16}
+                            <YulorIcon
+                                name={triggerMorph.exitingKey === 'sparkles' ? 'sparkles' : 'lightbulb'}
+                                size={triggerMorph.exitingKey === 'sparkles' ? 15.5 : 16.5}
                                 color={triggerMorph.exitingKey === 'sparkles' ? colors.brandInk : theme.colors.text}
                             />
                         </View>
@@ -1057,9 +1057,9 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                             : {})}
                         style={{ alignItems: 'center', justifyContent: 'center' }}
                     >
-                        <Ionicons
-                            name={hasText ? 'sparkles' : 'bulb-outline'}
-                            size={hasText ? 15 : 16}
+                        <YulorIcon
+                            name={hasText ? 'sparkles' : 'lightbulb'}
+                            size={hasText ? 15.5 : 16.5}
                             color={hasText || open ? colors.brandInk : theme.colors.text}
                         />
                     </View>

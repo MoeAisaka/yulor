@@ -222,9 +222,9 @@ describe('MobileHeaderToolbox', () => {
         expect(button.style.height).toBe('36px');
         expect(button.style.borderRadius).toBe('10px');
 
-        const icon = button.querySelector('[data-testid="ionicon"]')!;
-        expect(icon.getAttribute('data-name')).toBe('grid-outline');
-        expect(icon.getAttribute('data-color')).toBe(HANDOFF_AMBER);
+        const icon = button.querySelector('[data-yulor-icon="layout-grid"]')!;
+        expect(icon).toBeTruthy();
+        expect(icon.getAttribute('stroke')).toBe(HANDOFF_AMBER);
 
         const dot = host.querySelector('[data-testid="session-mobile-toolbox-dot"]') as HTMLElement;
         expect(dot).toBeTruthy();

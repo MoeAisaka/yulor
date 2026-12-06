@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Modal as RNModal, Platform, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon } from './YulorIcon';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
@@ -246,7 +247,7 @@ export const MobileHeaderToolbox = React.memo(function MobileHeaderToolbox(props
                     { opacity: pressed ? 0.55 : 1 },
                 ]}
             >
-                <Ionicons name="grid-outline" size={19} color={iconColor} />
+                <YulorIcon name="layout-grid" size={18} color={iconColor} strokeWidth={1.75} />
                 {dotTone !== 'none' && (
                     <View
                         testID="session-mobile-toolbox-dot"

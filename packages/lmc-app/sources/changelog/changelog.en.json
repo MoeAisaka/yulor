@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.9 — Sculpted Inline Task Checklist Card with Live SVG Ring & Connected Progress Spine",
+  "latestTitle": "Yulor 2.1.10 — Unified Lucide 1.75px Pure-SVG Icon System & Authentic Marketplace Brand Marks",
   "entries": [
+    {
+      "title": "Yulor 2.1.10 — Unified Lucide 1.75px Pure-SVG Icon System & Authentic Marketplace Brand Marks",
+      "summary": "2026-12-06 · Replaced mixed legacy icon-font glyphs across Yulor's core surfaces with a zero-dependency `YulorIcon` pure-SVG library (Lucide 24x24 geometry, consistent 1.75px rounded strokes), fixed `run_command` timeline tool categorization, and upgraded Capability Marketplace icons to authentic vector brand marks.",
+      "markdown": "- **Zero-Dependency Lucide 1.75px Pure-SVG Icon Library**: Added `YulorIcon` rendering crisp native `<svg>` on Web and `react-native-svg` on mobile with uniform 1.75px rounded strokes and optical alignment, eliminating mixed `Ionicons`/`Octicons` weight mismatches and font-baseline drift.\n- **Unified Header & Composer Chrome**: Upgraded mobile drawer (`panel-left`), Hub workers (`layers`), mobile toolbox (`layout-grid`), session menu (`ellipsis`), composer `+` trigger and quick-attach popover, prompt assistant (`lightbulb`/`sparkles`), and send arrows to crisp matched vector glyphs.\n- **Cleaner Execution Timeline & Accurate Tool Classification**: Unified `TurnTimeline` and `ToolGroupView` category/status icons and added `run_command`, `edit_file`, `write_file`, `search_web`, and `update_steps` mappings in `toolDisplay` so shell commands display a clean terminal window icon instead of falling back to a generic wrench.\n- **Settings Navigation & Authentic Marketplace Brand Marks**: Migrated settings sidebar/mobile navigation and marketplace action icons to `YulorIcon`, and upgraded `MarketplaceSquircleIcon` with authentic official-style vector marks (DingTalk swallow wing, Yunxiao dual-flow mark, Figma 5-shape, GitHub Octocat, Sentry triple-arc, Playwright twin masks, Nowledge Mem 3-node graph, and rich SQL cylinder) alongside monochrome crisp hairline squircles for Skills, Workflows, and Contexts."
+    },
     {
       "title": "Yulor 2.1.9 — Sculpted Inline Task Checklist Card with Live SVG Ring & Connected Progress Spine",
       "summary": "2026-12-06 · Upgraded the inline task checklist card (LiveStepChecklistBar) with a tactile light/dark elevated surface, live SVG progress ring, connected vertical timeline spine, breathing active-step highlight capsule, and integrated tabular progress pill.",

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon } from './YulorIcon';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
@@ -313,10 +314,11 @@ export const HubWorkersHeaderPill = React.memo(function HubWorkersHeaderPill({ s
                 { opacity: pressed ? 0.55 : 1 },
             ]}
         >
-            <Ionicons
-                name="layers-outline"
-                size={19}
+            <YulorIcon
+                name="layers"
+                size={18}
                 color={workingCount > 0 ? theme.colors.radio.active : theme.colors.header.tint}
+                strokeWidth={1.75}
             />
             {workingCount > 0 && (
                 <View

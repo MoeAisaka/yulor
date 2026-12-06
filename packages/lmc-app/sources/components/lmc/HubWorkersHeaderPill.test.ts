@@ -178,10 +178,10 @@ describe('HubWorkersHeaderPill & isHubWorkerWorking', () => {
         expect(button.getAttribute('title')).toBe('1 个执行节点工作中 · 共 2 个');
         expect(host.querySelectorAll('[data-testid="styled-text"]')).toHaveLength(0);
 
-        const icon = host.querySelector('[data-testid="ionicon"]')!;
-        expect(icon.getAttribute('data-name')).toBe('layers-outline');
-        expect(icon.getAttribute('data-size')).toBe('19');
-        expect(icon.getAttribute('data-color')).toBe('#0060F0');
+        const icon = host.querySelector('[data-yulor-icon="layers"]')!;
+        expect(icon).toBeTruthy();
+        expect(icon.getAttribute('width')).toBe('18');
+        expect(icon.getAttribute('stroke')).toBe('#0060F0');
 
         const dot = host.querySelector('[data-testid="hub-workers-active-dot"]') as HTMLElement;
         expect(dot).toBeTruthy();
@@ -195,7 +195,7 @@ describe('HubWorkersHeaderPill & isHubWorkerWorking', () => {
             state.notify();
         });
         expect(host.querySelector('[data-testid="hub-workers-active-dot"]')).toBeNull();
-        expect(host.querySelector('[data-testid="ionicon"]')!.getAttribute('data-color')).toBe('#374151');
+        expect(host.querySelector('[data-yulor-icon="layers"]')!.getAttribute('stroke')).toBe('#374151');
         expect(button.getAttribute('title')).toBe('0 个执行节点工作中 · 共 2 个');
     });
 

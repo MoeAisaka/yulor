@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.9 — 内联任务进度卡片质感升级：微光泽立体层、SVG 进度环与纵向时间轴",
+  "latestTitle": "Yulor 2.1.10 — 全站统一 Lucide 1.75px 纯 SVG 图标体系 & 能力市场官方风格品牌矢量标",
   "entries": [
+    {
+      "title": "Yulor 2.1.10 — 全站统一 Lucide 1.75px 纯 SVG 图标体系 & 能力市场官方风格品牌矢量标",
+      "summary": "2026-12-06 · 全面重构全站高频界面图标体系：引入零字体依赖的 `YulorIcon`（Lucide 几何标准、统一 1.75px 圆润描边纯 SVG），一口气升级顶栏与输入框工具栏、工具执行时间线（同步修复 `run_command` 错落为扳手锤子的问题）、设置导航与能力市场，并为能力市场升级官方风格高辨识度品牌矢量标。",
+      "markdown": "- **零依赖 Lucide 1.75px 纯 SVG 图标底座**：新增 `YulorIcon` 矢量图标组件（`24×24` 光学网格、`1.75px` 统一圆润描边，Web 原生 `<svg>`、移动端原生 SVG），彻底消除 `Ionicons` / `Octicons` 混用导致的粗细不均、字体加载闪烁与基线偏移。\n- **顶栏、输入框与 `+` 快捷弹层统一换装**：将移动端侧栏入口（`panel-left`）、执行单元入口（`layers`）、移动工具箱（`layout-grid`）、会话更多操作（`ellipsis`）、输入框 `+` 与附带快捷卡片、灵感/润色按钮（`lightbulb` / `sparkles`）及发送箭头全部升级为统一笔触矢量图标。\n- **工具执行时间线去糙提纯 & 补全工具归类**：统一 `TurnTimeline` 与 `ToolGroupView` 图标语言，并在 `toolDisplay` 补全 `run_command`、`edit_file`、`write_file`、`search_web`、`update_steps` 等工具分类，命令执行终于稳定展示干净的终端窗口图标，告别杂乱的扳手与锤子。\n- **设置导航与能力市场品牌矢量标焕新**：设置弹窗侧栏/移动导航与能力市场交互图标全面切换至统一线性语言；`MarketplaceSquircleIcon` 升级钉钉飞燕、云效双流、Figma 五形、GitHub Octocat、Sentry 三弧、Playwright 双面具、Nowledge Mem 三节点图谱与 SQL 圆柱等官方风格高辨识度品牌标，技能/工作流/固定上下文采用白底细线微光泽 Squircle 配单色精细语义图标。"
+    },
     {
       "title": "Yulor 2.1.9 — 内联任务进度卡片质感升级：微光泽立体层、SVG 进度环与纵向时间轴",
       "summary": "2026-12-06 · 全面美化对话内联任务进度卡片（LiveStepChecklistBar）：升级亮暗双模微光泽立体卡片表面、实时旋转/弧形 SVG 进度环、纵向进度连线轴、进行中步骤呼吸高亮胶囊与等宽进度条计数胶囊。",

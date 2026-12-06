@@ -10,6 +10,7 @@ const TERMINAL_TOOL_NAMES = new Set([
     'shell',
     'execute',
     'exec_command',
+    'run_command',
     'run_terminal_command',
     'write_stdin',
 ]);
@@ -21,6 +22,8 @@ const EDIT_TOOL_NAMES = new Set([
     'CodexPatch',
     'GeminiPatch',
     'edit',
+    'edit_file',
+    'write_file',
     'NotebookEdit',
     'apply_patch',
     'search_replace',
@@ -55,6 +58,7 @@ const SEARCH_TOOL_NAMES = new Set([
 
 const WEB_TOOL_NAMES = new Set([
     'WebFetch',
+    'search_web',
 ]);
 
 const TASK_TOOL_NAMES = new Set([
@@ -71,6 +75,10 @@ const TASK_TOOL_NAMES = new Set([
     'delegate_to_workspace',
     'followup_task',
     'interrupt_agent',
+    'invoke_subagent',
+    'manage_subagents',
+    'manage_task',
+    'schedule',
     'schedule_message',
     'send_message',
     'agent_me',
@@ -79,6 +87,7 @@ const TASK_TOOL_NAMES = new Set([
     'stop_workflow',
     'update_goal',
     'update_plan',
+    'update_steps',
     'wait_agent',
     'wait_for_workflow',
     'workflow',
@@ -366,6 +375,8 @@ function getProviderActivityDescription(
 }
 
 function getToolActivityAction(category: ToolSummaryCategory, toolName: string): string {
+    const knownLabel = getKnownShortToolLabel(toolName);
+    if (knownLabel) return knownLabel;
     switch (category) {
         case 'terminal':
             return t('toolGroup.ranCommands', { count: 1 });
@@ -382,8 +393,6 @@ function getToolActivityAction(category: ToolSummaryCategory, toolName: string):
                 ? t('toolGroup.ranTasks', { count: 1 })
                 : formatToolName(toolName);
         default: {
-            const knownLabel = getKnownShortToolLabel(toolName);
-            if (knownLabel) return knownLabel;
             return toolName.startsWith('mcp__')
                 ? formatMCPTitle(toolName)
                 : formatToolName(toolName);

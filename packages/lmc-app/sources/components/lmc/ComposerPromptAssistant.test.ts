@@ -18,7 +18,19 @@ vi.mock('react-native', () => ({
     useWindowDimensions: () => ({ width: 1024, height: 800 }),
 }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
-vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('react-native-svg', () => ({
+    default: 'Svg',
+    Path: 'Path',
+    Circle: 'Circle',
+    Rect: 'Rect',
+    Ellipse: 'Ellipse',
+    Line: 'Line',
+    Polyline: 'Polyline',
+}));
+vi.mock('./SmoothCollapsible', () => ({
+    SmoothCollapsible: ({ children, expanded }: any) => React.createElement('SmoothCollapsible', { expanded }, children),
+    SmoothChevron: (props: any) => React.createElement('SmoothChevron', props),
+}));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({
     Typography: { default: () => ({}), mono: () => ({}) },
@@ -101,8 +113,7 @@ describe('ComposerPromptAssistant (Contextual Single-Button Unified Popover)', (
         });
 
         const trigger = tree.root.findByProps({ testID: 'composer-prompt-assistant-button' });
-        const icon = trigger.findByType('Ionicons');
-        expect(icon.props.name).toBe('bulb-outline');
+        expect(trigger.findAllByProps({ name: 'lightbulb' }).length).toBeGreaterThan(0);
 
         await act(async () => {
             trigger.props.onPress();
@@ -169,7 +180,7 @@ describe('ComposerPromptAssistant (Contextual Single-Button Unified Popover)', (
         });
 
         const trigger = tree.root.findByProps({ testID: 'composer-prompt-assistant-button' });
-        expect(trigger.findByType('Ionicons').props.name).toBe('sparkles');
+        expect(trigger.findAllByProps({ name: 'sparkles' }).length).toBeGreaterThan(0);
 
         await act(async () => {
             trigger.props.onPress();

@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon } from '../YulorIcon';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -296,7 +296,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         opacity: pressed ? 0.68 : 1,
                     })}
                 >
-                    <Ionicons name="play" size={12.5} color={theme.colors.text} style={{ marginLeft: 1.5 }} />
+                    <YulorIcon name="play" size={12.5} color={theme.colors.text} style={{ marginLeft: 1.5 }} />
                 </Pressable>
             );
         }
@@ -323,7 +323,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     })}
                 >
                     <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#F59E0B' }} />
-                    <Ionicons name="chevron-forward" size={15} color="#D97706" />
+                    <YulorIcon name="chevron-right" size={15} color="#D97706" />
                 </Pressable>
             );
         }
@@ -341,7 +341,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         backgroundColor: subtleActiveBg,
                     }}
                 >
-                    <Ionicons name="checkmark" size={15} color={theme.colors.text} />
+                    <YulorIcon name="check" size={15} strokeWidth={2} color={theme.colors.text} />
                 </View>
             );
         }
@@ -359,7 +359,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         backgroundColor: subtleActiveBg,
                     }}
                 >
-                    <Ionicons name="checkmark" size={15} color={theme.colors.text} />
+                    <YulorIcon name="check" size={15} strokeWidth={2} color={theme.colors.text} />
                 </View>
             );
         }
@@ -386,9 +386,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     opacity: item.policy === 'disabled' ? 0.35 : pressed ? 0.65 : 1,
                 })}
             >
-                <Ionicons
-                    name={item.enabled ? 'checkmark' : 'add'}
-                    size={item.enabled ? 15.5 : 19}
+                <YulorIcon
+                    name={item.enabled ? 'check' : 'plus'}
+                    size={item.enabled ? 15 : 17}
+                    strokeWidth={item.enabled ? 2 : 1.85}
                     color={item.enabled ? theme.colors.text : theme.colors.textSecondary}
                 />
             </Pressable>
@@ -583,7 +584,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     <Text style={{ fontSize: isCompact ? 14 : 13.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? `已启用 · ${enabledItems.length}` : `Enabled · ${enabledItems.length}`}
                     </Text>
-                    <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                    <YulorIcon name="chevron-right" size={14} color={colors.tertiary} />
                 </Pressable>
 
                 {isCompact ? (
@@ -606,7 +607,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: pressed ? 0.7 : 1,
                                 })}
                             >
-                                <Ionicons name="key-outline" size={12.5} color="#059669" />
+                                <YulorIcon name="key" size={12.5} color="#059669" />
                                 <Text style={{ fontSize: 11.5, color: '#059669', ...Typography.default('semiBold') }}>
                                     {managedSecrets.length}
                                 </Text>
@@ -630,7 +631,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: pressed ? 0.7 : 1,
                                 })}
                             >
-                                <Ionicons name="shield-checkmark-outline" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
+                                <YulorIcon name="shield-check" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
                             </Pressable>
                         ) : null}
                         <Pressable
@@ -649,7 +650,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 opacity: pressed ? 0.8 : 1,
                             })}
                         >
-                            <Ionicons name="add" size={14} color={primaryInkFg} />
+                            <YulorIcon name="plus" size={14} strokeWidth={2} color={primaryInkFg} />
                             <Text style={{ fontSize: 12, color: primaryInkFg, ...Typography.default('semiBold') }}>
                                 {zh ? '添加' : 'Add'}
                             </Text>
@@ -748,7 +749,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         borderColor: theme.colors.divider,
                     }}
                 >
-                    <Ionicons name="key-outline" size={12.5} color="#059669" />
+                    <YulorIcon name="key" size={12.5} color="#059669" />
                     <Text style={{ fontSize: 11.5, color: '#059669', ...Typography.default('semiBold') }}>
                         {managedSecrets.length}
                     </Text>
@@ -769,7 +770,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         backgroundColor: adminMode ? primaryInkBg : 'transparent',
                     }}
                 >
-                    <Ionicons name="shield-checkmark-outline" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
+                    <YulorIcon name="shield-check" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
                 </Pressable>
             ) : null}
             <Pressable
@@ -785,7 +786,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     backgroundColor: primaryInkBg,
                 }}
             >
-                <Ionicons name="add" size={14} color={primaryInkFg} />
+                <YulorIcon name="plus" size={14} strokeWidth={2} color={primaryInkFg} />
                 <Text style={{ fontSize: 12, color: primaryInkFg, ...Typography.default('semiBold') }}>
                     {zh ? '添加' : 'Add'}
                 </Text>
@@ -940,7 +941,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             borderColor: hairlineColor,
                         }}
                     >
-                        <Ionicons name="search-outline" size={14} color={colors.tertiary} />
+                        <YulorIcon name="search" size={14} color={colors.tertiary} />
                         <TextInput
                             testID="marketplace-search-input"
                             value={query}
@@ -965,7 +966,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 onPress={() => setQuery('')}
                                 style={{ padding: 2 }}
                             >
-                                <Ionicons name="close-circle" size={14.5} color={colors.tertiary} />
+                                <YulorIcon name="x-circle" size={14.5} color={colors.tertiary} />
                             </Pressable>
                         ) : null}
                     </View>
@@ -989,7 +990,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: pressed ? 0.72 : 1,
                                 })}
                             >
-                                <Ionicons name="key-outline" size={13} color="#059669" />
+                                <YulorIcon name="key" size={13} color="#059669" />
                                 <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                     {zh ? '凭据' : 'Secrets'}
                                 </Text>
@@ -1026,7 +1027,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: pressed ? 0.75 : 1,
                                 })}
                             >
-                                <Ionicons name="shield-checkmark-outline" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
+                                <YulorIcon name="shield-check" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
                                 <Text style={{ fontSize: 12, color: adminMode ? primaryInkFg : theme.colors.text, ...Typography.default('semiBold') }}>
                                     {zh ? '策略管理' : 'Policy'}
                                 </Text>
@@ -1048,7 +1049,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 opacity: pressed ? 0.8 : 1,
                             })}
                         >
-                            <Ionicons name="add" size={15} color={primaryInkFg} />
+                            <YulorIcon name="plus" size={14.5} strokeWidth={2} color={primaryInkFg} />
                             <Text style={{ fontSize: 12, color: primaryInkFg, ...Typography.default('semiBold') }}>
                                 {zh ? '添加' : 'Add'}
                             </Text>
@@ -1084,8 +1085,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             paddingVertical: 2,
                         }}
                     >
-                        <Ionicons
-                            name="speedometer-outline"
+                        <YulorIcon
+                            name="gauge"
                             size={14}
                             color={activeContextStats.tokens > 4000 ? '#D97706' : colors.tertiary}
                         />
@@ -1223,7 +1224,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 : undefined,
                         ]}
                     >
-                        <Ionicons name="search-outline" size={16} color={colors.tertiary} />
+                        <YulorIcon name="search" size={15.5} color={colors.tertiary} />
                         <TextInput
                             testID="marketplace-search-input"
                             value={query}
@@ -1248,7 +1249,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 onPress={() => setQuery('')}
                                 style={{ padding: 2 }}
                             >
-                                <Ionicons name="close-circle" size={16} color={colors.tertiary} />
+                                <YulorIcon name="x-circle" size={15.5} color={colors.tertiary} />
                             </Pressable>
                         ) : null}
                     </View>

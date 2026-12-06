@@ -35,6 +35,7 @@ describe('terminal tool display helpers', () => {
         expect(isTerminalToolName('CodexBash')).toBe(true);
         expect(isTerminalToolName('GeminiBash')).toBe(true);
         expect(isTerminalToolName('execute')).toBe(true);
+        expect(isTerminalToolName('run_command')).toBe(true);
         expect(isTerminalToolName('Read')).toBe(false);
     });
 
@@ -70,14 +71,19 @@ describe('terminal tool display helpers', () => {
     it('classifies tools for compact transcript rows', () => {
         expect(getToolSummaryCategory('CodexBash')).toBe('terminal');
         expect(getToolSummaryCategory('exec_command')).toBe('terminal');
+        expect(getToolSummaryCategory('run_command')).toBe('terminal');
         expect(getToolSummaryCategory('CodexPatch')).toBe('edit');
         expect(getToolSummaryCategory('apply_patch')).toBe('edit');
+        expect(getToolSummaryCategory('edit_file')).toBe('edit');
+        expect(getToolSummaryCategory('write_file')).toBe('edit');
         expect(getToolSummaryCategory('Read')).toBe('read');
         expect(getToolSummaryCategory('read_agent_history')).toBe('read');
         expect(getToolSummaryCategory('Grep')).toBe('search');
         expect(getToolSummaryCategory('list_workspaces')).toBe('search');
         expect(getToolSummaryCategory('WebFetch')).toBe('web');
+        expect(getToolSummaryCategory('search_web')).toBe('web');
         expect(getToolSummaryCategory('spawn_agent')).toBe('task');
+        expect(getToolSummaryCategory('update_steps')).toBe('task');
     });
 
     it('extracts compact transcript row details', () => {
