@@ -34,6 +34,7 @@ import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import type { Metadata, Session as ApiSession } from '@/api/types';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/utils/sessionRuntimeMetadata';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
+import { buildAutoTitleInstruction, shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { agySessionRefresh } from './sessionRefresh';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
@@ -853,6 +854,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       session.sendSessionEvent({ type: 'engine-handoff', ...inherited });
       session.sendUserTextMessage(inherited.briefing, { displayText: `[handoff from ${inherited.from}]` });
     }
+    let autoTitleAttempted = Boolean(activeConversationId || inherited);
 
     while (!shouldExit) {
       while (autonomousTurnActive && !shouldExit) {
@@ -883,12 +885,27 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       sendEnvelopes(sessionManager.startTurn());
       try {
         agyIsolation?.syncWorkspaceMcpConfig();
+        const systemBlocks: string[] = [];
         const shouldPrependMarketplace = Boolean(!marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
-        const promptToSend = shouldPrependMarketplace
-          ? `<yulor-system>\n${ownerMarketplaceCatalogPrompt}\n</yulor-system>\n\n${batch.message}`
+        if (shouldPrependMarketplace) {
+          systemBlocks.push(ownerMarketplaceCatalogPrompt);
+        }
+        const shouldPrependAutoTitle = Boolean(
+          !autoTitleAttempted
+          && shouldAutoTitleSession(session.getMetadata(), {
+            resumed: Boolean(activeConversationId),
+            inheritedHandoff: Boolean(inherited),
+          }),
+        );
+        if (shouldPrependAutoTitle) {
+          systemBlocks.push(buildAutoTitleInstruction('agy'));
+        }
+        const promptToSend = systemBlocks.length > 0
+          ? `<yulor-system>\n${systemBlocks.join('\n\n')}\n</yulor-system>\n\n${batch.message}`
           : batch.message;
         await backend.sendPrompt(process.cwd(), promptToSend);
         if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
+        if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
       } catch (error) {
         if (isAgyTurnCancelledError(error)) {

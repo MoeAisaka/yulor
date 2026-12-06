@@ -33,6 +33,7 @@ import { launchFailureMessage } from "./utils/launchFailureMessage";
 import { cleanupStdinAfterInk } from "@/utils/terminalStdinCleanup";
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources';
 import { saveAttachmentsToInbox, formatInboxNote } from '@/modules/common/attachmentInbox';
+import { shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
 import { normalizeRemotePermissionMode } from './utils/permissionMode';
 import { nativeTransportAvailable } from './native/interactiveProcess';
@@ -514,6 +515,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     path: session.path,
                     allowedTools: session.allowedTools ?? [],
                     allowWorkerPermissionControl: session.client.getMetadata()?.orchestration?.role === 'worker',
+                    includeAutoTitlePrompt: shouldAutoTitleSession(session.client.getMetadata(), {
+                        resumed: Boolean(session.sessionId),
+                    }),
                     mcpServers: session.mcpServers,
                     hookSettingsPath: session.hookSettingsPath,
                     jsRuntime: session.jsRuntime,

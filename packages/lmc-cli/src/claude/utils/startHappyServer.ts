@@ -31,6 +31,7 @@ import { ApiSessionClient, hubTitleFixed } from "@/api/apiSession";
 import { AGENT_MAIL_MAX_HOPS, type AgentMailClient } from "@/modules/agentMail/agentMail";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL, fileDeliveryResult } from '@/modules/common/fileDelivery';
+import { normalizeAutoSessionTitle } from '@/modules/common/sessionAutoTitle';
 import type { ShareFileInput } from '@/modules/common/fileShares';
 import type { FilePublication } from '@/modules/common/filePublications';
 import { configuration } from '@/configuration';
@@ -93,7 +94,7 @@ function safeBearerTokenMatch(authHeader: string | string[] | undefined, expecte
 }
 
 export function createMcpServer(
-    handler: (title: string) => Promise<{ success: boolean; error?: string }>,
+    handler: (title: string) => Promise<{ success: boolean; title?: string; error?: string }>,
     mail: AgentMailClient | null,
     handoff: HandoffPort | null,
     transcript: ((opts: { limit: number; beforeSeq?: number }) => Promise<{ entries: TranscriptEntry[]; hasMore: boolean }>) | null,
@@ -198,7 +199,7 @@ export function createMcpServer(
                 content: [
                     {
                         type: 'text',
-                        text: `Successfully changed chat title to: "${args.title}"`,
+                        text: `Successfully changed chat title to: "${response.title ?? args.title}"`,
                     },
                 ],
                 isError: false,
@@ -401,14 +402,18 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
 
     const handler = async (title: string) => {
         logger.debug('[happyMCP] Changing title to:', title);
+        const normalizedTitle = normalizeAutoSessionTitle(title);
+        if (!normalizedTitle) {
+            return { success: false, error: 'Title cannot be empty.' };
+        }
         if (hubTitleFixed(client.getMetadata())) return { success: false, error: 'This is a hub session and its title is its fixed name. It was not changed; do not call change_title again. Only the person renames a hub, in the app.' };
         try {
             client.sendClaudeSessionMessage({
                 type: 'summary',
-                summary: title,
+                summary: normalizedTitle,
                 leafUuid: randomUUID()
             });
-            return { success: true };
+            return { success: true, title: normalizedTitle };
         } catch (error) {
             return { success: false, error: String(error) };
         }

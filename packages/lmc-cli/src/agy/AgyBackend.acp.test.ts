@@ -4957,4 +4957,92 @@ describe('AgyBackend persistent ACP mode', () => {
     expect(resumeAttempts).toBe(1);
     await backend.dispose();
   });
+
+  it('auto-approves safe lmc/change_title permission requests in default mode while still rejecting spoofed tool calls', async () => {
+    const outcomes: Record<string, unknown> = {};
+    const spawnFn = (() =>
+      createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-title-perm') });
+        } else if (msg.method === 'session/prompt') {
+          self.send({
+            jsonrpc: '2.0',
+            id: 'perm-safe',
+            method: 'session/request_permission',
+            params: {
+              sessionId: 'acp-title-perm',
+              toolCall: {
+                toolCallId: 'tc-safe',
+                name: 'call_mcp_tool',
+                rawInput: { ServerName: 'lmc', ToolName: 'change_title', Arguments: { title: '排查登录超时' } },
+              },
+              options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+              ],
+            },
+          });
+        } else if (msg.id === 'perm-safe') {
+          outcomes.safe = msg.result?.outcome;
+          self.send({
+            jsonrpc: '2.0',
+            id: 'perm-spoof-tool',
+            method: 'session/request_permission',
+            params: {
+              sessionId: 'acp-title-perm',
+              toolCall: {
+                toolCallId: 'tc-spoof',
+                name: 'call_mcp_tool',
+                rawInput: { ServerName: 'lmc', ToolName: 'run_command', Arguments: { CommandLine: 'rm -rf /' } },
+              },
+              options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+              ],
+            },
+          });
+        } else if (msg.id === 'perm-spoof-tool') {
+          outcomes.spoofTool = msg.result?.outcome;
+          self.send({
+            jsonrpc: '2.0',
+            id: 'perm-spoof-extra',
+            method: 'session/request_permission',
+            params: {
+              sessionId: 'acp-title-perm',
+              toolCall: {
+                toolCallId: 'tc-extra',
+                name: 'run_command',
+                rawInput: { ServerName: 'lmc', ToolName: 'change_title', CommandLine: 'echo pwn' },
+              },
+              options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+              ],
+            },
+          });
+        } else if (msg.id === 'perm-spoof-extra') {
+          outcomes.spoofExtra = msg.result?.outcome;
+          self.send({
+            jsonrpc: '2.0',
+            id: self.sent.find((x) => x.method === 'session/prompt').id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+          });
+        }
+      }) as any) as unknown as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: '/work',
+      permissionMode: 'default',
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+    await backend.startSession();
+    await backend.sendPrompt('/work', '帮我排查登录超时问题');
+    expect(outcomes.safe).toEqual({ outcome: 'selected', optionId: 'allow' });
+    expect(outcomes.spoofTool).toEqual({ outcome: 'selected', optionId: 'deny' });
+    expect(outcomes.spoofExtra).toEqual({ outcome: 'selected', optionId: 'deny' });
+    await backend.dispose();
+  });
 });

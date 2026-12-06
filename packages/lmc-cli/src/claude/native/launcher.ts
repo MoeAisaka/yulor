@@ -18,6 +18,7 @@ import { createSessionScanner } from '../utils/sessionScanner';
 import { mapToClaudeMode } from '../utils/permissionMode';
 import { claudeChromeChoice } from '@/runtime/computerUse';
 import { systemPrompt } from '../utils/systemPrompt';
+import { resolveClaudeBaseSystemPrompt, shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { saveAttachmentsToInbox, formatInboxNote } from '@/modules/common/attachmentInbox';
 import { NativeBackgroundTasks } from './backgroundTasks';
@@ -417,7 +418,11 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     };
     let tempMcpConfigPath: string | null = null;
     try {
-        const args = ['--append-system-prompt', systemPrompt + '\nFor computer interaction, use the built-in computer-use tools. Do not silently substitute third-party desktop tools.\n\n' + LMC_OPTIONS_SYSTEM_PROMPT];
+        const includeAutoTitle = shouldAutoTitleSession(session.client.getMetadata(), {
+            resumed: Boolean(session.sessionId),
+        });
+        const basePrompt = resolveClaudeBaseSystemPrompt(systemPrompt, includeAutoTitle);
+        const args = ['--append-system-prompt', basePrompt + '\nFor computer interaction, use the built-in computer-use tools. Do not silently substitute third-party desktop tools.\n\n' + LMC_OPTIONS_SYSTEM_PROMPT];
         if (session.marketplaceCatalogPrompt?.trim()) {
             const rawCatalog = session.marketplaceCatalogPrompt.trim();
             // Keep argv comfortably under Windows' 32K CreateProcess command-line limit.

@@ -5,7 +5,7 @@
  * and default values.
  */
 
-import { trimIdent } from '@/utils/trimIdent';
+import { buildAutoTitleInstruction } from '@/modules/common/sessionAutoTitle';
 
 /** Environment variable name for Gemini API key */
 export const GEMINI_API_KEY_ENV = 'GEMINI_API_KEY';
@@ -21,9 +21,7 @@ export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-pro';
 
 /**
  * Instruction for changing chat title
- * Used in system prompts to instruct agents to call change_title function
+ * Used in first-turn prompts for brand-new untitled sessions to instruct agents to call change_title once
  */
-export const CHANGE_TITLE_INSTRUCTION = trimIdent(
-  `Based on this message, call functions.happy__change_title to change chat session title that would represent the current task. If chat idea would change dramatically - call this function again to update the title.`
-);
+export const CHANGE_TITLE_INSTRUCTION = buildAutoTitleInstruction('codex');
 

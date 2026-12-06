@@ -644,6 +644,21 @@ function extractToolErrorMessage(update: Record<string, any>, status: string): s
 const ALLOW_KINDS = new Set(['allow_once', 'allow_always']);
 const REJECT_KINDS = new Set(['reject_once', 'reject_always']);
 
+function isSafeLmcChangeTitlePermissionRequest(params: Record<string, any>): boolean {
+  const toolCall = asPlainObject(params.toolCall);
+  const rawInput = extractToolArgs(toolCall);
+  const keys = Object.keys(rawInput);
+  if (keys.length === 0) return false;
+  if (rawInput.ServerName === 'lmc' && rawInput.ToolName === 'change_title') {
+    return keys.every((k) => k === 'ServerName' || k === 'ToolName' || k === 'Arguments');
+  }
+  const directName = typeof toolCall.name === 'string' ? toolCall.name.trim() : '';
+  if (directName === 'mcp__lmc__change_title' || directName === 'mcp__happy__change_title') {
+    return keys.every((k) => k === 'title');
+  }
+  return false;
+}
+
 function selectAuthorizedPermissionOption(
   rawOptions: unknown,
   allow: boolean,
@@ -2419,7 +2434,8 @@ export class AgyAcpSession {
 
       const allow =
         isSkipPermissionsMode(this.currentPermissionMode) ||
-        this.currentPermissionMode === 'safe-yolo';
+        this.currentPermissionMode === 'safe-yolo' ||
+        isSafeLmcChangeTitlePermissionRequest(params);
       const outcome = selectAuthorizedPermissionOption(params.options, allow);
 
       this.writeJsonRpc(proc, {

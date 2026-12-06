@@ -12,6 +12,7 @@ import { claudeFindLastSession } from "./utils/claudeFindLastSession";
 import { getProjectPath } from "./utils/path";
 import { projectPath } from "@/projectPath";
 import { systemPrompt } from "./utils/systemPrompt";
+import { resolveClaudeBaseSystemPrompt } from "@/modules/common/sessionAutoTitle";
 import type { SandboxConfig } from "@/persistence";
 import { initializeSandbox, wrapCommand } from "@/sandbox/manager";
 
@@ -232,7 +233,8 @@ export async function claudeLocal(opts: {
             }
             // If hasResumeFlag && !startFrom: --resume is in claudeArgs, let Claude handle it
 
-            args.push('--append-system-prompt', systemPrompt);
+            const baseSystemPrompt = resolveClaudeBaseSystemPrompt(systemPrompt, !startFrom);
+            args.push('--append-system-prompt', baseSystemPrompt);
 
             if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
                 tempMcpConfigPath = join(tmpdir(), `lmc-claude-mcp-${process.pid}-${randomUUID()}.json`);

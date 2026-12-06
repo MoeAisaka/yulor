@@ -108,6 +108,7 @@ import { startAgentMail } from '@/modules/agentMail/agentMailLoop';
 import { watchSessionConfiguration, WorkerConfigValidationError } from '@/modules/orchestration/workerConfig';
 import { AccountModelSelectionError } from './accountModelGuard';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
+import { shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
 import { codexTurnUsage, createTaskMeter } from '@/modules/orchestration/meter';
 import { hubCodexPermissionMode, hubCodexApprovalDenied, isHub, HUB_CODEX_DENIAL, hubCodexMcpTools } from '@/modules/orchestration/hubGuard';
@@ -1744,7 +1745,10 @@ export async function runCodex(opts: {
                     message: message.message,
                     mode: message.mode,
                     includeAppendSystemPrompt,
-                    includeTitleInstruction: first,
+                    includeTitleInstruction: first && shouldAutoTitleSession(session.getMetadata(), {
+                        resumed: Boolean(effectiveResumeThreadId),
+                        inheritedHandoff: Boolean(inherited),
+                    }),
                     includeFileDeliveryInstructions: !fileDeliveryInstructionsInjected,
                     marketplaceCatalogPrompt: (!marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt)
                         ? ownerMarketplaceCatalogPrompt

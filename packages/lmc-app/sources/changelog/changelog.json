@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.97 — 任务步骤条与聊天正文同频 60fps 联动伸缩（不遮挡、不抖动）",
+  "latestTitle": "Yulor 2.0.98 — 新会话首轮根据内容自动重命名一次（Claude / Codex / Antigravity 三端统一）",
   "entries": [
+    {
+      "title": "Yulor 2.0.98 — 新会话首轮根据内容自动重命名一次（Claude / Codex / Antigravity 三端统一）",
+      "summary": "2026-12-06 · Agent 同步升级至 1.2.205：统一三端新会话首次自动命名机制，为 Antigravity 补齐首轮 `lmc/change_title` 自动命名与默认权限安全放行，同时将 Claude 与 Codex 收紧为仅对全新未命名普通会话在首轮命名一次，后续不再擅自反复改名。",
+      "markdown": "- **三端统一新会话首轮自动命名（Agent 1.2.205）**：新增共享模块 `sessionAutoTitle`，仅在全新未命名普通会话（无已有标题/预设名，且排除恢复会话、引擎切换交接、Worker 执行单元与侧聊）的首轮触发一次自动命名；标题默认跟随提问语言、约 6–18 字简洁纯文字，并自动清洗多余换行与外层引号。\n- **Antigravity 端完整补齐与安全放行**：`runAgy` 首轮注入 `<yulor-system>` 轻量一次命名指令直连 `lmc/change_title`，同时在 `AgyAcpSession` 中对严格匹配的 `lmc/change_title` 自动放行，即使在默认权限模式下也能平滑完成首轮命名。\n- **收紧重复改名并保留既有护栏**：Claude 与 Codex 不再在后续话题微调时擅自改名（仅在用户明确要求时响应）；界面手动改名（`sessionNameOverrides`）、已命名中枢固定标题与 Worker `【职责】` 前缀保护均完整保留。"
+    },
     {
       "title": "Yulor 2.0.97 — 任务步骤条与聊天正文同频 60fps 联动伸缩（不遮挡、不抖动）",
       "summary": "2026-12-06 · 修复浮层展开任务步骤条会遮挡对话末尾两行文字的问题，改为由 `ChatList` 底部同频缓冲占位与步骤条共享同一条 220ms 缓动曲线，展开和收起时正文与卡片同步丝滑平移，既完全不遮挡正文，也不再触发 ResizeObserver 逐帧抖动。",

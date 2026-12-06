@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.97 — Lockstep 60fps Transcript & Live Checklist Expansion (No Text Overlap)",
+  "latestTitle": "Yulor 2.0.98 — One-Time Auto-Title for Brand-New Sessions Across Claude, Codex & Antigravity",
   "entries": [
+    {
+      "title": "Yulor 2.0.98 — One-Time Auto-Title for Brand-New Sessions Across Claude, Codex & Antigravity",
+      "summary": "2026-12-06 · Paired with Agent 1.2.205: unified first-turn automatic session naming across all three engines—adding first-turn `lmc/change_title` auto-naming and safe default-mode approval for Antigravity, while tightening Claude and Codex so untitled new sessions are auto-named exactly once.",
+      "markdown": "- **Unified One-Time Auto-Title (Agent 1.2.205)**: Added a shared `sessionAutoTitle` policy that triggers only on the first turn of brand-new untitled sessions (skipping resumed conversations, engine handoffs, pre-named sessions, bound workers, and side chats). Titles match the user's language in concise plain text and strip accidental wrapping quotes or line breaks.\n- **Full Antigravity Support & Safe Approval**: `runAgy` now injects a lightweight one-time `<yulor-system>` instruction targeting `lmc/change_title`, and `AgyAcpSession` safely auto-approves strictly matched `lmc/change_title` permission requests even under default permission modes.\n- **No Unwanted Re-Renaming**: Tightened Claude and Codex prompts so they no longer auto-rename on later turns unless explicitly requested, while preserving manual UI renames (`sessionNameOverrides`), fixed hub titles, and worker duty prefixes."
+    },
     {
       "title": "Yulor 2.0.97 — Lockstep 60fps Transcript & Live Checklist Expansion (No Text Overlap)",
       "summary": "2026-12-06 · Eliminated text covering when the live task checklist expands by pairing its 220ms transition with a matched animated bottom spacer inside `ChatList`—keeping both the checklist and transcript gliding together smoothly with zero ResizeObserver stutter.",

@@ -11,6 +11,7 @@ import { PushableAsyncIterable } from "@/utils/PushableAsyncIterable";
 import { getProjectPath } from "./utils/path";
 import { awaitFileExist } from "@/modules/watcher/awaitFileExist";
 import { systemPrompt } from "./utils/systemPrompt";
+import { resolveClaudeBaseSystemPrompt } from "@/modules/common/sessionAutoTitle";
 import { PermissionResult } from "./sdk/types";
 import type { JsRuntime } from "./runClaude";
 import { fromRateLimitEvent, windowsFromGetUsage, type UnboundRateLimit, type UsageLimitsPatch, type RateLimitEventInfo } from "./utils/usageLimits";
@@ -34,6 +35,8 @@ export async function claudeRemote(opts: {
     allowedTools: string[],
     /** Capability only; permissionMode remains the effective decision. */
     allowWorkerPermissionControl?: boolean,
+    /** Whether to include the one-time auto-title instruction (omitted on resumed/titled/worker sessions). */
+    includeAutoTitlePrompt?: boolean,
     signal?: AbortSignal,
     canCallTool: (toolName: string, input: unknown, mode: EnhancedMode, options: CanCallToolOptions) => Promise<PermissionResult>,
     /** Called when the Query object is ready — allows permission handler to call setPermissionMode */
@@ -151,9 +154,11 @@ export async function claudeRemote(opts: {
             isolatedUserConfigDir: Boolean(process.env.CLAUDE_CONFIG_DIR),
         })
         : null;
+    const includeAutoTitle = (opts.includeAutoTitlePrompt ?? true) && !startFrom;
+    const baseSystemPrompt = resolveClaudeBaseSystemPrompt(systemPrompt, includeAutoTitle);
     const effectiveSystemPrompt = opts.marketplaceCatalogPrompt?.trim()
-        ? `${systemPrompt}\n\n${opts.marketplaceCatalogPrompt.trim()}`
-        : systemPrompt;
+        ? `${baseSystemPrompt}\n\n${opts.marketplaceCatalogPrompt.trim()}`
+        : baseSystemPrompt;
     const sdkOptions: QueryOptions = {
         cwd: opts.path,
         resume: startFrom ?? undefined,
