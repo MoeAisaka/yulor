@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.3 — 外网加载提速专项优化（首屏包大幅瘦身 + 不可变缓存 + Brotli 预压缩 + 去白屏阻塞）",
+  "latestTitle": "Yulor 2.1.4 — 修复点击会话时侧栏下方抖动 & 刷新首帧布局先错位后恢复",
   "entries": [
+    {
+      "title": "Yulor 2.1.4 — 修复点击会话时侧栏下方抖动 & 刷新首帧布局先错位后恢复",
+      "summary": "2026-12-06 · 锁定浮层侧栏收起动画期间的几何高度，根除点击切换会话时旧会话卸载清空 `composer` 锚点引发的侧栏底部跳动；同时将 Web 安全区初值测量、账号主题/CSS 变量、`100dvh` 视口标记以及已缓存图标与用户字体预热前移至首帧渲染前，消除刷新后整体布局先错位再弹回的问题。",
+      "markdown": "- **根除侧栏下方点击会话抖动**：`FloatingSessionDrawer` 在进入收起状态（`open: false`）的滑出动画期间锁定打开态的 `top` 与 `panelHeight`，避免切换会话时旧 `SessionView` 卸载瞬间把 `composer.bottomSpacing` 置空再由新会话回填导致的 ~80px 底部搜索栏/账号栏上下弹跳。\n- **消除刷新后首帧整体布局错位再恢复**：\n  - 在 `_layout.tsx` 挂载 `SafeAreaProvider` 前同步探测 Web `env(safe-area-inset-*)` 与视口尺寸，首帧即具备准确安全区；\n  - `useTauriZoom` 改为 `useLayoutEffect` 在首帧绘制前即应用 `100dvh` 与 `--lmc-layout-width`；\n  - 在 `syncRestore` 切入账号持久化后、挂载 `SidebarNavigator` 前同步执行 `applyPersonalizationImmediately`（一次性更新 `Unistyles` 主题/侧栏宽度与全部 `--lmc-*` 样式变量）并完成语言包与 180ms 上限的已缓存图标/用户字体预热，同时为浮动底部输入栏提供初始占位估计，彻底告别刷新闪跳。"
+    },
     {
       "title": "Yulor 2.1.3 — 外网加载提速专项优化（首屏包大幅瘦身 + 不可变缓存 + Brotli 预压缩 + 去白屏阻塞）",
       "summary": "2026-12-06 · 针对外网及移动端加载速度做全链路优化：剥离首屏冗余重型依赖（Mermaid/Cytoscape、9 套非默认语言包、历史更新日志与 KaTeX 均改为按需加载），取消 Web 首屏 1.4MB 字体串行阻塞与冗余身份往返，并启用静态资源 1 年 `immutable` 缓存与构建期 Brotli-11 / Zstd-19 预压缩。",

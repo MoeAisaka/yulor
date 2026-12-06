@@ -4,15 +4,15 @@ import '../interaction.css';
 import * as React from 'react';
 import * as SplashScreen from 'expo-splash-screen';
 import * as Fonts from 'expo-font';
-import { FontAwesome } from '@expo/vector-icons';
+import { FontAwesome, Ionicons, Octicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { AuthCredentials, TokenStorage } from '@/auth/tokenStorage';
 import { WebInputProbeRuntime } from '@/components/lmc/WebInputProbeRuntime';
-import { PersonalizationRuntime } from '@/components/lmc/PersonalizationRuntime';
+import { PersonalizationRuntime, applyPersonalizationImmediately } from '@/components/lmc/PersonalizationRuntime';
 import { AuthProvider } from '@/auth/AuthContext';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
-import { initialWindowMetrics, SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { initialWindowMetrics, SafeAreaProvider, useSafeAreaInsets, type Metrics } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SidebarNavigator } from '@/components/SidebarNavigator';
 import sodium from '@/encryption/libsodium.lib';
@@ -26,7 +26,9 @@ import { CommandPaletteProvider } from '@/components/CommandPalette/CommandPalet
 import { StatusBarProvider } from '@/components/StatusBarProvider';
 // import * as SystemUI from 'expo-system-ui';
 import { initConsoleLogging, setConsoleOutputEnabled } from '@/utils/consoleLogging';
-import { useLocalSetting, useSetting } from '@/sync/storage';
+import { storage, useLocalSetting, useSetting } from '@/sync/storage';
+import { codeAssetFont } from '@/sync/personalizationFonts';
+import { loadUIFont } from '@/utils/personalizationFontAssets';
 import { useUnistyles } from 'react-native-unistyles';
 import { AsyncLock } from '@/utils/lock';
 import { useTauriZoom } from '@/hooks/useTauriZoom';
@@ -69,50 +71,104 @@ function HorizontalSafeAreaWrapper({ children }: { children: React.ReactNode }) 
 let lock = new AsyncLock();
 let loaded = false;
 
-async function loadFonts() {
+/** Synchronously measure real CSS safe-area insets + viewport on Web so Frame 1 never flashes at inset=0. */
+function readWebInitialWindowMetrics(): Metrics | null {
+    if (Platform.OS !== 'web' || typeof document === 'undefined' || typeof window === 'undefined' || !document.body) {
+        return null;
+    }
+    try {
+        const probe = document.createElement('div');
+        probe.style.position = 'fixed';
+        probe.style.left = '0';
+        probe.style.top = '0';
+        probe.style.width = '0';
+        probe.style.height = '0';
+        probe.style.visibility = 'hidden';
+        probe.style.pointerEvents = 'none';
+        probe.style.paddingTop = 'env(safe-area-inset-top, 0px)';
+        probe.style.paddingRight = 'env(safe-area-inset-right, 0px)';
+        probe.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
+        probe.style.paddingLeft = 'env(safe-area-inset-left, 0px)';
+        document.body.appendChild(probe);
+        const computed = window.getComputedStyle(probe);
+        const insets = {
+            top: parseInt(computed.paddingTop || '0', 10) || 0,
+            right: parseInt(computed.paddingRight || '0', 10) || 0,
+            bottom: parseInt(computed.paddingBottom || '0', 10) || 0,
+            left: parseInt(computed.paddingLeft || '0', 10) || 0,
+        };
+        document.body.removeChild(probe);
+        return {
+            insets,
+            frame: {
+                x: 0,
+                y: 0,
+                width: document.documentElement.clientWidth || window.innerWidth || 0,
+                height: document.documentElement.clientHeight || window.innerHeight || 0,
+            },
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function loadFonts(activeUiFont?: string, activeCodeFont?: string) {
     await lock.inLock(async () => {
         if (loaded) {
             return;
         }
         loaded = true;
-        const fontMap = {
-            // Keep existing font
+        const legacyPlexFonts = {
             SpaceMono: require('@/assets/fonts/SpaceMono-Regular.ttf'),
-
-            // IBM Plex Sans family
             'IBMPlexSans-Regular': require('@/assets/fonts/IBMPlexSans-Regular.ttf'),
             'IBMPlexSans-Italic': require('@/assets/fonts/IBMPlexSans-Italic.ttf'),
             'IBMPlexSans-SemiBold': require('@/assets/fonts/IBMPlexSans-SemiBold.ttf'),
-
-            // IBM Plex Mono family
             'IBMPlexMono-Regular': require('@/assets/fonts/IBMPlexMono-Regular.ttf'),
             'IBMPlexMono-Italic': require('@/assets/fonts/IBMPlexMono-Italic.ttf'),
             'IBMPlexMono-SemiBold': require('@/assets/fonts/IBMPlexMono-SemiBold.ttf'),
-
-            // Bricolage Grotesque
             'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
-
-            ...FontAwesome.font,
         };
 
         if (Platform.OS === 'web') {
-            // Never block first paint on Web/Tauri waiting for 1.4MB of legacy TTF
-            // fonts; browsers paint immediately with system/MiSans fonts and swap in
-            // icon/custom fonts asynchronously once the network settles.
-            const loadInBackground = () => {
-                void Fonts.loadAsync(fontMap).catch(() => {
-                    // Non-fatal on web.
-                });
-            };
-            if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
-                (window as any).requestIdleCallback(loadInBackground, { timeout: 1500 });
-            } else {
-                setTimeout(loadInBackground, 0);
+            const needsPlexNow = activeUiFont === 'plex' || activeCodeFont === 'plex';
+            // Warm icon font + active user UI font up to a tight 180ms budget:
+            // on repeat visits (immutable cache) this finishes in ~5-15ms so Frame 1
+            // paints with zero icon/font shift; on slow cold WAN it never stalls white screen.
+            const criticalTasks: Promise<unknown>[] = [
+                Fonts.loadAsync({
+                    ...Ionicons.font,
+                    ...Octicons.font,
+                    ...FontAwesome.font,
+                    ...(needsPlexNow ? legacyPlexFonts : {}),
+                }).catch(() => {}),
+            ];
+            if (activeUiFont && activeUiFont !== 'plex' && activeUiFont !== 'system') {
+                criticalTasks.push(loadUIFont(activeUiFont as any).catch(() => {}));
+            }
+            if (activeCodeFont && activeCodeFont !== 'plex' && activeCodeFont !== 'system' && activeCodeFont !== activeUiFont) {
+                criticalTasks.push(loadUIFont(activeCodeFont as any).catch(() => {}));
+            }
+            await Promise.race([
+                Promise.all(criticalTasks),
+                new Promise<void>((resolve) => setTimeout(resolve, 180)),
+            ]);
+            if (!needsPlexNow) {
+                const loadDeferred = () => {
+                    void Fonts.loadAsync(legacyPlexFonts).catch(() => {});
+                };
+                if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
+                    (window as any).requestIdleCallback(loadDeferred, { timeout: 2500 });
+                } else {
+                    setTimeout(loadDeferred, 400);
+                }
             }
             return;
         }
 
-        await Fonts.loadAsync(fontMap);
+        await Fonts.loadAsync({
+            ...legacyPlexFonts,
+            ...FontAwesome.font,
+        });
     });
 }
 
@@ -174,22 +230,33 @@ export default function RootLayout() {
     //
     const [initState, setInitState] = React.useState<{ credentials: AuthCredentials | null } | null>(null);
     const [localeRevision, setLocaleRevision] = React.useState(0);
+    const webInitialMetrics = React.useMemo(() => readWebInitialWindowMetrics(), []);
     React.useEffect(() => subscribeLanguageLoaded(() => setLocaleRevision((v) => v + 1)), []);
     React.useEffect(() => {
         (async () => {
             try {
-                // On Web loadFonts() schedules background loading and returns immediately;
-                // run sodium init, credential read, and any lazy locale chunk in parallel.
-                const [, , credentials] = await Promise.all([
-                    loadFonts(),
+                const [, credentials] = await Promise.all([
                     sodium.ready,
                     TokenStorage.getCredentials(),
-                    ensureLanguageLoaded(),
                 ]);
 
                 if (credentials) {
                     await syncRestore(credentials);
                 }
+
+                // Apply the signed-in account's theme, CSS variables, active language,
+                // and cached UI/icon fonts BEFORE mounting SidebarNavigator so refreshes
+                // never flash a misaligned signed-out-default frame first.
+                const bootedSettings = storage.getState().settings;
+                applyPersonalizationImmediately(bootedSettings.personalization, bootedSettings.themePreference);
+                const activeCodeFont = codeAssetFont(
+                    bootedSettings.personalization.codeFont,
+                    bootedSettings.personalization.uiFont,
+                );
+                await Promise.all([
+                    ensureLanguageLoaded(bootedSettings.preferredLanguage),
+                    loadFonts(bootedSettings.personalization.uiFont, activeCodeFont),
+                ]);
 
                 setInitState({ credentials });
             } catch (error) {
@@ -236,7 +303,7 @@ export default function RootLayout() {
     //
 
     let providers = (
-        <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <SafeAreaProvider initialMetrics={webInitialMetrics ?? initialWindowMetrics}>
             <KeyboardProvider preload={false}>
                 {/* The web root used to be transparent, so the page showed
                     through around the centred column — and the page colour is

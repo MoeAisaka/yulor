@@ -97,7 +97,18 @@ export const FloatingSessionDrawer = React.memo(() => {
     const bottom = composer
         ? insets.bottom + keyboardInset + composer.bottomSpacing
         : Math.max(insets.bottom, 12) + 28;
-    const panelHeight = Math.max(composer ? 0 : 240, height - top - bottom);
+    const livePanelHeight = Math.max(composer ? 0 : 240, height - top - bottom);
+
+    // Freeze drawer geometry once closing begins so unmounting the previous
+    // SessionView (which transiently resets `composer` to null before the next
+    // session mounts) never stretches and bounces the bottom search/account bar
+    // while the drawer is sliding out.
+    const frozenGeometryRef = React.useRef<{ top: number; height: number } | null>(null);
+    if (open) {
+        frozenGeometryRef.current = { top, height: livePanelHeight };
+    }
+    const effectiveTop = !open && frozenGeometryRef.current ? frozenGeometryRef.current.top : top;
+    const panelHeight = !open && frozenGeometryRef.current ? frozenGeometryRef.current.height : livePanelHeight;
 
     const progress = useSharedValue(0);
     const [mounted, setMounted] = React.useState(open);
@@ -112,6 +123,11 @@ export const FloatingSessionDrawer = React.memo(() => {
             });
         }
     }, [open, progress]);
+    React.useEffect(() => {
+        if (!mounted && !open) {
+            frozenGeometryRef.current = null;
+        }
+    }, [mounted, open]);
 
     const close = React.useCallback(() => setOpen(false), [setOpen]);
     const swipeClose = React.useMemo(() => Gesture.Pan()
@@ -135,7 +151,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                 <Animated.View
                     ref={panelRef}
                     testID="floating-session-drawer"
-                    style={[styles.panel, panelStyle, { top, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}
+                    style={[styles.panel, panelStyle, { top: effectiveTop, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}
                 >
                     <View style={styles.brandRow}>
                         <Image source={APP_LOGO} style={{ width: 24, height: 24, borderRadius: 7 }} />

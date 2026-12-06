@@ -1329,7 +1329,7 @@ export function SessionViewLoaded({
     const usesFloatingMobileDock = !embedded
         && (Platform.OS === 'web'
             || (deviceType === 'phone' && !isRunningOnMac() && !isLandscape));
-    const [bottomDockInset, setBottomDockInset] = React.useState(0);
+    const [bottomDockInset, setBottomDockInset] = React.useState(() => (usesFloatingMobileDock ? 116 : 0));
     const [composerY, setComposerY] = React.useState(0);
     // Offset of the composer card inside AgentInput — the faded status rows
     // above it keep their space, so anchoring to the dock top floats the

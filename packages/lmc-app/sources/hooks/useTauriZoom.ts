@@ -1,7 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { Platform } from 'react-native';
 import { installBrowserLayoutSizing } from '@/utils/browserLayoutViewport';
 import { isTauri } from '@/utils/isTauri';
+
+const useIsomorphicLayoutEffect = Platform.OS === 'web' ? useLayoutEffect : useEffect;
 
 export const DEFAULT_APP_ZOOM = 1.0;
 export const BROWSER_APP_ZOOM = 1.0;
@@ -21,7 +23,7 @@ export function getBrowserAppZoomValue(): string {
 // layout viewport so matchMedia / window.innerWidth change and responsive
 // breakpoints (unistyles etc.) react correctly.
 export function useTauriZoom() {
-    useEffect(() => {
+    useIsomorphicLayoutEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') return;
 
         const inTauri = isTauri();

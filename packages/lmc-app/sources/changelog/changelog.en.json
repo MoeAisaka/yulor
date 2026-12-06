@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.3 — Faster WAN & Mobile Loading (Leaner Initial Bundle, Immutable Caching, Brotli Precompression & Non-Blocking Boot)",
+  "latestTitle": "Yulor 2.1.4 — Fix Sidebar Bottom Jitter on Session Click & Post-Refresh Initial Layout Shift",
   "entries": [
+    {
+      "title": "Yulor 2.1.4 — Fix Sidebar Bottom Jitter on Session Click & Post-Refresh Initial Layout Shift",
+      "summary": "2026-12-06 · Froze floating drawer geometry during its close transition to eliminate bottom search/account bar jitter when switching sessions, and moved Web safe-area probing, account theme/CSS variables, `100dvh` viewport sizing, and bounded cached icon/font warmup ahead of first paint to eliminate post-refresh layout misalignment flashes.",
+      "markdown": "- **Zero Sidebar Bottom Jitter on Session Click**: `FloatingSessionDrawer` now locks its `top` and `panelHeight` throughout its closing animation so unmounting the outgoing `SessionView` (which transiently clears `composer.bottomSpacing` before the incoming session measures) never stretches or bounces the bottom search and account rows.\n- **Zero Post-Refresh Layout Misalignment Flash**:\n  - Synchronously probes Web `env(safe-area-inset-*)` and viewport dimensions before mounting `SafeAreaProvider` so Frame 1 already has accurate insets;\n  - Runs `useTauriZoom` in `useLayoutEffect` so `100dvh` and `--lmc-layout-width` apply before paint;\n  - Synchronously runs `applyPersonalizationImmediately` (updating `Unistyles` themes, sidebar width, reading styles, and `--lmc-*` CSS variables), finishes active locale loading, and warms cached icon/UI fonts within a 180ms cap right after `syncRestore` and before mounting `SidebarNavigator`, plus seeds the mobile floating dock inset so direct `/session/<id>` refreshes land cleanly on Frame 1."
+    },
     {
       "title": "Yulor 2.1.3 — Faster WAN & Mobile Loading (Leaner Initial Bundle, Immutable Caching, Brotli Precompression & Non-Blocking Boot)",
       "summary": "2026-12-06 · End-to-end WAN and mobile load-time optimization: removed Mermaid/Cytoscape, 9 secondary locales, full changelog JSONs, and KaTeX from the eager initial bundle; eliminated Web startup white-screen font/profile blocking; and enabled 1-year immutable caching with Brotli-11/Zstd-19 precompression.",
