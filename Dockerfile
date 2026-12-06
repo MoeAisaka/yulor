@@ -21,6 +21,7 @@ COPY packages/lmc-cli/package.json packages/lmc-cli/
 COPY packages/lmc-wire/package.json packages/lmc-wire/
 
 COPY packages/lmc-app/patches packages/lmc-app/patches
+COPY packages/lmc-app/sources/scripts/prepareWebVendor.mjs packages/lmc-app/sources/scripts/prepareWebVendor.mjs
 COPY packages/lmc-server/prisma packages/lmc-server/prisma
 COPY packages/lmc-cli/scripts packages/lmc-cli/scripts
 COPY packages/lmc-cli/tools packages/lmc-cli/tools
@@ -31,7 +32,8 @@ COPY packages/lmc-wire ./packages/lmc-wire
 COPY packages/lmc-app ./packages/lmc-app
 
 RUN pnpm --filter lmc-wire --fail-if-no-match build
-RUN APP_ENV=production EXPO_PUBLIC_DISABLE_ANALYTICS=1 \
+RUN node packages/lmc-app/sources/scripts/prepareWebVendor.mjs \
+    && APP_ENV=production EXPO_PUBLIC_DISABLE_ANALYTICS=1 \
     pnpm --filter lmc-app exec expo export --platform web --output-dir /srv/web --clear --max-workers 2 \
     && test -f /srv/web/index.html
 
@@ -54,6 +56,7 @@ COPY packages/lmc-cli/package.json packages/lmc-cli/
 COPY packages/lmc-wire/package.json packages/lmc-wire/
 
 COPY packages/lmc-app/patches packages/lmc-app/patches
+COPY packages/lmc-app/sources/scripts/prepareWebVendor.mjs packages/lmc-app/sources/scripts/prepareWebVendor.mjs
 COPY packages/lmc-server/prisma packages/lmc-server/prisma
 COPY packages/lmc-cli/scripts packages/lmc-cli/scripts
 COPY packages/lmc-cli/tools packages/lmc-cli/tools

@@ -33,7 +33,7 @@ jobs:
           elif [ -n "${{ inputs.tag }}" ]; then
             TAG="${{ inputs.tag }}"
           else
-            VER="$(node -e 'console.log(require("./packages/lmc-app/app.config.js").expo.version)')"
+            VER="$(node -e 'const fs=require("fs");const m=fs.readFileSync("./packages/lmc-app/app.config.js","utf8").match(/version:\s*["'\'']([^"'\'']+)["'\'']/);if(!m)process.exit(1);console.log(m[1])')"
             TAG="v${VER}"
           fi
           CLEAN_VER="${TAG#v}"
@@ -93,7 +93,7 @@ jobs:
           elif [ -n "${{ inputs.tag }}" ]; then
             TAG="${{ inputs.tag }}"
           else
-            VER="$(node -e 'console.log(require("./packages/lmc-app/app.config.js").expo.version)')"
+            VER="$(node -e 'const fs=require("fs");const m=fs.readFileSync("./packages/lmc-app/app.config.js","utf8").match(/version:\s*["'\'']([^"'\'']+)["'\'']/);if(!m)process.exit(1);console.log(m[1])')"
             TAG="v${VER}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
