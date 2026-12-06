@@ -1,7 +1,7 @@
 import { APP_REPOSITORY } from '@/brand';
 import { Text } from '@/components/StyledText';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Platform, View, Image as RNImage, ScrollView } from 'react-native';
+import { ActivityIndicator, Platform, View, Image as RNImage, ScrollView } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,7 +11,7 @@ import { layout } from '@/components/layout';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { MOBILE_GLASS_HEADER_HEIGHT } from '@/components/navigation/headerMetrics';
-import { getChangelogEntries, getLatestTitle, setLastViewedTitle } from '@/changelog';
+import { getChangelogEntries, getLatestTitle, loadChangelogData, setLastViewedTitle, type ChangelogEntry } from '@/changelog';
 import {
     parseChangelogEntry,
     parseInlineCodeSegments,
@@ -349,7 +349,8 @@ const ReleaseCard = React.memo(function ReleaseCard({
 
 export default function ChangelogScreen() {
     const { theme } = useUnistyles();
-    const rawEntries = getChangelogEntries();
+    const [rawEntries, setRawEntries] = useState<ChangelogEntry[]>(() => getChangelogEntries());
+    const [loading, setLoading] = useState<boolean>(() => getChangelogEntries().length === 0);
     const safeArea = useSafeAreaInsets();
     const indicatorTopInset = safeArea.top + MOBILE_GLASS_HEADER_HEIGHT;
 
@@ -363,11 +364,36 @@ export default function ChangelogScreen() {
     ));
 
     useEffect(() => {
-        const latestTitle = getLatestTitle();
-        if (latestTitle) {
-            setLastViewedTitle(latestTitle);
+        let cancelled = false;
+        const cachedTitle = getLatestTitle();
+        if (cachedTitle) {
+            setLastViewedTitle(cachedTitle);
         }
+        void loadChangelogData().then((data) => {
+            if (cancelled) return;
+            setRawEntries(data.entries);
+            setLoading(false);
+            if (data.entries[0]) {
+                setExpandedKeys((prev) => (
+                    Object.keys(prev).length > 0 ? prev : { [data.entries[0].title]: true }
+                ));
+            }
+            if (data.latestTitle) {
+                setLastViewedTitle(data.latestTitle);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
     }, []);
+
+    if (loading) {
+        return (
+            <View style={styles.emptyState}>
+                <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+            </View>
+        );
+    }
 
     if (parsedEntries.length === 0) {
         return (

@@ -15,7 +15,7 @@ import { de } from './translations/de';
 import { es } from './translations/es';
 import { ru } from './translations/ru';
 import { getCurrentLanguage, getDateLocale, SUPPORTED_LANGUAGES, SUPPORTED_LANGUAGE_CODES, t } from './index';
-import { getChangelogData } from '@/changelog/parser';
+import { loadChangelogData } from '@/changelog/parser';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -227,7 +227,7 @@ describe('Yulor multi-language localization completeness (11 locales)', () => {
         expect(zhMO.settings.privacyPolicy).toContain('私隱');
     });
 
-    it('registers accurate BCP-47 date locales for all 11 languages and uses English defaults', () => {
+    it('registers accurate BCP-47 date locales for all 11 languages and uses English defaults', async () => {
         expect(SUPPORTED_LANGUAGES['zh-TW'].dateLocale).toBe('zh-TW');
         expect(SUPPORTED_LANGUAGES['zh-HK'].dateLocale).toBe('zh-HK');
         expect(SUPPORTED_LANGUAGES['zh-MO'].dateLocale).toBe('zh-MO');
@@ -242,7 +242,7 @@ describe('Yulor multi-language localization completeness (11 locales)', () => {
         expect(getDateLocale()).toBe('en-US');
         expect(t('lmc.dialogs.usage')).toBe('Dashboard');
 
-        const changelog = getChangelogData();
+        const changelog = await loadChangelogData();
         expect(changelog.entries.length).toBeGreaterThan(0);
         for (const entry of changelog.entries) {
             expect(CJK_RE.test(entry.title)).toBe(false);

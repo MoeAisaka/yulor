@@ -1,5 +1,3 @@
-import katex from 'katex';
-
 export type InlineMathMatch = {
     content: string;
     mode: 'inline' | 'display';
@@ -269,32 +267,6 @@ export function matchInlineMathAt(
     }
 
     return null;
-}
-
-const MAX_RENDER_CACHE = 512;
-const renderCache = new Map<string, string>();
-
-/**
- * Render LaTeX to KaTeX HTML + accessible MathML string (`throwOnError: false`, `trust: false`).
- */
-export function renderMathToHtml(latex: string, displayMode: boolean): string {
-    const key = `${displayMode ? 'D' : 'I'}:${latex}`;
-    const cached = renderCache.get(key);
-    if (cached !== undefined) return cached;
-
-    const html = katex.renderToString(latex, {
-        displayMode,
-        throwOnError: false,
-        strict: 'ignore',
-        trust: false,
-    });
-
-    if (renderCache.size >= MAX_RENDER_CACHE) {
-        const oldest = renderCache.keys().next().value;
-        if (oldest !== undefined) renderCache.delete(oldest);
-    }
-    renderCache.set(key, html);
-    return html;
 }
 
 const LATEX_SYMBOL_MAP: Record<string, string> = {

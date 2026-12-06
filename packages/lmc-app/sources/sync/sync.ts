@@ -53,7 +53,7 @@ import {
     trackPaywallRestored,
 } from '@/track';
 import type { MessageSentSource } from '@/track';
-import { lmcIdentity } from '@/auth/lmcAuth';
+import { getCachedLmcIdentity, lmcIdentity, verifyLmcIdentity } from '@/auth/lmcAuth';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 import { getServerUrl } from './serverConfig';
 import { config } from '@/config';
@@ -3626,7 +3626,21 @@ export async function syncRestore(credentials: AuthCredentials) {
 
 async function syncInit(credentials: AuthCredentials, restore: boolean) {
 
-    const accountId = await lmcIdentity(credentials.token);
+    // Fast-path cached center-verified accountId on restore so returning visits
+    // paint cached sessions immediately with zero blocking WAN round-trip, then
+    // verify identity with the center in the background.
+    const cachedAccountId = restore ? getCachedLmcIdentity(credentials.token) : null;
+    const accountId = cachedAccountId ?? await lmcIdentity(credentials.token);
+    if (cachedAccountId) {
+        void verifyLmcIdentity(credentials.token).then((verification) => {
+            if (verification.ok && verification.id !== cachedAccountId) {
+                console.warn('[sync] Cached accountId changed on verification; reloading to preserve account isolation.');
+                if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+                    window.location.reload();
+                }
+            }
+        });
+    }
     selectAccountPersistence(getServerUrl(), accountId);
     reloadAccountPersistence();
 

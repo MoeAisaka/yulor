@@ -1,6 +1,7 @@
-import { access, copyFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { access, copyFile, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { resolve, join, extname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 const source = resolve(process.argv[2] || 'deploy/lmc/web-build');
 const target = resolve(process.argv[3] || 'deploy/lmc/web');
@@ -46,6 +47,30 @@ for (const { relative, bytes, previous } of manifest) {
 }
 for (const { relative, bytes } of manifest) {
     if (digest(await readFile(join(target, relative))) !== digest(bytes)) throw new Error(`Published asset mismatch: ${relative}`);
+}
+const compressibleExts = new Set(['.js', '.mjs', '.css', '.svg', '.json', '.wasm', '.webmanifest', '.ttf', '.txt']);
+for (const { relative, bytes } of manifest) {
+    if (bytes.length < 1024 || !compressibleExts.has(extname(relative).toLowerCase())) continue;
+    const destination = join(target, relative);
+    const destStat = await stat(destination);
+    const writeSidecarIfNeeded = async (ext, compress) => {
+        const outPath = `${destination}${ext}`;
+        let needs = true;
+        try {
+            const existing = await stat(outPath);
+            if (existing.mtimeMs >= destStat.mtimeMs) needs = false;
+        } catch {
+            // Sidecar not yet present.
+        }
+        if (!needs) return;
+        const compressed = compress();
+        if (compressed.length >= Math.floor(bytes.length * 0.98)) return;
+        const tmp = `${outPath}.${randomUUID()}.tmp`;
+        await writeFile(tmp, compressed);
+        await rename(tmp, outPath);
+    };
+    await writeSidecarIfNeeded('.br', () => brotliCompressSync(bytes, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } }));
+    await writeSidecarIfNeeded('.gz', () => gzipSync(bytes, { level: 9 }));
 }
 try { await copyFile(join(target, 'index.html'), join(target, `index.previous-${Date.now()}.html`)); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }

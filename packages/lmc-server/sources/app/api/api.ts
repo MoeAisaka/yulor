@@ -146,13 +146,33 @@ export async function startApi(opts: StartApiOptions = {}) {
         const injectScript = opts.injectHtmlConfig
             ? `<script>window.__HAPPY_CONFIG__ = ${JSON.stringify(opts.injectHtmlConfig)};</script>`
             : null;
+        const resolvedStaticRoot = (() => {
+            try { return fs.realpathSync(opts.staticDir!); } catch { return path.resolve(opts.staticDir!); }
+        })();
         app.register(fastifyStatic, {
-            root: opts.staticDir,
+            root: resolvedStaticRoot,
             prefix: '/',
             decorateReply: false,
+            cacheControl: false,
             // SPA fallback — if file not found, serve index.html
             wildcard: true,
             index: false,
+            setHeaders: (res, filePath) => {
+                const resolvedFile = (() => {
+                    try { return fs.realpathSync(filePath); } catch { return path.resolve(filePath); }
+                })();
+                const rel = path.relative(resolvedStaticRoot, resolvedFile).split(path.sep).join('/');
+                if (
+                    rel.startsWith('_expo/')
+                    || rel.startsWith('assets/')
+                    || rel.startsWith('fonts/')
+                    || rel.startsWith('vendor/')
+                ) {
+                    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+                } else if (!rel.endsWith('.html')) {
+                    res.setHeader('Cache-Control', 'public, max-age=86400');
+                }
+            },
         });
         const sendIndex = async (request: any, reply: any) => {
             const canonical = canonicalPageRedirect(request.headers.host, request.raw.url || '/', process.env.LMC_PUBLIC_ORIGIN);
@@ -175,7 +195,7 @@ export async function startApi(opts: StartApiOptions = {}) {
             // Don't fall through for API/socket/files paths
             if (request.method !== 'GET') return reply.code(404).send({ error: 'Not found' });
             if (url.startsWith('/v1') || url.startsWith('/v3') || url.startsWith('/socket') ||
-                url.startsWith('/files/') || url.startsWith('/_expo/') || url.startsWith('/assets/') || path.extname(url) !== '' || url.startsWith('/metrics') || url.startsWith('/health')) {
+                url.startsWith('/files/') || url.startsWith('/_expo/') || url.startsWith('/assets/') || url.startsWith('/vendor/') || path.extname(url) !== '' || url.startsWith('/metrics') || url.startsWith('/health')) {
                 return reply.code(404).send({ error: 'Not found' });
             }
             return sendIndex(request, reply);

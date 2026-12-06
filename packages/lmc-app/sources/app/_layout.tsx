@@ -32,6 +32,7 @@ import { AsyncLock } from '@/utils/lock';
 import { useTauriZoom } from '@/hooks/useTauriZoom';
 import { useTauriDrag } from '@/hooks/useTauriDrag';
 import { BrowserNavigationShortcuts } from '@/hooks/useBrowserNavigationShortcuts';
+import { ensureLanguageLoaded, subscribeLanguageLoaded } from '@/text';
 
 export {
     // Catch any errors thrown by the Layout component.
@@ -74,61 +75,44 @@ async function loadFonts() {
             return;
         }
         loaded = true;
-        // Check if running in Tauri
-        const isTauri = Platform.OS === 'web' &&
-            typeof window !== 'undefined' &&
-            (window as any).__TAURI_INTERNALS__ !== undefined;
+        const fontMap = {
+            // Keep existing font
+            SpaceMono: require('@/assets/fonts/SpaceMono-Regular.ttf'),
 
-        if (!isTauri) {
-            // Normal font loading for non-Tauri environments (native and regular web)
-            await Fonts.loadAsync({
-                // Keep existing font
-                SpaceMono: require('@/assets/fonts/SpaceMono-Regular.ttf'),
+            // IBM Plex Sans family
+            'IBMPlexSans-Regular': require('@/assets/fonts/IBMPlexSans-Regular.ttf'),
+            'IBMPlexSans-Italic': require('@/assets/fonts/IBMPlexSans-Italic.ttf'),
+            'IBMPlexSans-SemiBold': require('@/assets/fonts/IBMPlexSans-SemiBold.ttf'),
 
-                // IBM Plex Sans family
-                'IBMPlexSans-Regular': require('@/assets/fonts/IBMPlexSans-Regular.ttf'),
-                'IBMPlexSans-Italic': require('@/assets/fonts/IBMPlexSans-Italic.ttf'),
-                'IBMPlexSans-SemiBold': require('@/assets/fonts/IBMPlexSans-SemiBold.ttf'),
+            // IBM Plex Mono family
+            'IBMPlexMono-Regular': require('@/assets/fonts/IBMPlexMono-Regular.ttf'),
+            'IBMPlexMono-Italic': require('@/assets/fonts/IBMPlexMono-Italic.ttf'),
+            'IBMPlexMono-SemiBold': require('@/assets/fonts/IBMPlexMono-SemiBold.ttf'),
 
-                // IBM Plex Mono family  
-                'IBMPlexMono-Regular': require('@/assets/fonts/IBMPlexMono-Regular.ttf'),
-                'IBMPlexMono-Italic': require('@/assets/fonts/IBMPlexMono-Italic.ttf'),
-                'IBMPlexMono-SemiBold': require('@/assets/fonts/IBMPlexMono-SemiBold.ttf'),
+            // Bricolage Grotesque
+            'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
 
-                // Bricolage Grotesque  
-                'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
+            ...FontAwesome.font,
+        };
 
-                ...FontAwesome.font,
-            });
-        } else {
-            // For Tauri, skip Font Face Observer as fonts are loaded via CSS
-            console.log('Do not wait for fonts to load');
-            (async () => {
-                try {
-                    await Fonts.loadAsync({
-                        // Keep existing font
-                        SpaceMono: require('@/assets/fonts/SpaceMono-Regular.ttf'),
-
-                        // IBM Plex Sans family
-                        'IBMPlexSans-Regular': require('@/assets/fonts/IBMPlexSans-Regular.ttf'),
-                        'IBMPlexSans-Italic': require('@/assets/fonts/IBMPlexSans-Italic.ttf'),
-                        'IBMPlexSans-SemiBold': require('@/assets/fonts/IBMPlexSans-SemiBold.ttf'),
-
-                        // IBM Plex Mono family  
-                        'IBMPlexMono-Regular': require('@/assets/fonts/IBMPlexMono-Regular.ttf'),
-                        'IBMPlexMono-Italic': require('@/assets/fonts/IBMPlexMono-Italic.ttf'),
-                        'IBMPlexMono-SemiBold': require('@/assets/fonts/IBMPlexMono-SemiBold.ttf'),
-
-                        // Bricolage Grotesque  
-                        'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
-
-                        ...FontAwesome.font,
-                    });
-                } catch (e) {
-                    // Ignore
-                }
-            })();
+        if (Platform.OS === 'web') {
+            // Never block first paint on Web/Tauri waiting for 1.4MB of legacy TTF
+            // fonts; browsers paint immediately with system/MiSans fonts and swap in
+            // icon/custom fonts asynchronously once the network settles.
+            const loadInBackground = () => {
+                void Fonts.loadAsync(fontMap).catch(() => {
+                    // Non-fatal on web.
+                });
+            };
+            if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
+                (window as any).requestIdleCallback(loadInBackground, { timeout: 1500 });
+            } else {
+                setTimeout(loadInBackground, 0);
+            }
+            return;
         }
+
+        await Fonts.loadAsync(fontMap);
     });
 }
 
@@ -189,13 +173,20 @@ export default function RootLayout() {
     // Init sequence
     //
     const [initState, setInitState] = React.useState<{ credentials: AuthCredentials | null } | null>(null);
+    const [localeRevision, setLocaleRevision] = React.useState(0);
+    React.useEffect(() => subscribeLanguageLoaded(() => setLocaleRevision((v) => v + 1)), []);
     React.useEffect(() => {
         (async () => {
             try {
-                await loadFonts();
-                await sodium.ready;
+                // On Web loadFonts() schedules background loading and returns immediately;
+                // run sodium init, credential read, and any lazy locale chunk in parallel.
+                const [, , credentials] = await Promise.all([
+                    loadFonts(),
+                    sodium.ready,
+                    TokenStorage.getCredentials(),
+                    ensureLanguageLoaded(),
+                ]);
 
-                let credentials = await TokenStorage.getCredentials();
                 if (credentials) {
                     await syncRestore(credentials);
                 }
@@ -221,6 +212,11 @@ export default function RootLayout() {
     // Sync console output toggle from Dev screen
     const consoleLoggingEnabled = useLocalSetting('consoleLoggingEnabled');
     const preferredLanguage = useSetting('preferredLanguage');
+    React.useEffect(() => {
+        if (preferredLanguage) {
+            void ensureLanguageLoaded(preferredLanguage);
+        }
+    }, [preferredLanguage]);
     const devModeEnabled = __DEV__ || useLocalSetting('devModeEnabled');
     React.useEffect(() => {
         setConsoleOutputEnabled(consoleLoggingEnabled);
@@ -256,7 +252,7 @@ export default function RootLayout() {
                                 <BrowserNavigationShortcuts />
                                 <CommandPaletteProvider>
                                         <HorizontalSafeAreaWrapper>
-                                            <SidebarNavigator key={preferredLanguage ?? 'default'} />
+                                            <SidebarNavigator key={`${preferredLanguage ?? 'default'}:${localeRevision}`} />
                                         </HorizontalSafeAreaWrapper>
                                 </CommandPaletteProvider>
                             </ModalProvider>

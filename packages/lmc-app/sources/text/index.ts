@@ -1,14 +1,5 @@
 import { en, type Translations, type TranslationStructure } from './_default';
 import { zhHans } from './translations/zh-Hans';
-import { zhSG } from './translations/zh-SG';
-import { zhTW } from './translations/zh-TW';
-import { zhHK } from './translations/zh-HK';
-import { zhMO } from './translations/zh-MO';
-import { ja } from './translations/ja';
-import { fr } from './translations/fr';
-import { de } from './translations/de';
-import { es } from './translations/es';
-import { ru } from './translations/ru';
 import { loadSettings } from '@/sync/persistence';
 import { type SupportedLanguage, SUPPORTED_LANGUAGES, SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE } from './_all';
 
@@ -68,27 +59,86 @@ export type { SupportedLanguage } from './_all';
 export { SUPPORTED_LANGUAGES, SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE, getLanguageNativeName, getLanguageEnglishName } from './_all';
 
 /**
- * Translation objects for all supported languages
- * Each language must match the exact structure of the English translations
- * All languages defined in SUPPORTED_LANGUAGES must be imported and included here
+ * Keep default English and Simplified Chinese eager in the initial bundle so
+ * primary visits render synchronously with zero flash, and lazy-load the other
+ * 9 locale bundles on demand to cut ~1.7MB raw JS from the initial web bundle.
  */
-const translations: Record<SupportedLanguage, TranslationStructure> = {
+const loadedTranslations: Partial<Record<SupportedLanguage, TranslationStructure>> = {
     en,
-    // TypeScript enforces that every locale matches TranslationStructure exactly.
     'zh-Hans': zhHans,
-    'zh-SG': zhSG,
-    'zh-TW': zhTW,
-    'zh-HK': zhHK,
-    'zh-MO': zhMO,
-    ja,
-    fr,
-    de,
-    es,
-    ru,
 };
 
-// Compile-time check: ensure all supported languages have translations
-const _typeCheck: Record<SupportedLanguage, TranslationStructure> = translations;
+const lazyLocaleLoaders: Partial<Record<SupportedLanguage, () => Promise<TranslationStructure>>> = {
+    'zh-SG': () => import('./translations/zh-SG').then((m) => m.zhSG),
+    'zh-TW': () => import('./translations/zh-TW').then((m) => m.zhTW),
+    'zh-HK': () => import('./translations/zh-HK').then((m) => m.zhHK),
+    'zh-MO': () => import('./translations/zh-MO').then((m) => m.zhMO),
+    ja: () => import('./translations/ja').then((m) => m.ja),
+    fr: () => import('./translations/fr').then((m) => m.fr),
+    de: () => import('./translations/de').then((m) => m.de),
+    es: () => import('./translations/es').then((m) => m.es),
+    ru: () => import('./translations/ru').then((m) => m.ru),
+};
+
+const pendingLocaleLoads = new Map<SupportedLanguage, Promise<TranslationStructure>>();
+const localeListeners = new Set<() => void>();
+
+function notifyLocaleLoaded(): void {
+    for (const listener of localeListeners) {
+        try {
+            listener();
+        } catch {
+            // Keep sibling listeners isolated.
+        }
+    }
+}
+
+export function subscribeLanguageLoaded(listener: () => void): () => void {
+    localeListeners.add(listener);
+    return () => {
+        localeListeners.delete(listener);
+    };
+}
+
+function resolveFallbackTranslations(lang: SupportedLanguage): TranslationStructure {
+    if (lang.startsWith('zh')) {
+        return zhHans;
+    }
+    return en;
+}
+
+export async function ensureLanguageLoaded(language?: string | null): Promise<SupportedLanguage> {
+    const target: SupportedLanguage = (
+        typeof language === 'string' && language in SUPPORTED_LANGUAGES
+            ? (language as SupportedLanguage)
+            : syncCurrentLanguage()
+    );
+    if (loadedTranslations[target]) {
+        return target;
+    }
+    const loader = lazyLocaleLoaders[target];
+    if (!loader) {
+        return target;
+    }
+    let pending = pendingLocaleLoads.get(target);
+    if (!pending) {
+        pending = loader()
+            .then((bundle) => {
+                loadedTranslations[target] = bundle;
+                pendingLocaleLoads.delete(target);
+                notifyLocaleLoaded();
+                return bundle;
+            })
+            .catch((error) => {
+                pendingLocaleLoads.delete(target);
+                console.warn(`[i18n] Failed to lazy-load locale ${target}:`, error);
+                return resolveFallbackTranslations(target);
+            });
+        pendingLocaleLoads.set(target, pending);
+    }
+    await pending;
+    return target;
+}
 
 //
 // Resolve language (re-synced automatically when account persistence switches or settings save)
@@ -108,13 +158,16 @@ function syncCurrentLanguage(logBoot = false): SupportedLanguage {
     // Deliberately no device-locale detection: a freshly deployed center serves
     // English until someone chooses otherwise, so an operator setting it up sees
     // the same screens as the documentation.
-    const next: SupportedLanguage = pref && pref in translations
+    const next: SupportedLanguage = pref && pref in SUPPORTED_LANGUAGES
         ? (pref as SupportedLanguage)
         : DEFAULT_LANGUAGE;
     const changed = next !== currentLanguage;
     currentLanguage = next;
+    if (!loadedTranslations[next] && lazyLocaleLoaders[next]) {
+        void ensureLanguageLoaded(next);
+    }
     if (logBoot) {
-        if (pref && pref in translations) {
+        if (pref && pref in SUPPORTED_LANGUAGES) {
             console.log(`[i18n] Using preferred language: ${currentLanguage}`);
         } else {
             console.log(`[i18n] No preference stored; using ${DEFAULT_LANGUAGE}`);
@@ -155,8 +208,9 @@ export function t<K extends TranslationKey>(
         : [GetParams<GetValue<Translations, K>>]
 ): string {
     try {
-        // Get current language translations
-        const currentTranslations = translations[syncCurrentLanguage()];
+        // Get current language translations (falling back gracefully during ~30ms lazy chunk load)
+        const activeLanguage = syncCurrentLanguage();
+        const currentTranslations = loadedTranslations[activeLanguage] ?? resolveFallbackTranslations(activeLanguage);
 
         // Navigate to the value using dot notation
         const keys = key.split('.');

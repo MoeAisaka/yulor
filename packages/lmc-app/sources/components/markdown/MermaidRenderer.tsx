@@ -10,6 +10,65 @@ import { t } from '@/text';
 // Tall diagrams scroll inside a capped container instead of taking over the chat
 const MAX_DIAGRAM_HEIGHT = 600;
 
+const MERMAID_VENDOR_URL = '/vendor/mermaid-11.min.js';
+const MERMAID_CDN_FALLBACK_URL = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
+
+let webMermaidPromise: Promise<any> | null = null;
+
+function injectScriptOnce(src: string): Promise<any> {
+    return new Promise((resolve, reject) => {
+        if (typeof window === 'undefined' || typeof document === 'undefined') {
+            reject(new Error('Mermaid web loader requires a DOM environment'));
+            return;
+        }
+        if ((window as any).mermaid) {
+            resolve((window as any).mermaid);
+            return;
+        }
+        const existing = document.querySelector(`script[data-yulor-mermaid-src="${src}"]`) as HTMLScriptElement | null;
+        if (existing) {
+            existing.addEventListener('load', () => resolve((window as any).mermaid), { once: true });
+            existing.addEventListener('error', () => reject(new Error(`Failed to load ${src}`)), { once: true });
+            return;
+        }
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        script.dataset.yulorMermaidSrc = src;
+        script.onload = () => {
+            if ((window as any).mermaid) {
+                resolve((window as any).mermaid);
+            } else {
+                reject(new Error(`Mermaid global missing after loading ${src}`));
+            }
+        };
+        script.onerror = () => {
+            script.remove();
+            reject(new Error(`Failed to load ${src}`));
+        };
+        document.head.appendChild(script);
+    });
+}
+
+/**
+ * Load self-hosted Mermaid UMD bundle on demand when a Mermaid diagram actually
+ * renders, keeping 3MB+ of Cytoscape/D3/Mermaid out of Metro's eager web bundle.
+ */
+function loadWebMermaid(): Promise<any> {
+    if (typeof window !== 'undefined' && (window as any).mermaid) {
+        return Promise.resolve((window as any).mermaid);
+    }
+    if (!webMermaidPromise) {
+        webMermaidPromise = injectScriptOnce(MERMAID_VENDOR_URL)
+            .catch(() => injectScriptOnce(MERMAID_CDN_FALLBACK_URL))
+            .catch((err) => {
+                webMermaidPromise = null;
+                throw err;
+            });
+    }
+    return webMermaidPromise;
+}
+
 // Style for Web platform; background follows the theme — a hardcoded dark
 // block used to sit like a stain in the light theme.
 const webStyle = (backgroundColor: string): any => ({
@@ -42,8 +101,7 @@ export const MermaidRenderer = React.memo((props: {
 
             const renderMermaid = async () => {
                 try {
-                    const mermaidModule: any = await import('mermaid');
-                    const mermaid = mermaidModule.default || mermaidModule;
+                    const mermaid = await loadWebMermaid();
 
                     if (mermaid.initialize) {
                         mermaid.initialize({

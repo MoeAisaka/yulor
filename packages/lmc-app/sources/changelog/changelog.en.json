@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.2 — Consolidate Worker Reports, Notes & Hub Reviews Inside Execution Unit Cards",
+  "latestTitle": "Yulor 2.1.3 — Faster WAN & Mobile Loading (Leaner Initial Bundle, Immutable Caching, Brotli Precompression & Non-Blocking Boot)",
   "entries": [
+    {
+      "title": "Yulor 2.1.3 — Faster WAN & Mobile Loading (Leaner Initial Bundle, Immutable Caching, Brotli Precompression & Non-Blocking Boot)",
+      "summary": "2026-12-06 · End-to-end WAN and mobile load-time optimization: removed Mermaid/Cytoscape, 9 secondary locales, full changelog JSONs, and KaTeX from the eager initial bundle; eliminated Web startup white-screen font/profile blocking; and enabled 1-year immutable caching with Brotli-11/Zstd-19 precompression.",
+      "markdown": "- **Leaner Initial Web Bundle**: Moved Web Mermaid diagrams to an on-demand self-hosted `/vendor/mermaid-11.min.js` loader (eliminating the 3.16MB eager `__common` diagram chunk), and converted 9 secondary locale bundles, historical changelog JSONs, and the KaTeX renderer to lazy on-demand chunks.\n- **Non-Blocking Web Startup**: Deferred legacy `.ttf` font loading on Web until idle so first paint never blocks on ~1.4MB of font downloads; parallelized `libsodium` initialization with credential restore and cached center-verified `accountId` per token fingerprint so returning sessions paint immediately while verifying identity in the background.\n- **Immutable Static Caching & Precompression**: Added `Cache-Control: public, max-age=31536000, immutable` for hashed static paths (`/_expo/*`, `/assets/*`, `/fonts/*`, `/vendor/*`) and build-time Brotli-11 / Zstd-19 / Gzip-9 precompression in the Web publish pipeline so returning visits make zero static revalidation round-trips and cold loads transfer far fewer bytes."
+    },
     {
       "title": "Yulor 2.1.2 — Consolidate Worker Reports, Notes & Hub Reviews Inside Execution Unit Cards",
       "summary": "2026-12-06 · Fixed worker reports spilling outside execution unit cards and splitting Hub turns: matched structured worker reports, in-window messages, and Hub review verdicts are now absorbed directly into their corresponding execution unit card with a crisp collapsed summary and full expandable details.",
@@ -34,7 +39,7 @@
     {
       "title": "Yulor 2.0.96 — Zero-Reflow Live Checklist Expansion & Unified Photo/Video Album Picker",
       "summary": "2026-12-06 · Anchored the live task checklist bar inside a constant collapsed footprint so expanding/collapsing glides upward smoothly without reflowing or jolting the chat transcript; upgraded the `+` sheet media picker to allow selecting both photos and videos/screen recordings directly from the photo library.",
-      "markdown": "- **Zero-Reflow Checklist Expand/Collapse**: Kept a steady `44px` collapsed footprint in normal dock flow while the checklist card expands smoothly upward as an elevated overlay—eliminating `ChatList` inset/flex reflows and transcript jumps on both mobile and desktop PC.\n- **Photo & Video Album Picking**: Updated `useImagePicker` to pass `mediaTypes: ['images', 'videos']`, route video assets through the large-file attachment size limit without JPEG conversion, show a dedicated video icon in `AgentInputAttachmentStrip`, and relabel the `+` sheet card to `Media` (`照片/视频`) alongside `Files` (`文件`)."
+      "markdown": "- **Zero-Reflow Checklist Expand/Collapse**: Kept a steady `44px` collapsed footprint in normal dock flow while the checklist card expands smoothly upward as an elevated overlay—eliminating `ChatList` inset/flex reflows and transcript jumps on both mobile and desktop PC.\n- **Photo & Video Album Picking**: Updated `useImagePicker` to pass `mediaTypes: ['images', 'videos']`, route video assets through the large-file attachment size limit without JPEG conversion, show a dedicated video icon in `AgentInputAttachmentStrip`, and relabel the `+` sheet card to `Media` alongside `Files`."
     },
     {
       "title": "Yulor 2.0.95 — Smooth Expand/Collapse Motion on Live Task Checklist Bar",

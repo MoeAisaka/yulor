@@ -39,8 +39,88 @@ export async function lmcRestore(): Promise<AuthCredentials | null> {
     return result.json();
 }
 export async function lmcLogout(): Promise<void> {
+    clearCachedLmcIdentity();
     const result=await fetch(`${getServerUrl()}/v1/lmc/logout`,{method:'POST',credentials:'same-origin'});
     if(!result.ok)throw new Error(t('lmc.login.signOutFailed'));
+}
+
+const CACHED_IDENTITY_STORAGE_KEY = 'lmc.cachedIdentity.v1';
+
+/** Non-reversible short fingerprint so the raw bearer token is never stored alongside the cached accountId. */
+function tokenFingerprint(token: string): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x811c9dc5;
+    for (let i = 0; i < token.length; i += 1) {
+        const c = token.charCodeAt(i);
+        h1 ^= c;
+        h1 = Math.imul(h1, 0x01000193) >>> 0;
+        h2 ^= (c + i) & 0xff;
+        h2 = Math.imul(h2, 0x01000193) >>> 0;
+    }
+    return `${token.length.toString(36)}:${h1.toString(16)}:${h2.toString(16)}`;
+}
+
+export function getCachedLmcIdentity(token: string): string | null {
+    if (typeof localStorage === 'undefined' || !token) return null;
+    try {
+        const raw = localStorage.getItem(CACHED_IDENTITY_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { serverUrl?: unknown; fp?: unknown; id?: unknown };
+        if (
+            parsed.serverUrl === getServerUrl()
+            && parsed.fp === tokenFingerprint(token)
+            && typeof parsed.id === 'string'
+            && parsed.id.length > 0
+        ) {
+            return parsed.id;
+        }
+    } catch {
+        // Ignore corrupt/restricted storage.
+    }
+    return null;
+}
+
+export function cacheLmcIdentity(token: string, accountId: string): void {
+    if (typeof localStorage === 'undefined' || !token || !accountId) return;
+    try {
+        localStorage.setItem(CACHED_IDENTITY_STORAGE_KEY, JSON.stringify({
+            serverUrl: getServerUrl(),
+            fp: tokenFingerprint(token),
+            id: accountId,
+        }));
+    } catch {
+        // Ignore storage quota/privacy mode errors.
+    }
+}
+
+export function clearCachedLmcIdentity(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        localStorage.removeItem(CACHED_IDENTITY_STORAGE_KEY);
+    } catch {
+        // Ignore storage errors.
+    }
+}
+
+export async function verifyLmcIdentity(token: string): Promise<{ ok: true; id: string } | { ok: false; expired: boolean }> {
+    try {
+        const result = await fetch(`${getServerUrl()}/v1/account/profile`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+        if (result.status === 401 || result.status === 403) {
+            clearCachedLmcIdentity();
+            return { ok: false, expired: true };
+        }
+        if (!result.ok) {
+            return { ok: false, expired: false };
+        }
+        const profile = await result.json();
+        if (typeof profile.id !== 'string' || !profile.id) {
+            return { ok: false, expired: false };
+        }
+        cacheLmcIdentity(token, profile.id);
+        return { ok: true, id: profile.id };
+    } catch {
+        return { ok: false, expired: false };
+    }
 }
 
 /** Account identity comes from our authenticated center, never from token internals. */
@@ -49,5 +129,6 @@ export async function lmcIdentity(token: string): Promise<string> {
     if(!result.ok)throw new Error(t('lmc.login.expired'));
     const profile=await result.json();
     if(typeof profile.id!=='string'||!profile.id)throw new Error(t('lmc.login.invalidAccount'));
+    cacheLmcIdentity(token, profile.id);
     return profile.id;
 }

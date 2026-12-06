@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { latexToPlainText, renderMathToHtml } from './mathUtils';
+import { latexToPlainText } from './mathUtils';
+import { renderMathToHtml } from './katexRenderer';
 
 describe('mathUtils - KaTeX HTML rendering and plain-text fallback', () => {
     it('renders the 609cm CJK + underbrace display equation without KaTeX errors', () => {
