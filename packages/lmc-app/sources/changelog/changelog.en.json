@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.10 — Unified Lucide 1.75px Pure-SVG Icon System & Authentic Marketplace Brand Marks",
+  "latestTitle": "Yulor 2.1.11 — Unified Status Summary Strip Across All 4 Marketplace Tabs",
   "entries": [
+    {
+      "title": "Yulor 2.1.11 — Unified Status Summary Strip Across All 4 Marketplace Tabs",
+      "summary": "2026-12-06 · Added a consistent single-line status summary strip directly beneath the underline tab bar across MCP, Skills, Workflows, and Pinned Contexts to eliminate vertical layout jumps when switching tabs, and kept mobile status filters visible on empty results.",
+      "markdown": "- **Consistent 4-Tab Status Strip**: Anchored a matched lightweight status line with Lucide `1.75px` iconography directly below the underline tabs for `MCP` (active count, pending config warning, auto-mount hint), `Skills` (active count & task auto-apply hint), `Workflows` (active count & `/` composer trigger hint), and `Contexts` (active count & estimated session tokens), keeping vertical rhythm identical across every tab.\n- **Persistent Mobile Filter Bar on Empty Matches**: Kept the compact section header and status filter row rendered when a filter yields zero items on mobile so users can always switch back with one tap."
+    },
     {
       "title": "Yulor 2.1.10 — Unified Lucide 1.75px Pure-SVG Icon System & Authentic Marketplace Brand Marks",
       "summary": "2026-12-06 · Replaced mixed legacy icon-font glyphs across Yulor's core surfaces with a zero-dependency `YulorIcon` pure-SVG library (Lucide 24x24 geometry, consistent 1.75px rounded strokes), fixed `run_command` timeline tool categorization, and upgraded Capability Marketplace icons to authentic vector brand marks.",

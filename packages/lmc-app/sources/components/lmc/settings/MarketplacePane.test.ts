@@ -323,9 +323,10 @@ describe('MarketplacePane', () => {
             tree = create(React.createElement(MarketplacePane, {}));
         });
 
-        // Installed icon rail + 4 underline category tabs (mcp / skill / workflow / context)
+        // Installed icon rail + 4 underline category tabs (mcp / skill / workflow / context) + unified summary strip
         expect(tree.root.findAllByProps({ testID: 'marketplace-installed-rail' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-kind-tabs' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-kind-summary-strip' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-mcp' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-skill' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-workflow' })).toHaveLength(1);
@@ -378,11 +379,20 @@ describe('MarketplacePane', () => {
         expect(allText()).toContain('PROD_SSH');
         expect(allText()).toContain('ssh prod-jump');
 
-        // Switch to Workflows tab and verify /daily-recap renders cleanly
+        // Switch to Skills tab and verify unified Skills summary strip renders cleanly
+        await act(async () => {
+            tree.root.findByProps({ testID: 'marketplace-tab-skill' }).props.onPress();
+        });
+        expect(tree.root.findAllByProps({ testID: 'marketplace-kind-summary-strip' })).toHaveLength(1);
+        expect(allText()).toContain('Skills 技能');
+
+        // Switch to Workflows tab and verify /daily-recap + unified Workflows summary strip renders cleanly
         await act(async () => {
             tree.root.findByProps({ testID: 'marketplace-tab-workflow' }).props.onPress();
         });
+        expect(tree.root.findAllByProps({ testID: 'marketplace-kind-summary-strip' })).toHaveLength(1);
         expect(allText()).toContain('/daily-recap');
+        expect(allText()).toContain('快捷工作流');
 
         // Switch to Contexts tab and verify Pinned Context + token estimate renders cleanly
         await act(async () => {

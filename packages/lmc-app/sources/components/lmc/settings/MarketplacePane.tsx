@@ -140,6 +140,55 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         return { count: active.length, tokens: summary?.contextEstimatedTokens ?? tokens };
     }, [items, summary?.contextEstimatedTokens]);
 
+    const kindSummary = React.useMemo(() => {
+        const kindItems = visibleItemsAllKinds.filter((i) => i.kind === kindTab);
+        const enabledCount = kindItems.filter((i) => i.enabled).length;
+        const totalCount = kindItems.length;
+        if (kindTab === 'context') {
+            return {
+                icon: 'gauge' as const,
+                warn: activeContextStats.tokens > 4000,
+                testID: 'marketplace-context-budget-strip',
+                text: zh
+                    ? `已开启 ${activeContextStats.count} 项固定上下文 · 预计每次会话注入约 ~${activeContextStats.tokens.toLocaleString()} tokens`
+                    : `${activeContextStats.count} active pinned contexts · est. ~${activeContextStats.tokens.toLocaleString()} tokens per session`,
+            };
+        }
+        if (kindTab === 'mcp') {
+            const pendingConfig = kindItems.filter((i) => i.enabled && i.missingRequiredFields.length > 0).length;
+            return {
+                icon: 'blocks-plus' as const,
+                warn: pendingConfig > 0,
+                testID: 'marketplace-kind-summary-strip',
+                text: pendingConfig > 0
+                    ? (zh
+                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP 连接器 · ${pendingConfig} 项待补全配置`
+                        : `${enabledCount} of ${totalCount} MCP connectors active · ${pendingConfig} need setup`)
+                    : (zh
+                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP 连接器 · 新会话自动挂载`
+                        : `${enabledCount} of ${totalCount} MCP connectors active · Auto-mounted in new sessions`),
+            };
+        }
+        if (kindTab === 'skill') {
+            return {
+                icon: 'sparkles' as const,
+                warn: false,
+                testID: 'marketplace-kind-summary-strip',
+                text: zh
+                    ? `已开启 ${enabledCount} / ${totalCount} 项 Skills 技能 · 按场景自动调用`
+                    : `${enabledCount} of ${totalCount} skills active · Auto-applied by task context`,
+            };
+        }
+        return {
+            icon: 'zap' as const,
+            warn: false,
+            testID: 'marketplace-kind-summary-strip',
+            text: zh
+                ? `已开启 ${enabledCount} / ${totalCount} 项快捷工作流 · 输入框键入 / 一键触发`
+                : `${enabledCount} of ${totalCount} workflows active · Type / in composer to trigger`,
+        };
+    }, [visibleItemsAllKinds, kindTab, activeContextStats, zh]);
+
     const hasLockedInCurrentTab = React.useMemo(
         () => visibleItemsAllKinds.some((i) => i.kind === kindTab && i.locked),
         [visibleItemsAllKinds, kindTab],
@@ -1072,39 +1121,36 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             >
                 <View testID="marketplace-scroll-controls" style={{ gap: isCompact ? 13 : 15 }}>
                     {installedRailNode}
-                    {underlineTabsNode}
-                </View>
-
-                {kindTab === 'context' ? (
-                    <View
-                        testID="marketplace-context-budget-strip"
-                        style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 7,
-                            paddingVertical: 2,
-                        }}
-                    >
-                        <YulorIcon
-                            name="gauge"
-                            size={14}
-                            color={activeContextStats.tokens > 4000 ? '#D97706' : colors.tertiary}
-                        />
-                        <Text
+                    <View style={{ gap: isCompact ? 9 : 10 }}>
+                        {underlineTabsNode}
+                        <View
+                            testID={kindSummary.testID}
                             style={{
-                                fontSize: 12,
-                                lineHeight: 17,
-                                color: activeContextStats.tokens > 4000 ? '#D97706' : theme.colors.textSecondary,
-                                flex: 1,
-                                ...Typography.default(),
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 7,
+                                paddingVertical: 1,
                             }}
                         >
-                            {zh
-                                ? `已开启 ${activeContextStats.count} 项固定上下文 · 预计每次会话注入约 ~${activeContextStats.tokens.toLocaleString()} tokens`
-                                : `${activeContextStats.count} active pinned contexts · est. ~${activeContextStats.tokens.toLocaleString()} tokens per session`}
-                        </Text>
+                            <YulorIcon
+                                name={kindSummary.icon}
+                                size={14}
+                                color={kindSummary.warn ? '#D97706' : colors.tertiary}
+                            />
+                            <Text
+                                style={{
+                                    fontSize: 12,
+                                    lineHeight: 17,
+                                    color: kindSummary.warn ? '#D97706' : theme.colors.textSecondary,
+                                    flex: 1,
+                                    ...Typography.default(),
+                                }}
+                            >
+                                {kindSummary.text}
+                            </Text>
+                        </View>
                     </View>
-                ) : null}
+                </View>
 
                 {loading && !loaded ? (
                     <View style={{ paddingVertical: 44, alignItems: 'center', gap: 8 }}>
@@ -1126,10 +1172,20 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         </Pressable>
                     </View>
                 ) : filteredItems.length === 0 ? (
-                    <View style={{ paddingVertical: 40, alignItems: 'center' }}>
-                        <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
-                            {zh ? '没有匹配的能力项，试试切换分类或自定义添加。' : 'No matching capabilities found.'}
-                        </Text>
+                    <View style={{ gap: isCompact ? 4 : 6 }}>
+                        {isCompact ? (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                    {kindTabLabel(kindTab)}
+                                </Text>
+                                {renderFilterTextRow()}
+                            </View>
+                        ) : null}
+                        <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                                {zh ? '没有匹配的能力项，试试切换分类或自定义添加。' : 'No matching capabilities found.'}
+                            </Text>
+                        </View>
                     </View>
                 ) : shouldGroupMcp && coreMcps.length > 0 && ecosystemMcps.length > 0 ? (
                     <View style={{ gap: isCompact ? 16 : 18 }}>
