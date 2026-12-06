@@ -1,12 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import packageJson from '../../package.json';
 import { findAgyBin } from './constants';
 import { buildAgyAcpArgs } from './cliArgs';
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
-
-const require = createRequire(import.meta.url);
-const packageJson = require('../../package.json') as { version?: string };
 
 const VALID_CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DEFAULT_FORK_TIMEOUT_MS = 20_000;
