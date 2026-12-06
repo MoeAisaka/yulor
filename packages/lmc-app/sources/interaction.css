@@ -447,3 +447,54 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
         transform: none !important;
     }
 }
+
+/* Smooth collapsible LiveStepChecklistBar (CSS grid 0fr <-> 1fr), chevron rotation, and progress hairline. */
+[data-yulor-checklist-body] {
+    display: grid !important;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 220ms var(--yulor-interaction-ease);
+}
+[data-yulor-checklist-body][data-collapsed="true"] {
+    grid-template-rows: 0fr;
+}
+[data-yulor-checklist-inner] {
+    min-height: 0;
+    overflow: hidden;
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    transition:
+        opacity 180ms var(--yulor-interaction-ease),
+        transform 220ms var(--yulor-interaction-ease);
+}
+[data-yulor-checklist-body][data-collapsed="true"] [data-yulor-checklist-inner] {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+    pointer-events: none;
+}
+[data-yulor-checklist-chevron] {
+    transform: rotate(0deg);
+    transition: transform 220ms var(--yulor-interaction-ease);
+}
+[data-yulor-checklist-chevron][data-collapsed="true"] {
+    transform: rotate(180deg);
+}
+[data-yulor-checklist-fill] {
+    transition: width 260ms var(--yulor-interaction-ease);
+}
+html[data-lmc-motion="gentle"] [data-yulor-checklist-inner] {
+    transform: none !important;
+}
+html[data-lmc-motion="off"] [data-yulor-checklist-body],
+html[data-lmc-motion="off"] [data-yulor-checklist-inner],
+html[data-lmc-motion="off"] [data-yulor-checklist-chevron],
+html[data-lmc-motion="off"] [data-yulor-checklist-fill] {
+    transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    [data-yulor-checklist-body],
+    [data-yulor-checklist-inner],
+    [data-yulor-checklist-chevron],
+    [data-yulor-checklist-fill] {
+        transition: none !important;
+    }
+}

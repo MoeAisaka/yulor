@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.94 — Land Root URL on New Session & Far-Opposite Touch Selection Dock",
+  "latestTitle": "Yulor 2.0.95 — Smooth Expand/Collapse Motion on Live Task Checklist Bar",
   "entries": [
+    {
+      "title": "Yulor 2.0.95 — Smooth Expand/Collapse Motion on Live Task Checklist Bar",
+      "summary": "2026-12-06 · Added smooth height, opacity, subtle vertical slide, 180° chevron rotation, and progress-hairline transitions to the live task checklist bar above the composer, honoring reduced-motion preferences.",
+      "markdown": "- **Smooth Expand/Collapse for Live Step Checklist**: Upgraded `LiveStepChecklistBar` with zero-jitter CSS Grid `0fr ↔ 1fr` height transitions + subtle fade/slide on Web (Reanimated on native), smooth 180° chevron rotation, and gliding top progress hairline updates, fully honoring gentle/off/reduced-motion settings."
+    },
     {
       "title": "Yulor 2.0.94 — Land Root URL on New Session & Far-Opposite Touch Selection Dock",
       "summary": "2026-12-06 · Opening the root workspace URL (`/`) now lands cleanly on `/new` instead of jumping into a previous session; touch selection toolbars now dock at the far opposite viewport edge (thumb zone above the composer/queue, or below the header for bottom selections) so they never overlap iOS/Android native callouts even when iOS flips its callout below top-edge selections.",
