@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.8 — Redesigned Capability Marketplace: Brand Squircle Rail, Zero-Box Grid & Unified Detail Sheet",
+  "latestTitle": "Yulor 2.1.9 — Sculpted Inline Task Checklist Card with Live SVG Ring & Connected Progress Spine",
   "entries": [
+    {
+      "title": "Yulor 2.1.9 — Sculpted Inline Task Checklist Card with Live SVG Ring & Connected Progress Spine",
+      "summary": "2026-12-06 · Upgraded the inline task checklist card (LiveStepChecklistBar) with a tactile light/dark elevated surface, live SVG progress ring, connected vertical timeline spine, breathing active-step highlight capsule, and integrated tabular progress pill.",
+      "markdown": "- **Tactile Elevated Surface**: Replaced the flat 1px wireframe box and rigid top bar with a 16px rounded sculpted card featuring subtle light/dark vertical sheen, contact + ambient elevation, and crisp top rim highlight.\n- **Live SVG Header Ring & Integrated Pill**: Replaced the generic checkbox icon with a 20px SVG circular progress ring (spinning arc when active at 0%, animated stroke progress, and high-contrast completed/failed badges) paired with a compact progress bar and tabular-nums counter pill.\n- **Connected Vertical Spine & Active Focus**: Aligned step nodes along a 1.5px vertical progress rail optically centered with the header ring; active steps stand out with a soft tinted capsule, breathing pulse halo, and subtle Active label while respecting reduced-motion preferences."
+    },
     {
       "title": "Yulor 2.1.8 — Redesigned Capability Marketplace: Brand Squircle Rail, Zero-Box Grid & Unified Detail Sheet",
       "summary": "2026-12-06 · Overhauled the Capability Marketplace with bespoke light/dark vector brand Squircle icons, a cross-category Enabled icon rail, minimalist underline category tabs, a zero-box 2-column desktop / hairline mobile list, a unified progressive-disclosure detail sheet, and a single floating mobile search capsule.",

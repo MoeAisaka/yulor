@@ -504,7 +504,31 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
     transform: rotate(180deg);
 }
 [data-yulor-checklist-fill] {
-    transition: width 260ms var(--yulor-interaction-ease);
+    transition: width 280ms var(--yulor-interaction-ease);
+}
+[data-yulor-checklist-arc="true"] {
+    transition: stroke-dashoffset 320ms var(--yulor-interaction-ease);
+}
+@keyframes yulor-checklist-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+@keyframes yulor-step-pulse {
+    0%, 100% {
+        transform: scale(1);
+        opacity: 0.92;
+    }
+    50% {
+        transform: scale(1.24);
+        opacity: 0.42;
+    }
+}
+[data-yulor-checklist-spin="true"] {
+    animation: yulor-checklist-spin 1.35s linear infinite;
+    transform-origin: center;
+}
+[data-yulor-step-pulse="true"] {
+    animation: yulor-step-pulse 1.9s ease-in-out infinite;
 }
 html[data-lmc-motion="gentle"] [data-yulor-collapsible-inner="true"],
 html[data-lmc-motion="gentle"] [data-yulor-checklist-inner] {
@@ -516,8 +540,12 @@ html[data-lmc-motion="off"] [data-yulor-chevron="true"],
 html[data-lmc-motion="off"] [data-yulor-checklist-body],
 html[data-lmc-motion="off"] [data-yulor-checklist-inner],
 html[data-lmc-motion="off"] [data-yulor-checklist-chevron],
-html[data-lmc-motion="off"] [data-yulor-checklist-fill] {
+html[data-lmc-motion="off"] [data-yulor-checklist-fill],
+html[data-lmc-motion="off"] [data-yulor-checklist-arc="true"],
+html[data-lmc-motion="off"] [data-yulor-checklist-spin="true"],
+html[data-lmc-motion="off"] [data-yulor-step-pulse="true"] {
     transition: none !important;
+    animation: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
     [data-yulor-collapsible="true"],
@@ -526,7 +554,11 @@ html[data-lmc-motion="off"] [data-yulor-checklist-fill] {
     [data-yulor-checklist-body],
     [data-yulor-checklist-inner],
     [data-yulor-checklist-chevron],
-    [data-yulor-checklist-fill] {
+    [data-yulor-checklist-fill],
+    [data-yulor-checklist-arc="true"],
+    [data-yulor-checklist-spin="true"],
+    [data-yulor-step-pulse="true"] {
         transition: none !important;
+        animation: none !important;
     }
 }

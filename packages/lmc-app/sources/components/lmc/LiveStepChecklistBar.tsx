@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Svg, { Circle, Path } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
@@ -15,6 +15,126 @@ export interface LiveStepChecklistBarProps {
     defaultCollapsed?: boolean;
 }
 
+const RING_SIZE = 20;
+const RING_STROKE = 2.1;
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function ChecklistHeaderRing({
+    ratio,
+    isAllDone,
+    hasFailed,
+    isRunning,
+    dark,
+    accentColor,
+    doneColor,
+    failedColor,
+    trackColor,
+}: {
+    ratio: number;
+    isAllDone: boolean;
+    hasFailed: boolean;
+    isRunning: boolean;
+    dark: boolean;
+    accentColor: string;
+    doneColor: string;
+    failedColor: string;
+    trackColor: string;
+}) {
+    if (isAllDone) {
+        return (
+            <View
+                testID="live-step-header-ring"
+                style={{
+                    width: RING_SIZE,
+                    height: RING_SIZE,
+                    borderRadius: RING_SIZE / 2,
+                    backgroundColor: doneColor,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                }}
+            >
+                <Svg viewBox="0 0 16 16" width={12} height={12} fill="none">
+                    <Path
+                        d="M3.5 8.2L6.6 11.3L12.6 4.8"
+                        stroke={dark ? '#07170E' : '#FFFFFF'}
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                    />
+                </Svg>
+            </View>
+        );
+    }
+
+    if (hasFailed) {
+        return (
+            <View
+                testID="live-step-header-ring"
+                style={{
+                    width: RING_SIZE,
+                    height: RING_SIZE,
+                    borderRadius: RING_SIZE / 2,
+                    backgroundColor: failedColor,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                }}
+            >
+                <Svg viewBox="0 0 16 16" width={11} height={11} fill="none">
+                    <Path
+                        d="M8 4.4V8.8M8 11.4H8.01"
+                        stroke="#FFFFFF"
+                        strokeWidth={2.1}
+                        strokeLinecap="round"
+                    />
+                </Svg>
+            </View>
+        );
+    }
+
+    const showSpinningArc = isRunning && ratio <= 0;
+    const effectiveRatio = showSpinningArc ? 0.28 : Math.max(0.08, Math.min(1, ratio));
+    const dashOffset = RING_CIRCUMFERENCE * (1 - effectiveRatio);
+
+    return (
+        <View
+            testID="live-step-header-ring"
+            {...(Platform.OS === 'web' && showSpinningArc ? { dataSet: { yulorChecklistSpin: 'true' } } : {})}
+            style={{
+                width: RING_SIZE,
+                height: RING_SIZE,
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+            }}
+        >
+            <Svg viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`} width={RING_SIZE} height={RING_SIZE} fill="none">
+                <Circle
+                    cx={RING_SIZE / 2}
+                    cy={RING_SIZE / 2}
+                    r={RING_RADIUS}
+                    stroke={trackColor}
+                    strokeWidth={RING_STROKE}
+                />
+                <Circle
+                    cx={RING_SIZE / 2}
+                    cy={RING_SIZE / 2}
+                    r={RING_RADIUS}
+                    stroke={accentColor}
+                    strokeWidth={RING_STROKE}
+                    strokeLinecap="round"
+                    strokeDasharray={`${RING_CIRCUMFERENCE} ${RING_CIRCUMFERENCE}`}
+                    strokeDashoffset={dashOffset}
+                    transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`}
+                    {...(Platform.OS === 'web' ? ({ 'data-yulor-checklist-arc': 'true' } as any) : {})}
+                />
+            </Svg>
+        </View>
+    );
+}
+
 export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     checklist,
     defaultCollapsed = false,
@@ -25,6 +145,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const [collapsed, setCollapsed] = React.useState(defaultCollapsed);
 
     const isAllDone = checklist.allTerminal && !checklist.hasFailed;
+    const isRunning = Boolean(checklist.inProgressStep) && !checklist.allTerminal;
     const progressRatio = checklist.totalCount > 0
         ? Math.min(1, Math.max(0, checklist.completedCount / checklist.totalCount))
         : 0;
@@ -36,22 +157,66 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
         : (zh ? '任务进度' : 'Task steps');
 
     const doneColor = theme.dark ? '#4ADE80' : '#16A34A';
-    const progressFillColor = checklist.hasFailed
-        ? theme.colors.textDestructive
-        : isAllDone
-            ? doneColor
-            : colors.brandInk;
+    const doneSoftBg = theme.dark ? 'rgba(74, 222, 128, 0.17)' : 'rgba(22, 163, 74, 0.13)';
+    const failedColor = theme.colors.textDestructive;
+    const failedSoftBg = theme.dark ? 'rgba(248, 113, 113, 0.16)' : 'rgba(220, 38, 38, 0.11)';
+    const accentColor = colors.brandInk;
+    const progressFillColor = checklist.hasFailed ? failedColor : isAllDone ? doneColor : accentColor;
 
-    const surfaceBg = theme.colors.processSurface;
-    const borderColor = theme.colors.processGroupBorder;
-    const badgeBg = theme.dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.05)';
-    const activeHaloBg = theme.dark ? 'rgba(96, 165, 250, 0.22)' : 'rgba(0, 96, 240, 0.13)';
+    // Tactile elevated surface — intentionally distinct from the borderless tool log above it
+    // and harmonized with the sculptural composer card below it.
+    const cardBg = theme.dark ? '#1B1D23' : '#FFFFFF';
+    const cardBorder = checklist.hasFailed
+        ? (theme.dark ? 'rgba(248, 113, 113, 0.24)' : 'rgba(220, 38, 38, 0.18)')
+        : isAllDone
+            ? (theme.dark ? 'rgba(74, 222, 128, 0.18)' : 'rgba(22, 163, 74, 0.15)')
+            : (theme.dark ? 'rgba(255, 255, 255, 0.095)' : 'rgba(15, 23, 42, 0.075)');
+    const cardWebSurface = Platform.OS === 'web'
+        ? ({
+            backgroundImage: theme.dark
+                ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.048) 0%, rgba(255, 255, 255, 0.018) 100%)'
+                : 'linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%)',
+            boxShadow: theme.dark
+                ? '0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.07)'
+                : '0 1px 2px rgba(15, 23, 42, 0.045), 0 6px 20px rgba(15, 23, 42, 0.048), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+        } as any)
+        : {
+            shadowColor: '#0F172A',
+            shadowOffset: { width: 0, height: 3 },
+            shadowOpacity: theme.dark ? 0.32 : 0.06,
+            shadowRadius: 10,
+            elevation: 2,
+        };
+
+    const ringTrackColor = theme.dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.09)';
+    const dividerColor = theme.dark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.055)';
+    const pillBg = theme.dark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.042)';
+    const chevronBg = theme.dark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.038)';
+    const activeRowBg = theme.dark ? 'rgba(96, 165, 250, 0.105)' : 'rgba(0, 96, 240, 0.048)';
+    const failedRowBg = theme.dark ? 'rgba(248, 113, 113, 0.11)' : 'rgba(220, 38, 38, 0.05)';
+    const activeHaloBg = theme.dark ? 'rgba(96, 165, 250, 0.28)' : 'rgba(0, 96, 240, 0.18)';
+    const pendingRingStroke = theme.dark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(15, 23, 42, 0.20)';
+    const spineIdle = theme.dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.09)';
+    const spineDone = theme.dark ? 'rgba(74, 222, 128, 0.36)' : 'rgba(22, 163, 74, 0.30)';
+    const spineActive = theme.dark ? 'rgba(96, 165, 250, 0.34)' : 'rgba(0, 96, 240, 0.25)';
+
+    const steps = checklist.steps;
 
     const renderStepRow = (step: LiveStepItem, index: number) => {
         const isDone = step.status === 'done';
         const isInProgress = step.status === 'in_progress';
         const isFailed = step.status === 'failed';
         const isSkipped = step.status === 'skipped';
+        const prevStep = index > 0 ? steps[index - 1] : null;
+        const hasPrev = index > 0;
+        const hasNext = index < steps.length - 1;
+
+        const topSpineColor = prevStep?.status === 'done'
+            ? (isDone ? spineDone : isInProgress ? spineActive : spineIdle)
+            : spineIdle;
+        const bottomSpineColor = isDone
+            ? (steps[index + 1]?.status === 'done' ? spineDone : steps[index + 1]?.status === 'in_progress' ? spineActive : spineIdle)
+            : spineIdle;
 
         return (
             <View
@@ -59,63 +224,173 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                 testID={`live-step-row-${index}`}
                 style={{
                     flexDirection: 'row',
-                    alignItems: 'flex-start',
-                    gap: 8,
-                    minHeight: 20,
-                    paddingVertical: 2,
+                    alignItems: 'stretch',
+                    gap: 10,
+                    paddingHorizontal: 7,
+                    borderRadius: 10,
+                    backgroundColor: isInProgress
+                        ? activeRowBg
+                        : isFailed
+                            ? failedRowBg
+                            : 'transparent',
                 }}
             >
-                <View style={{ width: 16, height: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                    {isDone ? (
-                        <Ionicons name="checkmark-circle" size={15} color={doneColor} />
-                    ) : isInProgress ? (
-                        <View
-                            style={{
-                                width: 14,
-                                height: 14,
-                                borderRadius: 7,
-                                backgroundColor: activeHaloBg,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                            }}
-                        >
+                {/* Connected vertical progress spine + bespoke status node */}
+                <View style={{ width: 18, alignItems: 'center', flexShrink: 0 }}>
+                    <View
+                        style={{
+                            width: 1.5,
+                            height: isInProgress || isFailed ? 8 : 6,
+                            backgroundColor: hasPrev ? topSpineColor : 'transparent',
+                        }}
+                    />
+                    <View style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}>
+                        {isDone ? (
                             <View
                                 style={{
-                                    width: 6.5,
-                                    height: 6.5,
-                                    borderRadius: 3.25,
-                                    backgroundColor: colors.brandInk,
+                                    width: 16,
+                                    height: 16,
+                                    borderRadius: 8,
+                                    backgroundColor: doneSoftBg,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}
+                            >
+                                <Svg viewBox="0 0 16 16" width={10.5} height={10.5} fill="none">
+                                    <Path
+                                        d="M3.4 8.3L6.6 11.4L12.6 4.8"
+                                        stroke={doneColor}
+                                        strokeWidth={2.2}
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                    />
+                                </Svg>
+                            </View>
+                        ) : isInProgress ? (
+                            <View style={{ width: 16, height: 16, alignItems: 'center', justifyContent: 'center' }}>
+                                <View
+                                    {...(Platform.OS === 'web' ? { dataSet: { yulorStepPulse: 'true' } } : {})}
+                                    style={{
+                                        position: 'absolute',
+                                        width: 16,
+                                        height: 16,
+                                        borderRadius: 8,
+                                        backgroundColor: activeHaloBg,
+                                    }}
+                                />
+                                <View
+                                    style={{
+                                        width: 7,
+                                        height: 7,
+                                        borderRadius: 3.5,
+                                        backgroundColor: accentColor,
+                                    }}
+                                />
+                            </View>
+                        ) : isFailed ? (
+                            <View
+                                style={{
+                                    width: 16,
+                                    height: 16,
+                                    borderRadius: 8,
+                                    backgroundColor: failedSoftBg,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}
+                            >
+                                <Svg viewBox="0 0 16 16" width={9.5} height={9.5} fill="none">
+                                    <Path
+                                        d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"
+                                        stroke={failedColor}
+                                        strokeWidth={2}
+                                        strokeLinecap="round"
+                                    />
+                                </Svg>
+                            </View>
+                        ) : isSkipped ? (
+                            <View
+                                style={{
+                                    width: 13,
+                                    height: 13,
+                                    borderRadius: 6.5,
+                                    borderWidth: 1.5,
+                                    borderColor: pendingRingStroke,
+                                    backgroundColor: cardBg,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}
+                            >
+                                <View style={{ width: 5.5, height: 1.5, borderRadius: 1, backgroundColor: colors.tertiary }} />
+                            </View>
+                        ) : (
+                            <View
+                                style={{
+                                    width: 12.5,
+                                    height: 12.5,
+                                    borderRadius: 6.25,
+                                    borderWidth: 1.5,
+                                    borderColor: pendingRingStroke,
+                                    backgroundColor: cardBg,
                                 }}
                             />
-                        </View>
-                    ) : isFailed ? (
-                        <Ionicons name="alert-circle" size={15} color={theme.colors.textDestructive} />
-                    ) : isSkipped ? (
-                        <Ionicons name="remove-circle-outline" size={15} color={colors.tertiary} />
-                    ) : (
-                        <Ionicons name="ellipse-outline" size={14} color={colors.tertiary} />
-                    )}
+                        )}
+                    </View>
+                    <View
+                        style={{
+                            flex: 1,
+                            width: 1.5,
+                            minHeight: isInProgress || isFailed ? 8 : 6,
+                            backgroundColor: hasNext ? bottomSpineColor : 'transparent',
+                        }}
+                    />
                 </View>
-                <Text
-                    numberOfLines={2}
-                    ellipsizeMode="tail"
+
+                {/* Step label + subtle active indicator */}
+                <View
                     style={{
                         flex: 1,
                         minWidth: 0,
-                        fontSize: 13,
-                        lineHeight: 18,
-                        color: isFailed
-                            ? theme.colors.textDestructive
-                            : isInProgress
-                                ? theme.colors.text
-                                : theme.colors.textSecondary,
-                        opacity: isDone ? 0.86 : isSkipped ? 0.62 : 1,
-                        textDecorationLine: isSkipped ? 'line-through' : 'none',
-                        ...(isInProgress || isFailed ? Typography.default('semiBold') : Typography.default()),
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        paddingVertical: isInProgress || isFailed ? 7.5 : 5.5,
                     }}
                 >
-                    {step.title}
-                </Text>
+                    <Text
+                        numberOfLines={2}
+                        ellipsizeMode="tail"
+                        style={{
+                            flex: 1,
+                            minWidth: 0,
+                            fontSize: isInProgress || isFailed ? 13.5 : 13,
+                            lineHeight: 19,
+                            color: isFailed
+                                ? failedColor
+                                : isInProgress
+                                    ? theme.colors.text
+                                    : theme.colors.textSecondary,
+                            opacity: isDone ? 0.72 : isSkipped ? 0.52 : 1,
+                            textDecorationLine: isSkipped ? 'line-through' : 'none',
+                            ...(isInProgress || isFailed ? Typography.default('semiBold') : Typography.default()),
+                        }}
+                    >
+                        {step.title}
+                    </Text>
+                    {isInProgress ? (
+                        <Text
+                            style={{
+                                fontSize: 11,
+                                lineHeight: 15,
+                                color: accentColor,
+                                flexShrink: 0,
+                                opacity: 0.9,
+                                ...Typography.default('semiBold'),
+                            }}
+                        >
+                            {zh ? '进行中' : 'Active'}
+                        </Text>
+                    ) : null}
+                </View>
             </View>
         );
     };
@@ -123,35 +398,20 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     return (
         <View
             testID="live-step-checklist-bar"
-            style={{
-                marginHorizontal: 16,
-                marginTop: 4,
-                marginBottom: 8,
-                backgroundColor: surfaceBg,
-                borderWidth: 1,
-                borderColor,
-                borderRadius: 10,
-                overflow: 'hidden',
-            }}
+            style={[
+                {
+                    marginHorizontal: 16,
+                    marginTop: 6,
+                    marginBottom: 10,
+                    backgroundColor: cardBg,
+                    borderWidth: 1,
+                    borderColor: cardBorder,
+                    borderRadius: 16,
+                    overflow: 'hidden',
+                },
+                cardWebSurface,
+            ]}
         >
-            {/* Subtle top progress hairline */}
-            <View
-                style={{
-                    height: 2,
-                    width: '100%',
-                    backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)',
-                }}
-            >
-                <View
-                    {...(Platform.OS === 'web' ? { dataSet: { yulorChecklistFill: 'true' } } : {})}
-                    style={{
-                        height: 2,
-                        width: `${Math.round(progressRatio * 100)}%`,
-                        backgroundColor: progressFillColor,
-                    }}
-                />
-            </View>
-
             {/* Collapsible header */}
             <Pressable
                 testID="live-step-checklist-toggle"
@@ -162,66 +422,117 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                 style={({ pressed }) => ({
                     flexDirection: 'row',
                     alignItems: 'center',
-                    gap: 8,
+                    gap: 10,
                     paddingHorizontal: 14,
-                    paddingVertical: 9,
+                    paddingVertical: 11,
                     opacity: pressed ? 0.78 : 1,
                 })}
             >
-                <Ionicons
-                    name={checklist.hasFailed ? 'alert-circle-outline' : isAllDone ? 'checkmark-circle' : 'checkbox-outline'}
-                    size={15}
-                    color={checklist.hasFailed ? theme.colors.textDestructive : isAllDone ? doneColor : colors.brandInk}
-                    style={{ flexShrink: 0 }}
+                <ChecklistHeaderRing
+                    ratio={progressRatio}
+                    isAllDone={isAllDone}
+                    hasFailed={checklist.hasFailed}
+                    isRunning={isRunning}
+                    dark={theme.dark}
+                    accentColor={accentColor}
+                    doneColor={doneColor}
+                    failedColor={failedColor}
+                    trackColor={ringTrackColor}
                 />
+
                 <Text
                     numberOfLines={1}
                     ellipsizeMode="tail"
                     style={{
                         flex: 1,
                         minWidth: 0,
-                        fontSize: 13,
-                        lineHeight: 18,
+                        fontSize: 13.5,
+                        lineHeight: 19,
+                        letterSpacing: -0.1,
                         color: theme.colors.text,
                         ...Typography.default('semiBold'),
                     }}
                 >
                     {headerTitle}
                 </Text>
+
+                {/* Integrated compact progress bar + tabular counter pill */}
                 <View
                     style={{
-                        paddingHorizontal: 7,
-                        paddingVertical: 1.5,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingHorizontal: 8.5,
+                        paddingVertical: 4,
                         borderRadius: 999,
-                        backgroundColor: badgeBg,
+                        backgroundColor: pillBg,
                         flexShrink: 0,
                     }}
                 >
+                    <View
+                        style={{
+                            width: 26,
+                            height: 3.5,
+                            borderRadius: 2,
+                            overflow: 'hidden',
+                            backgroundColor: ringTrackColor,
+                        }}
+                    >
+                        <View
+                            {...(Platform.OS === 'web' ? { dataSet: { yulorChecklistFill: 'true' } } : {})}
+                            style={{
+                                height: 3.5,
+                                borderRadius: 2,
+                                width: `${Math.round(progressRatio * 100)}%`,
+                                backgroundColor: progressFillColor,
+                            }}
+                        />
+                    </View>
                     <Text
                         testID="live-step-checklist-counter"
                         style={{
                             fontSize: 11,
-                            lineHeight: 15,
-                            color: isAllDone ? doneColor : theme.colors.textSecondary,
+                            lineHeight: 14,
+                            color: isAllDone ? doneColor : checklist.hasFailed ? failedColor : theme.colors.textSecondary,
+                            fontVariant: ['tabular-nums'],
                             ...Typography.mono('semiBold'),
                         }}
                     >
                         {`${checklist.completedCount}/${checklist.totalCount}`}
                     </Text>
                 </View>
-                <SmoothChevron expanded={!collapsed} mode="up-down" size={14} color={theme.colors.textSecondary} />
+
+                <View
+                    style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: 12,
+                        backgroundColor: chevronBg,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                    }}
+                >
+                    <SmoothChevron expanded={!collapsed} mode="up-down" size={13.5} color={theme.colors.textSecondary} />
+                </View>
             </Pressable>
 
             <SmoothCollapsible expanded={!collapsed}>
                 <View
                     style={{
-                        paddingHorizontal: 14,
-                        paddingTop: 2,
+                        height: 1,
+                        marginHorizontal: 14,
+                        backgroundColor: dividerColor,
+                    }}
+                />
+                <View
+                    style={{
+                        paddingHorizontal: 8,
+                        paddingTop: 6,
                         paddingBottom: 10,
-                        gap: 3,
                     }}
                 >
-                    {checklist.steps.map(renderStepRow)}
+                    {steps.map(renderStepRow)}
                 </View>
             </SmoothCollapsible>
         </View>
