@@ -159,4 +159,158 @@ describe('sessionSetAgentModes', () => {
 
         expect(mockSessionState.sessions['shared-3'].effortLevel).toBe('medium');
     });
+
+    it('survives a 5-version startup metadata burst without failing or rolling back optimistic modes', async () => {
+        mockSessionState.sessions['startup-burst'] = {
+            id: 'startup-burst',
+            shared: false,
+            metadataVersion: 0,
+            metadata: { flavor: 'agy' },
+            modelMode: null,
+            effortLevel: null,
+            permissionMode: null,
+            fastMode: false,
+        };
+        mockUpdateSessionAgentModes.mockImplementation((id: string, patch: Record<string, unknown>) => {
+            Object.assign(mockSessionState.sessions[id], patch);
+        });
+        mockApplySessions.mockImplementation((rows: any[]) => {
+            for (const row of rows) {
+                mockSessionState.sessions[row.id] = row;
+            }
+        });
+
+        let serverVersion = 0;
+        mockEmitWithAck.mockImplementation(async (_event: string, payload: { expectedVersion: number; metadata: string }) => {
+            // Simulate 5 rapid CLI startup writes (v1..v5) before settling.
+            if (serverVersion < 5) {
+                serverVersion += 1;
+                return {
+                    result: 'version-mismatch',
+                    version: serverVersion,
+                    metadata: JSON.stringify({ flavor: 'agy', startupWrite: serverVersion }),
+                };
+            }
+            if (payload.expectedVersion !== serverVersion) {
+                return {
+                    result: 'version-mismatch',
+                    version: serverVersion,
+                    metadata: JSON.stringify({ flavor: 'agy', startupWrite: serverVersion }),
+                };
+            }
+            serverVersion += 1;
+            return { result: 'success', version: serverVersion, metadata: payload.metadata };
+        });
+
+        sessionSetAgentModes('startup-burst', {
+            permissionMode: 'bypassPermissions',
+            modelMode: 'gemini-4-neon-high',
+            effortLevel: 'high',
+        });
+
+        await vi.waitFor(() => {
+            expect(mockSessionState.sessions['startup-burst'].metadataVersion).toBe(6);
+        }, { timeout: 3000 });
+
+        expect(mockSessionState.sessions['startup-burst'].permissionMode).toBe('bypassPermissions');
+        expect(mockSessionState.sessions['startup-burst'].modelMode).toBe('gemini-4-neon-high');
+        expect(mockSessionState.sessions['startup-burst'].effortLevel).toBe('high');
+        expect(mockSessionState.sessions['startup-burst'].metadata).toMatchObject({
+            flavor: 'agy',
+            startupWrite: 5,
+            permissionMode: 'bypassPermissions',
+            permissionModeSource: 'explicit',
+            modelMode: 'gemini-4-neon-high',
+            effortLevel: 'high',
+        });
+    });
+
+    it('serializes back-to-back mode updates on the same session so they do not self-conflict', async () => {
+        mockSessionState.sessions['serial-1'] = {
+            id: 'serial-1',
+            shared: false,
+            metadataVersion: 1,
+            metadata: { flavor: 'codex', modelMode: 'gpt-6-astra', effortLevel: 'medium', permissionMode: 'default' },
+            modelMode: 'gpt-6-astra',
+            effortLevel: 'medium',
+            permissionMode: 'default',
+            fastMode: false,
+        };
+        mockUpdateSessionAgentModes.mockImplementation((id: string, patch: Record<string, unknown>) => {
+            Object.assign(mockSessionState.sessions[id], patch);
+        });
+        mockApplySessions.mockImplementation((rows: any[]) => {
+            for (const row of rows) {
+                mockSessionState.sessions[row.id] = row;
+            }
+        });
+
+        let serverVersion = 1;
+        const observedExpectedVersions: number[] = [];
+        mockEmitWithAck.mockImplementation(async (_event: string, payload: { expectedVersion: number; metadata: string }) => {
+            observedExpectedVersions.push(payload.expectedVersion);
+            await new Promise((r) => setTimeout(r, 15));
+            if (payload.expectedVersion !== serverVersion) {
+                return { result: 'version-mismatch', version: serverVersion, metadata: '{}' };
+            }
+            serverVersion += 1;
+            return { result: 'success', version: serverVersion, metadata: payload.metadata };
+        });
+
+        sessionSetAgentModes('serial-1', { effortLevel: 'high' });
+        sessionSetAgentModes('serial-1', { permissionMode: 'bypassPermissions' });
+
+        await vi.waitFor(() => {
+            expect(mockSessionState.sessions['serial-1'].metadataVersion).toBe(3);
+        }, { timeout: 2000 });
+
+        expect(observedExpectedVersions).toEqual([1, 2]);
+        expect(mockSessionState.sessions['serial-1'].metadata).toMatchObject({
+            effortLevel: 'high',
+            permissionMode: 'bypassPermissions',
+            permissionModeSource: 'explicit',
+        });
+    });
+
+    it('converges immediately on version-mismatch when latest server metadata already matches the patch', async () => {
+        mockSessionState.sessions['converge-1'] = {
+            id: 'converge-1',
+            shared: false,
+            metadataVersion: 0,
+            metadata: { flavor: 'agy' },
+            permissionMode: null,
+            modelMode: null,
+        };
+        mockUpdateSessionAgentModes.mockImplementation((id: string, patch: Record<string, unknown>) => {
+            Object.assign(mockSessionState.sessions[id], patch);
+        });
+        mockApplySessions.mockImplementation((rows: any[]) => {
+            for (const row of rows) {
+                mockSessionState.sessions[row.id] = row;
+            }
+        });
+
+        const serverMeta = {
+            flavor: 'agy',
+            permissionMode: 'bypassPermissions',
+            permissionModeSource: 'explicit',
+            modelMode: 'gemini-4-neon-high',
+        };
+        mockEmitWithAck.mockResolvedValueOnce({
+            result: 'version-mismatch',
+            version: 4,
+            metadata: JSON.stringify(serverMeta),
+        });
+
+        sessionSetAgentModes('converge-1', {
+            permissionMode: 'bypassPermissions',
+            modelMode: 'gemini-4-neon-high',
+        });
+
+        await vi.waitFor(() => {
+            expect(mockSessionState.sessions['converge-1'].metadataVersion).toBe(4);
+        }, { timeout: 1000 });
+
+        expect(mockEmitWithAck).toHaveBeenCalledTimes(1);
+    });
 });

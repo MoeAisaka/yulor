@@ -948,44 +948,93 @@ export async function machineUpdateMetadata(
  * metadata so the agent and every device see the same answer. Sending never
  * needs a switch: an agent only sends because its own user asked it to.
  */
-/**
- * Read-modify-write one session's metadata from the app, retried on version
- * conflict with the server's copy. The updater sees the latest metadata each
- * attempt, so it must be a pure function of it.
- */
-export async function sessionUpdateMetadata(sessionId: string, update: (metadata: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
-    const encryption = sync.encryption.getSessionEncryption(sessionId);
-    const session = storage.getState().sessions[sessionId];
-    if (!encryption || !session?.metadata) {
-        throw new Error(`Session ${sessionId} is not ready for metadata updates`);
-    }
-    let version = session.metadataVersion;
-    let metadata: Record<string, unknown> = update({ ...session.metadata });
-    for (let attempt = 0; attempt < 3; attempt++) {
-        const result = await apiSocket.emitWithAck<{ result: 'success' | 'version-mismatch' | 'error'; version?: number; metadata?: string }>(
-            'update-metadata',
-            { sid: sessionId, metadata: await encryption.encryptRaw(metadata), expectedVersion: version },
-            15_000,
-        );
-        if (result.result === 'success') {
-            // An acknowledged write must be visible even if its push event is
-            // delayed/lost. Read the current row so concurrent state is kept;
-            // applySessions guards against a newer metadata version arriving.
-            const current = storage.getState().sessions[sessionId];
-            if (current) storage.getState().applySessions([{
-                ...current,
-                metadata: metadata as Metadata,
-                metadataVersion: result.version ?? version + 1,
-            }]);
-            return;
+const DEFAULT_METADATA_CONFLICT_RETRIES = 8;
+const METADATA_CONFLICT_BACKOFF_MS = [30, 60, 100, 150, 220, 300, 350] as const;
+const sessionMetadataWriteQueues = new Map<string, Promise<unknown>>();
+
+function enqueueSessionMetadataWrite<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = sessionMetadataWriteQueues.get(sessionId) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(task);
+    const tail = current.then(() => undefined, () => undefined);
+    sessionMetadataWriteQueues.set(sessionId, tail);
+    void tail.finally(() => {
+        if (sessionMetadataWriteQueues.get(sessionId) === tail) {
+            sessionMetadataWriteQueues.delete(sessionId);
         }
-        if (result.result !== 'version-mismatch') throw new Error('Failed to update session metadata');
-        version = result.version!;
-        const latest = await encryption.decryptRaw(result.metadata!);
-        if (!latest) throw new Error('Failed to decrypt latest session metadata');
-        metadata = update({ ...latest });
+    });
+    return current;
+}
+
+function waitForMetadataConflictBackoff(attempt: number): Promise<void> {
+    const base = METADATA_CONFLICT_BACKOFF_MS[Math.min(attempt, METADATA_CONFLICT_BACKOFF_MS.length - 1)];
+    const jitter = Math.floor(Math.random() * 20);
+    return new Promise((resolve) => setTimeout(resolve, base + jitter));
+}
+
+function metadataAlreadyMatchesAgentModesPatch(
+    metadata: Record<string, unknown>,
+    patch: SessionAgentModesPatch,
+): boolean {
+    if (patch.permissionMode !== undefined && metadata.permissionModeSource !== 'explicit') {
+        return false;
     }
-    throw new Error('Failed to update session metadata after repeated version conflicts');
+    for (const field of Object.keys(patch) as (keyof SessionAgentModesPatch)[]) {
+        const expected = patch[field] ?? null;
+        const actual = metadata[field] === undefined ? null : (metadata[field] ?? null);
+        if (actual !== expected) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Read-modify-write one session's metadata from the app, serialized per session
+ * and retried with short backoff on version conflict with the server's copy.
+ * The updater sees the latest metadata each attempt, so it must be a pure function of it.
+ */
+export async function sessionUpdateMetadata(
+    sessionId: string,
+    update: (metadata: Record<string, unknown>) => Record<string, unknown>,
+    maxRetries: number = DEFAULT_METADATA_CONFLICT_RETRIES,
+): Promise<void> {
+    return enqueueSessionMetadataWrite(sessionId, async () => {
+        const encryption = sync.encryption.getSessionEncryption(sessionId);
+        const session = storage.getState().sessions[sessionId];
+        if (!encryption || !session?.metadata) {
+            throw new Error(`Session ${sessionId} is not ready for metadata updates`);
+        }
+        let version = session.metadataVersion;
+        let metadata: Record<string, unknown> = update({ ...session.metadata });
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+            const result = await apiSocket.emitWithAck<{ result: 'success' | 'version-mismatch' | 'error'; version?: number; metadata?: string }>(
+                'update-metadata',
+                { sid: sessionId, metadata: await encryption.encryptRaw(metadata), expectedVersion: version },
+                15_000,
+            );
+            if (result.result === 'success') {
+                // An acknowledged write must be visible even if its push event is
+                // delayed/lost. Read the current row so concurrent state is kept;
+                // applySessions guards against a newer metadata version arriving.
+                const current = storage.getState().sessions[sessionId];
+                if (current) storage.getState().applySessions([{
+                    ...current,
+                    metadata: metadata as Metadata,
+                    metadataVersion: result.version ?? version + 1,
+                }]);
+                return;
+            }
+            if (result.result !== 'version-mismatch') throw new Error('Failed to update session metadata');
+            version = result.version!;
+            const latest = await encryption.decryptRaw(result.metadata!);
+            if (!latest) throw new Error('Failed to decrypt latest session metadata');
+            metadata = update({ ...latest });
+            if (attempt + 1 < maxRetries) {
+                await waitForMetadataConflictBackoff(attempt);
+            }
+        }
+        throw new Error('Failed to update session metadata after repeated version conflicts');
+    });
 }
 
 export async function sessionSetAgentMail(sessionId: string, enabled: boolean): Promise<void> {
@@ -995,74 +1044,115 @@ export async function sessionSetAgentMail(sessionId: string, enabled: boolean): 
 async function sessionUpdateAgentModesMetadata(
     sessionId: string,
     patch: SessionAgentModesPatch,
-    maxRetries: number = 3
+    maxRetries: number = DEFAULT_METADATA_CONFLICT_RETRIES
 ): Promise<void> {
-    const encryption = sync.encryption.getSessionEncryption(sessionId);
-    const session = storage.getState().sessions[sessionId];
-    if (!encryption || !session?.metadata) {
-        throw new Error(`Session ${sessionId} is not ready for metadata updates`);
+    const enqueueSession = storage.getState().sessions[sessionId];
+    const mirrorAtEnqueue: Record<string, unknown> = {};
+    for (const field of Object.keys(patch) as (keyof SessionAgentModesPatch)[]) {
+        mirrorAtEnqueue[field] = enqueueSession?.[field] ?? null;
     }
 
-    // Defensive copy: retries drop fields from the patch (see below)
-    let pendingPatch: SessionAgentModesPatch = { ...patch };
-    let currentVersion = session.metadataVersion;
-    const withPermissionSource = (metadata: Record<string, unknown>) => ({
-        ...metadata, ...pendingPatch,
-        ...(pendingPatch.permissionMode !== undefined ? { permissionModeSource: 'explicit' } : {}),
-    });
-    let currentMetadata: Record<string, unknown> = withPermissionSource(session.metadata);
-
-    for (let attempt = 0; attempt < maxRetries; attempt++) {
-        const encrypted = await encryption.encryptRaw(currentMetadata);
-        const result = await apiSocket.emitWithAck<{
-            result: 'success' | 'version-mismatch' | 'error';
-            version?: number;
-            metadata?: string;
-            error?: string;
-            code?: string;
-        }>('update-metadata', {
-            sid: sessionId,
-            metadata: encrypted,
-            expectedVersion: currentVersion
-        });
-
-        if (result.result === 'success') {
-            const latest = storage.getState().sessions[sessionId];
-            if (latest && typeof storage.getState().applySessions === 'function') {
-                storage.getState().applySessions([{
-                    ...latest,
-                    metadata: currentMetadata as any,
-                    metadataVersion: typeof result.version === 'number' ? result.version : currentVersion + 1,
-                }]);
-            }
-            return;
+    return enqueueSessionMetadataWrite(sessionId, async () => {
+        const encryption = sync.encryption.getSessionEncryption(sessionId);
+        const session = storage.getState().sessions[sessionId];
+        if (!encryption || !session?.metadata) {
+            throw new Error(`Session ${sessionId} is not ready for metadata updates`);
         }
-        if (result.result === 'version-mismatch') {
-            currentVersion = result.version!;
-            const latest = await encryption.decryptRaw(result.metadata!);
-            if (!latest) {
-                throw new Error('Failed to decrypt latest session metadata');
-            }
-            // A newer local action (another pick, an abort clearing modes) may
-            // have changed the mirror since this push started — that action
-            // owns the field now, and blindly replaying the original patch
-            // would resurrect a pick the user already cleared.
+
+        // Defensive copy: retries drop fields from the patch (see below)
+        let pendingPatch: SessionAgentModesPatch = { ...patch };
+        const dropSupersededFields = () => {
             const liveSession = storage.getState().sessions[sessionId];
             for (const field of Object.keys(pendingPatch) as (keyof SessionAgentModesPatch)[]) {
-                if ((liveSession?.[field] ?? null) !== (pendingPatch[field] ?? null)) {
+                const liveValue = liveSession?.[field] ?? null;
+                const wantedValue = pendingPatch[field] ?? null;
+                if (liveValue !== wantedValue && liveValue !== mirrorAtEnqueue[field]) {
                     delete pendingPatch[field];
                 }
             }
-            if (Object.keys(pendingPatch).length === 0) {
+        };
+        dropSupersededFields();
+        if (Object.keys(pendingPatch).length === 0) {
+            return;
+        }
+        if (metadataAlreadyMatchesAgentModesPatch(session.metadata as Record<string, unknown>, pendingPatch)) {
+            return;
+        }
+
+        let currentVersion = session.metadataVersion;
+        const withPermissionSource = (metadata: Record<string, unknown>) => ({
+            ...metadata, ...pendingPatch,
+            ...(pendingPatch.permissionMode !== undefined ? { permissionModeSource: 'explicit' } : {}),
+        });
+        let currentMetadata: Record<string, unknown> = withPermissionSource(session.metadata);
+
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+            const encrypted = await encryption.encryptRaw(currentMetadata);
+            const result = await apiSocket.emitWithAck<{
+                result: 'success' | 'version-mismatch' | 'error';
+                version?: number;
+                metadata?: string;
+                error?: string;
+                code?: string;
+            }>('update-metadata', {
+                sid: sessionId,
+                metadata: encrypted,
+                expectedVersion: currentVersion
+            });
+
+            if (result.result === 'success') {
+                const latest = storage.getState().sessions[sessionId];
+                if (latest && typeof storage.getState().applySessions === 'function') {
+                    storage.getState().applySessions([{
+                        ...latest,
+                        metadata: currentMetadata as any,
+                        metadataVersion: typeof result.version === 'number' ? result.version : currentVersion + 1,
+                    }]);
+                }
                 return;
             }
-            currentMetadata = withPermissionSource(latest);
-            continue;
+            if (result.result === 'version-mismatch') {
+                currentVersion = result.version!;
+                const latest = await encryption.decryptRaw(result.metadata!);
+                if (!latest) {
+                    throw new Error('Failed to decrypt latest session metadata');
+                }
+                // A newer local action (another pick, an abort clearing modes) may
+                // have changed the mirror since this push started — that action
+                // owns the field now, and blindly replaying the original patch
+                // would resurrect a pick the user already cleared.
+                const liveSession = storage.getState().sessions[sessionId];
+                for (const field of Object.keys(pendingPatch) as (keyof SessionAgentModesPatch)[]) {
+                    const liveValue = liveSession?.[field] ?? null;
+                    const wantedValue = pendingPatch[field] ?? null;
+                    if (liveValue !== wantedValue && liveValue !== mirrorAtEnqueue[field]) {
+                        delete pendingPatch[field];
+                    }
+                }
+                if (Object.keys(pendingPatch).length === 0) {
+                    return;
+                }
+                if (metadataAlreadyMatchesAgentModesPatch(latest as Record<string, unknown>, pendingPatch)) {
+                    if (liveSession && typeof storage.getState().applySessions === 'function') {
+                        storage.getState().applySessions([{
+                            ...liveSession,
+                            metadata: latest as any,
+                            metadataVersion: currentVersion,
+                        }]);
+                    }
+                    return;
+                }
+                currentMetadata = withPermissionSource(latest);
+                if (attempt + 1 < maxRetries) {
+                    await waitForMetadataConflictBackoff(attempt);
+                }
+                continue;
+            }
+            throw new Error(translateLmcServerMessage(result.error, result.code) || 'Failed to update session metadata');
         }
-        throw new Error(translateLmcServerMessage(result.error, result.code) || 'Failed to update session metadata');
-    }
 
-    throw new Error(`Failed to update session metadata after ${maxRetries} retries due to version conflicts`);
+        throw new Error(`Failed to update session metadata after ${maxRetries} retries due to version conflicts`);
+    });
 }
 
 /**

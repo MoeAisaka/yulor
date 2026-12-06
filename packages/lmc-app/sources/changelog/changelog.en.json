@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.98 — One-Time Auto-Title for Brand-New Sessions Across Claude, Codex & Antigravity",
+  "latestTitle": "Yulor 2.0.99 — Fix New-Session Startup Metadata Version-Conflict Toast",
   "entries": [
+    {
+      "title": "Yulor 2.0.99 — Fix New-Session Startup Metadata Version-Conflict Toast",
+      "summary": "2026-12-06 · Fixed spurious \"Failed to update session metadata after 3 retries due to version conflicts\" errors when starting a brand-new session while the agent emits rapid startup metadata writes, by serializing per-session metadata writes and upgrading conflict recovery to 8 retries with short jittered backoff.",
+      "markdown": "- **Resilient Session Metadata Sync on Startup**: Serialized `sessionUpdateMetadata` and `sessionUpdateAgentModesMetadata` writes per `sessionId` to prevent self-contention, raised version-conflict retries from 3 to 8 with short jittered backoff (30–350ms), and short-circuited cleanly when the server's latest metadata already reflects the requested mode/model patch."
+    },
     {
       "title": "Yulor 2.0.98 — One-Time Auto-Title for Brand-New Sessions Across Claude, Codex & Antigravity",
       "summary": "2026-12-06 · Paired with Agent 1.2.205: unified first-turn automatic session naming across all three engines—adding first-turn `lmc/change_title` auto-naming and safe default-mode approval for Antigravity, while tightening Claude and Codex so untitled new sessions are auto-named exactly once.",

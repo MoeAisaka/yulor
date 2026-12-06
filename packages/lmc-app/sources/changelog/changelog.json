@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.98 — 新会话首轮根据内容自动重命名一次（Claude / Codex / Antigravity 三端统一）",
+  "latestTitle": "Yulor 2.0.99 — 修复新建会话启动期并发元数据版本冲突报错",
   "entries": [
+    {
+      "title": "Yulor 2.0.99 — 修复新建会话启动期并发元数据版本冲突报错",
+      "summary": "2026-12-06 · 修复新建会话刚启动时因 Agent 连续写入启动态元数据导致前端 `sessionSetAgentModes` 仅无间隔重试 3 次即报「Failed to update session metadata after 3 retries due to version conflicts」的问题，现已按会话串行化元数据写入并升级为 8 次带短退避重试。",
+      "markdown": "- **根治新建会话启动期元数据版本冲突弹窗**：为 `sessionUpdateMetadata` 与 `sessionUpdateAgentModesMetadata` 增加按 `sessionId` 的写入串行队列（避免同会话连续操作自相冲突），将版本冲突重试上限由 3 次提升至 8 次并加入轻量递增抖动退避（30–350ms）；冲突返回的服务端最新元数据若已包含目标配置则立即收敛并同步版本，不再误报错误或回滚已选模型/权限模式。"
+    },
     {
       "title": "Yulor 2.0.98 — 新会话首轮根据内容自动重命名一次（Claude / Codex / Antigravity 三端统一）",
       "summary": "2026-12-06 · Agent 同步升级至 1.2.205：统一三端新会话首次自动命名机制，为 Antigravity 补齐首轮 `lmc/change_title` 自动命名与默认权限安全放行，同时将 Claude 与 Codex 收紧为仅对全新未命名普通会话在首轮命名一次，后续不再擅自反复改名。",
