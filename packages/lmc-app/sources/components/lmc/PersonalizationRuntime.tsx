@@ -1,5 +1,5 @@
 import { resolveUIFont, resolveCodeFont, codeAssetFont } from '@/sync/personalizationFonts';
-import { loadUIFont } from '@/utils/personalizationFontAssets';
+import { getLoadedUIFontStatus, loadUIFont } from '@/utils/personalizationFontAssets';
 import * as React from 'react';
 import { Appearance, Platform } from 'react-native';
 import * as SystemUI from 'expo-system-ui';
@@ -157,6 +157,11 @@ export function PersonalizationRuntime() {
             document.documentElement.dataset.lmcFontStatus = status;
             window.dispatchEvent(new Event('lmc-font-status'));
         };
+        const alreadyLoaded = getLoadedUIFontStatus(value.uiFont);
+        if (alreadyLoaded) {
+            publish(alreadyLoaded);
+            return () => { current = false; };
+        }
         publish('loading');
         void loadUIFont(value.uiFont).then(publish, () => publish('fallback'));
         return () => { current = false; };
@@ -170,6 +175,11 @@ export function PersonalizationRuntime() {
             document.documentElement.dataset.lmcCodeFontStatus = status;
             window.dispatchEvent(new Event('lmc-font-status'));
         };
+        const alreadyLoaded = getLoadedUIFontStatus(codeAsset);
+        if (alreadyLoaded) {
+            publish(alreadyLoaded);
+            return () => { current = false; };
+        }
         publish('loading');
         void loadUIFont(codeAsset).then(publish, () => publish('fallback'));
         return () => { current = false; };

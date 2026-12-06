@@ -27,8 +27,10 @@ import { StatusBarProvider } from '@/components/StatusBarProvider';
 // import * as SystemUI from 'expo-system-ui';
 import { initConsoleLogging, setConsoleOutputEnabled } from '@/utils/consoleLogging';
 import { storage, useLocalSetting, useSetting } from '@/sync/storage';
+import { APP_LOGO } from '@/brand';
 import { codeAssetFont } from '@/sync/personalizationFonts';
 import { loadUIFont } from '@/utils/personalizationFontAssets';
+import { ensureKatexStylesheet } from '@/components/markdown/MathRenderer';
 import { useUnistyles } from 'react-native-unistyles';
 import { AsyncLock } from '@/utils/lock';
 import { useTauriZoom } from '@/hooks/useTauriZoom';
@@ -112,13 +114,55 @@ function readWebInitialWindowMetrics(): Metrics | null {
     }
 }
 
+function resolveWebAssetUri(asset: unknown): string | null {
+    if (typeof asset === 'string' && asset.length > 0) return asset;
+    if (asset && typeof asset === 'object') {
+        const candidate = (asset as { uri?: unknown; default?: unknown }).uri
+            ?? (asset as { default?: unknown }).default;
+        if (typeof candidate === 'string' && candidate.length > 0) return candidate;
+    }
+    return null;
+}
+
+function preloadWebChromeImages(): Promise<unknown> {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof window.Image === 'undefined') {
+        return Promise.resolve();
+    }
+    const assets = [
+        APP_LOGO,
+        require('@/assets/images/icon-agy.png'),
+        require('@/assets/images/icon-claude.png'),
+        require('@/assets/images/icon-gpt.png'),
+    ];
+    return Promise.all(
+        assets.map((asset) => new Promise<void>((resolve) => {
+            const uri = resolveWebAssetUri(asset);
+            if (!uri) {
+                resolve();
+                return;
+            }
+            const img = new window.Image();
+            img.decoding = 'sync';
+            img.onload = () => {
+                if (typeof img.decode === 'function') {
+                    void img.decode().catch(() => {}).finally(resolve);
+                } else {
+                    resolve();
+                }
+            };
+            img.onerror = () => resolve();
+            img.src = uri;
+        })),
+    );
+}
+
 async function loadFonts(activeUiFont?: string, activeCodeFont?: string) {
     await lock.inLock(async () => {
         if (loaded) {
             return;
         }
         loaded = true;
-        const legacyPlexFonts = {
+        const baseFonts = {
             SpaceMono: require('@/assets/fonts/SpaceMono-Regular.ttf'),
             'IBMPlexSans-Regular': require('@/assets/fonts/IBMPlexSans-Regular.ttf'),
             'IBMPlexSans-Italic': require('@/assets/fonts/IBMPlexSans-Italic.ttf'),
@@ -130,43 +174,38 @@ async function loadFonts(activeUiFont?: string, activeCodeFont?: string) {
         };
 
         if (Platform.OS === 'web') {
-            const needsPlexNow = activeUiFont === 'plex' || activeCodeFont === 'plex';
-            // Warm icon font + active user UI font up to a tight 180ms budget:
-            // on repeat visits (immutable cache) this finishes in ~5-15ms so Frame 1
-            // paints with zero icon/font shift; on slow cold WAN it never stalls white screen.
-            const criticalTasks: Promise<unknown>[] = [
+            // Attach KaTeX stylesheet eagerly (~5KB brotli, immutable-cached; browsers only
+            // fetch math woff2 faces when a formula actually renders).
+            ensureKatexStylesheet();
+
+            // Never defer visual fonts/icons past first paint: wait until icon fonts,
+            // base typography, active user UI/code fonts (all weights), and chrome icons
+            // are decoded so Frame 1 never exhibits FOUT, empty icon circles, or blank logos.
+            // Keep only a generous 5s offline safety ceiling so broken networks never deadlock.
+            const visualBootTasks: Promise<unknown>[] = [
                 Fonts.loadAsync({
+                    ...baseFonts,
                     ...Ionicons.font,
                     ...Octicons.font,
                     ...FontAwesome.font,
-                    ...(needsPlexNow ? legacyPlexFonts : {}),
                 }).catch(() => {}),
+                preloadWebChromeImages(),
             ];
             if (activeUiFont && activeUiFont !== 'plex' && activeUiFont !== 'system') {
-                criticalTasks.push(loadUIFont(activeUiFont as any).catch(() => {}));
+                visualBootTasks.push(loadUIFont(activeUiFont as any).catch(() => {}));
             }
             if (activeCodeFont && activeCodeFont !== 'plex' && activeCodeFont !== 'system' && activeCodeFont !== activeUiFont) {
-                criticalTasks.push(loadUIFont(activeCodeFont as any).catch(() => {}));
+                visualBootTasks.push(loadUIFont(activeCodeFont as any).catch(() => {}));
             }
             await Promise.race([
-                Promise.all(criticalTasks),
-                new Promise<void>((resolve) => setTimeout(resolve, 180)),
+                Promise.all(visualBootTasks),
+                new Promise<void>((resolve) => setTimeout(resolve, 5000)),
             ]);
-            if (!needsPlexNow) {
-                const loadDeferred = () => {
-                    void Fonts.loadAsync(legacyPlexFonts).catch(() => {});
-                };
-                if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
-                    (window as any).requestIdleCallback(loadDeferred, { timeout: 2500 });
-                } else {
-                    setTimeout(loadDeferred, 400);
-                }
-            }
             return;
         }
 
         await Fonts.loadAsync({
-            ...legacyPlexFonts,
+            ...baseFonts,
             ...FontAwesome.font,
         });
     });

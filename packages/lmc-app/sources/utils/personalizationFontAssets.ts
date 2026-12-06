@@ -1,11 +1,23 @@
 import type { AssetFont } from '@/sync/personalizationFonts';
 
+export type UIFontLoadStatus = 'ready' | 'original' | 'fallback';
+
 const pending = new Map<string, Promise<void>>();
+const resolvedStatus = new Map<AssetFont, UIFontLoadStatus>();
+
+export function getLoadedUIFontStatus(font: AssetFont): UIFontLoadStatus | null {
+    return resolvedStatus.get(font) ?? null;
+}
+
 function loadStylesheet(name: string, version = 'v1') {
     const url = `/fonts/personalization-${version}/${name}.css`;
     const existing = pending.get(url);
     if (existing) return existing;
     const promise = new Promise<void>((resolve, reject) => {
+        if (document.head.querySelector(`link[rel="stylesheet"][href="${url}"]`)) {
+            resolve();
+            return;
+        }
         const link = document.createElement('link');
         link.rel = 'stylesheet'; link.href = url;
         link.onload = () => resolve();
@@ -17,45 +29,80 @@ function loadStylesheet(name: string, version = 'v1') {
 }
 
 /** Selected fonts load from this site only; default users download no new fonts. */
-export async function loadUIFont(font: AssetFont): Promise<'ready' | 'original' | 'fallback'> {
+export async function loadUIFont(font: AssetFont): Promise<UIFontLoadStatus> {
+    const cached = resolvedStatus.get(font);
+    if (cached) return cached;
+
     const added = {
-        misans: ['LMC MiSans', '中文阅读 Aa'],
-        wenkai: ['LMC WenKai', '中文阅读 Aa'],
-        newsreader: ['LMC Newsreader', 'Reading Aa'],
-        sourceSerif: ['LMC Source Serif', 'Reading Aa'],
-        sarasa: ['LMC Sarasa Mono', '代码 Aa 01'],
-        jetbrains: ['LMC JetBrains Mono', 'Code Aa 01'],
+        misans: { family: 'LMC MiSans', sample: '中文阅读 Aa', weights: ['400', '600'], italic: false },
+        wenkai: { family: 'LMC WenKai', sample: '中文阅读 Aa', weights: ['400', '500'], italic: false },
+        newsreader: { family: 'LMC Newsreader', sample: 'Reading Aa', weights: ['400', '600'], italic: true },
+        sourceSerif: { family: 'LMC Source Serif', sample: 'Reading Aa', weights: ['400', '600'], italic: true },
+        sarasa: { family: 'LMC Sarasa Mono', sample: '代码 Aa 01', weights: ['400', '600'], italic: true },
+        jetbrains: { family: 'LMC JetBrains Mono', sample: 'Code Aa 01', weights: ['400', '600'], italic: true },
     } as const;
     if (font in added) {
-        const [family, sample] = added[font as keyof typeof added];
+        const spec = added[font as keyof typeof added];
         const companion = font === 'newsreader' || font === 'sourceSerif' || font === 'wenkai' ? 'songti'
             : font === 'jetbrains' ? 'sarasa' : null;
         await Promise.all([
             loadStylesheet(font, 'v2'),
             ...(companion ? [loadStylesheet(companion, companion === 'songti' ? 'v1' : 'v2')] : []),
         ]);
-        await Promise.all([
-            document.fonts.load(`400 16px "${family}"`, sample),
-            ...(companion ? [document.fonts.load(`400 16px "${companion === 'songti' ? 'LMC Songti' : 'LMC Sarasa Mono'}"`, '中文')] : []),
-        ]);
+        const companionFamily = companion === 'songti' ? 'LMC Songti' : 'LMC Sarasa Mono';
+        const loads: Promise<unknown>[] = spec.weights.map((weight) =>
+            document.fonts.load(`${weight} 16px "${spec.family}"`, spec.sample),
+        );
+        if (spec.italic) {
+            loads.push(document.fonts.load(`italic 400 16px "${spec.family}"`, spec.sample));
+        }
+        if (companion) {
+            loads.push(
+                document.fonts.load(`400 16px "${companionFamily}"`, '中文阅读'),
+                document.fonts.load(`600 16px "${companionFamily}"`, '中文阅读'),
+            );
+        }
+        await Promise.all(loads);
+        resolvedStatus.set(font, 'ready');
         return 'ready';
     }
     if (font === 'songti' || font === 'magazine' || font === 'claude') {
         await loadStylesheet('songti');
         if (font === 'magazine') {
             await loadStylesheet('magazine');
-            await document.fonts.load('16px "LMC Magazine"', '杂志阅读 Aa');
+            await Promise.all([
+                document.fonts.load('400 16px "LMC Magazine"', '杂志阅读 Aa'),
+                document.fonts.load('400 16px "LMC Songti"', '中文阅读'),
+                document.fonts.load('600 16px "LMC Songti"', '中文阅读'),
+            ]);
         } else if (font === 'claude') {
             await loadStylesheet('claude-local');
             try {
                 const faces = await document.fonts.load('400 16px "LMC Claude Serif"', 'Aa');
-                if (faces.some(face => face.status === 'loaded')) return 'original';
+                if (faces.some(face => face.status === 'loaded')) {
+                    await Promise.all([
+                        document.fonts.load('600 16px "LMC Claude Serif"', 'Aa').catch(() => {}),
+                        document.fonts.load('italic 400 16px "LMC Claude Serif"', 'Aa').catch(() => {}),
+                        document.fonts.load('400 16px "LMC Songti"', '中文阅读'),
+                        document.fonts.load('600 16px "LMC Songti"', '中文阅读'),
+                    ]);
+                    resolvedStatus.set(font, 'original');
+                    return 'original';
+                }
             } catch { /* Local font missing: use the disclosed fallback. */ }
-            await document.fonts.load('16px "LMC Songti"', '中文阅读');
+            await Promise.all([
+                document.fonts.load('400 16px "LMC Songti"', '中文阅读'),
+                document.fonts.load('600 16px "LMC Songti"', '中文阅读'),
+            ]);
+            resolvedStatus.set(font, 'fallback');
             return 'fallback';
         } else {
-            await document.fonts.load('16px "LMC Songti"', '宋体阅读 Aa');
+            await Promise.all([
+                document.fonts.load('400 16px "LMC Songti"', '宋体阅读 Aa'),
+                document.fonts.load('600 16px "LMC Songti"', '宋体阅读 Aa'),
+            ]);
         }
     }
+    resolvedStatus.set(font, 'ready');
     return 'ready';
 }

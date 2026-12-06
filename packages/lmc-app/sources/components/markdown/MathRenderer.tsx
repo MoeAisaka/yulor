@@ -6,51 +6,7 @@ import { Text } from '../StyledText';
 import { Typography } from '@/constants/Typography';
 import { conversationFontSize, conversationLineHeight } from '@/constants/PersonalizationStyles';
 import { latexToPlainText } from './mathUtils';
-
-type RenderMathFn = (latex: string, displayMode: boolean) => string;
-
-let cachedRenderMathToHtml: RenderMathFn | null = null;
-let katexLoadPromise: Promise<RenderMathFn> | null = null;
-
-function loadKatexRenderer(): Promise<RenderMathFn> {
-    if (cachedRenderMathToHtml) {
-        return Promise.resolve(cachedRenderMathToHtml);
-    }
-    if (!katexLoadPromise) {
-        katexLoadPromise = import('./katexRenderer')
-            .then((mod) => {
-                cachedRenderMathToHtml = mod.renderMathToHtml;
-                return mod.renderMathToHtml;
-            })
-            .catch((error) => {
-                katexLoadPromise = null;
-                throw error;
-            });
-    }
-    return katexLoadPromise;
-}
-
-function useLazyKatexHtml(content: string, displayMode: boolean): string | null {
-    const [renderer, setRenderer] = React.useState<RenderMathFn | null>(() => cachedRenderMathToHtml);
-    React.useEffect(() => {
-        if (renderer) return;
-        let active = true;
-        void loadKatexRenderer()
-            .then((fn) => {
-                if (active) setRenderer(() => fn);
-            })
-            .catch(() => {
-                // Keep plain-text fallback when KaTeX chunk fails to load.
-            });
-        return () => {
-            active = false;
-        };
-    }, [renderer]);
-    return React.useMemo(
-        () => (renderer ? renderer(content, displayMode) : null),
-        [content, displayMode, renderer],
-    );
-}
+import { renderMathToHtml } from './katexRenderer';
 
 const KATEX_CSS_HREF = '/fonts/katex-v1/katex.min.css';
 const MAX_NATIVE_MATH_HEIGHT = 360;
@@ -58,8 +14,8 @@ const MAX_NATIVE_MATH_HEIGHT = 360;
 let katexStylesheetInjected = false;
 
 /**
- * Lazily attach the self-hosted KaTeX stylesheet once when a message actually
- * renders math, keeping non-math sessions free of extra font/CSS requests.
+ * Attach the self-hosted KaTeX stylesheet once on Web (browsers only fetch
+ * math woff2 faces when a `.katex` element renders).
  */
 export function ensureKatexStylesheet(): void {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -88,23 +44,11 @@ export const MathBlock = React.memo(function MathBlock(props: {
     imageExport?: boolean;
 }) {
     const { theme } = useUnistyles();
-    const html = useLazyKatexHtml(props.content, true);
+    const html = React.useMemo(() => renderMathToHtml(props.content, true), [props.content]);
     const [nativeHeight, setNativeHeight] = React.useState(64);
 
     if (Platform.OS === 'web') {
         ensureKatexStylesheet();
-        if (!html) {
-            return (
-                <View
-                    {...{ dataSet: { lmcBlock: 'math' } }}
-                    style={[style.blockWrap, style.nativeFallbackCard, props.first && style.first, props.last && style.last]}
-                >
-                    <Text selectable={props.selectable} style={style.nativeDisplayText}>
-                        {latexToPlainText(props.content)}
-                    </Text>
-                </View>
-            );
-        }
         return (
             <View
                 {...{ dataSet: { lmcBlock: 'math' } }}
@@ -119,7 +63,7 @@ export const MathBlock = React.memo(function MathBlock(props: {
         );
     }
 
-    if (props.imageExport || !html) {
+    if (props.imageExport) {
         return (
             <View style={[style.blockWrap, style.nativeFallbackCard, props.first && style.first, props.last && style.last]}>
                 <Text selectable={props.selectable} style={style.nativeDisplayText}>
@@ -201,9 +145,12 @@ export const MathInline = React.memo(function MathInline(props: {
     extraStyles?: any;
     selectable?: boolean;
 }) {
-    const html = useLazyKatexHtml(props.content, Boolean(props.displayMode));
+    const html = React.useMemo(
+        () => renderMathToHtml(props.content, Boolean(props.displayMode)),
+        [props.content, props.displayMode],
+    );
 
-    if (Platform.OS === 'web' && html) {
+    if (Platform.OS === 'web') {
         ensureKatexStylesheet();
         return (
             // @ts-ignore - Web inline DOM span inside react-native-web Text container

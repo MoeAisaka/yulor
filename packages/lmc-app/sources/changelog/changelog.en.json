@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.5 — Same-Session Tap No-Op, Reload Quota Hydration & Resilient Cellular Blob Upload Retries",
+  "latestTitle": "Yulor 2.1.6 — Zero Visual Discontinuity on First Paint (Eager Fonts, Icons, Chrome Logos & Sync KaTeX)",
   "entries": [
+    {
+      "title": "Yulor 2.1.6 — Zero Visual Discontinuity on First Paint (Eager Fonts, Icons, Chrome Logos & Sync KaTeX)",
+      "summary": "2026-12-06 · Removed the 180ms Web font cutoff and idle font deferral so icon fonts, base typography, active UI/code fonts (all weights & italics), and sidebar chrome icons finish decoding before Frame 1, and restored synchronous KaTeX math rendering while keeping invisible on-demand chunks (Mermaid, secondary locales, changelog, CodeEditor) lazy.",
+      "markdown": "- **All Visible Fonts & Icons Ready Before First Paint**: Removed the 180ms font cutoff and `requestIdleCallback` deferral in `_layout.tsx`; Web startup now awaits `Ionicons`, `Octicons`, `FontAwesome`, all 8 base typography faces (478KB total Brotli-11, 1-year `immutable` cached), and all active UI/code font weights (regular, semi-bold/medium, italic, and CJK companions) before mounting the UI, with `PersonalizationRuntime` reusing the resolved status.\n- **Pre-Decoded Sidebar Chrome Icons**: Preloads and decodes the app logo and engine icon PNGs during boot so opening the drawer never flashes blank icon slots.\n- **Synchronous Zero-Flicker KaTeX**: Restored synchronous `renderMathToHtml` in `MathRenderer` and eager attachment of `katex.min.css` (~5KB Brotli-11, fetching math woff2 faces only when formulas appear) so math messages never flash raw LaTeX first.\n- **Non-Jarring WAN Gains Preserved**: Heavy off-screen chunks (3.16MB Mermaid loader, 9 secondary locales, historical changelog JSONs, and CodeEditor) remain lazy on demand."
+    },
     {
       "title": "Yulor 2.1.5 — Same-Session Tap No-Op, Reload Quota Hydration & Resilient Cellular Blob Upload Retries",
       "summary": "2026-12-06 · Skipped redundant `router.replace` when tapping the already-active session, added account-scoped sessionStorage hydration for Web quota rings so reloads paint without subtitle flicker, and added automatic transient backoff retries for attachment uploads to recover from iOS Safari cellular `Load failed` drops.",
