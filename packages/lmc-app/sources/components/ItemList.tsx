@@ -56,6 +56,7 @@ export const ItemList = React.memo<ItemListProps>((props) => {
             ]}
             contentContainerStyle={[
                 styles.contentContainer,
+                flat && { paddingBottom: 14 },
                 containerStyle
             ]}
             showsVerticalScrollIndicator={scrollViewProps.showsVerticalScrollIndicator !== undefined 

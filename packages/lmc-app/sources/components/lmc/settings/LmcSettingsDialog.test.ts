@@ -152,6 +152,10 @@ vi.mock('@/components/RuntimeUpdatesPanel', () => ({
     RuntimeUpdatesPanel: 'RuntimeUpdatesPanel',
     RuntimeUpdatesRows: 'RuntimeUpdatesRows',
 }));
+vi.mock('@/components/lmc/DeviceCliAuthSection', () => ({
+    DeviceCliAuthGroup: 'DeviceCliAuthGroup',
+    DeviceCliAuthRows: 'DeviceCliAuthRows',
+}));
 vi.mock('@/components/lmc/DetailSummary', () => ({ DetailSummary: 'DetailSummary' }));
 vi.mock('@/components/lmc/SponsorDialog', () => ({
     openSponsorDialog: vi.fn(),
@@ -405,6 +409,8 @@ describe('LmcSettingsDialog single-window navigation', () => {
         });
 
         expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
+        const aboutScroll = tree.root.findByProps({ testID: 'settings-root-pane' }).findByType('ScrollView');
+        expect(aboutScroll.props.contentContainerStyle).toMatchObject({ paddingBottom: 14 });
         const changelogRow = tree.root.findAllByType('Item').find((n: any) => n.props.title === '更新日志');
         expect(changelogRow).toBeDefined();
 
@@ -440,6 +446,9 @@ describe('LmcSettingsDialog single-window navigation', () => {
         await act(async () => {
             tree = create(React.createElement(LmcSettingsDialog, { section: 'devices', onClose }));
         });
+
+        const devicesScroll = tree.root.findByProps({ testID: 'settings-root-pane' }).findByType('ScrollView');
+        expect(devicesScroll.props.contentContainerStyle).toMatchObject({ paddingBottom: 14 });
 
         const deviceCardHeader = tree.root.findAllByType('Item').find((n: any) => n.props.title === 'MacMini');
         await act(async () => {

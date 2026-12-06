@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.6 — Zero Visual Discontinuity on First Paint (Eager Fonts, Icons, Chrome Logos & Sync KaTeX)",
+  "latestTitle": "Yulor 2.1.7 — Uniform 14px Left/Right/Bottom Card Spacing Across Settings Modal Tabs",
   "entries": [
+    {
+      "title": "Yulor 2.1.7 — Uniform 14px Left/Right/Bottom Card Spacing Across Settings Modal Tabs",
+      "summary": "2026-12-06 · Fixed bottom cards sitting flush against the bottom edge in the Devices and About settings tabs, aligning all settings tabs and top summary cards to an even 14px left/right/bottom inset and 16px radius.",
+      "markdown": "- **Equal Bottom & Horizontal Inset in Settings Modal**: Added `paddingBottom: 14` to the `devices` and `about` scroll containers in `LmcSettingsDialog` and aligned flat `ItemList` bottom padding to `14px`, matching `ItemGroup`'s `14px` horizontal margin so cards never press against the modal's bottom border.\n- **Pixel-Aligned Summary Cards**: Updated top cards in `DevicesUpgradePane`, `AboutPane`, and `ProfileSection` to `marginHorizontal: 14` and `borderRadius: 16` to align flush with grouped cards below."
+    },
     {
       "title": "Yulor 2.1.6 — Zero Visual Discontinuity on First Paint (Eager Fonts, Icons, Chrome Logos & Sync KaTeX)",
       "summary": "2026-12-06 · Removed the 180ms Web font cutoff and idle font deferral so icon fonts, base typography, active UI/code fonts (all weights & italics), and sidebar chrome icons finish decoding before Frame 1, and restored synchronous KaTeX math rendering while keeping invisible on-demand chunks (Mermaid, secondary locales, changelog, CodeEditor) lazy.",

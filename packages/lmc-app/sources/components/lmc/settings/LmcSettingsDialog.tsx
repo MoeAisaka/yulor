@@ -109,6 +109,7 @@ const styles = StyleSheet.create((theme) => ({
     navItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 11, paddingVertical: 6, minHeight: 34, borderRadius: 9 },
     navLabel: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
     pane: { flex: 1, minWidth: 0, minHeight: 0 },
+    scrollPaneContent: { paddingBottom: 14 },
     paneTitle: { fontSize: 17, lineHeight: 24, color: theme.colors.text, paddingHorizontal: 18, paddingTop: 14, paddingBottom: 8, ...Typography.default('semiBold') },
     subpageHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 8, minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
     subpageHeaderInline: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -355,8 +356,8 @@ export function LmcSettingsDialog({
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
         : section === 'marketplace' ? <MarketplacePane onCloseSettings={close} />
         : section === 'account' ? <AccountSettings onNavigate={close} />
-        : section === 'devices' ? <ScrollView><DevicesUpgradePane onNavigate={close} /></ScrollView>
-        : <ScrollView><AboutPane onNavigate={close} /></ScrollView>;
+        : section === 'devices' ? <ScrollView contentContainerStyle={styles.scrollPaneContent}><DevicesUpgradePane onNavigate={close} /></ScrollView>
+        : <ScrollView contentContainerStyle={styles.scrollPaneContent}><AboutPane onNavigate={close} /></ScrollView>;
 
     const subpageHeaderInner = activeSubpage ? (
         <>

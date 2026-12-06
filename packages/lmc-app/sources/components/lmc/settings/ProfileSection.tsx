@@ -118,11 +118,11 @@ export function ProfileSection({
     return (
         <View
             style={{
-                marginHorizontal: 16,
+                marginHorizontal: 14,
                 marginTop: 10,
                 marginBottom: 8,
                 padding: 14,
-                borderRadius: 14,
+                borderRadius: 16,
                 borderWidth: 1,
                 borderColor: theme.dark ? 'rgba(255, 255, 255, 0.09)' : theme.colors.divider,
                 backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.03)' : theme.colors.surfaceHigh,
