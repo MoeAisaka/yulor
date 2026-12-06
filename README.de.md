@@ -108,7 +108,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 </table>
 
 > [!NOTE]
-> **Vollständige Open-Source-Edition (MIT)**: Yulor erscheint **vollständig und uneingeschränkt** unter der MIT-Lizenz – **ohne Lizenzschranke und ohne Sitzplatzlimit**. Enthalten sind Multi-Host-3-CLI-Hub (Hub-by-Default mit CLI-/Quota-/Concurrency-Routing), Multi-Account- &amp; Shared-Host-Isolation, 4-Rollen-Capability-Marketplace &amp; Blind Secrets Vault, Host-Netzwerk- &amp; Tunnel-Setup, Webhook-Bot-Trigger, Browser Design Mode, Inline-Diff-Review, Custom-CLI-Engines und passwortloses LAN-SSH.
+> **Vollständige Open-Source-Edition (MIT)**: Yulor erscheint **vollständig und uneingeschränkt** unter der MIT-Lizenz – **ohne Lizenzschranke und ohne Sitzplatzlimit**. Enthalten sind Multi-Host-3-CLI-Hub (konsolidierte Living-Desk-Worker-Karten, CLI-/Quota-/Concurrency-Routing, Auto-Archivierung &amp; Routine-Keep-Alive), Multi-Account- &amp; Shared-Host-Isolation, neu gestalteter 4-Rollen-Capability-Marketplace (Marken-Squircle-Icons, einheitliche 4-Tab-Statuszeile &amp; Blind Secrets Vault), Lucide-`1.75px`-SVG-Icons, SVG-Ring-Aufgabenkarte, schnelles Brotli/`immutable`-Zero-CLS-Web-Loading, Host-Tunnel-Setup, Webhooks, Browser Design Mode, Inline-Diff-Review, Custom-CLI-Engines und passwortloses LAN-SSH.
 
 <br />
 

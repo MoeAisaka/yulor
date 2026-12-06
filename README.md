@@ -108,7 +108,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 </table>
 
 > [!NOTE]
-> **Generous Full Open-Source Edition (MIT)**: Yulor ships **complete and unrestricted** under the MIT license—with **zero license wall and zero seat caps** (and unlimited default host concurrency `0/0/0`). That includes the multi-machine 3-CLI Hub (Hub-by-default with Living Desk inline worker cards and CLI/quota/concurrency-aware routing), unified member &amp; avatar sidebar, mobile header workbench toolbox, multi-account &amp; shared-host isolation, 4-role Capability Marketplace &amp; blind managed secrets, host network tunnel setup, webhook bot triggers, Browser Design Mode, line-level diff review, `yulor.yaml` worktrees, custom CLI engines, and passwordless LAN SSH.
+> **Generous Full Open-Source Edition (MIT)**: Yulor ships **complete and unrestricted** under the MIT license—with **zero license wall and zero seat caps** (and unlimited default host concurrency `0/0/0`). That includes the multi-machine 3-CLI Hub (Hub-by-default with consolidated Living Desk execution unit cards, CLI/quota/concurrency-aware routing &amp; smart auto-archive/scheduled keep-alive), unified member &amp; avatar sidebar, mobile header workbench toolbox, multi-account &amp; shared-host isolation, redesigned 4-role Capability Marketplace (brand Squircle icon rail, unified 4-tab status strip &amp; blind managed secrets), Lucide `1.75px` pure-SVG icon system, sculpted SVG-ring task checklist card, Brotli/`immutable` zero-CLS fast Web loading, host network tunnel setup, webhook bot triggers, Browser Design Mode, line-level diff review, `yulor.yaml` worktrees, custom CLI engines, and passwordless LAN SSH.
 
 <br />
 
@@ -165,18 +165,18 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
       Manage <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong> across macOS, Linux, and Windows in a <strong>unified member-and-avatar sidebar</strong> (device badges per session, unlimited default concurrency), with fast indexed 5h/monthly usage analytics, <strong>host tunnel setup</strong>, and <strong>multi-PC passwordless LAN SSH</strong>.
     </td>
     <td width="50%" valign="top">
-      <h3>📚 Team &amp; Personal Capability Marketplace</h3>
-      Organize <strong>MCP servers, Skills, slash Workflows, and Pinned Contexts</strong> across 4 roles—with admin Required/Optional/Disabled policies, blind managed secrets, local host discovery, starter templates, smart paste import, and live token estimates.
+      <h3>📚 Redesigned Capability Marketplace &amp; Blind Secrets</h3>
+      Organize <strong>MCP servers, Skills, slash Workflows, and Pinned Contexts</strong> across 4 roles—featuring authentic brand Squircle icons, a cross-category Enabled icon rail, minimalist underline tabs with a unified 4-tab status strip, zero-box lists with a unified detail overlay, floating mobile search, admin Required/Optional/Disabled policies, blind managed secrets, and live token estimates.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🔀 Hub-by-Default, Living Desk Workers &amp; Smart Routing</h3>
-      Every session is a Hub by default with <strong>Living Desk inline worker cards</strong> (smooth orbital border, role avatars &amp; live status voice), 45s auto-archive &amp; wake-first reuse, and <strong>CLI / model / quota / concurrency-aware routing</strong>—plus <code>yulor.yaml</code> worktrees, webhook triggers, and <strong>24/7 daemon routines</strong>.
+      <h3>🔀 Hub-by-Default, Consolidated Worker Cards &amp; Smart Routing</h3>
+      Every session is a Hub by default with <strong>consolidated Living Desk execution unit cards</strong> (worker reports, in-window notes, and Hub reviews all fold cleanly inside the card), smart auto-archive (15s after acceptance / 60s after report / 3m idle, with automatic keep-alive for scheduled routines) &amp; wake-first reuse, <strong>CLI / model / quota / concurrency-aware routing</strong>, <code>yulor.yaml</code> worktrees, webhooks, and <strong>24/7 daemon routines</strong>.
     </td>
     <td width="50%" valign="top">
-      <h3>🎨 Approachable Web UI, Mobile Toolbox &amp; Deep Review</h3>
-      Skip SSH and tmux—get <strong>Browser Design Mode</strong> element picking, line-level inline &amp; Git diff annotations, a <strong>mobile header workbench toolbox</strong>, inline plan comments, interactive HTML panels, <strong>side-by-side split sessions</strong>, <strong>11 locales</strong>, and 4 themes.
+      <h3>🎨 Crafted Web UI, Lucide SVG Icons &amp; Fast Zero-CLS Loading</h3>
+      Unified zero-dependency <strong>Lucide <code>1.75px</code> pure-SVG icons</strong>, a <strong>sculpted inline task checklist card</strong> (live SVG progress ring &amp; vertical spine), 60fps smooth expand/collapse motion, Browser Design Mode, line-level diff annotations, mobile workbench toolbox, split sessions, <strong>11 locales</strong>, 4 themes, plus Brotli-11/`immutable` caching &amp; zero-flash first paint.
     </td>
   </tr>
   <tr>
@@ -192,7 +192,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 </table>
 
 <details>
-<summary>Full capability matrix (6 domains · 20 open-source capabilities)</summary>
+<summary>Full capability matrix (6 domains · 21 open-source capabilities)</summary>
 
 <br />
 
@@ -202,16 +202,17 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 | **Fleet &amp; Team** | **Multi-Account &amp; Shared-Host Isolation (Zero Seat Caps)** | Invite-only multi-account workspaces with per-member shared-host directory confinement, unified member-and-avatar session sidebar across admin &amp; member views, and unlimited default concurrency (`0/0/0`) with optional per-host caps | `Zero License Wall` |
 | **Fleet &amp; Team** | **Host Network Tunnel Setup &amp; Passwordless LAN SSH** | One-click tunnel setup &amp; diagnostics (`FRP` / `Tailscale` / `Cloudflare Tunnel` + optional timezone/DNS/IPv6 alignment) alongside guided passwordless LAN SSH (`manage_lan_ssh`) across macOS, Linux, and Windows | `macOS · Linux · Win` |
 | **Fleet &amp; Team** | **Fast Indexed Usage &amp; Quota Analytics** | Grounded 5-hour official rolling windows, monthly heatmaps, per-model/host/user token breakdowns, and cache-hit tracking powered by composite MySQL indexes, 5000-row keyset paging, and incremental client cache | `Multi-Host · Local` |
-| **Capabilities &amp; Context** | **4-Role Capability Marketplace &amp; Blind Secrets** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with Required/Optional/Disabled team policies, blind encrypted managed secrets, live token estimates, starter templates, and smart paste parsing | `All Engines` |
+| **Capabilities &amp; Context** | **Redesigned 4-Role Capability Marketplace &amp; Blind Secrets** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with bespoke brand Squircle icons, Enabled icon rail, minimalist underline tabs with unified 4-tab status summary strip, zero-box 2-col/mobile rows, progressive-disclosure detail sheet, floating mobile glass search, admin policies, blind secrets, and live token estimates | `All Engines` |
 | **Capabilities &amp; Context** | **Automatic Local Discovery &amp; Prompt Assistant** | Scans installed host Skills/Workflows/MCPs automatically; contextual composer assistant switches between Prompt Suggestions (empty) and 3-mode Prompt Optimizer (drafting) | `Full Web UI` |
-| **Cross-CLI &amp; Agents** | **Hub-by-Default &amp; Living Desk Inline Workers** | Every session is a Hub by default with inline Living Desk worker cards (stationary orbital border, role monogram avatars, engine badges, live status voice &amp; 1-tap Stop), 45s auto-archive &amp; wake-first reuse | `Multi-Host · Parallel` |
+| **Cross-CLI &amp; Agents** | **Hub-by-Default &amp; Consolidated Living Desk Worker Cards** | Every session is a Hub by default with inline Living Desk execution unit cards that absorb worker reports, in-window messages, and Hub review verdicts cleanly in one place (stationary orbital border, role monogram avatars, engine badges &amp; 1-tap Stop), smart auto-archive (15s accepted / 60s reported / 3m idle) with automatic scheduled-task keep-alive &amp; wake-first reuse | `Multi-Host · Parallel` |
 | **Cross-CLI &amp; Agents** | **CLI / Model / Quota / Concurrency-Aware Routing** | Hubs inspect live machine CLI status, model/effort catalogs, cross-machine merged quotas, and host/account concurrency headroom to stay DIRECT when faster/cheaper or delegate when clean context, distinct model strength, quota savings, or parallelism pays off | `Claude · Codex · Agy` |
 | **Cross-CLI &amp; Agents** | **Zero-Touch `yulor.yaml` Git Worktrees** | Automatically copies confined repo-local files (e.g. `.env`), symlinks caches, and runs `scripts.setup` / `scripts.teardown` when creating or cleaning isolated worktrees | `Isolated Branches` |
 | **Cross-CLI &amp; Agents** | **Cross-Session Mail, Webhooks &amp; 24/7 Routines** | Durable cross-session/cross-host mail, signed DingTalk / Yunxiao / GitHub / generic HMAC webhook bot triggers (`/v1/lmc/hooks/:id`), and 24/7 unattended daemon cron routines with CAS deduplication | `Unattended · 24/7` |
-| **Continuity &amp; Terminal** | **Zero-Install Multi-Device Continuity &amp; Mobile Toolbox** | Resume any live session from desktop, tablet, or phone browser without moving files; narrow phone headers fold workbench tools into a compact toolbox popover so titles stay readable | `Desktop / Mobile Web` |
+| **Continuity &amp; Terminal** | **Zero-Install Continuity, Fast WAN Loading &amp; Mobile Toolbox** | Lean on-demand Web bundles (lazy Mermaid/locales/CodeEditor), Brotli-11/Zstd-19 precompression, 1-year `immutable` static caching, zero-flash first paint (`CLS = 0`), automatic cellular attachment upload retries, and a compact mobile header workbench toolbox | `Desktop / Mobile Web` |
 | **Continuity &amp; Terminal** | **In-Place Cross-Machine Migration** | Move an active session and branch to another online host seamlessly with 5-tier automatic workspace sync (clean push, local commit, or patch relay) | `Cross-Host · Cross-OS` |
 | **Continuity &amp; Terminal** | **Isolated Browser Design Mode &amp; QA Diagnostics** | Low-latency WebP isolated browser handoff with click-to-pick **Design Mode** (CSS selector, React component, styles, secret redaction) plus `browser_inspect_diagnostics` (Console Errors, JS exceptions, 4xx/5xx &amp; slow requests) | `Desktop / Mobile Web` |
 | **Continuity &amp; Terminal** | **Interactive Native PTY Terminal** | Step into a real interactive PTY in the browser for OAuth, 2FA, SSH, or manual commands, then hand control smoothly back to the agent | `Owned Hosts · Web` |
+| **Web UI &amp; Review** | **Lucide Pure-SVG Icon System, Task Checklist Card &amp; 60fps Motion** | Zero-dependency Lucide `1.75px` rounded-stroke pure-SVG icons (`YulorIcon`) across header, composer, execution timeline, settings, and Marketplace; sculpted inline task checklist card with live SVG progress ring &amp; vertical timeline spine; 60fps smooth expand/collapse motion | `Full Web UI` |
 | **Web UI &amp; Review** | **Line-Level Inline &amp; Git Diff Review** | Click any changed line in both inline chat tool diffs and the PR-style Changes panel to add annotations and send structured `path:line` rework prompts straight to the Agent | `Full Web UI` |
 | **Web UI &amp; Review** | **Inline Plan Annotations &amp; Interactive HTML Panels** | Versioned Markdown plans with step-level inline comments, bidirectional HTML panels (`window.lmc.submit`), and a unified cross-session Review Queue | `Full Web UI` |
 | **Web UI &amp; Review** | **Split Sessions &amp; Message Forking** | `Alt + click` side-by-side dual sessions, branch/fork from any earlier message, text-selection quotes, and side-thread follow-ups | `Desktop Web` |

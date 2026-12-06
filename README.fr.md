@@ -108,7 +108,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 </table>
 
 > [!NOTE]
-> **Édition Open-Source complète (MIT)** : Yulor est distribué **intégralement et sans restriction** sous licence MIT, **sans mur de licence ni limite de sièges** — incluant le Hub 3-CLI multi-machines (routage adaptatif CLI / quotas / concurrence), les comptes multi-utilisateurs et l'isolation d'hôtes partagés, le Capability Marketplace à 4 rôles avec coffre de secrets aveugles, la configuration réseau/tunnel d'hôte, les déclencheurs Webhook, le Browser Design Mode, la revue de diffs en ligne, les moteurs CLI personnalisés et le SSH LAN sans mot de passe.
+> **Édition Open-Source complète (MIT)** : Yulor est distribué **intégralement et sans restriction** sous licence MIT, **sans mur de licence ni limite de sièges** — incluant le Hub 3-CLI multi-machines (cartes d'exécution Living Desk unifiées, routage CLI/quotas/concurrence, archivage auto et maintien actif des routines), les comptes multi-utilisateurs et l'isolation d'hôtes partagés, le Capability Marketplace repensé à 4 rôles (icônes Squircle de marque, bandeau d'état unifié et coffre de secrets aveugles), les icônes SVG Lucide `1.75px`, la carte de tâches à anneau SVG, le chargement Web rapide Brotli/`immutable` zéro CLS, la configuration tunnel d'hôte, les Webhooks, le Browser Design Mode, la revue de diffs en ligne, les moteurs CLI personnalisés et le SSH LAN sans mot de passe.
 
 <br />
 
