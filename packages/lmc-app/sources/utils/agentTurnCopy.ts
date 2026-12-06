@@ -12,7 +12,7 @@ export type AgentTurnCopyMessage = {
  */
 export function buildAgentTurnCopyTextByMessageId(
     messages: readonly AgentTurnCopyMessage[],
-    options: { currentTurnComplete: boolean },
+    options: { currentTurnComplete: boolean; ignoredTurnBoundaryIds?: ReadonlySet<string> },
 ): Map<string, string> {
     const messagesByTurn = new Map<number, AgentTurnCopyMessage[]>();
     let turn = 0;
@@ -23,7 +23,7 @@ export function buildAgentTurnCopyTextByMessageId(
             turnMessages.push(message);
             messagesByTurn.set(turn, turnMessages);
         }
-        if (message.kind === 'user-text') {
+        if (message.kind === 'user-text' && !options.ignoredTurnBoundaryIds?.has(message.id)) {
             turn++;
         }
     }

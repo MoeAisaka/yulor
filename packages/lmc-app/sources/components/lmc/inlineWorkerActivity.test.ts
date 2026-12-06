@@ -312,5 +312,23 @@ describe('inlineWorkerActivity', () => {
             goalPreview: '',
             isZh: true,
         })).toBe('已接收任务，等待工位响应…');
+
+        // Structured report summary surfaces cleanly on Row 2 once reported
+        expect(formatWorkerLiveVoice({
+            activity: emptyActivity(),
+            isWorking: false,
+            isArchived: true,
+            boardState: 'accepted',
+            reportSummary: '已完成 TurnTimeline 内联挂载核验，liveSteps 6/6 全过',
+            isZh: true,
+        })).toBe('已完成 TurnTimeline 内联挂载核验，liveSteps 6/6 全过');
+        expect(formatWorkerLiveVoice({
+            activity: emptyActivity(),
+            isWorking: false,
+            isArchived: false,
+            boardState: 'blocked',
+            reportSummary: 'Quota exhausted until 14:00',
+            isZh: false,
+        })).toBe('Blocked: Quota exhausted until 14:00');
     });
 });

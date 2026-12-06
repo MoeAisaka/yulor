@@ -25,6 +25,11 @@ import {
     resolveWorkerDeskIdentity,
     sliceWorkerMessagesForTask,
 } from './inlineWorkerActivity';
+import {
+    useWorkerCardInteractions,
+    type WorkerCardReportRecord,
+    type WorkerCardReviewRecord,
+} from './hubWorkerCardIndex';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { showToast } from './Toast';
 import { resolveStopButtonRed, StopSquareGlyph } from './StopCircleSquareIcon';
@@ -123,11 +128,13 @@ export function InlineWorkerRunCard({
     envelope,
     workerId,
     hubSessionId,
+    dispatchMessageId,
     dispatchedAt,
 }: {
     envelope: Extract<Envelope, { kind: 'task' }>;
     workerId: string | null;
     hubSessionId?: string;
+    dispatchMessageId?: string;
     dispatchedAt?: number;
 }) {
     const { theme } = useUnistyles();
@@ -137,6 +144,7 @@ export function InlineWorkerRunCard({
     const hubSession = useSession(hubSessionId ?? '');
     const workerSession = useSession(workerId ?? '');
     const { messages: workerMessages } = useSessionMessages(workerId ?? '');
+    const interactions = useWorkerCardInteractions(dispatchMessageId);
 
     const [expanded, setExpanded] = React.useState(false);
     const [showReasoning, setShowReasoning] = React.useState(false);
@@ -153,32 +161,52 @@ export function InlineWorkerRunCard({
         ? (hubOrch.board ?? []).find((e) => e.id === envelope.id)
         : undefined;
 
-    const effectiveDispatchAt = dispatchedAt ?? boardEntry?.firstAt ?? 0;
+    const reports = interactions?.reports ?? [];
+    const reviews = interactions?.reviews ?? [];
+    const workerNotes = interactions?.messages ?? [];
+    const latestReport = reports.length > 0 ? reports[reports.length - 1] : undefined;
+    const latestReview = reviews.length > 0 ? reviews[reviews.length - 1] : undefined;
+    const cardAttempt = interactions?.attempt ?? (envelope.attempt > 0 ? envelope.attempt : 1);
+
+    const effectiveBoardState: string | undefined = (() => {
+        if (latestReview) return latestReview.verdict;
+        if (boardEntry && (boardEntry.attempt === cardAttempt || (!latestReport && boardEntry.attempt <= cardAttempt))) {
+            return boardEntry.state;
+        }
+        if (latestReport) return latestReport.envelope.status;
+        return boardEntry?.state;
+    })();
+
+    const effectiveDispatchAt = dispatchedAt ?? interactions?.dispatchedAt ?? boardEntry?.firstAt ?? 0;
     const nextDispatchAt = React.useMemo(() => {
+        if (interactions?.nextDispatchAt !== undefined) return interactions.nextDispatchAt;
         if (hubOrch?.role !== 'hub' || !workerId || !effectiveDispatchAt) return undefined;
         const later = (hubOrch.board ?? [])
             .filter((e) => e.counterpart === workerId && e.id !== envelope.id && e.firstAt > effectiveDispatchAt)
             .sort((a, b) => a.firstAt - b.firstAt)[0];
         return later?.firstAt;
-    }, [effectiveDispatchAt, envelope.id, hubOrch, workerId]);
+    }, [effectiveDispatchAt, envelope.id, hubOrch, interactions?.nextDispatchAt, workerId]);
 
     const activity = React.useMemo(
         () => sliceWorkerMessagesForTask(workerMessages, effectiveDispatchAt, nextDispatchAt),
         [effectiveDispatchAt, nextDispatchAt, workerMessages],
     );
 
-    const isArchived = workerSession ? (isSessionArchived(workerSession) || !workerSession.active) : (boardEntry ? boardEntry.state === 'accepted' : false);
-    const isWorking = !isArchived && (boardEntry?.state === 'dispatched' || Boolean(workerSession?.thinking));
+    const isArchived = workerSession ? (isSessionArchived(workerSession) || !workerSession.active) : (effectiveBoardState === 'accepted');
+    const isSettledAttempt = Boolean(latestReview)
+        || Boolean(latestReport)
+        || Boolean(boardEntry && boardEntry.attempt > cardAttempt);
+    const isWorking = !isArchived && !isSettledAttempt && (effectiveBoardState === 'dispatched' || Boolean(workerSession?.thinking));
 
     // Two-act visual choreography:
     //  1) While actively working -> composer-identical perimeter marquee strictly around the card border.
     //  2) Wrapping up (`done`, awaiting review) & live transition into `accepted` (~3.3s soft fade-out) ->
     //     ultra-subtle inner drifting multicolor aurora orb strictly beneath foreground text.
-    const prevBoardStateRef = React.useRef<string | undefined>(boardEntry?.state);
+    const prevBoardStateRef = React.useRef<string | undefined>(effectiveBoardState);
     const [finishingOrbPhase, setFinishingOrbPhase] = React.useState<'off' | 'on' | 'fading'>('off');
     React.useEffect(() => {
         const prev = prevBoardStateRef.current;
-        const curr = boardEntry?.state;
+        const curr = effectiveBoardState;
         prevBoardStateRef.current = curr;
         if (curr === 'accepted' && (prev === 'dispatched' || prev === 'done')) {
             setFinishingOrbPhase('on');
@@ -192,10 +220,10 @@ export function InlineWorkerRunCard({
         if (curr === 'dispatched') {
             setFinishingOrbPhase('off');
         }
-    }, [boardEntry?.state]);
+    }, [effectiveBoardState]);
 
-    const showFinishingOrb = !isWorking && (boardEntry?.state === 'done' || finishingOrbPhase !== 'off');
-    const finishingOrbOpacity = finishingOrbPhase === 'fading' && boardEntry?.state !== 'done'
+    const showFinishingOrb = !isWorking && (effectiveBoardState === 'done' || finishingOrbPhase !== 'off');
+    const finishingOrbOpacity = finishingOrbPhase === 'fading' && effectiveBoardState !== 'done'
         ? 0
         : (theme.dark ? 0.22 : 0.16);
 
@@ -223,18 +251,24 @@ export function InlineWorkerRunCard({
     const engine = rawEngine === 'claude' || rawEngine === 'codex' || rawEngine === 'agy' ? rawEngine : null;
     const modelLabel = (() => {
         const fromRun = envelope.fields.run?.match(/model=([^\s·]+)/)?.[1];
-        const m = fromRun || workerSession?.metadata?.modelMode || binding?.model || '';
+        const fromReport = latestReport?.envelope.fields.model?.trim();
+        const m = fromRun || workerSession?.metadata?.modelMode || binding?.model || fromReport || '';
         return m && m !== 'default' ? m : '';
     })();
 
     const startMs = activity.firstActivityAt ?? effectiveDispatchAt;
     const endMs = isWorking
         ? now
-        : (activity.lastActivityAt ?? boardEntry?.updatedAt ?? startMs);
+        : (activity.lastActivityAt ?? latestReport?.createdAt ?? boardEntry?.updatedAt ?? startMs);
     const elapsedMs = startMs > 0 ? Math.max(0, endMs - startMs) : 0;
     const elapsedText = startMs > 0 ? formatWorkerElapsed(elapsedMs, isZh) : '';
 
     const goalPreview = (envelope.fields.goal ?? '').trim().split('\n')[0] ?? '';
+    const reportSummaryForVoice = latestReport
+        ? (latestReport.envelope.status === 'blocked'
+            ? (latestReport.envelope.fields.blocked || latestReport.envelope.fields.summary)
+            : latestReport.envelope.fields.summary)
+        : undefined;
     const identity = React.useMemo(
         () => resolveWorkerDeskIdentity(workerLabel, binding?.duty, theme.dark),
         [binding?.duty, theme.dark, workerLabel],
@@ -244,16 +278,18 @@ export function InlineWorkerRunCard({
             activity,
             isWorking,
             isArchived,
-            boardState: boardEntry?.state,
+            boardState: effectiveBoardState,
             goalPreview,
+            reportSummary: reportSummaryForVoice,
             isZh,
         }),
-        [activity, boardEntry?.state, goalPreview, isArchived, isWorking, isZh],
+        [activity, effectiveBoardState, goalPreview, isArchived, isWorking, isZh, reportSummaryForVoice],
     );
 
     const toolSummaryText = formatWorkerToolSummary(activity.toolCounts, isZh);
     const compactToolCount = formatWorkerCompactToolCount(activity.toolCounts, isZh);
-    const footMetaItems = [modelLabel, elapsedText, compactToolCount].filter(Boolean);
+    const attemptFootItem = cardAttempt > 1 ? (isZh ? `第 ${cardAttempt} 次` : `Attempt ${cardAttempt}`) : '';
+    const footMetaItems = [modelLabel, elapsedText, compactToolCount, attemptFootItem].filter(Boolean);
 
     type DeskStatusKind = 'working' | 'accepted' | 'archived' | 'done' | 'rework' | 'blocked' | 'failed' | 'dispatched';
     const statusMeta: { kind: DeskStatusKind; label: string; bg: string; fg: string } = (() => {
@@ -265,23 +301,23 @@ export function InlineWorkerRunCard({
                 fg: identity.accent,
             };
         }
-        if (boardEntry?.state === 'blocked') {
+        if (effectiveBoardState === 'blocked') {
             const tone = orchestrationTone('blocked', theme);
             return { kind: 'blocked', label: tk('lmc.orchestration.state.blocked'), bg: tone.bg, fg: tone.fg };
         }
-        if (boardEntry?.state === 'failed') {
+        if (effectiveBoardState === 'failed') {
             const tone = orchestrationTone('failed', theme);
             return { kind: 'failed', label: tk('lmc.orchestration.state.failed'), bg: tone.bg, fg: tone.fg };
         }
-        if (boardEntry?.state === 'rejected') {
+        if (effectiveBoardState === 'rejected') {
             const tone = orchestrationTone('rejected', theme);
             return { kind: 'rework', label: isZh ? '需返工' : 'Rework', bg: tone.bg, fg: tone.fg };
         }
-        if (boardEntry?.state === 'accepted') {
+        if (effectiveBoardState === 'accepted') {
             const tone = orchestrationTone('accepted', theme);
             return { kind: 'accepted', label: isZh ? '已验收' : 'Accepted', bg: tone.bg, fg: tone.fg };
         }
-        if (isArchived && boardEntry?.state === 'done') {
+        if (isArchived && effectiveBoardState === 'done') {
             return {
                 kind: 'archived',
                 label: isZh ? '已归档' : 'Archived',
@@ -289,7 +325,7 @@ export function InlineWorkerRunCard({
                 fg: theme.colors.textSecondary,
             };
         }
-        if (boardEntry?.state === 'done') {
+        if (effectiveBoardState === 'done') {
             const tone = orchestrationTone('done', theme);
             return { kind: 'done', label: isZh ? '待验收' : 'Reported', bg: tone.bg, fg: tone.fg };
         }
@@ -560,6 +596,30 @@ export function InlineWorkerRunCard({
                                                 {`${isZh ? '范围' : 'Scope'}: ${envelope.fields.scope}`}
                                             </Text>
                                         )}
+                                        {envelope.fields.acceptance && (
+                                            <View style={styles.inlineFieldBlock}>
+                                                <Text style={[styles.inlineFieldLabel, { color: theme.colors.textSecondary }]}>
+                                                    {tk('lmc.orchestration.field.acceptance')}
+                                                </Text>
+                                                <MarkdownView markdown={envelope.fields.acceptance} sessionId={hubSessionId} />
+                                            </View>
+                                        )}
+                                        {envelope.fields.constraints && (
+                                            <View style={styles.inlineFieldBlock}>
+                                                <Text style={[styles.inlineFieldLabel, { color: theme.colors.textSecondary }]}>
+                                                    {tk('lmc.orchestration.field.constraints')}
+                                                </Text>
+                                                <MarkdownView markdown={envelope.fields.constraints} sessionId={hubSessionId} />
+                                            </View>
+                                        )}
+                                        {envelope.fields.deliver && (
+                                            <View style={styles.inlineFieldBlock}>
+                                                <Text style={[styles.inlineFieldLabel, { color: theme.colors.textSecondary }]}>
+                                                    {tk('lmc.orchestration.field.deliver')}
+                                                </Text>
+                                                <MarkdownView markdown={envelope.fields.deliver} sessionId={hubSessionId} />
+                                            </View>
+                                        )}
                                     </View>
                                 </SmoothCollapsible>
                             </View>
@@ -643,14 +703,189 @@ export function InlineWorkerRunCard({
                                     {isZh ? '执行节点正在实时处理任务…' : 'Worker is processing this task live…'}
                                 </Text>
                             </View>
-                        ) : (
+                        ) : reports.length === 0 && workerNotes.length === 0 && reviews.length === 0 ? (
                             <Text style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
-                                {isZh ? '暂无更多过程输出（展开上方任务摘要或查看下方节点回报）。' : 'No additional transcript output captured in this window.'}
+                                {isZh ? '暂无更多过程输出，可展开上方任务详情查看。' : 'No additional transcript output captured in this window.'}
                             </Text>
+                        ) : null}
+
+                        {/* Absorbed worker/hub ad-hoc notes inside this task window */}
+                        {workerNotes.length > 0 && (
+                            <View style={styles.inlineSectionStack}>
+                                {workerNotes.map((note) => (
+                                    <View
+                                        key={note.messageId}
+                                        style={[styles.inlineInteractionBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}
+                                    >
+                                        <View style={styles.inlineInteractionHead}>
+                                            <Ionicons
+                                                name={note.direction === 'in' ? 'arrow-up-circle-outline' : 'arrow-down-circle-outline'}
+                                                size={13}
+                                                color={theme.colors.textSecondary}
+                                            />
+                                            <Text style={[styles.inlineInteractionTitle, { color: theme.colors.textSecondary }]}>
+                                                {note.direction === 'in'
+                                                    ? (isZh ? '节点消息' : 'Worker message')
+                                                    : (isZh ? '中枢补充' : 'Hub note')}
+                                            </Text>
+                                        </View>
+                                        <MarkdownView markdown={note.body} sessionId={workerId ?? hubSessionId} />
+                                    </View>
+                                ))}
+                            </View>
+                        )}
+
+                        {/* Absorbed structured worker report(s) inside this execution unit card */}
+                        {reports.length > 0 && (
+                            <View style={styles.inlineSectionStack}>
+                                {reports.map((report) => (
+                                    <InlineWorkerReportSection
+                                        key={`${report.messageId}-${report.envelope.attempt}`}
+                                        report={report}
+                                        sessionId={workerId ?? hubSessionId}
+                                        isZh={isZh}
+                                    />
+                                ))}
+                            </View>
+                        )}
+
+                        {/* Hub review verdict(s) inside this execution unit card */}
+                        {reviews.length > 0 && (
+                            <View style={styles.inlineSectionStack}>
+                                {reviews.map((review) => (
+                                    <InlineWorkerReviewSection
+                                        key={review.messageId}
+                                        review={review}
+                                        sessionId={hubSessionId}
+                                        isZh={isZh}
+                                    />
+                                ))}
+                            </View>
                         )}
                     </View>
                 </SmoothCollapsible>
             </View>
+        </View>
+    );
+}
+
+function InlineWorkerReportSection({
+    report,
+    sessionId,
+    isZh,
+}: {
+    report: WorkerCardReportRecord;
+    sessionId?: string;
+    isZh: boolean;
+}) {
+    const { theme } = useUnistyles();
+    const [showEvidence, setShowEvidence] = React.useState(false);
+    const { envelope } = report;
+    const pill = orchestrationTone(envelope.status, theme);
+    const fields = Object.entries(envelope.fields).filter(
+        ([name, value]) => !!value?.trim() && name !== 'evidence',
+    ) as [string, string][];
+    const evidence = envelope.fields.evidence?.trim();
+    const attemptLabel = envelope.attempt > 1 ? ` · ${t('lmc.orchestration.attempt', { n: envelope.attempt })}` : '';
+
+    return (
+        <View
+            {...{ dataSet: { lmcWorkerInlineReport: envelope.id } }}
+            style={[styles.inlineInteractionBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}
+        >
+            <View style={styles.inlineInteractionHeadRow}>
+                <View style={styles.inlineInteractionHead}>
+                    <Text style={[styles.inlineInteractionTitle, { color: theme.colors.text }]}>
+                        ↑ {t('lmc.orchestration.report')}{attemptLabel}
+                    </Text>
+                </View>
+                <View style={[styles.pill, { backgroundColor: pill.bg }]}>
+                    <Text style={[styles.pillText, { color: pill.fg }]}>{tk(`lmc.orchestration.state.${envelope.status}`)}</Text>
+                </View>
+            </View>
+            <View style={styles.inlineFieldsWrap}>
+                {fields.map(([name, value]) => {
+                    const metadata = ['cost', 'model'].includes(name) && value.length < 160 && !value.includes('\n');
+                    return (
+                        <View key={name} style={metadata ? styles.inlineMetaRow : styles.inlineFieldBlock}>
+                            <Text style={[styles.inlineFieldLabel, { color: theme.colors.textSecondary }]}>
+                                {tk(`lmc.orchestration.field.${name}`)}
+                            </Text>
+                            {metadata
+                                ? <Text selectable style={[styles.inlineMetaValue, { color: theme.colors.text }]}>{value}</Text>
+                                : <MarkdownView markdown={value} sessionId={sessionId} />}
+                        </View>
+                    );
+                })}
+            </View>
+            {evidence && (
+                <View style={styles.evidence}>
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={showEvidence ? t('lmc.orchestration.hideEvidence') : t('lmc.orchestration.showEvidence')}
+                        accessibilityState={{ expanded: showEvidence }}
+                        aria-expanded={showEvidence}
+                        onPress={() => setShowEvidence((v) => !v)}
+                        style={[{ borderRadius: 8 }, styles.evidenceToggle]}
+                    >
+                        <SmoothChevron expanded={showEvidence} mode="forward-down" size={12} color={theme.colors.textSecondary} />
+                        <Text style={[styles.evidenceLabel, { color: theme.colors.textSecondary }]}>
+                            {showEvidence ? t('lmc.orchestration.hideEvidence') : t('lmc.orchestration.showEvidence')}
+                        </Text>
+                    </Pressable>
+                    <SmoothCollapsible expanded={showEvidence} unmountWhenCollapsed>
+                        <View style={[styles.evidenceBox, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
+                            <Text selectable style={[styles.evidenceText, { color: theme.colors.textSecondary }]}>{evidence}</Text>
+                        </View>
+                    </SmoothCollapsible>
+                </View>
+            )}
+            {fields.length === 0 && !evidence && (
+                <Text style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
+                    {isZh ? '已收到节点回报。' : 'Worker report received.'}
+                </Text>
+            )}
+        </View>
+    );
+}
+
+function InlineWorkerReviewSection({
+    review,
+    sessionId,
+    isZh,
+}: {
+    review: WorkerCardReviewRecord;
+    sessionId?: string;
+    isZh: boolean;
+}) {
+    const { theme } = useUnistyles();
+    const tone = orchestrationTone(review.verdict, theme);
+    const bodyText = review.reasons?.trim() || review.summary?.trim() || '';
+    return (
+        <View
+            {...{ dataSet: { lmcWorkerInlineReview: review.verdict } }}
+            style={[styles.inlineInteractionBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}
+        >
+            <View style={styles.inlineInteractionHeadRow}>
+                <View style={styles.inlineInteractionHead}>
+                    <Ionicons
+                        name={review.verdict === 'accepted' ? 'checkmark-circle' : 'refresh-outline'}
+                        size={13}
+                        color={tone.fg}
+                    />
+                    <Text style={[styles.inlineInteractionTitle, { color: tone.fg }]}>
+                        {isZh ? '中枢验收' : t('lmc.orchestration.review')}
+                    </Text>
+                </View>
+                <View style={[styles.pill, { backgroundColor: tone.bg }]}>
+                    <Text style={[styles.pillText, { color: tone.fg }]}>
+                        {review.verdict === 'accepted'
+                            ? (isZh ? '已验收' : tk('lmc.orchestration.state.accepted'))
+                            : (isZh ? '需返工' : tk('lmc.orchestration.state.rejected'))}
+                    </Text>
+                </View>
+            </View>
+            {!!bodyText && <MarkdownView markdown={bodyText} sessionId={sessionId} />}
         </View>
     );
 }
@@ -683,13 +918,14 @@ export function MailBlock({ text, sessionId }: { text: string; sessionId?: strin
     );
 }
 
-export function EnvelopeCard({ envelope, direction, counterpartId, counterpartLabel, sessionId, createdAt }: {
+export function EnvelopeCard({ envelope, direction, counterpartId, counterpartLabel, sessionId, dispatchMessageId, createdAt }: {
     envelope: Envelope;
     /** `in`: this session received it. `out`: this session sent it. */
     direction: 'in' | 'out';
     counterpartId: string | null;
     counterpartLabel?: string | null;
     sessionId?: string;
+    dispatchMessageId?: string;
     createdAt?: number;
 }) {
     // Outgoing task dispatched by a Hub renders as the inline live worker card!
@@ -699,6 +935,7 @@ export function EnvelopeCard({ envelope, direction, counterpartId, counterpartLa
                 envelope={envelope}
                 workerId={counterpartId}
                 hubSessionId={sessionId}
+                dispatchMessageId={dispatchMessageId}
                 dispatchedAt={createdAt}
             />
         );
@@ -1004,6 +1241,59 @@ const styles = StyleSheet.create((theme) => ({
     repliesWrap: {
         gap: 8,
         paddingTop: 2,
+    },
+    inlineSectionStack: {
+        gap: 8,
+    },
+    inlineInteractionBox: {
+        borderRadius: 12,
+        borderWidth: StyleSheet.hairlineWidth,
+        paddingHorizontal: 11,
+        paddingVertical: 9,
+        gap: 8,
+        minWidth: 0,
+    },
+    inlineInteractionHeadRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    inlineInteractionHead: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minWidth: 0,
+        flexShrink: 1,
+    },
+    inlineInteractionTitle: {
+        fontSize: 12,
+        lineHeight: 17,
+        ...Typography.default('semiBold'),
+    },
+    inlineFieldsWrap: {
+        gap: 8,
+    },
+    inlineFieldBlock: {
+        gap: 3,
+        minWidth: 0,
+    },
+    inlineFieldLabel: {
+        fontSize: 11.5,
+        lineHeight: 16,
+        ...Typography.default('semiBold'),
+    },
+    inlineMetaRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    inlineMetaValue: {
+        fontSize: 12,
+        lineHeight: 17,
+        flex: 1,
+        minWidth: 0,
+        ...Typography.default(),
     },
     loadingRow: {
         flexDirection: 'row',

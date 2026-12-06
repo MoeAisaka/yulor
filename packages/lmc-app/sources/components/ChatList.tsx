@@ -26,6 +26,7 @@ import { CHAT_WIDE_WIDTH, useChatMaxWidth } from './ChatWidthContext';
 import { CHAT_PROMPT_NAVIGATION_GUTTER, ChatPromptNavigation, collectChatPrompts } from './ChatPromptNavigation';
 import { useChatPromptJump } from './useChatPromptJump';
 import { ChatSearchBar } from './lmc/ChatSearchBar';
+import { buildHubWorkerCardIndex, HubWorkerCardIndexProvider } from './lmc/hubWorkerCardIndex';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
 import { findMatchingDisplayItemIndices } from '@/utils/lmc/chatSearch';
 
@@ -218,14 +219,25 @@ const ChatListInternal = React.memo((props: {
         session?.agentState?.requests && Object.keys(session.agentState.requests).length > 0,
     );
     const collapseCurrentTurn = session?.thinking !== true && !hasPendingPermission;
+    const workerCardIndex = React.useMemo(
+        () => buildHubWorkerCardIndex(props.messages),
+        [props.messages],
+    );
     const groupingOptions = React.useMemo(
-        () => ({ collapseCurrentTurn, timelineCurrentTurn: true }),
-        [collapseCurrentTurn],
+        () => ({
+            collapseCurrentTurn,
+            timelineCurrentTurn: true,
+            absorbedMessageIds: workerCardIndex.absorbedMessageIds,
+        }),
+        [collapseCurrentTurn, workerCardIndex.absorbedMessageIds],
     );
     const displayItems = useGroupedMessages(props.messages, groupToolCalls, groupingOptions);
     const agentCopyTextByMessageId = React.useMemo(
-        () => buildAgentTurnCopyTextByMessageId(props.messages, { currentTurnComplete: collapseCurrentTurn }),
-        [collapseCurrentTurn, props.messages],
+        () => buildAgentTurnCopyTextByMessageId(props.messages, {
+            currentTurnComplete: collapseCurrentTurn,
+            ignoredTurnBoundaryIds: workerCardIndex.absorbedMessageIds,
+        }),
+        [collapseCurrentTurn, props.messages, workerCardIndex.absorbedMessageIds],
     );
     // Null unless this session has actually changed engines, which keeps the
     // cost of the mixed-transcript case off every other session.
@@ -361,10 +373,10 @@ const ChatListInternal = React.memo((props: {
     // Auto-collapse all previous groups when user sends a new message
     const latestUserMsgId = React.useMemo(() => {
         for (const msg of props.messages) {
-            if (msg.kind === 'user-text') return msg.id;
+            if (msg.kind === 'user-text' && !workerCardIndex.absorbedMessageIds.has(msg.id)) return msg.id;
         }
         return null;
-    }, [props.messages]);
+    }, [props.messages, workerCardIndex.absorbedMessageIds]);
 
     const prevUserMsgIdRef = React.useRef(latestUserMsgId);
     React.useEffect(() => {
@@ -568,6 +580,7 @@ const ChatListInternal = React.memo((props: {
     }, [cancelPromptJump, handoffListRevision]);
 
     return (
+        <HubWorkerCardIndexProvider value={workerCardIndex}>
         <MessageEngineProvider value={messageEngines}>
         <View
             style={{ flex: 1 }}
@@ -693,6 +706,7 @@ const ChatListInternal = React.memo((props: {
             )}
         </View>
         </MessageEngineProvider>
+        </HubWorkerCardIndexProvider>
     )
 });
 

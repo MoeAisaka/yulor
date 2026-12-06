@@ -506,4 +506,71 @@ describe('useGroupedMessages', () => {
             { type: 'message', id: 'user' },
         ]);
     });
+
+    it('absorbs matched worker report mails into the Hub turn without rendering an external card or splitting the turn', () => {
+        const user: Message = { kind: 'user-text', id: 'user', localId: null, createdAt: 1, text: 'test worker card' };
+        const spawn: ToolCallMessage = {
+            ...toolMessage('spawn', 2),
+            tool: {
+                ...toolMessage('spawn', 2).tool,
+                name: 'call_mcp_tool',
+                input: { ServerName: 'lmc', ToolName: 'spawn_worker', Arguments: { duty: '核验' } },
+            },
+        };
+        const assign: ToolCallMessage = {
+            ...toolMessage('assign', 3),
+            tool: {
+                ...toolMessage('assign', 3).tool,
+                name: 'call_mcp_tool',
+                input: { ServerName: 'lmc', ToolName: 'assign_task', Arguments: { id: 'card-1', attempt: 1, sessionId: 'w1', goal: 'Check card' } },
+            },
+        };
+        const awaitCall: ToolCallMessage = {
+            ...toolMessage('await', 4),
+            tool: {
+                ...toolMessage('await', 4).tool,
+                name: 'call_mcp_tool',
+                input: { ServerName: 'lmc', ToolName: 'await_report', Arguments: { id: 'card-1' } },
+            },
+        };
+        const workerReportMail: Message = {
+            kind: 'user-text',
+            id: 'worker-report-mail',
+            localId: null,
+            createdAt: 5,
+            text: '[from your worker · MacMini · Antigravity · 【核验】]\nThis is your worker session (w1) reporting.\n\n[report card-1 · attempt 1 · done]\nsummary  6/6 passed',
+        };
+        const reviewCall: ToolCallMessage = {
+            ...toolMessage('review', 6),
+            tool: {
+                ...toolMessage('review', 6).tool,
+                name: 'call_mcp_tool',
+                input: { ServerName: 'lmc', ToolName: 'review_report', Arguments: { id: 'card-1', verdict: 'accepted' } },
+            },
+        };
+        const answer: Message = { kind: 'agent-text', id: 'answer', localId: null, createdAt: 7, text: 'All verified and accepted.' };
+        const orphanReport: Message = {
+            kind: 'user-text',
+            id: 'orphan-report-mail',
+            localId: null,
+            createdAt: 0,
+            text: '[from your worker · MacMini · Antigravity · 【旧任务】]\nThis is your worker session (w0) reporting.\n\n[report old-task · attempt 1 · done]\nsummary  Older report without loaded dispatch card',
+        };
+
+        const newestFirst: Message[] = [answer, reviewCall, workerReportMail, awaitCall, assign, spawn, user, orphanReport];
+        const grouped = groupMessagesForDisplay(newestFirst, true, { timelineCurrentTurn: true });
+        expect(grouped.map((item) => ({ type: item.type, id: item.id }))).toEqual([
+            { type: 'message', id: 'answer' },
+            { type: 'agent-work-group', id: 'work-spawn' },
+            { type: 'message', id: 'user' },
+            { type: 'message', id: 'orphan-report-mail' },
+        ]);
+        const workGroup = grouped.find((item) => item.type === 'agent-work-group');
+        expect(workGroup?.messages.map((m) => m.id)).toEqual(['review', 'await', 'assign', 'spawn']);
+
+        // Even when tool grouping is disabled, matched worker reports stay inside the execution unit card.
+        const ungrouped = groupMessagesForDisplay(newestFirst, false);
+        expect(ungrouped.map((item) => item.id)).not.toContain('worker-report-mail');
+        expect(ungrouped.map((item) => item.id)).toContain('orphan-report-mail');
+    });
 });

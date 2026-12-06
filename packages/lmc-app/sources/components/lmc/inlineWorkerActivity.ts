@@ -320,6 +320,8 @@ export interface WorkerLiveVoiceInput {
     isArchived: boolean;
     boardState?: string | null;
     goalPreview?: string | null;
+    /** Optional report summary / blocked reason to surface on Row 2 once reported. */
+    reportSummary?: string | null;
     isZh: boolean;
 }
 
@@ -404,6 +406,7 @@ export function formatWorkerLiveVoice({
     isArchived,
     boardState,
     goalPreview,
+    reportSummary,
     isZh,
 }: WorkerLiveVoiceInput): string {
     if (isWorking) {
@@ -423,6 +426,20 @@ export function formatWorkerLiveVoice({
             }
         }
         return isZh ? '工位已就绪，正在理解任务并着手处理…' : 'At the desk — analyzing the task…';
+    }
+
+    const cleanReport = extractCleanFirstLine(reportSummary, 76);
+    if (cleanReport) {
+        if (boardState === 'rejected') {
+            return isZh ? `需返工：${truncateLine(cleanReport, 71)}` : `Rework: ${truncateLine(cleanReport, 67)}`;
+        }
+        if (boardState === 'blocked') {
+            return isZh ? `阻塞：${truncateLine(cleanReport, 72)}` : `Blocked: ${truncateLine(cleanReport, 66)}`;
+        }
+        if (boardState === 'failed') {
+            return isZh ? `失败：${truncateLine(cleanReport, 72)}` : `Failed: ${truncateLine(cleanReport, 67)}`;
+        }
+        return cleanReport;
     }
 
     if (boardState === 'rejected') {

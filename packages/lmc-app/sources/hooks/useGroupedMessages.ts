@@ -3,6 +3,7 @@ import { Message } from '@/sync/typesMessage';
 import { knownTools } from '@/components/tools/knownTools';
 import { getToolSummaryCategory, isInteractiveQuestionToolName } from '@/utils/toolDisplay';
 import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
+import { buildHubWorkerCardIndex } from '@/components/lmc/hubWorkerCardIndex';
 import { t } from '@/text';
 
 // Display item types for the grouped message list
@@ -33,7 +34,11 @@ export type AgentWorkGroupItem = {
 export type ToolDisplayItem = TextItem | ToolGroupItem;
 export type DisplayItem = TextItem | ToolGroupItem | AgentWorkGroupItem;
 
-type GroupingOptions = { collapseCurrentTurn?: boolean; timelineCurrentTurn?: boolean };
+type GroupingOptions = {
+    collapseCurrentTurn?: boolean;
+    timelineCurrentTurn?: boolean;
+    absorbedMessageIds?: ReadonlySet<string>;
+};
 
 /**
  * The messages array is newest-first for the inverted FlatList.
@@ -50,9 +55,10 @@ export function useGroupedMessages(
 ): DisplayItem[] {
     const collapseCurrentTurn = options.collapseCurrentTurn ?? true;
     const timelineCurrentTurn = options.timelineCurrentTurn ?? false;
+    const absorbedMessageIds = options.absorbedMessageIds;
     return React.useMemo(() => {
-        return groupMessagesForDisplay(messages, enabled, { collapseCurrentTurn, timelineCurrentTurn });
-    }, [messages, enabled, collapseCurrentTurn, timelineCurrentTurn]);
+        return groupMessagesForDisplay(messages, enabled, { collapseCurrentTurn, timelineCurrentTurn, absorbedMessageIds });
+    }, [messages, enabled, collapseCurrentTurn, timelineCurrentTurn, absorbedMessageIds]);
 }
 
 export function groupMessagesForDisplay(
@@ -60,13 +66,16 @@ export function groupMessagesForDisplay(
     enabled: boolean = true,
     options: GroupingOptions = {},
 ): DisplayItem[] {
+    const absorbedMessageIds = options.absorbedMessageIds ?? buildHubWorkerCardIndex(messages).absorbedMessageIds;
     if (!enabled) {
-        return messages.map((msg) => ({ type: 'message', id: msg.id, message: msg } as TextItem));
+        return messages
+            .filter((msg) => !absorbedMessageIds.has(msg.id))
+            .map((msg) => ({ type: 'message', id: msg.id, message: msg } as TextItem));
     }
 
     const collapseCurrentTurn = options.collapseCurrentTurn ?? true;
-    const turnOf = getTurnAssignments(messages);
-    const workGroups = collectAgentWorkGroups(messages, turnOf, collapseCurrentTurn, options.timelineCurrentTurn ?? false);
+    const turnOf = getTurnAssignments(messages, absorbedMessageIds);
+    const workGroups = collectAgentWorkGroups(messages, turnOf, collapseCurrentTurn, options.timelineCurrentTurn ?? false, absorbedMessageIds);
     const hiddenWorkIndexes = new Set<number>();
     const workGroupByOldestIndex = new Map<number, AgentWorkGroupItem>();
 
@@ -83,11 +92,11 @@ export function groupMessagesForDisplay(
         // into one AgentWorkGroupItem above the final response.
         if (!collapseCurrentTurn && turnOf[index] === 0) return false;
         if (hiddenWorkIndexes.has(index)) return false;
-        if (isInvisibleMessage(msg) || isUserAttachment(msg) || isStandaloneOrchestrationToolCall(msg)) return false;
+        if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id) || isUserAttachment(msg) || isStandaloneOrchestrationToolCall(msg)) return false;
         return msg.kind === 'tool-call' && !isInteractiveQuestionToolName(msg.tool.name);
     };
 
-    const toolRuns = collectToolRuns(messages, visibleForToolGrouping);
+    const toolRuns = collectToolRuns(messages, visibleForToolGrouping, absorbedMessageIds);
 
     // Build display items — groups are emitted at their oldest hidden member
     // so the visual order remains user message → collapsed work → final answer.
@@ -95,7 +104,7 @@ export function groupMessagesForDisplay(
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
 
-        if (isInvisibleMessage(msg)) continue;
+        if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id)) continue;
 
         if (hiddenWorkIndexes.has(i)) {
             const workGroup = workGroupByOldestIndex.get(i);
@@ -199,13 +208,15 @@ export function groupToolCallsForDisplay(
     return result;
 }
 
-function getTurnAssignments(messages: Message[]): number[] {
+function getTurnAssignments(messages: Message[], absorbedMessageIds: ReadonlySet<string>): number[] {
     // Newest-first → turn 0 is the current assistant turn.
+    // Worker report mails absorbed into an execution unit card must not split
+    // the Hub's turn in half.
     const turnOf = new Array<number>(messages.length);
     let turn = 0;
     for (let i = 0; i < messages.length; i++) {
         turnOf[i] = turn;
-        if (messages[i].kind === 'user-text') turn++;
+        if (messages[i].kind === 'user-text' && !absorbedMessageIds.has(messages[i].id)) turn++;
     }
     return turnOf;
 }
@@ -213,6 +224,7 @@ function getTurnAssignments(messages: Message[]): number[] {
 function collectToolRuns(
     messages: Message[],
     shouldInclude: (msg: Message, index: number) => boolean,
+    absorbedMessageIds?: ReadonlySet<string>,
 ): Map<number, { msgs: Message[]; oldestIdx: number }> {
     const runsByIndex = new Map<number, { msgs: Message[]; oldestIdx: number }>();
     let current: { indexes: number[]; msgs: Message[] } | null = null;
@@ -233,7 +245,7 @@ function collectToolRuns(
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
         if (!shouldInclude(msg, i)) {
-            if (!isInvisibleMessage(msg)) {
+            if (!isInvisibleMessage(msg) && !absorbedMessageIds?.has(msg.id)) {
                 flush();
             }
             continue;
@@ -249,7 +261,13 @@ function collectToolRuns(
     return runsByIndex;
 }
 
-function collectAgentWorkGroups(messages: Message[], turnOf: number[], collapseCurrentTurn: boolean, timelineCurrentTurn: boolean): Array<{
+function collectAgentWorkGroups(
+    messages: Message[],
+    turnOf: number[],
+    collapseCurrentTurn: boolean,
+    timelineCurrentTurn: boolean,
+    absorbedMessageIds: ReadonlySet<string>,
+): Array<{
     item: AgentWorkGroupItem;
     hiddenIndexes: number[];
     oldestIdx: number;
@@ -278,7 +296,7 @@ function collectAgentWorkGroups(messages: Message[], turnOf: number[], collapseC
         const visibleAgentIndexes = indexes.filter((index) => {
             const msg = messages[index];
             if (msg.kind === 'user-text' || msg.kind === 'agent-event') return false;
-            if (isInvisibleMessage(msg) || isUserAttachment(msg)) return false;
+            if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id) || isUserAttachment(msg)) return false;
             if (msg.kind === 'tool-call' && isInteractiveQuestionToolName(msg.tool.name)) return false;
             return true;
         });

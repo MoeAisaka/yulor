@@ -533,7 +533,7 @@ function ToolCallBlock(props: {
   if (orchestration?.kind === 'send_to_session' && typeof orchestration.unwrapped.input?.text === 'string') {
     const envelope = parseEnvelope(orchestration.unwrapped.input.text);
     if (envelope) {
-      return <EnvelopeCard sessionId={props.sessionId} envelope={envelope} direction="out" counterpartId={typeof orchestration.unwrapped.input.sessionId === 'string' ? orchestration.unwrapped.input.sessionId : null} createdAt={props.message.createdAt} />;
+      return <EnvelopeCard sessionId={props.sessionId} dispatchMessageId={props.message.id} envelope={envelope} direction="out" counterpartId={typeof orchestration.unwrapped.input.sessionId === 'string' ? orchestration.unwrapped.input.sessionId : null} createdAt={props.message.createdAt} />;
     }
   }
   // The structured tools carry the envelope as fields; drawn as the same card
@@ -542,7 +542,7 @@ function ToolCallBlock(props: {
     ? envelopeFromToolInput(orchestration.unwrapped.name, orchestration.unwrapped.input)
     : envelopeFromToolInput(props.message.tool.name, props.message.tool.input);
   if (structured) {
-    return <EnvelopeCard sessionId={props.sessionId} envelope={structured.envelope} direction="out" counterpartId={structured.counterpartId} createdAt={props.message.createdAt} />;
+    return <EnvelopeCard sessionId={props.sessionId} dispatchMessageId={props.message.id} envelope={structured.envelope} direction="out" counterpartId={structured.counterpartId} createdAt={props.message.createdAt} />;
   }
   return (
     <View style={styles.toolContainer}>

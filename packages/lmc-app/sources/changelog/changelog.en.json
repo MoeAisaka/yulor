@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.1 — Unified 60fps Smooth Expand & Collapse Motion Across Yulor",
+  "latestTitle": "Yulor 2.1.2 — Consolidate Worker Reports, Notes & Hub Reviews Inside Execution Unit Cards",
   "entries": [
+    {
+      "title": "Yulor 2.1.2 — Consolidate Worker Reports, Notes & Hub Reviews Inside Execution Unit Cards",
+      "summary": "2026-12-06 · Fixed worker reports spilling outside execution unit cards and splitting Hub turns: matched structured worker reports, in-window messages, and Hub review verdicts are now absorbed directly into their corresponding execution unit card with a crisp collapsed summary and full expandable details.",
+      "markdown": "- **All Execution Unit Interactions Inside One Card**: Added `hubWorkerCardIndex` to match incoming `[report ...]` deliveries, in-window worker messages, and Hub `review_report` / `[review ...]` verdicts by `taskId` and `attempt` directly onto their `InlineWorkerRunCard`. Matched reports no longer pop out as separate outer cards, no longer split Hub turns in `useGroupedMessages` / turn copy, and no longer trigger premature group collapse.\n- **Richer Collapsed & Expanded Card Views**: Once reported, Row 2 surfaces the report summary (or blocked reason) inline; expanding the card reveals the full task brief (goal, scope, acceptance, constraints, deliverables), reasoning, tools, transcript output, structured worker report (with smooth collapsible evidence), and Hub review verdict in one place.\n- **Safe Fallbacks Preserved**: Orphan reports whose dispatch card is not in the loaded history window—and Worker sessions themselves—continue rendering standalone cards unchanged so nothing is ever lost."
+    },
     {
       "title": "Yulor 2.1.1 — Unified 60fps Smooth Expand & Collapse Motion Across Yulor",
       "summary": "2026-12-06 · Introduced nesting-safe SmoothCollapsible and SmoothChevron primitives and upgraded 20+ abrupt expand/collapse surfaces across the chat timeline, tool groups, worker cards, file/diff/code-reader trees, changelog, usage analytics, and settings panels to silky 60fps transitions.",
