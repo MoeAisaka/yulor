@@ -4,6 +4,7 @@ import { formatConcurrencySummary, openConcurrencySettingsDialog } from '@/compo
 import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
 import { openHostNetworkEnvDialog } from '@/components/lmc/HostNetworkEnvDialog';
 import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
+import { OnboardingWorkbench } from '@/components/lmc/OnboardingWorkbench';
 import { DeviceCliAuthRows } from '@/components/lmc/DeviceCliAuthSection';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
@@ -70,6 +71,27 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         await Clipboard.setStringAsync(cmd);
         Modal.alert(t('common.copied'), t('lmc.account.quickConnectCopied', { command: cmd }));
     }, []);
+
+    const openSetupGuide = React.useCallback(() => {
+        const title = zh ? '部署与接入向导' : 'Guided Setup';
+        if (settingsNav) {
+            settingsNav.pushSubpage({
+                key: 'onboarding-workbench',
+                title,
+                render: () => <OnboardingWorkbench embedded onClose={settingsNav.closeSettings} />,
+            });
+            return;
+        }
+        Modal.show({
+            component: ({ onClose }: { onClose?: () => void }) => (
+                <View style={{ width: '92%', maxWidth: 820, maxHeight: '88%', borderRadius: 20, overflow: 'hidden', backgroundColor: theme.colors.surface }}>
+                    <OnboardingWorkbench embedded onClose={onClose} />
+                </View>
+            ),
+            props: {},
+            blurBackdrop: true,
+        });
+    }, [settingsNav, theme.colors.surface, zh]);
 
     return (
         <View>
@@ -154,6 +176,29 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                         <Ionicons name="terminal-outline" size={13} color={theme.colors.textSecondary} />
                         <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
                             {t('lmc.account.quickConnectTitle')}
+                        </Text>
+                    </Pressable>
+                    <Pressable
+                        testID="devices-open-setup-guide"
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? '部署与接入向导' : 'Guided Setup'}
+                        onPress={openSetupGuide}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: chipBorder,
+                            backgroundColor: chipBg,
+                            opacity: pressed ? 0.7 : 1,
+                        })}
+                    >
+                        <Ionicons name="sparkles-outline" size={13} color={theme.colors.textLink ?? colors.brand} />
+                        <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            {zh ? '接入向导' : 'Setup Guide'}
                         </Text>
                     </Pressable>
                 </View>

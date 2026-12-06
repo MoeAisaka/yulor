@@ -207,6 +207,9 @@ Nécessite **Docker** (centre), **Node.js 20+** (machines d'exécution) et un na
 ### 1. Démarrer le centre
 
 ```sh
+# Recommandé : assistant interactif guidé (réseau, DB, pré-vérifications · voir aussi docs/setup-wizard.html)
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+
 # Essai local en 30 secondes (http://localhost:4193)
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 

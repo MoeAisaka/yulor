@@ -212,6 +212,29 @@ const ICON_PATHS = {
     shield: [
         ['path', { d: 'M12 3l7 2.8v5.2c0 4.6-2.9 8-7 9.5-4.1-1.5-7-4.9-7-9.5V5.8L12 3z' }],
     ],
+    copy: [
+        ['rect', { x: 9, y: 9, width: 11, height: 11, rx: 2 }],
+        ['path', { d: 'M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5' }],
+    ],
+    eye: [
+        ['path', { d: 'M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z' }],
+        ['circle', { cx: 12, cy: 12, r: 2.8 }],
+    ],
+    'eye-off': [
+        ['path', { d: 'M3 3l18 18' }],
+        ['path', { d: 'M10.6 10.6a2.5 2.5 0 0 0 3.4 3.4' }],
+        ['path', { d: 'M9.5 5.6A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.5 16.5 0 0 1-3.3 4.2' }],
+        ['path', { d: 'M6.2 6.8A16.7 16.7 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.5 0 2.9-.3 4.1-.9' }],
+    ],
+    'alert-circle': [
+        ['circle', { cx: 12, cy: 12, r: 9 }],
+        ['path', { d: 'M12 8v4.5' }],
+        ['circle', { cx: 12, cy: 16.2, r: 0.75, fill: 'currentColor', stroke: 'none' }],
+    ],
+    link: [
+        ['path', { d: 'M10 13a5 5 0 0 0 7.1 0l2.4-2.4a5 5 0 0 0-7.1-7.1L11 4.9' }],
+        ['path', { d: 'M14 11a5 5 0 0 0-7.1 0L4.5 13.4a5 5 0 0 0 7.1 7.1L13 19.1' }],
+    ],
 } as const satisfies Record<string, readonly SvgNode[]>;
 
 export type YulorIconName = keyof typeof ICON_PATHS;

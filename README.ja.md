@@ -207,6 +207,9 @@
 ### 1. センターを起動
 
 ```sh
+# おすすめ：対話式ガイド付き導入ウィザード（環境・ネットワーク・DB・docs/setup-wizard.html 対応）
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+
 # ローカル 30 秒お試し（http://localhost:4193）
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 

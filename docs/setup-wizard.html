@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Yulor · 可视化部署配置生成器 / Guided Setup Wizard</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-2: #f1f5f9;
+    --border: rgba(15, 23, 42, 0.10);
+    --border-strong: rgba(15, 23, 42, 0.22);
+    --text: #0f172a;
+    --text-2: #475569;
+    --text-3: #64748b;
+    --accent: #0060f0;
+    --accent-soft: rgba(0, 96, 240, 0.09);
+    --ok: #16a34a;
+    --ok-soft: rgba(22, 163, 74, 0.11);
+    --warn: #d97706;
+    --warn-soft: rgba(217, 119, 6, 0.11);
+    --code-bg: #0f172a;
+    --code-fg: #e2e8f0;
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -10px rgba(15, 23, 42, 0.08);
+    --radius: 16px;
+  }
+  [data-theme="dark"] {
+    --bg: #0b0e14;
+    --surface: #141923;
+    --surface-2: #1c2331;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.24);
+    --text: #f8fafc;
+    --text-2: #cbd5e1;
+    --text-3: #94a3b8;
+    --accent: #3b82f6;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --code-bg: #090c11;
+    --code-fg: #e2e8f0;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 32px -12px rgba(0, 0, 0, 0.65);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1220px; margin: 0 auto; padding: 24px 20px 56px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    flex-wrap: wrap; margin-bottom: 24px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 40px; height: 40px; border-radius: 12px; background: var(--accent);
+    color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 18px;
+    box-shadow: 0 6px 16px -4px rgba(0, 96, 240, 0.45);
+  }
+  .brand h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+  .brand p { margin: 2px 0 0; font-size: 13px; color: var(--text-3); }
+  .header-actions { display: flex; align-items: center; gap: 8px; }
+  .pill-btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    border-radius: 999px; padding: 7px 13px; font-size: 13px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    transition: border-color .15s, background .15s;
+  }
+  .pill-btn:hover { border-color: var(--border-strong); background: var(--surface-2); }
+  .journey {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 22px;
+  }
+  .journey-step {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 13px;
+    padding: 11px 13px; display: flex; align-items: flex-start; gap: 10px;
+  }
+  .step-num {
+    width: 24px; height: 24px; border-radius: 999px; background: var(--accent-soft);
+    color: var(--accent); font-size: 12px; font-weight: 700; flex-shrink: 0;
+    display: grid; place-items: center; margin-top: 1px;
+  }
+  .journey-step strong { display: block; font-size: 13px; }
+  .journey-step span { font-size: 12px; color: var(--text-3); }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 18px 20px; box-shadow: var(--shadow);
+  }
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+  .sec-title {
+    display: flex; align-items: center; gap: 8px; margin: 0 0 12px;
+    font-size: 14.5px; font-weight: 700;
+  }
+  .sec-title svg { color: var(--accent); flex-shrink: 0; }
+  .choices { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; }
+  .choice {
+    border: 1.5px solid var(--border); border-radius: 12px; padding: 11px 12px;
+    cursor: pointer; background: var(--surface); text-align: left; color: var(--text);
+    transition: border-color .15s, background .15s;
+  }
+  .choice:hover { border-color: var(--border-strong); }
+  .choice.active { border-color: var(--accent); background: var(--accent-soft); }
+  .choice .c-title { font-size: 13.5px; font-weight: 600; display: block; }
+  .choice .c-sub { font-size: 12px; color: var(--text-3); display: block; margin-top: 2px; }
+  .fields { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field.full { grid-column: 1 / -1; }
+  .field label { font-size: 12px; font-weight: 600; color: var(--text-2); }
+  .field input, .field select {
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    border-radius: 9px; padding: 8px 11px; font-size: 13.5px; outline: none;
+    font-family: inherit;
+  }
+  .field input:focus, .field select:focus { border-color: var(--accent); }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; border-radius: 11px; background: var(--surface-2); margin-top: 10px;
+  }
+  .toggle-row strong { font-size: 13px; display: block; }
+  .toggle-row span { font-size: 12px; color: var(--text-3); }
+  .output-card { position: sticky; top: 18px; }
+  .tabs {
+    display: flex; gap: 4px; border-bottom: 1px solid var(--border);
+    margin-bottom: 12px; overflow-x: auto; padding-bottom: 8px;
+  }
+  .tab {
+    border: 0; background: transparent; color: var(--text-3); font-size: 12.5px; font-weight: 600;
+    padding: 6px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+  }
+  .tab.active { background: var(--accent-soft); color: var(--accent); }
+  .code-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 8px; flex-wrap: wrap;
+  }
+  .code-desc { font-size: 12.5px; color: var(--text-2); }
+  .btn-group { display: flex; gap: 6px; flex-wrap: wrap; }
+  .btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    border-radius: 9px; padding: 6px 11px; font-size: 12.5px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn:hover { opacity: 0.9; }
+  pre {
+    margin: 0; background: var(--code-bg); color: var(--code-fg); border-radius: 12px;
+    padding: 14px; overflow: auto; font-size: 12.2px; line-height: 1.55; max-height: 460px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .notice {
+    margin-top: 12px; padding: 10px 12px; border-radius: 11px; font-size: 12.2px;
+    display: flex; gap: 8px; align-items: flex-start;
+  }
+  .notice.ok { background: var(--ok-soft); color: var(--ok); }
+  .notice.warn { background: var(--warn-soft); color: var(--warn); }
+  .notice span { color: var(--text-2); }
+  .hidden { display: none !important; }
+  @media (max-width: 920px) {
+    .grid { grid-template-columns: 1fr; }
+    .journey { grid-template-columns: repeat(2, 1fr); }
+    .output-card { position: static; }
+  }
+  @media (max-width: 560px) {
+    .choices, .fields, .journey { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">Y</div>
+      <div>
+        <h1 id="t-title">Yulor 傻瓜式可视化部署向导</h1>
+        <p id="t-subtitle">零依赖离线生成 · 覆盖网络、数据库、中心服务、主账号与 Agent 机全流程</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="pill-btn" id="btn-lang" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 12h16.4"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/></svg>
+        <span id="lbl-lang">English</span>
+      </button>
+      <button class="pill-btn" id="btn-theme" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17"/></svg>
+        <span id="lbl-theme">深浅切换</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="journey">
+    <div class="journey-step"><div class="step-num">1</div><div><strong id="j1-t">部署中心服务端</strong><span id="j1-s">选好网络与数据库，30 秒启动</span></div></div>
+    <div class="journey-step"><div class="step-num">2</div><div><strong id="j2-t">选语言与建主账号</strong><span id="j2-s">浏览器打开初始化链接创建管理员</span></div></div>
+    <div class="journey-step"><div class="step-num">3</div><div><strong id="j3-t">一行接入 Agent 机</strong><span id="j3-s">Web 引导页一键复制并实时感知上线</span></div></div>
+    <div class="journey-step"><div class="step-num">4</div><div><strong id="j4-t">就绪 CLI 开始对话</strong><span id="j4-s">自动探测 Claude/Codex/Agy 并发起会话</span></div></div>
+  </div>
+
+  <div class="grid">
+    <div class="stack">
+      <!-- 1. Server OS -->
+      <div class="card">
+        <h2 class="sec-title">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.2"/><path d="M2 19h20"/></svg>
+          <span id="s1-title">1. 中心服务器运行环境</span>
+        </h2>
+        <div class="choices" id="os-choices">
+          <button class="choice active" data-os="linux" type="button"><span class="c-title" id="os-linux-t">Linux / macOS / 群晖 NAS</span><span class="c-sub" id="os-linux-s">Docker + Compose v2（支持 amd64 & arm64）</span></button>
+          <button class="choice" data-os="windows" type="button"><span class="c-title" id="os-win-t">Windows 服务器 / PC</span><span class="c-sub" id="os-win-s">Docker Desktop + PowerShell 一键向导</span></button>
+        </div>
+      </div>
+
+      <!-- 2. Network -->
+      <div class="card">
+        <h2 class="sec-title">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 12h16.4"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/></svg>
+          <span id="s2-title">2. 网络与访问方式</span>
+        </h2>
+        <div class="choices" id="net-choices">
+          <button class="choice active" data-net="local" type="button"><span class="c-title" id="net-local-t">本机快速体验</span><span class="c-sub" id="net-local-s">http://localhost:4193，零域名立即试玩</span></button>
+          <button class="choice" data-net="lan" type="button"><span class="c-title" id="net-lan-t">局域网 / 群晖 NAS</span><span class="c-sub" id="net-lan-s">绑定局域网 IP，手机与内网电脑直连</span></button>
+          <button class="choice" data-net="caddy" type="button"><span class="c-title" id="net-caddy-t">公网域名 + 自动 HTTPS</span><span class="c-sub" id="net-caddy-s">内置 Caddy 自动签发证书（需 80/443）</span></button>
+          <button class="choice" data-net="proxy" type="button"><span class="c-title" id="net-proxy-t">已有反代 / 内网穿透</span><span class="c-sub" id="net-proxy-s">Nginx / 群晖反代 / CF Tunnel / FRP / Tailscale</span></button>
+        </div>
+        <div class="fields" id="net-fields">
+          <div class="field" id="f-port"><label id="l-port">后端端口</label><input id="in-port" value="4193" /></div>
+          <div class="field hidden" id="f-lan-ip"><label id="l-lan-ip">局域网 IP</label><input id="in-lan-ip" value="192.168.1.100" /></div>
+          <div class="field full hidden" id="f-domain"><label id="l-domain">公网域名（已解析 A/AAAA 记录）</label><input id="in-domain" value="yulor.example.com" /></div>
+          <div class="field full hidden" id="f-origin"><label id="l-origin">最终公网/隧道访问地址（含非标准端口）</label><input id="in-origin" value="https://yulor.example.com" /></div>
+          <div class="field hidden" id="f-proxy-kind">
+            <label id="l-proxy-kind">反代 / 穿透工具</label>
+            <select id="in-proxy-kind">
+              <option value="nginx">Nginx</option>
+              <option value="cloudflare">Cloudflare Tunnel (cloudflared)</option>
+              <option value="synology">群晖 NAS 反向代理</option>
+              <option value="frp">FRP (frpc)</option>
+              <option value="tailscale">Tailscale Serve</option>
+            </select>
+          </div>
+          <div class="field hidden" id="f-bind">
+            <label id="l-bind">监听网卡</label>
+            <select id="in-bind">
+              <option value="127.0.0.1">127.0.0.1（同机反代/隧道，更安全）</option>
+              <option value="0.0.0.0">0.0.0.0（跨机反代/局域网可达）</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Database -->
+      <div class="card">
+        <h2 class="sec-title">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8V6"/><path d="M4.5 12c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8"/></svg>
+          <span id="s3-title">3. 数据库模式</span>
+        </h2>
+        <div class="choices" id="db-choices">
+          <button class="choice active" data-db="bundled" type="button"><span class="c-title" id="db-b-t">内置 MySQL 8.4（推荐）</span><span class="c-sub" id="db-b-s">一键拉起、utf8mb4_bin、持久化卷零配置</span></button>
+          <button class="choice" data-db="external" type="button"><span class="c-title" id="db-e-t">连接已有外部 MySQL 8.x</span><span class="c-sub" id="db-e-s">复用 NAS / 云数据库 RDS，不额外启库容器</span></button>
+        </div>
+        <div class="fields hidden" id="db-fields">
+          <div class="field"><label id="l-db-host">MySQL 主机</label><input id="in-db-host" value="host.docker.internal" /></div>
+          <div class="field"><label id="l-db-port">端口</label><input id="in-db-port" value="3306" /></div>
+          <div class="field"><label id="l-db-name">数据库名</label><input id="in-db-name" value="yulor" /></div>
+          <div class="field"><label id="l-db-user">用户名</label><input id="in-db-user" value="yulor" /></div>
+          <div class="field full"><label id="l-db-pass">密码</label><input id="in-db-pass" type="password" value="change_me_strong_password" /></div>
+        </div>
+      </div>
+
+      <!-- 4. Account & Security -->
+      <div class="card">
+        <h2 class="sec-title">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 2.8v5.2c0 4.6-2.9 8-7 9.5-4.1-1.5-7-4.9-7-9.5V5.8L12 3z"/><path d="M9 12.1l2 2.1 4.2-4.4"/></svg>
+          <span id="s4-title">4. 账号协作与安全密钥</span>
+        </h2>
+        <div class="toggle-row">
+          <div>
+            <strong id="t-ma-title">多账号邀请与共享宿主机（MIT 全功能零坐席限制）</strong>
+            <span id="t-ma-sub">允许管理员创建邀请链接，团队成员共享宿主机且目录与凭据硬隔离</span>
+          </div>
+          <input id="in-ma" type="checkbox" checked style="width:18px;height:18px;accent-color:var(--accent);cursor:pointer;" />
+        </div>
+        <div class="toggle-row">
+          <div>
+            <strong id="t-sec-title">本地浏览器随机加密密钥</strong>
+            <span id="t-sec-sub">通过 Web Crypto 在本机生成 LMC_MASTER_KEY、MySQL 密码与一次性初始化令牌</span>
+          </div>
+          <button class="btn" id="btn-regen" type="button">重新生成密钥</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Live Output -->
+    <div class="card output-card">
+      <div class="tabs" id="out-tabs">
+        <button class="tab active" data-tab="cmd" type="button" id="tab-cmd">一键命令</button>
+        <button class="tab" data-tab="compose" type="button">docker-compose.yml</button>
+        <button class="tab" data-tab="env" type="button">.env</button>
+        <button class="tab" data-tab="proxy" type="button" id="tab-proxy">反代 / 隧道</button>
+        <button class="tab" data-tab="agent" type="button" id="tab-agent">Agent 机接入</button>
+      </div>
+      <div class="code-head">
+        <span class="code-desc" id="code-desc"></span>
+        <div class="btn-group">
+          <button class="btn primary" id="btn-copy" type="button">复制</button>
+          <button class="btn" id="btn-dl" type="button">下载当前文件</button>
+          <button class="btn" id="btn-dl-all" type="button">下载全套配置</button>
+        </div>
+      </div>
+      <pre><code id="code-out"></code></pre>
+      <div class="notice ok" id="setup-url-box">
+        <strong>URL</strong>
+        <span id="setup-url-text"></span>
+      </div>
+      <div class="notice warn">
+        <strong>!</strong>
+        <span id="t-backup-warn">请将 .env 中的 LMC_MASTER_KEY 与数据库备份分开妥善保存；丢失根密钥将无法解密历史端到端加密记录。</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  function randHex(bytes) {
+    const arr = new Uint8Array(bytes);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  const state = {
+    lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+    theme: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    os: 'linux',
+    net: 'local',
+    db: 'bundled',
+    tab: 'cmd',
+    secrets: {
+      masterKey: randHex(32),
+      mysqlPass: randHex(24),
+      mysqlRootPass: randHex(24),
+      setupToken: randHex(16),
+    },
+  };
+
+  const I18N = {
+    zh: {
+      title: 'Yulor 傻瓜式可视化部署向导',
+      subtitle: '零依赖离线生成 · 覆盖网络、数据库、中心服务、主账号与 Agent 机全流程',
+      langBtn: 'English',
+      themeBtn: '深浅切换',
+      j1t: '部署中心服务端', j1s: '选好网络与数据库，30 秒启动',
+      j2t: '选语言与建主账号', j2s: '浏览器打开初始化链接创建管理员',
+      j3t: '一行接入 Agent 机', j3s: 'Web 引导页一键复制并实时感知上线',
+      j4t: '就绪 CLI 开始对话', j4s: '自动探测 Claude/Codex/Agy 并发起会话',
+      s1: '1. 中心服务器运行环境',
+      osLinuxT: 'Linux / macOS / 群晖 NAS', osLinuxS: 'Docker + Compose v2（支持 amd64 & arm64）',
+      osWinT: 'Windows 服务器 / PC', osWinS: 'Docker Desktop + PowerShell 一键向导',
+      s2: '2. 网络与访问方式',
+      netLocalT: '本机快速体验', netLocalS: 'http://localhost:4193，零域名立即试玩',
+      netLanT: '局域网 / 群晖 NAS', netLanS: '绑定局域网 IP，手机与内网电脑直连',
+      netCaddyT: '公网域名 + 自动 HTTPS', netCaddyS: '内置 Caddy 自动签发证书（需 80/443）',
+      netProxyT: '已有反代 / 内网穿透', netProxyS: 'Nginx / 群晖反代 / CF Tunnel / FRP / Tailscale',
+      lPort: '后端端口', lLanIp: '局域网 IP', lDomain: '公网域名（已解析 A/AAAA 记录）',
+      lOrigin: '最终公网/隧道访问地址（含非标准端口）', lProxyKind: '反代 / 穿透工具', lBind: '监听网卡',
+      s3: '3. 数据库模式',
+      dbBT: '内置 MySQL 8.4（推荐）', dbBS: '一键拉起、utf8mb4_bin、持久化卷零配置',
+      dbET: '连接已有外部 MySQL 8.x', dbES: '复用 NAS / 云数据库 RDS，不额外启库容器',
+      lDbHost: 'MySQL 主机', lDbPort: '端口', lDbName: '数据库名', lDbUser: '用户名', lDbPass: '密码',
+      s4: '4. 账号协作与安全密钥',
+      maT: '多账号邀请与共享宿主机（MIT 全功能零坐席限制）',
+      maS: '允许管理员创建邀请链接，团队成员共享宿主机且目录与凭据硬隔离',
+      secT: '本地浏览器随机加密密钥', secS: '通过 Web Crypto 在本机生成 LMC_MASTER_KEY、MySQL 密码与一次性令牌',
+      regen: '重新生成密钥',
+      tabCmd: '一键命令', tabProxy: '反代 / 隧道', tabAgent: 'Agent 机接入',
+      copy: '复制', copied: '已复制 ✓', dl: '下载当前文件', dlAll: '下载全套配置',
+      backupWarn: '请将 .env 中的 LMC_MASTER_KEY 与数据库备份分开妥善保存；丢失根密钥将无法解密历史端到端加密记录。',
+      descCmd: '在中心服务器终端直接粘贴运行（推荐使用交互式向导，自动完成环境预检与启动）：',
+      descCompose: '保存为 ./yulor-server/docker-compose.yml 后执行 docker compose up -d：',
+      descEnv: '保存为 ./yulor-server/.env（建议 chmod 600 .env）：',
+      descProxy: '将外部 HTTPS / 隧道流量转发至 Yulor 后端（务必支持 WebSocket Upgrade）：',
+      descAgent: '中心启动并创建主账号后，在你的 Mac / Linux / Windows 开发机执行：',
+      setupUrlPrefix: '首次打开浏览器的初始化链接（已预填语言与一次性令牌）：',
+    },
+    en: {
+      title: 'Yulor Visual Deployment Config Generator',
+      subtitle: 'Zero-dependency offline wizard · Network, Database, Centre, Admin Account & Agent Machine',
+      langBtn: '简体中文',
+      themeBtn: 'Theme',
+      j1t: 'Deploy Centre', j1s: 'Pick network & DB, launch in 30s',
+      j2t: 'Language & Admin', j2s: 'Open setup link to create owner account',
+      j3t: 'Connect Agent PC', j3s: 'Copy 1-line command & watch live online',
+      j4t: 'Ready CLIs & Chat', j4s: 'Detect Claude/Codex/Agy & start coding',
+      s1: '1. Server Host Environment',
+      osLinuxT: 'Linux / macOS / Synology NAS', osLinuxS: 'Docker + Compose v2 (amd64 & arm64)',
+      osWinT: 'Windows Server / PC', osWinS: 'Docker Desktop + PowerShell wizard',
+      s2: '2. Network & Access Topology',
+      netLocalT: 'Local Machine Trial', netLocalS: 'http://localhost:4193 — zero domain needed',
+      netLanT: 'LAN / Home NAS', netLanS: 'Bind LAN IP for phones & local machines',
+      netCaddyT: 'Public Domain + Auto HTTPS', netCaddyS: 'Built-in Caddy + Let\'s Encrypt (ports 80/443)',
+      netProxyT: 'Existing Proxy / Tunnel', netProxyS: 'Nginx / Synology / CF Tunnel / FRP / Tailscale',
+      lPort: 'Backend Port', lLanIp: 'LAN IP Address', lDomain: 'Public Domain (DNS A/AAAA ready)',
+      lOrigin: 'Canonical Public URL (include custom port if any)', lProxyKind: 'Proxy / Tunnel Tool', lBind: 'Bind Interface',
+      s3: '3. Database Mode',
+      dbBT: 'Built-in MySQL 8.4 (Recommended)', dbBS: 'Zero-config persistent volume with utf8mb4_bin',
+      dbET: 'Existing External MySQL 8.x', dbES: 'Reuse NAS MySQL or cloud RDS cleanly',
+      lDbHost: 'MySQL Host', lDbPort: 'Port', lDbName: 'Database', lDbUser: 'Username', lDbPass: 'Password',
+      s4: '4. Collaboration & Security Keys',
+      maT: 'Multi-Account Invitations & Shared Hosts (MIT, zero seat cap)',
+      maS: 'Allow admin invitations with strict per-member directory & secret isolation',
+      secT: 'Local Cryptographic Random Secrets', secS: 'Generated locally via Web Crypto — never leaves your browser',
+      regen: 'Regenerate Keys',
+      tabCmd: 'One-Line Command', tabProxy: 'Proxy / Tunnel', tabAgent: 'Connect Agent',
+      copy: 'Copy', copied: 'Copied ✓', dl: 'Download File', dlAll: 'Download Bundle',
+      backupWarn: 'Back up LMC_MASTER_KEY from .env separately from DB dumps; losing it prevents decrypting historical E2EE data.',
+      descCmd: 'Paste into your server terminal (interactive wizard handles preflight checks & startup):',
+      descCompose: 'Save as ./yulor-server/docker-compose.yml then run docker compose up -d:',
+      descEnv: 'Save as ./yulor-server/.env (recommended chmod 600 .env):',
+      descProxy: 'Forward HTTPS / tunnel traffic to Yulor backend (WebSocket Upgrade required):',
+      descAgent: 'Once the centre is running and admin account is created, run on your dev machine:',
+      setupUrlPrefix: 'First-run browser setup URL (pre-fills language & one-time token):',
+    },
+  };
+
+  function getConfig() {
+    const port = (document.getElementById('in-port').value || '4193').trim();
+    const lanIp = (document.getElementById('in-lan-ip').value || '192.168.1.100').trim();
+    const domain = (document.getElementById('in-domain').value || 'yulor.example.com').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    const customOrigin = (document.getElementById('in-origin').value || 'https://yulor.example.com').trim().replace(/\/$/, '');
+    const proxyKind = document.getElementById('in-proxy-kind').value;
+    const proxyBind = document.getElementById('in-bind').value;
+    const multiAccount = document.getElementById('in-ma').checked ? '1' : '0';
+    const dbHost = (document.getElementById('in-db-host').value || 'host.docker.internal').trim();
+    const dbPort = (document.getElementById('in-db-port').value || '3306').trim();
+    const dbName = (document.getElementById('in-db-name').value || 'yulor').trim();
+    const dbUser = (document.getElementById('in-db-user').value || 'yulor').trim();
+    const dbPass = document.getElementById('in-db-pass').value || 'change_me';
+
+    let origin = `http://localhost:${port}`;
+    let bindIp = '127.0.0.1';
+    let useCaddy = false;
+    let needsToken = false;
+    let trustedProxies = '';
+    if (state.net === 'lan') {
+      origin = `http://${lanIp}:${port}`;
+      bindIp = '0.0.0.0';
+      needsToken = true;
+      trustedProxies = '127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16';
+    } else if (state.net === 'caddy') {
+      origin = `https://${domain}`;
+      bindIp = '127.0.0.1';
+      useCaddy = true;
+      needsToken = true;
+      trustedProxies = '127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16';
+    } else if (state.net === 'proxy') {
+      origin = customOrigin;
+      bindIp = proxyBind;
+      needsToken = true;
+      trustedProxies = '127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16';
+    }
+    const extDbUrl = `mysql://${dbUser}:${dbPass}@${dbHost}:${dbPort}/${dbName}`;
+    return { port, lanIp, domain, origin, bindIp, useCaddy, needsToken, trustedProxies, proxyKind, multiAccount, extDbUrl };
+  }
+
+  function buildFiles(cfg) {
+    const webLang = state.lang === 'zh' ? 'zh-Hans' : 'en';
+    const envLines = [
+      '# Yulor Centre .env (keep chmod 600)',
+      'YULOR_VERSION=latest',
+      `LMC_MASTER_KEY=${state.secrets.masterKey}`,
+      `LMC_PUBLIC_ORIGIN=${cfg.origin}`,
+      `PUBLIC_URL=${cfg.origin}`,
+      `PORT=${cfg.port}`,
+      `YULOR_BIND_IP=${cfg.bindIp}`,
+      `LMC_MULTI_ACCOUNT_ENABLED=${cfg.multiAccount}`,
+    ];
+    if (state.db === 'bundled') {
+      envLines.push('MYSQL_DATABASE=lmc', 'MYSQL_USER=lmc', `MYSQL_PASSWORD=${state.secrets.mysqlPass}`, `MYSQL_ROOT_PASSWORD=${state.secrets.mysqlRootPass}`);
+    } else {
+      envLines.push(`DATABASE_URL=${cfg.extDbUrl}`);
+    }
+    if (cfg.useCaddy) envLines.push(`YULOR_DOMAIN=${cfg.domain}`);
+    if (cfg.needsToken) envLines.push(`LMC_SETUP_TOKEN=${state.secrets.setupToken}`);
+    if (cfg.trustedProxies) envLines.push(`LMC_TRUSTED_PROXIES=${cfg.trustedProxies}`);
+    const envText = envLines.join('\n') + '\n';
+
+    const composeText = state.db === 'bundled'
+? `name: yulor
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: \${MYSQL_DATABASE:-lmc}
+      MYSQL_USER: \${MYSQL_USER:-lmc}
+      MYSQL_PASSWORD: \${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: \${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_bin']
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 --silent']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  yulor:
+    image: ghcr.io/moeaisaka/yulor:\${YULOR_VERSION:-latest}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: mysql://\${MYSQL_USER:-lmc}:\${MYSQL_PASSWORD}@mysql:3306/\${MYSQL_DATABASE:-lmc}
+      LMC_BIND_HOST: 0.0.0.0
+      LMC_WEB_DIR: /srv/web
+      DATA_DIR: /srv/data
+      PORT: \${PORT:-4193}
+    ports:
+      - '\${YULOR_BIND_IP:-127.0.0.1}:\${PORT:-4193}:\${PORT:-4193}'
+    volumes:
+      - yulor-data:/srv/data
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'node -e "fetch(\\"http://127.0.0.1:\\" + (process.env.PORT || 4193) + \\"/health\\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+${cfg.useCaddy ? `
+  caddy:
+    image: caddy:2-alpine
+    profiles: ['caddy']
+    restart: unless-stopped
+    environment:
+      YULOR_DOMAIN: \${YULOR_DOMAIN:?Set YULOR_DOMAIN in .env}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      yulor:
+        condition: service_healthy
+` : ''}
+volumes:
+  mysql-data:
+  yulor-data:${cfg.useCaddy ? '\n  caddy-data:\n  caddy-config:' : ''}
+`
+: `name: yulor
+
+services:
+  yulor:
+    image: ghcr.io/moeaisaka/yulor:\${YULOR_VERSION:-latest}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    environment:
+      LMC_BIND_HOST: 0.0.0.0
+      LMC_WEB_DIR: /srv/web
+      DATA_DIR: /srv/data
+      PORT: \${PORT:-4193}
+    ports:
+      - '\${YULOR_BIND_IP:-127.0.0.1}:\${PORT:-4193}:\${PORT:-4193}'
+    volumes:
+      - yulor-data:/srv/data
+    healthcheck:
+      test: ['CMD-SHELL', 'node -e "fetch(\\"http://127.0.0.1:\\" + (process.env.PORT || 4193) + \\"/health\\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+${cfg.useCaddy ? `
+  caddy:
+    image: caddy:2-alpine
+    profiles: ['caddy']
+    restart: unless-stopped
+    environment:
+      YULOR_DOMAIN: \${YULOR_DOMAIN:?Set YULOR_DOMAIN in .env}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      yulor:
+        condition: service_healthy
+` : ''}
+volumes:
+  yulor-data:${cfg.useCaddy ? '\n  caddy-data:\n  caddy-config:' : ''}
+`;
+
+    let proxyText = '';
+    if (cfg.useCaddy) {
+      proxyText = `# Save as ./yulor-server/Caddyfile\n{$YULOR_DOMAIN} {\n    encode zstd gzip\n    reverse_proxy yulor:${cfg.port} {\n        header_up Host {host}\n        header_up X-Real-IP {remote_host}\n    }\n}\n`;
+    } else if (state.net === 'proxy' && cfg.proxyKind === 'nginx') {
+      const host = cfg.origin.replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
+      proxyText = `# Nginx reverse proxy (HTTP + WebSocket)\nserver {\n    listen 443 ssl http2;\n    server_name ${host};\n\n    client_max_body_size 256m;\n    location / {\n        proxy_pass http://127.0.0.1:${cfg.port};\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_set_header Host $http_host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_read_timeout 3600s;\n    }\n}\n`;
+    } else if (state.net === 'proxy' && cfg.proxyKind === 'cloudflare') {
+      const host = cfg.origin.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+      proxyText = `# Cloudflare Tunnel (Zero Trust -> Public Hostname)\n# Public Hostname: ${host}\n# Service Type: HTTP\n# URL: 127.0.0.1:${cfg.port}\n\n# Or quick CLI test:\ncloudflared tunnel --url http://127.0.0.1:${cfg.port}\n`;
+    } else if (state.net === 'proxy' && cfg.proxyKind === 'synology') {
+      proxyText = `# 群晖 DSM -> 控制面板 -> 登录门户 -> 高级 -> 反向代理服务器 -> 新增：\n# 来源：HTTPS / 您的域名 / 端口（如 443 或 11455）\n# 目的地：HTTP / 127.0.0.1 / ${cfg.port}\n# 自定义标题 -> 点击「新增」-> 选择「WebSocket」（自动添加 Upgrade & Connection）\n`;
+    } else if (state.net === 'proxy' && cfg.proxyKind === 'frp') {
+      proxyText = `# frpc.toml\n[[proxies]]\nname = "yulor-centre"\ntype = "http"\nlocalIP = "127.0.0.1"\nlocalPort = ${cfg.port}\ncustomDomains = ["${cfg.origin.replace(/^https?:\/\//, '').replace(/[:/].*$/, '')}"]\n`;
+    } else if (state.net === 'proxy' && cfg.proxyKind === 'tailscale') {
+      proxyText = `# Expose Yulor over Tailscale HTTPS (MagicDNS):\ntailscale serve --bg http://127.0.0.1:${cfg.port}\ntailscale serve status\n`;
+    } else {
+      proxyText = state.lang === 'zh'
+        ? `# 当前网络模式（${state.net === 'local' ? '本机体验' : '局域网直连'}）无需额外反向代理配置。\n# 如后续需要公网 HTTPS，切至「公网域名 + 自动 HTTPS」或「已有反代 / 内网穿透」即可自动生成配置。`
+        : `# No extra reverse proxy config needed for ${state.net} mode.\n# Switch to Public Domain or Existing Proxy / Tunnel above whenever you want HTTPS.`;
+    }
+
+    let cmdText = '';
+    if (state.os === 'windows') {
+      cmdText = `# Windows (PowerShell) — 交互式双语部署向导 / Interactive Guided Wizard:\nirm https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.ps1 | iex\n\n# 或下载右侧 docker-compose.yml 与 .env 到同一目录后运行：\ndocker compose ${cfg.useCaddy ? '--profile caddy ' : ''}up -d --wait`;
+    } else {
+      const flags = [`--lang ${webLang}`];
+      if (state.net === 'caddy') flags.push(`--domain ${cfg.domain}`);
+      else if (state.net === 'proxy') flags.push(`--public-origin ${cfg.origin}`, `--bind ${cfg.bindIp}`, `--port ${cfg.port}`);
+      else if (state.net === 'lan') flags.push('--lan', `--port ${cfg.port}`);
+      else if (cfg.port !== '4193') flags.push(`--port ${cfg.port}`);
+      if (state.db === 'external') flags.push(`--external-db-url "${cfg.extDbUrl}"`);
+      if (cfg.multiAccount === '0') flags.push('--single-account');
+      cmdText = `# 方式 A（推荐）：交互式傻瓜部署向导 / Interactive Guided Setup Wizard:\ncurl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh -s -- --lang ${state.lang}\n\n# 方式 B：按当前选项一行静默部署 / Non-Interactive One-Liner:\ncurl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh -s -- ${flags.join(' ')}`;
+    }
+
+    const agentText = `# 1) macOS / Linux 开发机（自动安装 CLI、配对、启后台守护并做 AI CLI 就绪体检）：\ncurl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect ${cfg.origin}\n\n# 2) Windows 开发机 (PowerShell)：\n$env:YULOR_CONNECT="${cfg.origin}"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex\n\n# 3) 或者在装好后运行全交互式 Agent 引导（含开机自启配置）：\nyulor setup`;
+
+    const setupUrl = cfg.needsToken
+      ? `${cfg.origin}/?setup=${state.secrets.setupToken}&lang=${webLang}`
+      : `${cfg.origin}/?lang=${webLang}`;
+
+    return { cmdText, composeText, envText, proxyText, agentText, setupUrl };
+  }
+
+  function applyTexts() {
+    const tr = I18N[state.lang];
+    document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+    document.documentElement.dataset.theme = state.theme;
+    const map = {
+      't-title': tr.title, 't-subtitle': tr.subtitle, 'lbl-lang': tr.langBtn, 'lbl-theme': tr.themeBtn,
+      'j1-t': tr.j1t, 'j1-s': tr.j1s, 'j2-t': tr.j2t, 'j2-s': tr.j2s, 'j3-t': tr.j3t, 'j3-s': tr.j3s, 'j4-t': tr.j4t, 'j4-s': tr.j4s,
+      's1-title': tr.s1, 'os-linux-t': tr.osLinuxT, 'os-linux-s': tr.osLinuxS, 'os-win-t': tr.osWinT, 'os-win-s': tr.osWinS,
+      's2-title': tr.s2, 'net-local-t': tr.netLocalT, 'net-local-s': tr.netLocalS, 'net-lan-t': tr.netLanT, 'net-lan-s': tr.netLanS,
+      'net-caddy-t': tr.netCaddyT, 'net-caddy-s': tr.netCaddyS, 'net-proxy-t': tr.netProxyT, 'net-proxy-s': tr.netProxyS,
+      'l-port': tr.lPort, 'l-lan-ip': tr.lLanIp, 'l-domain': tr.lDomain, 'l-origin': tr.lOrigin, 'l-proxy-kind': tr.lProxyKind, 'l-bind': tr.lBind,
+      's3-title': tr.s3, 'db-b-t': tr.dbBT, 'db-b-s': tr.dbBS, 'db-e-t': tr.dbET, 'db-e-s': tr.dbES,
+      'l-db-host': tr.lDbHost, 'l-db-port': tr.lDbPort, 'l-db-name': tr.lDbName, 'l-db-user': tr.lDbUser, 'l-db-pass': tr.lDbPass,
+      's4-title': tr.s4, 't-ma-title': tr.maT, 't-ma-sub': tr.maS, 't-sec-title': tr.secT, 't-sec-sub': tr.secS,
+      'btn-regen': tr.regen, 'tab-cmd': tr.tabCmd, 'tab-proxy': tr.tabProxy, 'tab-agent': tr.tabAgent,
+      'btn-copy': tr.copy, 'btn-dl': tr.dl, 'btn-dl-all': tr.dlAll, 't-backup-warn': tr.backupWarn,
+    };
+    Object.entries(map).forEach(([id, txt]) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    });
+  }
+
+  let latestFiles = null;
+  function render() {
+    applyTexts();
+    document.getElementById('f-port').classList.toggle('hidden', state.net === 'caddy');
+    document.getElementById('f-lan-ip').classList.toggle('hidden', state.net !== 'lan');
+    document.getElementById('f-domain').classList.toggle('hidden', state.net !== 'caddy');
+    document.getElementById('f-origin').classList.toggle('hidden', state.net !== 'proxy');
+    document.getElementById('f-proxy-kind').classList.toggle('hidden', state.net !== 'proxy');
+    document.getElementById('f-bind').classList.toggle('hidden', state.net !== 'proxy');
+    document.getElementById('db-fields').classList.toggle('hidden', state.db !== 'external');
+
+    const cfg = getConfig();
+    latestFiles = buildFiles(cfg);
+    const tr = I18N[state.lang];
+    const tabMap = {
+      cmd: { text: latestFiles.cmdText, desc: tr.descCmd, file: null },
+      compose: { text: latestFiles.composeText, desc: tr.descCompose, file: 'docker-compose.yml' },
+      env: { text: latestFiles.envText, desc: tr.descEnv, file: '.env' },
+      proxy: { text: latestFiles.proxyText, desc: tr.descProxy, file: cfg.useCaddy ? 'Caddyfile' : 'reverse-proxy.conf' },
+      agent: { text: latestFiles.agentText, desc: tr.descAgent, file: null },
+    };
+    const cur = tabMap[state.tab];
+    document.getElementById('code-desc').textContent = cur.desc;
+    document.getElementById('code-out').textContent = cur.text;
+    document.getElementById('btn-dl').classList.toggle('hidden', !cur.file);
+    document.getElementById('setup-url-text').textContent = `${tr.setupUrlPrefix} ${latestFiles.setupUrl}`;
+  }
+
+  function download(name, content) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 500);
+  }
+
+  document.querySelectorAll('#os-choices .choice').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('#os-choices .choice').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active'); state.os = btn.dataset.os; render();
+  }));
+  document.querySelectorAll('#net-choices .choice').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('#net-choices .choice').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active'); state.net = btn.dataset.net; render();
+  }));
+  document.querySelectorAll('#db-choices .choice').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('#db-choices .choice').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active'); state.db = btn.dataset.db; render();
+  }));
+  document.querySelectorAll('#out-tabs .tab').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('#out-tabs .tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active'); state.tab = btn.dataset.tab; render();
+  }));
+  document.querySelectorAll('input, select').forEach(el => el.addEventListener('input', render));
+  document.getElementById('btn-lang').addEventListener('click', () => { state.lang = state.lang === 'zh' ? 'en' : 'zh'; render(); });
+  document.getElementById('btn-theme').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; render(); });
+  document.getElementById('btn-regen').addEventListener('click', () => {
+    state.secrets = { masterKey: randHex(32), mysqlPass: randHex(24), mysqlRootPass: randHex(24), setupToken: randHex(16) };
+    render();
+  });
+  document.getElementById('btn-copy').addEventListener('click', async () => {
+    const text = document.getElementById('code-out').textContent;
+    await navigator.clipboard.writeText(text);
+    const btn = document.getElementById('btn-copy');
+    btn.textContent = I18N[state.lang].copied;
+    setTimeout(() => { btn.textContent = I18N[state.lang].copy; }, 1400);
+  });
+  document.getElementById('btn-dl').addEventListener('click', () => {
+    const cfg = getConfig();
+    if (state.tab === 'compose') download('docker-compose.yml', latestFiles.composeText);
+    else if (state.tab === 'env') download('.env', latestFiles.envText);
+    else if (state.tab === 'proxy') download(cfg.useCaddy ? 'Caddyfile' : 'reverse-proxy.conf', latestFiles.proxyText);
+  });
+  document.getElementById('btn-dl-all').addEventListener('click', () => {
+    const cfg = getConfig();
+    download('docker-compose.yml', latestFiles.composeText);
+    setTimeout(() => download('.env', latestFiles.envText), 250);
+    if (cfg.useCaddy) setTimeout(() => download('Caddyfile', latestFiles.proxyText), 500);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

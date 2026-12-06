@@ -12,6 +12,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useAllMachines } from '@/sync/storage';
 import { collectMachineChoices } from '@/sync/machineChoices';
 import { useOfflineMachineTroubleshooting } from '@/hooks/useOfflineMachineTroubleshooting';
+import { OnboardingWorkbench } from '@/components/lmc/OnboardingWorkbench';
 import { useRouter } from 'expo-router';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -215,74 +216,10 @@ export function EmptyMainScreen({
     }
 
     return (
-        <View style={styles.container}>
-            {/* Terminal-style code block */}
-            <Text style={styles.title}>{t('components.emptyMainScreen.readyToCode')}</Text>
-            <View style={styles.terminalBlock}>
-                <Text style={[styles.terminalText, styles.terminalTextFirst]}>
-                    $ lmc auth login
-                </Text>
-                <Text style={styles.terminalText}>
-                    $ lmc
-                </Text>
-            </View>
-
-
-            {(
-                <>
-                    <View style={styles.stepsContainer}>
-                        <View style={styles.stepRow}>
-                            <View style={styles.stepNumber}>
-                                <Text style={styles.stepNumberText}>1</Text>
-                            </View>
-                            <Text style={styles.stepText}>
-                                {t('lmc.empty.installAgent')}
-                            </Text>
-                        </View>
-                        <View style={styles.stepRow}>
-                            <View style={styles.stepNumber}>
-                                <Text style={styles.stepNumberText}>2</Text>
-                            </View>
-                            <Text style={styles.stepText}>
-                                {t('lmc.empty.runAuthLogin')}
-                            </Text>
-                        </View>
-                        <View style={styles.stepRowLast}>
-                            <View style={styles.stepNumber}>
-                                <Text style={styles.stepNumberText}>3</Text>
-                            </View>
-                            <Text style={styles.stepText}>
-                                {t('lmc.empty.approveInBrowser')}
-                            </Text>
-                        </View>
-                    </View>
-                    <View style={styles.buttonsContainer}>
-                        <View style={styles.buttonWrapper}>
-                            <RoundButton
-                                title={t('lmc.empty.connectDevice')}
-                                size="large"
-                                loading={isLoading}
-                                onPress={connectTerminal}
-                            />
-                        </View>
-                        <Pressable
-                            onPress={enterUrlManually}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('connect.enterUrlManually')}
-                            style={({ pressed }) => [
-                                styles.manualUrlButton,
-                                pressed && styles.manualUrlButtonPressed,
-                            ]}
-                        >
-                            <Ionicons name="link-outline" size={17} color={theme.colors.textSecondary} />
-                            <Text style={styles.manualUrlButtonText}>
-                                {t('connect.enterUrlManually')}
-                            </Text>
-                        </Pressable>
-                    </View>
-                </>
-            )}
-            {showArchivedAction}
-        </View>
+        <OnboardingWorkbench
+            onEnterUrlManually={enterUrlManually}
+            hasArchivedSessions={hasArchivedSessions}
+            onShowArchived={onShowArchived}
+        />
     );
 }

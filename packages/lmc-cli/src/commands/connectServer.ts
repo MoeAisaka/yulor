@@ -12,6 +12,7 @@ import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { stopDaemon } from '@/daemon/controlClient'
 import { ensureDaemonRunning } from '@/daemon/ensureDaemonRunning'
 import { revokeDeviceLogin } from '@/api/lmcLogout'
+import { printCliReadinessSummary } from './cliReadiness'
 
 const VENDOR_SUBCOMMANDS = new Set(['codex', 'claude', 'gemini', 'status', 'help'])
 
@@ -74,6 +75,7 @@ export async function handleConnectServer(rawUrl: string | undefined, args: stri
   const force = args.includes('--force') || args.includes('-f')
   const noDaemon = args.includes('--no-daemon')
   const skipHealth = args.includes('--skip-health')
+  const quietReadiness = args.includes('--quiet-readiness')
 
   const settings = await readSettings()
   const targetOrigin = rawUrl
@@ -148,10 +150,15 @@ export async function handleConnectServer(rawUrl: string | undefined, args: stri
   if (!noDaemon) {
     console.log(chalk.green('✓ Background daemon is running'))
   }
-  console.log('')
-  console.log(chalk.bold('Next steps:'))
-  console.log('  yulor             # Start Claude Code')
-  console.log('  yulor codex       # Start OpenAI Codex')
-  console.log('  yulor agy         # Start Google Antigravity')
-  console.log('  yulor doctor      # Verify engines and connectivity')
+  if (!quietReadiness) {
+    const isZh = (process.env.LC_ALL || process.env.LANG || '').toLowerCase().startsWith('zh')
+    printCliReadinessSummary(isZh)
+    console.log('')
+    console.log(chalk.bold('Next steps:'))
+    console.log('  yulor daemon install  # Optional: auto-start daemon on login (no sudo)')
+    console.log('  yulor                 # Start Claude Code')
+    console.log('  yulor codex           # Start OpenAI Codex')
+    console.log('  yulor agy             # Start Google Antigravity')
+    console.log('  yulor doctor          # Verify engines and connectivity')
+  }
 }

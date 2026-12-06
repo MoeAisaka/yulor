@@ -5,16 +5,21 @@
 #
 # Install and connect immediately:
 #   $env:YULOR_CONNECT="https://yulor.example.com"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
+#
+# Install and launch interactive guided setup (pair + CLI check + boot autostart):
+#   $env:YULOR_SETUP="1"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 
 $Repo = if ($env:YULOR_REPO) { $env:YULOR_REPO } else { 'MoeAisaka/yulor' }
 $Version = if ($env:YULOR_CLI_VERSION) { $env:YULOR_CLI_VERSION } else { 'latest' }
 $ConnectUrl = $env:YULOR_CONNECT
+$RunSetup = ($env:YULOR_SETUP -eq '1' -or $env:YULOR_SETUP -eq 'true')
 $InstallRoot = if ($env:YULOR_CLI_DIR) { $env:YULOR_CLI_DIR } else { Join-Path $HOME '.yulor\cli' }
 $BinDir = if ($env:YULOR_BIN_DIR) { $env:YULOR_BIN_DIR } else { Join-Path $HOME '.local\bin' }
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    throw 'Node.js 20+ is required. Install from https://nodejs.org/ and re-run.'
+    Write-Host "Windows Node.js LTS install hint: winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
+    throw 'Node.js 20+ is required. Install from https://nodejs.org/ (or via winget) and re-run.'
 }
 $nodeMajor = [int]((node -p 'process.versions.node.split(".")[0]').Trim())
 if ($nodeMajor -lt 20) {
@@ -97,11 +102,19 @@ try {
     $ver = (& $YulorCmd --version 2>$null | Select-Object -First 1)
     Write-Host "`n==> Yulor CLI ready ($ver)" -ForegroundColor Green
 
-    if ($ConnectUrl) {
+    if ($RunSetup) {
+        Write-Host "`n==> Launching interactive Yulor setup wizard" -ForegroundColor Cyan
+        if ($ConnectUrl) {
+            & $YulorCmd setup --server $ConnectUrl
+        } else {
+            & $YulorCmd setup
+        }
+    } elseif ($ConnectUrl) {
         Write-Host "`n==> Connecting to $ConnectUrl" -ForegroundColor Cyan
         & $YulorCmd connect $ConnectUrl
     } else {
-        Write-Host "`nNext step — connect this machine to your Yulor center:"
+        Write-Host "`nNext steps:"
+        Write-Host "  yulor setup                                 # Interactive guided setup (pair + CLI check + autostart)"
         Write-Host "  yulor connect https://your-yulor.example.com"
         Write-Host "  # or for a local quick-start center:"
         Write-Host "  yulor connect http://localhost:4193`n"

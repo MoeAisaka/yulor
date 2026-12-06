@@ -3,30 +3,65 @@ import { Image } from 'expo-image';
 import { Text } from '@/components/StyledText';
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, TextInput, ActivityIndicator, ScrollView } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
 import { lmcCompleteSetup, lmcLogin, lmcSetupStatus } from '@/auth/lmcAuth';
-import { t } from '@/text';
+import {
+    ensureLanguageLoaded,
+    getCurrentLanguage,
+    getLanguageNativeName,
+    isChineseLanguage,
+    SUPPORTED_LANGUAGES,
+    SUPPORTED_LANGUAGE_CODES,
+    t,
+    type SupportedLanguage,
+} from '@/text';
+import { storage } from '@/sync/storage';
+import { sync } from '@/sync/sync';
 import { currentInvitation, clearInvitation } from '@/auth/invitation';
 import { getServerUrl } from '@/sync/serverConfig';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
 const USERNAME_PATTERN = /^[\p{L}\p{N}_-]{3,64}$/u;
 
-function consumeInitialSetupToken(): string {
-    if (typeof window === 'undefined') return '';
+function normalizeLangParam(raw: string | null): SupportedLanguage | null {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (trimmed in SUPPORTED_LANGUAGES) return trimmed as SupportedLanguage;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'zh' || lower === 'zh-cn' || lower === 'zh-hans') return 'zh-Hans';
+    if (lower === 'zh-tw' || lower === 'zh-hant') return 'zh-TW';
+    if (lower === 'zh-hk') return 'zh-HK';
+    if (lower === 'zh-mo') return 'zh-MO';
+    if (lower === 'zh-sg') return 'zh-SG';
+    const base = lower.split('-')[0];
+    if (base in SUPPORTED_LANGUAGES) return base as SupportedLanguage;
+    return null;
+}
+
+function consumeInitialSetupParams(): { token: string; lang: SupportedLanguage | null } {
+    if (typeof window === 'undefined') return { token: '', lang: null };
     try {
         const url = new URL(window.location.href);
         const token = url.searchParams.get('setup')?.trim() || '';
+        const lang = normalizeLangParam(url.searchParams.get('lang'));
+        let dirty = false;
         if (token) {
             url.searchParams.delete('setup');
+            dirty = true;
+        }
+        if (url.searchParams.has('lang')) {
+            url.searchParams.delete('lang');
+            dirty = true;
+        }
+        if (dirty) {
             window.history.replaceState({}, '', url.pathname + url.search + url.hash);
         }
-        return token;
+        return { token, lang };
     } catch {
-        return '';
+        return { token: '', lang: null };
     }
 }
 
@@ -78,15 +113,36 @@ function evaluatePasswordStrength(password: string): {
 
 export function LmcLogin() {
     const { theme } = useUnistyles(), auth = useAuth();
+    const initialParams = useMemo(consumeInitialSetupParams, []);
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
-    const [setupToken, setSetupToken] = useState(consumeInitialSetupToken);
+    const [setupToken, setSetupToken] = useState(initialParams.token);
     const [setupMode, setSetupMode] = useState<{ needsSetup: boolean; tokenRequired: boolean }>({ needsSetup: false, tokenRequired: false });
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [invitation, setInvitation] = useState(currentInvitation);
+    const [selectedLang, setSelectedLang] = useState<SupportedLanguage>(() => initialParams.lang ?? getCurrentLanguage());
+    const [explicitLangPicked, setExplicitLangPicked] = useState<boolean>(() => Boolean(initialParams.lang));
+    const [langPickerOpen, setLangPickerOpen] = useState(false);
+    const [, setLangTick] = useState(0);
+
+    const applyPreAuthLanguage = React.useCallback((next: SupportedLanguage, markExplicit: boolean) => {
+        setSelectedLang(next);
+        if (markExplicit) setExplicitLangPicked(true);
+        setLangPickerOpen(false);
+        storage.getState().applySettingsLocal({ preferredLanguage: next });
+        void ensureLanguageLoaded(next).then(() => {
+            setLangTick((v) => v + 1);
+        });
+    }, []);
+
+    useEffect(() => {
+        if (initialParams.lang) {
+            applyPreAuthLanguage(initialParams.lang, true);
+        }
+    }, [initialParams.lang, applyPreAuthLanguage]);
 
     useEffect(() => {
         if (invitation || auth.isAuthenticated) return;
@@ -134,6 +190,9 @@ export function LmcLogin() {
             if (isFirstRunSetup) {
                 const credentials = await lmcCompleteSetup(trimmedUsername, password, setupToken.trim() || undefined);
                 await auth.login(credentials.token, credentials.secret);
+                if (explicitLangPicked) {
+                    sync.applySettings({ preferredLanguage: selectedLang });
+                }
                 return;
             }
             if (invitation) {
@@ -151,6 +210,9 @@ export function LmcLogin() {
             }
             const credentials = await lmcLogin(trimmedUsername, password);
             await auth.login(credentials.token, credentials.secret);
+            if (explicitLangPicked) {
+                sync.applySettings({ preferredLanguage: selectedLang });
+            }
         } catch (e) {
             setError(e instanceof Error ? (translateLmcServerMessage(e.message) || e.message) : t(isFirstRunSetup ? 'lmc.login.setupFailed' : 'lmc.login.failed'));
         } finally {
@@ -181,9 +243,9 @@ export function LmcLogin() {
 
     const CheckItem = ({ ok, label, optional }: { ok: boolean; label: string; optional?: boolean }) => (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-            <Ionicons
-                name={ok ? 'checkmark-circle' : (optional ? 'information-circle-outline' : 'ellipse-outline')}
-                size={15}
+            <YulorIcon
+                name={ok ? 'check-circle' : (optional ? 'info' : 'clock')}
+                size={14.5}
                 color={ok ? '#16A34A' : theme.colors.textSecondary}
             />
             <Text style={{ fontSize: 12, lineHeight: 17, color: ok ? theme.colors.text : theme.colors.textSecondary, flex: 1 }}>
@@ -191,6 +253,8 @@ export function LmcLogin() {
             </Text>
         </View>
     );
+
+    const zh = isChineseLanguage(selectedLang);
 
     if (invitation && auth.isAuthenticated) return <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 20, backgroundColor: theme.colors.surface }}>
         <Text style={{ color: theme.colors.text, maxWidth: 360, lineHeight: 24 }}>{t('lmc.sharing.inviteAlreadySignedIn')}</Text>
@@ -203,8 +267,112 @@ export function LmcLogin() {
         contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}
         keyboardShouldPersistTaps="handled"
     >
-        <View style={{ width: '100%', maxWidth: 380 }}>
-            <Image source={APP_LOGO} accessibilityLabel={APP_NAME} style={{ width: 56, height: 56, borderRadius: 14, marginBottom: 16 }} />
+        <View style={{ width: '100%', maxWidth: 400 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                <Image source={APP_LOGO} accessibilityLabel={APP_NAME} style={{ width: 52, height: 52, borderRadius: 14 }} />
+                <View style={{ position: 'relative' }}>
+                    <Pressable
+                        testID="login-language-picker"
+                        interaction="control"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('settingsLanguage.currentLanguage')}
+                        onPress={() => setLangPickerOpen((prev) => !prev)}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 6,
+                            paddingHorizontal: 11,
+                            paddingVertical: 7,
+                            borderRadius: 999,
+                            borderWidth: 1,
+                            borderColor: theme.colors.divider,
+                            backgroundColor: pressed ? theme.colors.surfacePressed : theme.colors.surfaceHigh,
+                        })}
+                    >
+                        <YulorIcon name="globe" size={14.5} color={theme.colors.textSecondary} />
+                        <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.text }}>
+                            {getLanguageNativeName(selectedLang)}
+                        </Text>
+                        <YulorIcon name="chevron-down" size={13} color={theme.colors.textSecondary} />
+                    </Pressable>
+                </View>
+            </View>
+            {langPickerOpen && (
+                <View
+                    testID="login-language-menu"
+                    style={{
+                        marginBottom: 14,
+                        padding: 8,
+                        borderRadius: 14,
+                        borderWidth: 1,
+                        borderColor: theme.colors.divider,
+                        backgroundColor: theme.colors.surfaceHigh,
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                    }}
+                >
+                    {SUPPORTED_LANGUAGE_CODES.map((code) => {
+                        const active = code === selectedLang;
+                        return (
+                            <Pressable
+                                key={code}
+                                testID={`login-lang-${code}`}
+                                interaction="control"
+                                accessibilityRole="button"
+                                onPress={() => applyPreAuthLanguage(code, true)}
+                                style={({ pressed }) => ({
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 6,
+                                    borderRadius: 9,
+                                    borderWidth: 1,
+                                    borderColor: active ? theme.colors.textLink : theme.colors.divider,
+                                    backgroundColor: active
+                                        ? (theme.dark ? 'rgba(59,130,246,0.18)' : 'rgba(0,96,240,0.09)')
+                                        : (pressed ? theme.colors.surfacePressed : theme.colors.surface),
+                                })}
+                            >
+                                <Text style={{ fontSize: 12, fontWeight: active ? '700' : '500', color: active ? theme.colors.textLink : theme.colors.text }}>
+                                    {getLanguageNativeName(code)}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+            )}
+            {isFirstRunSetup && (
+                <View
+                    testID="first-run-stepper"
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        marginBottom: 14,
+                        paddingHorizontal: 11,
+                        paddingVertical: 8,
+                        borderRadius: 11,
+                        backgroundColor: theme.dark ? 'rgba(59,130,246,0.12)' : 'rgba(0,96,240,0.06)',
+                        borderWidth: 1,
+                        borderColor: theme.dark ? 'rgba(59,130,246,0.28)' : 'rgba(0,96,240,0.16)',
+                    }}
+                >
+                    <View style={{
+                        width: 20,
+                        height: 20,
+                        borderRadius: 10,
+                        backgroundColor: theme.colors.textLink,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                    }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>1</Text>
+                    </View>
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.text, flex: 1 }}>
+                        {zh
+                            ? '第 1 / 4 步 · 选好语言并创建主管理员账号，完成后将自动引导接入执行机与 CLI'
+                            : 'Step 1 of 4 · Choose language & create your owner admin account — next we will pair your first machine'}
+                    </Text>
+                </View>
+            )}
             <Text accessibilityRole="header" style={{ fontSize: 30, fontWeight: '700', color: theme.colors.text }}>{APP_NAME}</Text>
             {invitation && <Text style={{ fontSize: 16, marginTop: 12, color: theme.colors.text }}>{t('lmc.sharing.invitePrompt')}</Text>}
             <Text style={{ fontSize: 15, marginTop: 10, marginBottom: 16, color: theme.colors.textSecondary }}>
@@ -239,7 +407,7 @@ export function LmcLogin() {
                     onPress={() => setShowPassword((prev) => !prev)}
                     style={{ padding: 8, borderRadius: 8 }}
                 >
-                    <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={19} color={theme.colors.textSecondary} />
+                    <YulorIcon name={showPassword ? 'eye-off' : 'eye'} size={18} color={theme.colors.textSecondary} />
                 </Pressable>
             </View>
             {isRegistration && (
@@ -304,7 +472,7 @@ export function LmcLogin() {
                                 borderColor: theme.colors.divider,
                             })}
                         >
-                            <Ionicons name="key-outline" size={13} color={theme.colors.textLink} />
+                            <YulorIcon name="key" size={13} color={theme.colors.textLink} />
                             <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textLink }}>
                                 {t('lmc.login.generateStrongPassword')}
                             </Text>
@@ -344,7 +512,7 @@ export function LmcLogin() {
                     borderWidth: 1,
                     borderColor: 'rgba(220, 38, 38, 0.28)',
                 }}>
-                    <Ionicons name="alert-circle-outline" size={16} color="#DC2626" />
+                    <YulorIcon name="alert-circle" size={16} color="#DC2626" />
                     <Text accessibilityRole="alert" style={{ color: '#DC2626', fontSize: 13, lineHeight: 18, flex: 1 }}>
                         {error}
                     </Text>

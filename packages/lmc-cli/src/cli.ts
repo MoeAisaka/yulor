@@ -25,6 +25,7 @@ import { runDoctorCommand, runDoctorDaemon } from './ui/doctor'
 import { listDaemonSessions, stopDaemonSession } from './daemon/controlClient'
 import { handleAuthCommand } from './commands/auth'
 import { handleConnectCommand } from './commands/connect'
+import { handleSetupCommand } from './commands/setup'
 import { extractServerUrlFromArgs, handleConnectServer } from './commands/connectServer'
 import { handleSandboxCommand } from './commands/sandbox'
 import { handlePoeCommand } from './commands/poe'
@@ -112,6 +113,17 @@ Conversation history is preserved on the server, but in-flight tool calls are in
     try {
       const { serverUrl, rest } = extractServerUrlFromArgs(args.slice(1));
       await handleConnectServer(serverUrl, rest);
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
+      if (process.env.DEBUG) {
+        console.error(error)
+      }
+      process.exit(1)
+    }
+    return;
+  } else if (subcommand === 'setup') {
+    try {
+      await handleSetupCommand(args.slice(1));
     } catch (error) {
       console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
       if (process.env.DEBUG) {
@@ -615,10 +627,12 @@ Conversation history is preserved on the server, but in-flight tool calls are in
 ${chalk.bold('lmc daemon')} - Daemon management
 
 ${chalk.bold('Usage:')}
-  lmc daemon start              Start the daemon (detached)
-  lmc daemon stop               Stop the daemon (sessions stay alive)
-  lmc daemon status             Show daemon status
-  lmc daemon list               List active sessions
+  yulor daemon start              Start the daemon (detached)
+  yulor daemon stop               Stop the daemon (sessions stay alive)
+  yulor daemon status             Show daemon status
+  yulor daemon list               List active sessions
+  yulor daemon install            Install user-level boot auto-start (no sudo)
+  yulor daemon uninstall          Remove boot auto-start service
 
   If you want to kill all happy related processes run 
   ${chalk.cyan('lmc doctor clean')}
@@ -741,8 +755,10 @@ ${chalk.bold('Yulor')} - Self-hosted AI collaboration workspace
 Formerly LMC / Link my Cli. Use yulor, or the compatible lmc/happy aliases.
 
 ${chalk.bold('Usage:')}
-  lmc [options]         Start Claude with mobile control
-  lmc auth              Manage authentication
+  yulor [options]       Start Claude with mobile control
+  yulor setup           Interactive guided setup (centre URL, pair, CLI check & boot autostart)
+  yulor connect <url>   Connect this machine to a Yulor centre
+  yulor auth            Manage authentication
   lmc resume            Resume a previous LMC session by LMC session ID
   lmc codex             Start Codex mode
   lmc gemini            Start Gemini mode (ACP) [deprecated — use agy]

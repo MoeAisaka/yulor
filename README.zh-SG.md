@@ -207,6 +207,9 @@
 ### 1. 启动中心
 
 ```sh
+# 推荐：交互式傻瓜引导部署向导（环境/网络/数据库全引导，也可打开 docs/setup-wizard.html）
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+
 # 本机 30 秒试玩（http://localhost:4193）
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 

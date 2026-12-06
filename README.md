@@ -248,18 +248,30 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 Requires **Docker** (centre), **Node.js 20+** (execution machines), and any modern browser.
 
-### 1. Start the centre
+### 1. Start the centre (Interactive Guided Wizard or One-Liner)
 
 ```sh
+# Recommended: Interactive bilingual guided wizard (macOS / Linux / NAS)
+# Walks through preflight checks, Local / LAN / Caddy HTTPS / Proxy·Tunnel, Built-in or External MySQL
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+```
+
+```powershell
+# Windows Server / PC (PowerShell) — Interactive bilingual guided wizard
+irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.ps1 | iex
+```
+
+```sh
+# Non-interactive one-liners:
 # Local 30-second trial (http://localhost:4193)
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 
-# Public server with automatic Caddy HTTPS
+# Public domain with automatic Caddy HTTPS
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh -s -- --domain yulor.example.com
 ```
 
 > [!TIP]
-> Pulls `ghcr.io/moeaisaka/yulor:latest`, starts MySQL 8.4, and runs migrations automatically. Open the printed URL to create your first admin account right in the browser (public HTTPS requires the one-time setup token from script output or `docker compose logs yulor`).
+> Prefer clicking options before running commands? Open the zero-dependency **Visual Deployment Config Generator** ([`docs/setup-wizard.html`](docs/setup-wizard.html)) in any browser to pick your topology and download `docker-compose.yml` + `.env` + reverse proxy snippets directly. Once started, open the printed setup link (`/?setup=...&lang=...`) to choose from 11 UI languages, create your owner account, and follow the live **0-to-1 Web Onboarding Workbench**.
 
 <details>
 <summary>Alternative: standalone Compose file or build from source</summary>
@@ -276,19 +288,23 @@ See the [deployment guide](deploy/lmc/README.md) for custom reverse proxies, bac
 
 </details>
 
-### 2. Connect an execution machine
+### 2. Connect an execution machine (with CLI readiness check & optional boot auto-start)
 
 ```sh
-# macOS / Linux (Node.js 20+)
+# macOS / Linux (Node.js 20+) — installs CLI, persists PATH, pairs & checks AI CLIs
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect https://yulor.example.com
+
+# Or launch full interactive setup wizard (centre probe + pair + CLI scan + boot auto-start):
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --setup
 ```
 
 ```powershell
 # Windows (PowerShell)
 $env:YULOR_CONNECT="https://yulor.example.com"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
+# Or interactive wizard: $env:YULOR_SETUP="1"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
 ```
 
-Replace `https://yulor.example.com` with `http://localhost:4193` for local trials.
+Replace `https://yulor.example.com` with `http://localhost:4193` for local trials. Enable user-level boot auto-start (no `sudo`) anytime with `yulor daemon install`.
 
 > [!IMPORTANT]
 > Install and sign into your CLI engines on each host first—**Yulor does not replace provider accounts or subscriptions.**
@@ -301,6 +317,8 @@ Open the centre in any browser, or launch directly from a terminal:
 yulor                 # Claude Code
 yulor codex           # OpenAI Codex
 yulor agy             # Google Antigravity
+yulor setup           # Interactive execution-machine setup + boot auto-start
+yulor daemon install  # Enable user-level boot auto-start (no sudo)
 yulor doctor          # Check agent, engines, and connectivity
 yulor connect <url>   # Reconnect or switch centres later
 ```

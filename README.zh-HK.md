@@ -207,6 +207,9 @@
 ### 1. 啟動中心
 
 ```sh
+# 推薦：互動式傻瓜引導部署精靈（環境/網絡/數據庫全引導，亦可使用 docs/setup-wizard.html）
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+
 # 本機 30 秒試玩（http://localhost:4193）
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 

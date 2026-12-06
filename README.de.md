@@ -207,6 +207,9 @@ Benötigt **Docker** (Centre), **Node.js 20+** (Ausführungsmaschinen) und einen
 ### 1. Centre starten
 
 ```sh
+# Empfohlen: Interaktiver Setup-Assistent (Netzwerk, DB, Vorabprüfung · siehe auch docs/setup-wizard.html)
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+
 # Lokaler 30-Sekunden-Test (http://localhost:4193)
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 

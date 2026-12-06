@@ -207,6 +207,9 @@
 ### 1. Запустите центр
 
 ```sh
+# Рекомендуется: интерактивный пошаговый мастер (сеть, БД, проверки · см. также docs/setup-wizard.html)
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+
 # Локальный тест за 30 секунд (http://localhost:4193)
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 

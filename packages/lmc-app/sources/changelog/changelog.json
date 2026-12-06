@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.11 — 能力市场四大分类统一单行状态提示条与移动端筛选保底",
+  "latestTitle": "Yulor 2.2.0 — 全链路傻瓜式引导部署：服务端交互向导、可视化配置生成器、Web 0→1 实时接入台与免 sudo 开机自启",
   "entries": [
+    {
+      "title": "Yulor 2.2.0 — 全链路傻瓜式引导部署：服务端交互向导、可视化配置生成器、Web 0→1 实时接入台与免 sudo 开机自启",
+      "summary": "2026-12-06 · 全面打通从零部署到首次对话的全链路引导体验（Agent 1.2.206）：新增服务端双语交互向导与浏览器离线配置生成器，首登页增加 11 语种即时切换，登录后升级为 4 步实时感知的 0→1 接入工作台，Agent 机新增 `yulor setup`、AI CLI 体检与免 root 跨平台开机自启。",
+      "markdown": "- **服务端双语交互部署向导与可视化配置生成器**：新增 `scripts/setup.sh`（macOS / Linux / NAS）与 `scripts/setup.ps1`（Windows PowerShell），并在仓库 `docs/setup-wizard.html` 提供零依赖静态可视化配置生成器；覆盖环境/端口/内存/GHCR 预检、4 种网络拓扑（本机体验 / 局域网与群晖 NAS / 公网域名自动 Caddy HTTPS / 已有反代与 Cloudflare Tunnel·FRP·Tailscale）与 2 种数据库模式（内置 MySQL 8.4 / 外部已有 MySQL 连通自检），同步增强 `scripts/quick-start.sh` 参数。\n- **Web 首登 11 语种即时切换与首次主账号引导**：`LmcLogin` 顶部新增 11 语种即时切换胶囊并支持 `?lang=` 链接直传，首次初始化清晰展示 4 步进度头，创建主账号后自动同步并持久化所选语言。\n- **Web 0→1 实时引导接入工作台**：用全新的 `OnboardingWorkbench` 替换旧版静态空态页（也可在「设置 → 设备 → 接入向导」随时再次打开），自动带入当前中心地址生成 macOS/Linux 与 Windows PowerShell 一键接入命令，实时监听机器上线并展示本机 Claude Code / OpenAI Codex / Antigravity 就绪态，一键直达宿主机网络穿透、能力市场与首次对话。\n- **Agent 机侧闭环升级（Agent `1.2.206`）**：`install.sh` 自动持久化 `~/.local/bin` 至 shell 配置并补充 Node 20+ 安装提示；新增 `yulor setup` 双语交互引导、`yulor connect` 完成后自动输出 AI CLI 就绪体检，以及免 `sudo` 跨平台开机自启服务（`yulor daemon install` / `uninstall`，覆盖 macOS LaunchAgent、Linux `systemd --user`、Windows 登录任务计划）。"
+    },
     {
       "title": "Yulor 2.1.11 — 能力市场四大分类统一单行状态提示条与移动端筛选保底",
       "summary": "2026-12-06 · 为能力市场 `MCP / Skills / Workflows / 固定上下文` 四个分类标签统一配备紧贴标签栏下方的轻量化单行状态提示条，消除切换分类时的布局跳动，并在移动端空筛选态保持顶部状态筛选栏可见。",

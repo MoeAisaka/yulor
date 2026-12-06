@@ -248,9 +248,21 @@
 
 仅需服务端 **Docker**、执行机 **Node.js 20+** 与任意现代浏览器。
 
-### 1. 启动中心
+### 1. 启动中心（傻瓜式交互向导 / 一键命令）
 
 ```sh
+# 推荐：交互式双语引导部署向导（macOS / Linux / 群晖 NAS）
+# 自动完成环境/端口/内存预检，支持本机 / 局域网 / 自动 Caddy HTTPS / 反代穿透、内置或外部 MySQL
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh
+```
+
+```powershell
+# Windows 服务器 / PC（PowerShell 交互式双语向导）
+irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.ps1 | iex
+```
+
+```sh
+# 或使用静默一行命令：
 # 本地 30 秒试玩（http://localhost:4193）
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh
 
@@ -259,7 +271,7 @@ curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-
 ```
 
 > [!TIP]
-> 自动拉取 `ghcr.io/moeaisaka/yulor:latest`、启动 MySQL 8.4 并完成迁移。打开输出地址即可在网页创建首个管理员账号（公网 HTTPS 需填写脚本输出或 `docker compose logs yulor` 中的一次性令牌）。
+> 想先可视化勾选再动手？直接用浏览器打开零依赖的**可视化部署配置生成器**（[`docs/setup-wizard.html`](docs/setup-wizard.html)），点选网络与数据库即可复制命令或一键下载全套 `docker-compose.yml` + `.env` + 反代/隧道配置。启动后打开输出链接（`/?setup=...&lang=zh-Hans`）即可首屏选语言、创建主账号，并进入 **Web 0→1 实时接入引导工作台**。
 
 <details>
 <summary>其他方式：独立 Compose 文件或源码构建</summary>
@@ -276,19 +288,23 @@ deploy/lmc/up.sh https://lmc.example.com
 
 </details>
 
-### 2. 接入执行机
+### 2. 接入执行机（自动配 PATH、AI CLI 就绪体检与免 sudo 开机自启）
 
 ```sh
-# macOS / Linux（Node.js 20+）
+# macOS / Linux（Node.js 20+）—— 一键安装、配对、启后台守护并做 CLI 体检
 curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect https://yulor.example.com
+
+# 或启动全交互式 Agent 引导（中心连通检测 + 配对 + CLI 体检 + 一键开机自启）：
+curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --setup
 ```
 
 ```powershell
 # Windows（PowerShell）
 $env:YULOR_CONNECT="https://yulor.example.com"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
+# 或交互式引导：$env:YULOR_SETUP="1"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex
 ```
 
-本地试玩时将 `https://yulor.example.com` 替换为 `http://localhost:4193`。
+本地试玩时将 `https://yulor.example.com` 替换为 `http://localhost:4193`；随时运行 `yulor daemon install` 即可配置免 `sudo` 开机自启。
 
 > [!IMPORTANT]
 > 请先在执行机安装并登录所需 CLI 引擎——**Yulor 不替代模型厂商账号或订阅。**
@@ -301,6 +317,8 @@ $env:YULOR_CONNECT="https://yulor.example.com"; irm https://raw.githubuserconten
 yulor                 # Claude Code
 yulor codex           # OpenAI Codex
 yulor agy             # Google Antigravity
+yulor setup           # 交互式执行机引导接入 + 开机自启
+yulor daemon install  # 配置免 sudo 跨平台开机自启服务
 yulor doctor          # 检查 Agent、引擎与连接状态
 yulor connect <url>   # 重连或切换中心
 ```
