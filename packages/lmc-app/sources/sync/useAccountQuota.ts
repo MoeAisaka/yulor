@@ -7,16 +7,65 @@ import {
     type MachineQuotaSourceEntry,
 } from 'lmc-wire';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
-import { useAllMachines, useAllSessions } from './storage';
+import { storage, useAllMachines, useAllSessions } from './storage';
 import { overlaySessionUsage } from './accountQuotaOverlay';
 import { apiSocket } from './apiSocket';
-import { createAccountQuotaCache } from './accountQuotaCache';
+import { createAccountQuotaCache, type AccountQuotaCacheStorage } from './accountQuotaCache';
 
-// Memory only, keyed per encrypted source device; distinct pools stay separate and are never summed.
+const QUOTA_SESSION_PREFIX = 'yulor.accountQuota.v1:';
+const QUOTA_SESSION_TTL_MS = 15 * 60 * 1000;
+
+function readQuotaAccountScope(): string | null {
+    const profileId = storage.getState().profile?.id;
+    return typeof profileId === 'string' && profileId.length > 0 ? profileId : null;
+}
+
+const webQuotaSessionStorage: AccountQuotaCacheStorage | undefined = Platform.OS === 'web'
+    ? {
+        load(machineId: string): AccountQuotaSnapshot | null {
+            if (typeof sessionStorage === 'undefined') return null;
+            const scope = readQuotaAccountScope();
+            if (!scope) return null;
+            try {
+                const raw = sessionStorage.getItem(`${QUOTA_SESSION_PREFIX}${machineId}`);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw) as { scope?: unknown; savedAt?: unknown; snapshot?: unknown };
+                if (
+                    parsed.scope !== scope
+                    || typeof parsed.savedAt !== 'number'
+                    || Date.now() - parsed.savedAt > QUOTA_SESSION_TTL_MS
+                ) {
+                    return null;
+                }
+                const validated = AccountQuotaSnapshotSchema.safeParse(parsed.snapshot);
+                return validated.success ? validated.data : null;
+            } catch {
+                return null;
+            }
+        },
+        save(machineId: string, snapshot: AccountQuotaSnapshot): void {
+            if (typeof sessionStorage === 'undefined') return;
+            const scope = readQuotaAccountScope();
+            if (!scope) return;
+            try {
+                sessionStorage.setItem(
+                    `${QUOTA_SESSION_PREFIX}${machineId}`,
+                    JSON.stringify({ scope, savedAt: Date.now(), snapshot }),
+                );
+            } catch {
+                // Ignore storage quota/privacy restrictions.
+            }
+        },
+    }
+    : undefined;
+
+// Keyed per encrypted source device; distinct pools stay separate and are never summed.
+// On web, hydrated from short-lived sessionStorage so page reloads render quota rings on Frame 1
+// without flashing the fallback subtitle while live machine RPC refreshes in the background.
 const cache = createAccountQuotaCache(async (id, force) => {
     const reply = await apiSocket.machineRPC<{ snapshot?: unknown }, { force?: boolean }>(id, 'account-quota', force ? { force: true } : {});
     return AccountQuotaSnapshotSchema.parse(reply?.snapshot);
-});
+}, Date.now, webQuotaSessionStorage);
 
 export function useAccountQuota(options?: { enabled?: boolean }) {
     const enabled = options?.enabled !== false;

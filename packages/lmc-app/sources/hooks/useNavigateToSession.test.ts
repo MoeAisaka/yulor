@@ -8,7 +8,21 @@ vi.mock('expo-router', () => ({ useRouter: () => ({}), usePathname: () => '/' })
 describe('navigateToSession', () => {
     it('replaces when already on a session, so the stack stops growing', () => {
         const router = { push: vi.fn(), replace: vi.fn() } as any;
-        navigateToSession(router, 'abc', { replace: true });
+        navigateToSession(router, 'abc', { replace: true, currentPathname: '/session/other' });
+        expect(router.replace).toHaveBeenCalledWith('/session/abc');
+        expect(router.push).not.toHaveBeenCalled();
+    });
+
+    it('skips redundant navigation when already viewing the exact target session', () => {
+        const router = { push: vi.fn(), replace: vi.fn() } as any;
+        navigateToSession(router, 'abc', { replace: true, currentPathname: '/session/abc' });
+        expect(router.replace).not.toHaveBeenCalled();
+        expect(router.push).not.toHaveBeenCalled();
+    });
+
+    it('still navigates back from a session sub-route to the session root', () => {
+        const router = { push: vi.fn(), replace: vi.fn() } as any;
+        navigateToSession(router, 'abc', { replace: true, currentPathname: '/session/abc/info' });
         expect(router.replace).toHaveBeenCalledWith('/session/abc');
         expect(router.push).not.toHaveBeenCalled();
     });

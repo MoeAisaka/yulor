@@ -104,6 +104,7 @@ describe('requestAttachmentUpload', () => {
             'session-1',
             'photo.jpg',
             123,
+            { retryDelaysMs: [] },
         ));
 
         expect(error.message).toBe('request-upload network error: Failed to fetch');
@@ -114,6 +115,32 @@ describe('requestAttachmentUpload', () => {
             target: 'happy-api',
             message: 'Failed to fetch',
         });
+    });
+
+    it('retries request-upload once after a transient Safari Load failed error', async () => {
+        fetchMock
+            .mockRejectedValueOnce(new TypeError('Load failed'))
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                json: async () => ({
+                    ref: 'sessions/session-1/attachments/abc.enc',
+                    uploadUrl: '/v1/sessions/session-1/attachments/abc.enc',
+                    method: 'PUT',
+                }),
+            } as unknown as Response);
+
+        const result = await requestAttachmentUpload(
+            credentials,
+            'session-1',
+            'photo.jpg',
+            123,
+            { retryDelaysMs: [0] },
+        );
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(result.ref).toBe('sessions/session-1/attachments/abc.enc');
     });
 
     it('classifies request-upload response parse failures without leaking credentials or refs', async () => {
@@ -155,7 +182,7 @@ describe('uploadEncryptedBlob', () => {
                 policy: 'secret-policy',
                 'X-Amz-Signature': 's3-secret',
             },
-        }, new Uint8Array([1, 2, 3]), credentials));
+        }, new Uint8Array([1, 2, 3]), credentials, { retryDelaysMs: [] }));
 
         expect(error.message).toBe('Blob upload (POST) network error: Failed to fetch');
         expect(getAttachmentDiagnostic(error)).toEqual({
@@ -200,13 +227,14 @@ describe('uploadEncryptedBlob', () => {
     });
 
     it('classifies PUT blob upload network failures on the Happy API host without leaking query data', async () => {
-        fetchMock.mockRejectedValueOnce(new Error('Failed to fetch'));
+        fetchMock.mockRejectedValue(new Error('Failed to fetch'));
 
         const error = await rejectedError(uploadEncryptedBlob({
             uploadUrl: apiBlobUrl,
             method: 'PUT',
-        }, new Uint8Array([1, 2, 3]), credentials));
+        }, new Uint8Array([1, 2, 3]), credentials, { retryDelaysMs: [0, 0] }));
 
+        expect(fetchMock).toHaveBeenCalledTimes(3);
         expect(error.message).toBe('Blob upload (PUT) network error: Failed to fetch');
         expect(getAttachmentDiagnostic(error)).toEqual({
             leg: 'blob-upload',
@@ -216,6 +244,47 @@ describe('uploadEncryptedBlob', () => {
             message: 'Failed to fetch',
         });
         expectNoAttachmentLeaks(error);
+    });
+
+    it('recovers PUT blob upload from transient Safari Load failed and 502 errors', async () => {
+        fetchMock
+            .mockRejectedValueOnce(new TypeError('Load failed'))
+            .mockResolvedValueOnce(response({ ok: false, status: 502, statusText: 'Bad Gateway' }))
+            .mockResolvedValueOnce(response({ ok: true, status: 200, statusText: 'OK' }));
+
+        await uploadEncryptedBlob({
+            uploadUrl: apiBlobUrl,
+            method: 'PUT',
+        }, new Uint8Array([9, 8, 7]), credentials, { retryDelaysMs: [0, 0] });
+
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not retry non-retryable PUT HTTP failures such as 413', async () => {
+        fetchMock.mockResolvedValueOnce(response({ ok: false, status: 413, statusText: 'Payload Too Large' }));
+
+        const error = await rejectedError(uploadEncryptedBlob({
+            uploadUrl: apiBlobUrl,
+            method: 'PUT',
+        }, new Uint8Array([1, 2, 3]), credentials, { retryDelaysMs: [0, 0] }));
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(error.message).toBe('Blob upload (PUT) failed: 413 Payload Too Large');
+    });
+
+    it('retries POST blob upload on transient network error and cleans up each attempt', async () => {
+        fetchMock
+            .mockRejectedValueOnce(new TypeError('Load failed'))
+            .mockResolvedValueOnce(response({ ok: true, status: 204, statusText: 'No Content' }));
+
+        await uploadEncryptedBlob({
+            uploadUrl: storageUrl,
+            method: 'POST',
+            formFields: { key: 'happy/session-1/ref' },
+        }, new Uint8Array([1, 2, 3]), credentials, { retryDelaysMs: [0] });
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(cleanupFormFile).toHaveBeenCalledTimes(2);
     });
 });
 

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.4 — Fix Sidebar Bottom Jitter on Session Click & Post-Refresh Initial Layout Shift",
+  "latestTitle": "Yulor 2.1.5 — Same-Session Tap No-Op, Reload Quota Hydration & Resilient Cellular Blob Upload Retries",
   "entries": [
+    {
+      "title": "Yulor 2.1.5 — Same-Session Tap No-Op, Reload Quota Hydration & Resilient Cellular Blob Upload Retries",
+      "summary": "2026-12-06 · Skipped redundant `router.replace` when tapping the already-active session, added account-scoped sessionStorage hydration for Web quota rings so reloads paint without subtitle flicker, and added automatic transient backoff retries for attachment uploads to recover from iOS Safari cellular `Load failed` drops.",
+      "markdown": "- **Skip Redundant Same-Session Navigation**: `useNavigateToSession` now returns immediately when the target `/session/<id>` matches the current `pathname`, avoiding unnecessary `SessionView` focus churn when tapping the active session in the sidebar or mobile drawer while still returning cleanly from session sub-routes such as `/info`.\n- **Zero-Flicker Reload Quota Rings**: Added account-scoped, 15-minute `sessionStorage` hydration to `accountQuotaCache` and `useAccountQuota` on Web so page reloads render bottom account quota rings immediately on Frame 1 while refreshing live machine RPC data in the background.\n- **Resilient Attachment Upload Retries**: Added automatic short-backoff retries (up to 3 attempts) to `requestAttachmentUpload` and `uploadEncryptedBlob` (both direct `PUT` and presigned `POST`, including multi-part uploads) on transient network errors such as iOS Safari cellular `Load failed` and retryable gateway `408`/`502`/`503`/`504` responses, while failing fast on non-retryable 4xx errors."
+    },
     {
       "title": "Yulor 2.1.4 — Fix Sidebar Bottom Jitter on Session Click & Post-Refresh Initial Layout Shift",
       "summary": "2026-12-06 · Froze floating drawer geometry during its close transition to eliminate bottom search/account bar jitter when switching sessions, and moved Web safe-area probing, account theme/CSS variables, `100dvh` viewport sizing, and bounded cached icon/font warmup ahead of first paint to eliminate post-refresh layout misalignment flashes.",

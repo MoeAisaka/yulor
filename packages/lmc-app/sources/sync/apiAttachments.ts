@@ -20,6 +20,14 @@ import { getServerUrl, rewriteLoopbackHost } from './serverConfig';
 import { appendFormFile } from './uploadFormFile';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+const DEFAULT_REQUEST_UPLOAD_RETRY_DELAYS_MS = [300, 900] as const;
+const DEFAULT_BLOB_UPLOAD_RETRY_DELAYS_MS = [400, 1200] as const;
+const RETRYABLE_UPLOAD_STATUSES = new Set([408, 502, 503, 504]);
+
+export type AttachmentUploadRetryOptions = {
+    /** Delay before each retry attempt; length determines the number of retries. */
+    retryDelaysMs?: readonly number[];
+};
 
 export type RequestUploadResult = {
     ref: string;
@@ -28,6 +36,11 @@ export type RequestUploadResult = {
     /** Required form fields when method is POST (S3 presigned POST policy). */
     formFields?: Record<string, string>;
 };
+
+function sleepMs(ms: number): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * Request a presigned (or server-hosted) upload URL for an attachment.
@@ -38,29 +51,43 @@ export async function requestAttachmentUpload(
     sessionId: string,
     filename: string,
     size: number,
+    options?: AttachmentUploadRetryOptions,
 ): Promise<RequestUploadResult> {
     const API_ENDPOINT = getServerUrl();
     const requestUrl = `${API_ENDPOINT}/v1/sessions/${sessionId}/attachments/request-upload`;
+    const retryDelays = options?.retryDelaysMs ?? DEFAULT_REQUEST_UPLOAD_RETRY_DELAYS_MS;
 
-    let response: Response;
-    try {
-        response = await fetch(requestUrl, {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${credentials.token}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ filename, size }),
-        });
-    } catch (err) {
-        const message = errorMessageFromUnknown(err);
-        throw createAttachmentDiagnosticError(formatNetworkErrorMessage('request-upload network error', message), {
-            leg: 'request-upload',
-            method: 'POST',
-            url: requestUrl,
-            serverUrl: API_ENDPOINT,
-            message,
-        });
+    let response!: Response;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        try {
+            response = await fetch(requestUrl, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${credentials.token}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ filename, size }),
+                cache: 'no-store',
+            });
+        } catch (err) {
+            if (attempt < retryDelays.length) {
+                await sleepMs(retryDelays[attempt]);
+                continue;
+            }
+            const message = errorMessageFromUnknown(err);
+            throw createAttachmentDiagnosticError(formatNetworkErrorMessage('request-upload network error', message), {
+                leg: 'request-upload',
+                method: 'POST',
+                url: requestUrl,
+                serverUrl: API_ENDPOINT,
+                message,
+            });
+        }
+        if (!response.ok && RETRYABLE_UPLOAD_STATUSES.has(response.status) && attempt < retryDelays.length) {
+            await sleepMs(retryDelays[attempt]);
+            continue;
+        }
+        break;
     }
 
     if (!response.ok) {
@@ -121,47 +148,61 @@ export async function uploadEncryptedBlob(
     upload: { uploadUrl: string; method: 'PUT' | 'POST'; formFields?: Record<string, string> },
     encryptedData: Uint8Array,
     credentials: AuthCredentials,
+    options?: AttachmentUploadRetryOptions,
 ): Promise<void> {
     const serverUrl = getServerUrl();
+    const retryDelays = options?.retryDelaysMs ?? DEFAULT_BLOB_UPLOAD_RETRY_DELAYS_MS;
 
     if (upload.method === 'POST') {
-        const formData = new FormData();
-        if (upload.formFields) {
-            for (const [k, v] of Object.entries(upload.formFields)) {
-                formData.append(k, v);
+        for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+            const formData = new FormData();
+            if (upload.formFields) {
+                for (const [k, v] of Object.entries(upload.formFields)) {
+                    formData.append(k, v);
+                }
             }
-        }
-        // S3's content-type rule on presigned POST is satisfied by the
-        // policy's Content-Type form field; the per-part type just needs
-        // to be something multipart-valid. Filename is cosmetic.
-        let cleanup: (() => Promise<void>) | undefined;
-        let response: Response;
-        try {
-            cleanup = await appendFormFile(formData, encryptedData, 'file', 'blob', 'application/octet-stream');
-            response = await fetch(upload.uploadUrl, {
-                method: 'POST',
-                body: formData,
-            });
-        } catch (err) {
-            const message = errorMessageFromUnknown(err);
-            await cleanupIgnoringErrors(cleanup);
-            throw createAttachmentDiagnosticError(formatNetworkErrorMessage('Blob upload (POST) network error', message), {
-                leg: 'blob-upload',
-                method: 'POST',
-                url: upload.uploadUrl,
-                serverUrl,
-                message,
-            });
-        }
-        await cleanup?.();
-        if (!response.ok) {
-            throw createAttachmentDiagnosticError(`Blob upload (POST) failed: ${response.status} ${response.statusText}`, {
-                leg: 'blob-upload',
-                method: 'POST',
-                url: upload.uploadUrl,
-                serverUrl,
-                response,
-            });
+            // S3's content-type rule on presigned POST is satisfied by the
+            // policy's Content-Type form field; the per-part type just needs
+            // to be something multipart-valid. Filename is cosmetic.
+            let cleanup: (() => Promise<void>) | undefined;
+            let response: Response;
+            try {
+                cleanup = await appendFormFile(formData, encryptedData, 'file', 'blob', 'application/octet-stream');
+                response = await fetch(upload.uploadUrl, {
+                    method: 'POST',
+                    body: formData,
+                    cache: 'no-store',
+                });
+            } catch (err) {
+                await cleanupIgnoringErrors(cleanup);
+                if (attempt < retryDelays.length) {
+                    await sleepMs(retryDelays[attempt]);
+                    continue;
+                }
+                const message = errorMessageFromUnknown(err);
+                throw createAttachmentDiagnosticError(formatNetworkErrorMessage('Blob upload (POST) network error', message), {
+                    leg: 'blob-upload',
+                    method: 'POST',
+                    url: upload.uploadUrl,
+                    serverUrl,
+                    message,
+                });
+            }
+            await cleanup?.();
+            if (!response.ok) {
+                if (RETRYABLE_UPLOAD_STATUSES.has(response.status) && attempt < retryDelays.length) {
+                    await sleepMs(retryDelays[attempt]);
+                    continue;
+                }
+                throw createAttachmentDiagnosticError(`Blob upload (POST) failed: ${response.status} ${response.statusText}`, {
+                    leg: 'blob-upload',
+                    method: 'POST',
+                    url: upload.uploadUrl,
+                    serverUrl,
+                    response,
+                });
+            }
+            return;
         }
         return;
     }
@@ -175,45 +216,57 @@ export async function uploadEncryptedBlob(
         headers['Authorization'] = `Bearer ${credentials.token}`;
     }
 
-    // Build a standalone ArrayBuffer of exactly encryptedData.length bytes.
-    // RN's iOS Blob polyfill rejects Uint8Array/ArrayBuffer constructors
-    // ("Creating blobs from 'ArrayBuffer' and 'ArrayBufferView' are not
-    // supported"), so we can't use a Blob body cross-platform — and
-    // sending `encryptedData.buffer` raw is unsafe if the Uint8Array is
-    // a view onto a larger parent ArrayBuffer (we'd upload the parent's
-    // trailing bytes too, padding the ciphertext into something the
-    // receiver can't decrypt). new Uint8Array(...) copies into a fresh
-    // 32-byte-aligned buffer of exactly the right length, and .buffer
-    // is then guaranteed safe to send directly.
-    const standalone = new Uint8Array(encryptedData);
-    const body = standalone.buffer;
+    // Mobile Safari over cellular frequently drops the first PUT after returning
+    // from the native photo picker ("TypeError: Load failed") due to a stale
+    // HTTP/2 connection; PUT to a fresh attachment UUID is idempotent, so retry
+    // transient network errors and gateway 502/503/504 with short backoff.
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        // Build a fresh standalone ArrayBuffer of exactly encryptedData.length bytes.
+        // RN's iOS Blob polyfill rejects Uint8Array/ArrayBuffer constructors
+        // ("Creating blobs from 'ArrayBuffer' and 'ArrayBufferView' are not
+        // supported"), so we can't use a Blob body cross-platform — and
+        // sending `encryptedData.buffer` raw is unsafe if the Uint8Array is
+        // a view onto a larger parent ArrayBuffer.
+        const standalone = new Uint8Array(encryptedData);
+        const body = standalone.buffer;
 
-    let response: Response;
-    try {
-        response = await fetch(upload.uploadUrl, {
-            method: 'PUT',
-            headers,
-            body,
-        });
-    } catch (err) {
-        const message = errorMessageFromUnknown(err);
-        throw createAttachmentDiagnosticError(formatNetworkErrorMessage('Blob upload (PUT) network error', message), {
-            leg: 'blob-upload',
-            method: 'PUT',
-            url: upload.uploadUrl,
-            serverUrl,
-            message,
-        });
-    }
+        let response: Response;
+        try {
+            response = await fetch(upload.uploadUrl, {
+                method: 'PUT',
+                headers,
+                body,
+                cache: 'no-store',
+            });
+        } catch (err) {
+            if (attempt < retryDelays.length) {
+                await sleepMs(retryDelays[attempt]);
+                continue;
+            }
+            const message = errorMessageFromUnknown(err);
+            throw createAttachmentDiagnosticError(formatNetworkErrorMessage('Blob upload (PUT) network error', message), {
+                leg: 'blob-upload',
+                method: 'PUT',
+                url: upload.uploadUrl,
+                serverUrl,
+                message,
+            });
+        }
 
-    if (!response.ok) {
-        throw createAttachmentDiagnosticError(`Blob upload (PUT) failed: ${response.status} ${response.statusText}`, {
-            leg: 'blob-upload',
-            method: 'PUT',
-            url: upload.uploadUrl,
-            serverUrl,
-            response,
-        });
+        if (!response.ok) {
+            if (RETRYABLE_UPLOAD_STATUSES.has(response.status) && attempt < retryDelays.length) {
+                await sleepMs(retryDelays[attempt]);
+                continue;
+            }
+            throw createAttachmentDiagnosticError(`Blob upload (PUT) failed: ${response.status} ${response.statusText}`, {
+                leg: 'blob-upload',
+                method: 'PUT',
+                url: upload.uploadUrl,
+                serverUrl,
+                response,
+            });
+        }
+        return;
     }
 }
 

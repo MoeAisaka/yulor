@@ -27,4 +27,20 @@ describe('shared account quota requests', () => {
         await expect(cache.read('a', true)).rejects.toThrow('offline');
         expect(cache.peek('a')).toBe(sample);
     });
+    it('hydrates peek() from optional storage while still refreshing live data on first read()', async () => {
+        const stored: AccountQuotaSnapshot = { providers: [] };
+        const fresh: AccountQuotaSnapshot = { providers: [], refreshing: false };
+        const save = vi.fn();
+        const request = vi.fn().mockResolvedValue(fresh);
+        const cache = createAccountQuotaCache(request, () => 10_000, {
+            load: (id) => (id === 'a' ? stored : null),
+            save,
+        });
+        expect(cache.peek('a')).toBe(stored);
+        expect(cache.peek('b')).toBeNull();
+        const loaded = await cache.read('a');
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(loaded).toBe(fresh);
+        expect(save).toHaveBeenCalledWith('a', fresh);
+    });
 });

@@ -17,13 +17,24 @@ import { trackSessionSwitched } from '@/track';
  * new-session flow — still pushes, because there the back gesture returns to a
  * screen that is genuinely a different place.
  */
-export function navigateToSession(router: Router, sessionId: string, options?: { replace?: boolean }) {
+export function navigateToSession(
+    router: Router,
+    sessionId: string,
+    options?: { replace?: boolean; currentPathname?: string },
+) {
+    const href = `/session/${encodeURIComponent(sessionId)}`;
+    // Tapping the already-open session in the sidebar or mobile drawer should
+    // not re-replace the same route, which blurs and remounts SessionView
+    // (causing transient composer/drawer churn for zero visual navigation).
+    if (options?.currentPathname === href) {
+        return;
+    }
+
     const session = storage.getState().sessions[sessionId];
     if (session) {
         trackSessionSwitched(session);
     }
 
-    const href = `/session/${encodeURIComponent(sessionId)}`;
     if (options?.replace) {
         router.replace(href);
     } else {
@@ -39,6 +50,9 @@ export function useNavigateToSession() {
     const router = useRouter();
     const pathname = usePathname();
     return (sessionId: string) => {
-        navigateToSession(router, sessionId, { replace: isSessionRoute(pathname) });
+        navigateToSession(router, sessionId, {
+            replace: isSessionRoute(pathname),
+            currentPathname: pathname,
+        });
     }
 }
