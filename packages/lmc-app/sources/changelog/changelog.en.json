@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.93 — Antigravity 1.5 Integration: Native ACP Session Fork, Live Task Checklist Bar, Direct Quota Command & Storage Maintenance",
+  "latestTitle": "Yulor 2.0.94 — Land Root URL on New Session & Far-Opposite Touch Selection Dock",
   "entries": [
+    {
+      "title": "Yulor 2.0.94 — Land Root URL on New Session & Far-Opposite Touch Selection Dock",
+      "summary": "2026-12-06 · Opening the root workspace URL (`/`) now lands cleanly on `/new` instead of jumping into a previous session; touch selection toolbars now dock at the far opposite viewport edge (thumb zone above the composer/queue, or below the header for bottom selections) so they never overlap iOS/Android native callouts even when iOS flips its callout below top-edge selections.",
+      "markdown": "- **Root URL Lands on New Session (`/new`)**: Visiting `/` now opens the Create Session screen directly instead of auto-redirecting into the latest active session, while direct `/session/<id>` URLs and the sidebar/drawer session list continue working as before.\n- **Collision-Proof Touch Selection Dock**: Measured live header and bottom composer/queue dock bounds so touch selection bars dock centered in the bottom thumb zone above the dock (keeping ≥96px clearance even when iOS flips its native Copy/Look Up/Translate menu below top-of-screen selections), automatically moving beneath the mobile header when selecting near the bottom. Desktop mouse selections remain positioned directly above the selection."
+    },
     {
       "title": "Yulor 2.0.93 — Antigravity 1.5 Integration: Native ACP Session Fork, Live Task Checklist Bar, Direct Quota Command & Storage Maintenance",
       "summary": "2026-12-06 · Paired with Agent 1.2.204: switched Antigravity quota polling to single-shot `agy usage --json` (with legacy fallback), wired native ACP `session/fork` and fail-fast `-32002` handling for Antigravity session forking and side chats, added an auto-hiding collapsible live step checklist bar above the composer, and built a safe Antigravity conversation storage maintenance panel in Device Settings.",

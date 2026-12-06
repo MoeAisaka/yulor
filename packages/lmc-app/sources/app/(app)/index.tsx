@@ -5,19 +5,13 @@ import { useIsFocused } from '@react-navigation/native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
 import { LmcLogin } from '@/components/LmcLogin';
-import { storage, useIsDataReady } from '@/sync/storage';
-import { getSessionActivityAt } from '@/utils/sessionActivity';
-import { isArchivedForList } from '@/utils/lmc/deviceEngineGroups';
+import { useIsDataReady } from '@/sync/storage';
 
 /**
- * LMC lands directly in a session: the list is a floating drawer (phone) or
- * the sidebar (desktop), never a page of its own. The most recently active
- * live session wins; with nothing to resume, the new-session screen opens.
- *
- * The redirect runs once each time this screen gains focus and reads the
- * store at that moment. It deliberately does not subscribe to the sessions
- * array: this screen stays mounted under the session stack, and following
- * every activity update would drag the user to whichever session just spoke.
+ * Visiting the root workspace URL (`/`) always opens the clean Create Session
+ * screen (`/new`) once workspace data has hydrated, while existing sessions
+ * remain immediately reachable in the sidebar (desktop) or floating drawer
+ * (mobile) and direct `/session/<id>` URLs stay on their target session.
  */
 function LmcHome() {
     const router = useRouter();
@@ -29,9 +23,7 @@ function LmcHome() {
         if (!focused) { redirected.current = false; return; }
         if (!ready || redirected.current) return;
         redirected.current = true;
-        const sessions = Object.values(storage.getState().sessions).filter((s) => !s.metadata?.isSideChat && s.metadata?.orchestration?.role !== 'worker' && !isArchivedForList(s));
-        const latest = sessions.sort((a, b) => getSessionActivityAt(b) - getSessionActivityAt(a))[0];
-        router.replace(latest ? `/session/${encodeURIComponent(latest.id)}` : '/new');
+        router.replace('/new');
     }, [focused, ready, router]);
     return (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface }}>

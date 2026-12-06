@@ -44,26 +44,38 @@ describe('quoteReply helpers', () => {
         expect(flipped).toEqual({ left: 10, top: 42 });
     });
 
-    it('places touch selection toolbar below selection (or clears OS callout above near bottom dock)', () => {
-        // Normal mid-screen touch selection: iOS native callout appears above, so Yulor sits below selection handles.
-        const below = clampFloatingBarPosition(
-            { left: 180, right: 260, top: 410, bottom: 438 },
-            { width: 340, height: 40 },
-            { width: 390, height: 844 },
-            10,
-            { preferBelow: true, belowOffset: 28, avoidNativeAboveGap: 72, bottomReserve: 118 },
-        );
-        expect(below).toEqual({ left: 40, top: 466 });
+    it('docks touch selection toolbar at the far opposite safe edge regardless of whether iOS callout opens above or flips below', () => {
+        const touchDock = { topSafeEdge: 64, bottomSafeEdge: 620, selectionClearance: 96 };
 
-        // Near bottom composer dock: jumps cleanly above the ~52px OS native callout instead of overlapping it.
-        const clearAbove = clampFloatingBarPosition(
-            { left: 120, right: 240, top: 680, bottom: 706 },
+        // Top selection (iOS flips native callout BELOW selection): docks safely in bottom thumb zone above composer/queue.
+        const topSel = clampFloatingBarPosition(
+            { left: 160, right: 190, top: 210, bottom: 242 },
             { width: 340, height: 40 },
             { width: 390, height: 844 },
             10,
-            { preferBelow: true, belowOffset: 28, avoidNativeAboveGap: 72, bottomReserve: 118 },
+            { touchDock },
         );
-        expect(clearAbove).toEqual({ left: 10, top: 568 });
+        expect(topSel).toEqual({ left: 25, top: 570 });
+
+        // Mid-screen selection (iOS opens native callout ABOVE selection): also docks cleanly above composer/queue.
+        const midSel = clampFloatingBarPosition(
+            { left: 120, right: 260, top: 380, bottom: 410 },
+            { width: 340, height: 40 },
+            { width: 390, height: 844 },
+            10,
+            { touchDock },
+        );
+        expect(midSel).toEqual({ left: 25, top: 570 });
+
+        // Lower selection near composer/queue (within 96px of bottom dock): snaps cleanly below mobile header.
+        const bottomSel = clampFloatingBarPosition(
+            { left: 100, right: 260, top: 540, bottom: 570 },
+            { width: 340, height: 40 },
+            { width: 390, height: 844 },
+            10,
+            { touchDock },
+        );
+        expect(bottomSel).toEqual({ left: 25, top: 74 });
     });
 });
 

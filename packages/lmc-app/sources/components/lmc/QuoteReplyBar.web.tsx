@@ -227,14 +227,25 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                 ? (props.allowSideAsk ? 428 : 332)
                 : 226;
             const estimatedWidth = Math.min(rawEstimatedWidth, Math.max(180, window.innerWidth - 16));
+            let touchDock: { topSafeEdge: number; bottomSafeEdge: number; selectionClearance: number } | undefined;
+            if (isTouchContext) {
+                const headerEl = document.querySelector<HTMLElement>('[data-lmc-session-header="true"]');
+                const dockEl = document.querySelector<HTMLElement>('[data-lmc-bottom-dock="true"]')
+                    ?? document.querySelector<HTMLElement>('[data-lmc-composer="true"]');
+                const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 0;
+                const dockTop = dockEl ? dockEl.getBoundingClientRect().top : window.innerHeight - 118;
+                touchDock = {
+                    topSafeEdge: headerBottom > 24 && headerBottom < window.innerHeight * 0.4 ? headerBottom : 60,
+                    bottomSafeEdge: dockTop > window.innerHeight * 0.35 && dockTop < window.innerHeight ? dockTop : window.innerHeight - 118,
+                    selectionClearance: 96,
+                };
+            }
             const pos = clampFloatingBarPosition(
                 rect,
                 { width: estimatedWidth, height: 40 },
                 { width: window.innerWidth, height: window.innerHeight },
                 10,
-                isTouchContext
-                    ? { preferBelow: true, belowOffset: 28, avoidNativeAboveGap: 72, bottomReserve: 118 }
-                    : undefined,
+                touchDock ? { touchDock } : undefined,
             );
             showBar({
                 ...extracted,

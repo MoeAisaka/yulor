@@ -108,6 +108,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                     </View>
                 )}
                 <View
+                    {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true' } } : {})}
                     onLayout={handleDockLayout}
                     pointerEvents="box-none"
                     style={{
@@ -162,7 +163,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                     </ScrollView>
                 )}
             </View>
-            <View>
+            <View {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true' } } : {})}>
                 {input}
             </View>
         </View>

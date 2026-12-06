@@ -30,13 +30,25 @@ export interface RectLike {
     bottom: number;
 }
 
+export interface TouchOppositeDockOptions {
+    /** Safe top Y boundary below the mobile header. */
+    topSafeEdge: number;
+    /** Safe bottom Y boundary above the bottom composer/queue dock. */
+    bottomSafeEdge: number;
+    /** Minimum clearance from the selection edge so OS callouts (above OR flipped below) never collide. */
+    selectionClearance?: number;
+}
+
 export interface FloatingBarPositionOptions {
     /**
      * On touch devices (iOS Safari / Android Chrome), the OS native selection
-     * callout menu (`Copy / Look Up / Translate`) opens directly ABOVE the
-     * selection. Placing Yulor's custom bar below the selection (or high above
-     * the OS callout when near the bottom) prevents overlap.
+     * callout (`Copy / Look Up / Translate`) opens either ABOVE the selection
+     * or flips BELOW it when near the top header. Docking Yulor's compact bar
+     * at the far opposite viewport edge (thumb zone above the composer/queue,
+     * or below the header when selecting near the bottom) guarantees zero overlap.
      */
+    touchDock?: TouchOppositeDockOptions;
+    /** Legacy touch hint: place below selection when touchDock bounds are unavailable. */
     preferBelow?: boolean;
     /** Vertical clearance below selectionRect.bottom (clears touch teardrop handles). */
     belowOffset?: number;
@@ -46,7 +58,7 @@ export interface FloatingBarPositionOptions {
     bottomReserve?: number;
 }
 
-/** Position a floating selection toolbar above the selection (or below on touch to avoid OS callout overlap). */
+/** Position a floating selection toolbar above the selection (or opposite-edge docked on touch to prevent OS callout overlap). */
 export function clampFloatingBarPosition(
     selectionRect: RectLike,
     barSize: { width: number; height: number },
@@ -55,6 +67,35 @@ export function clampFloatingBarPosition(
     options?: FloatingBarPositionOptions,
 ): { left: number; top: number } {
     const clampedWidth = Math.min(barSize.width, Math.max(120, viewport.width - margin * 2));
+
+    if (options?.touchDock) {
+        const dockGap = 10;
+        const minClearance = options.touchDock.selectionClearance ?? 96;
+        const left = Math.max(margin, Math.round((viewport.width - clampedWidth) / 2));
+        const maxTop = Math.max(margin, viewport.height - barSize.height - margin);
+        const topDockTop = Math.max(margin, Math.min(Math.round(options.touchDock.topSafeEdge + dockGap), maxTop));
+        const bottomDockTop = Math.max(
+            topDockTop,
+            Math.min(Math.round(options.touchDock.bottomSafeEdge - barSize.height - dockGap), maxTop),
+        );
+
+        const bottomClearance = bottomDockTop - selectionRect.bottom;
+        const topClearance = selectionRect.top - (topDockTop + barSize.height);
+
+        // Prefer thumb-friendly bottom dock above composer/queue whenever clear of selection + flipped OS callout.
+        if (bottomClearance >= minClearance) {
+            return { left, top: bottomDockTop };
+        }
+        // Otherwise selection is low on the screen: dock cleanly under the mobile header.
+        if (topClearance >= minClearance) {
+            return { left, top: topDockTop };
+        }
+        return {
+            left,
+            top: bottomClearance >= topClearance ? bottomDockTop : topDockTop,
+        };
+    }
+
     const centerX = (selectionRect.left + selectionRect.right) / 2;
     const rawLeft = centerX - clampedWidth / 2;
     const left = Math.max(margin, Math.min(rawLeft, Math.max(margin, viewport.width - clampedWidth - margin)));
