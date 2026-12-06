@@ -62,8 +62,9 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
         session?.metadata?.path,
         session?.metadata?.claudeSessionId,
         session?.metadata?.codexThreadId,
+        session?.metadata?.agyConversationId,
     ]);
-    const canFork = Boolean(source);
+    const canFork = Boolean(source && source.kind !== 'agy');
 
     const [points, setPoints] = React.useState<RewindPoint[] | null>(null);
     const [pointsError, setPointsError] = React.useState<string | null>(null);
@@ -73,7 +74,7 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
     React.useEffect(() => {
         let cancelled = false;
         async function load() {
-            if (!source) {
+            if (!source || source.kind === 'agy') {
                 if (!cancelled) {
                     setPointsError(t('session.forkErrorMissingMetadata'));
                     setPoints([]);
@@ -132,7 +133,7 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
         : null;
 
     const [loading, doDuplicate] = useLmcAction(async () => {
-        if (!source) {
+        if (!source || source.kind === 'agy') {
             Modal.alert(t('common.error'), t('session.forkErrorMissingMetadata'));
             return;
         }

@@ -29,7 +29,7 @@ import { LmcError } from '@/utils/errors';
 import { copySessionMetadataToClipboard, copySessionMetadataAndLogsToClipboard } from '@/utils/copySessionMetadataToClipboard';
 import { useSessionStatus } from '@/utils/sessionUtils';
 import { isMachineOnline } from '@/utils/machineUtils';
-import { getSessionForkSource } from '@/utils/sessionFork';
+import { getSessionForkSource, supportsRewindDuplicate } from '@/utils/sessionFork';
 import { useRouter } from 'expo-router';
 import { useSession } from '@/sync/storage';
 import { DuplicateSheet } from '@/components/DuplicateSheet';
@@ -178,6 +178,7 @@ export function useSessionQuickActions(
         session.metadata?.path,
         session.metadata?.claudeSessionId,
         session.metadata?.codexThreadId,
+        session.metadata?.agyConversationId,
     ]);
     const canFork = Boolean(
         continuationExperimentsEnabled
@@ -187,6 +188,7 @@ export function useSessionQuickActions(
         && machine
         && isMachineOnline(machine)
     );
+    const canDuplicate = Boolean(canFork && supportsRewindDuplicate(forkSource));
 
     const openDetails = React.useCallback(() => {
         openSessionInfo(session.id);
@@ -375,12 +377,12 @@ export function useSessionQuickActions(
     }, [performFork]);
 
     const openDuplicateSheet = React.useCallback(() => {
-        if (!canFork) return;
+        if (!canDuplicate) return;
         Modal.show({
             component: DuplicateSheet,
             props: { sessionId: session.id },
         } as any);
-    }, [canFork, session.id]);
+    }, [canDuplicate, session.id]);
 
     const refreshConfiguration = React.useCallback(async () => {
         const metadata = storage.getState().sessions[session.id]?.metadata;
@@ -473,7 +475,9 @@ export function useSessionQuickActions(
 
         if (canFork) {
             items.push({ id: 'fork', icon: 'git-branch-outline', label: t('session.forkAction'), onPress: forkSession });
-            items.push({ id: 'duplicate', icon: 'time-outline', label: t('session.duplicateAction'), onPress: openDuplicateSheet });
+            if (canDuplicate) {
+                items.push({ id: 'duplicate', icon: 'time-outline', label: t('session.duplicateAction'), onPress: openDuplicateSheet });
+            }
         }
 
         if (canCopySessionMetadata) {
@@ -489,6 +493,7 @@ export function useSessionQuickActions(
         renameSession, resetSessionName, session.customName,
         archiveSession, archivingSession,
         canCopySessionMetadata,
+        canDuplicate,
         canFork,
         copySessionMetadata,
         copySessionMetadataAndLogs,
@@ -527,6 +532,7 @@ export function useSessionQuickActions(
         canMigrateMachine,
         canResume: resumeAvailability.canResume,
         canShowResume: resumeAvailability.canShowResume,
+        canDuplicate,
         canFork,
         copySessionMetadata,
         copySessionMetadataAndLogs,

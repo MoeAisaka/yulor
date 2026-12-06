@@ -2,6 +2,7 @@ import { iconActionFrame } from '@/components/interactionGeometry';
 import { DetailSummary } from '@/components/lmc/DetailSummary';
 import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
+import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
 import { DeviceCliAuthGroup } from '@/components/lmc/DeviceCliAuthSection';
 import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
 import { accountMe } from '@/sync/apiAccounts';
@@ -25,7 +26,7 @@ import { isMachineOnline } from '@/utils/machineUtils';
 import { formatBytes, formatMemoryUsage, machineResourcesOf } from '@/utils/lmc/machineResources';
 import { sync } from '@/sync/sync';
 import { useUnistyles } from 'react-native-unistyles';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { MOBILE_GLASS_HEADER_HEIGHT } from '@/components/navigation/headerMetrics';
 
@@ -190,6 +191,7 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
     const resources = machineResourcesOf(machine);
     const machineName = metadata?.displayName || metadata?.host || 'unknown machine';
     const machineOnline = isMachineOnline(machine);
+    const zh = isChineseLanguage(getCurrentLanguage());
 
     return (
         <>
@@ -254,6 +256,14 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
                             disabled={!machineOnline}
                             showChevron={machineOnline}
                             onPress={machineOnline ? () => openWorkspaceDirDialog(machineId!) : undefined}
+                        />
+                        <Item
+                            title={zh ? 'Antigravity 会话存储' : 'Antigravity Storage'}
+                            subtitle={zh ? '查看本地对话占用，无损压缩或按时间清理旧记录' : 'Inspect disk usage, lossless compact, or clean old sessions'}
+                            detail={machineOnline ? (zh ? '维护' : 'Manage') : undefined}
+                            disabled={!machineOnline}
+                            showChevron={machineOnline}
+                            onPress={machineOnline ? () => openAgyStorageMaintenanceDialog({ machineId: machineId!, machineName }) : undefined}
                         />
                         <Item
                             title={t('machine.status')}

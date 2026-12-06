@@ -105,7 +105,10 @@ interface AcpJsonRpcErrorPayload {
   data?: unknown;
 }
 
+const ACP_SESSION_NOT_FOUND_CODE = -32002;
+
 class AcpRpcError extends Error {
+  readonly rpcMethod: string;
   readonly rpcCode?: number;
   readonly rpcData?: unknown;
 
@@ -122,6 +125,7 @@ class AcpRpcError extends Error {
           : rawMsg;
     super(dataText);
     this.name = 'AcpRpcError';
+    this.rpcMethod = method;
     this.rpcCode = typeof err?.code === 'number' ? err.code : undefined;
     this.rpcData = err?.data;
   }
@@ -381,6 +385,8 @@ export type AgyAcpTurnOutcome =
       unseededBaseline?: boolean;
       unkillableProcess?: boolean;
       fatalSpawnError?: Error;
+      rpcErrorCode?: number;
+      sessionNotFound?: boolean;
     };
 
 export interface AgyAcpSessionOptions {
@@ -1267,6 +1273,25 @@ export class AgyAcpSession {
         };
       }
 
+      if (error instanceof AcpRpcError && error.rpcCode === ACP_SESSION_NOT_FOUND_CODE) {
+        if (this.proc === setupProc) {
+          this.activeSessionId = null;
+        }
+        const detail = `Antigravity conversation not found on this machine or belongs to another app (${error.message}). Start a new session or verify your Antigravity account.`;
+        return {
+          ok: false,
+          detail,
+          rawTurnError: error.message,
+          stderrError,
+          exitCode: this.lastExitCode,
+          promptDispatched,
+          retrySafety,
+          attemptRef,
+          rpcErrorCode: error.rpcCode,
+          sessionNotFound: true,
+        };
+      }
+
       const errMsg = error instanceof Error ? error.message : String(error);
       const rawTurnError = stderrError ?? errMsg;
       return {
@@ -1279,6 +1304,7 @@ export class AgyAcpSession {
         retrySafety,
         attemptRef,
         unseededBaseline: error instanceof AgyUnseededBaselineError,
+        rpcErrorCode: error instanceof AcpRpcError ? error.rpcCode : undefined,
       };
     } finally {
       this.clearTurnTimers(turn);

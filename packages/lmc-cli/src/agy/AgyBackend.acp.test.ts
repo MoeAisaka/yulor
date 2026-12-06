@@ -4926,4 +4926,35 @@ describe('AgyBackend persistent ACP mode', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('fails fast without retrying when ACP session/resume returns JSON-RPC -32002 (unknown/foreign session)', async () => {
+    let resumeAttempts = 0;
+    const spawnFn = (() =>
+      createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/resume') {
+          resumeAttempts += 1;
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32002, message: 'Session not found: foreign-conv-404' },
+          });
+        }
+      }) as any) as unknown as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: '/work',
+      permissionMode: 'default',
+      conversationId: 'foreign-conv-404',
+      autonomousPollMs: 0,
+      transientStreamRetryDelaysMs: [1, 1],
+      authRetryDelayMs: 1,
+      spawnFn,
+    });
+    await backend.startSession();
+    await expect(backend.sendPrompt('/work', 'continue')).rejects.toThrow(/not found on this machine|belongs to another app/i);
+    expect(resumeAttempts).toBe(1);
+    await backend.dispose();
+  });
 });

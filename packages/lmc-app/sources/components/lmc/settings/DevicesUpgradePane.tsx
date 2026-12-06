@@ -3,6 +3,7 @@ import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from '@/components/lmc/ConcurrencySettingsDialog';
 import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
 import { openHostNetworkEnvDialog } from '@/components/lmc/HostNetworkEnvDialog';
+import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
 import { DeviceCliAuthRows } from '@/components/lmc/DeviceCliAuthSection';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
@@ -212,6 +213,7 @@ function DeviceCard({ machine, expanded, onToggle, onNavigate }: {
     const settingsNav = useSettingsNavigation();
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const zh = isChineseLanguage(getCurrentLanguage());
     const [stopping, setStopping] = React.useState(false);
 
     const name = machineDisplayName(machine, machine.id.slice(0, 8));
@@ -310,6 +312,14 @@ function DeviceCard({ machine, expanded, onToggle, onNavigate }: {
                         // A folded device is not worth a request every five
                         // seconds; its rows keep whatever they last showed.
                         polling={expanded}
+                    />
+                    <Item
+                        title={zh ? 'Antigravity 会话存储' : 'Antigravity Storage'}
+                        subtitle={zh ? '查看本地对话占用，无损压缩或按时间清理旧记录' : 'Inspect disk usage, lossless compact, or clean old sessions'}
+                        detail={online ? (zh ? '维护' : 'Manage') : undefined}
+                        disabled={!online}
+                        showChevron={online}
+                        onPress={online ? () => openAgyStorageMaintenanceDialog({ machineId: machine.id, machineName: name }) : undefined}
                     />
                     <Item
                         title={t('lmc.devices.detail')}

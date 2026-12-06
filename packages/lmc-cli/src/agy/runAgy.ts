@@ -256,16 +256,28 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     metadata: initialMachineMetadata,
   });
 
+  const forkedFromSessionId = process.env.HAPPY_FORKED_FROM_SESSION_ID;
+  const forkedFromMessageId = process.env.HAPPY_FORKED_FROM_MESSAGE_ID;
+  const isSideChat = process.env.HAPPY_SIDE_CHAT === '1';
+  const forkAgyConversationId = process.env.HAPPY_FORK_AGY_CONVERSATION_ID;
+  const initialResumeConversationId = opts.resume ?? forkAgyConversationId;
+
   const { state, metadata } = createSessionMetadata({
     flavor: 'agy',
     machineId: settings.machineId,
     startedBy: opts.startedBy,
+    ...(forkedFromSessionId ? { parentSessionId: forkedFromSessionId } : {}),
+    ...(forkedFromMessageId ? { forkedFromMessageId } : {}),
+    ...(isSideChat ? { isSideChat: true } : {}),
   });
   metadata.agentBuild = createHash('sha256').update(readFileSync(join(projectPath(), 'dist', 'index.mjs'))).digest('hex');
   metadata.modelMode = initialSelection.model;
   metadata.effortLevel = initialSelection.effort;
   metadata.permissionMode = normalizeRemotePermissionMode(opts.permissionMode) ?? 'default';
   metadata.sessionCapabilities = engineCapabilities('agy');
+  if (initialResumeConversationId) {
+    metadata.agyConversationId = initialResumeConversationId;
+  }
   const reconnectId = process.env.HAPPY_RECONNECT_SESSION_ID;
     if (reconnectId) await assertSessionReconnectAvailable(reconnectId);
   const key = process.env.HAPPY_RECONNECT_ENCRYPTION_KEY;
@@ -384,7 +396,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   });
   const sharedRuntime = getSharedRuntime();
   let activeConversationId: string | undefined =
-    opts.resume ??
+    initialResumeConversationId ??
     (sharedRuntime?.resume && typeof sharedRuntime.metadata.agyConversationId === 'string'
       ? (sharedRuntime.metadata.agyConversationId as string)
       : undefined) ??

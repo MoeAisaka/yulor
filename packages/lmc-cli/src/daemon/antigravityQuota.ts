@@ -6,6 +6,82 @@ import { findAgyBin } from '../agy/constants';
 
 const execute = promisify(execFile);
 const obj = (v: any): Record<string, any> => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+
+type ExecAgyFn = (
+    file: string,
+    args: readonly string[],
+    options: {
+        cwd: string;
+        timeout: number;
+        maxBuffer: number;
+        windowsHide: boolean;
+        encoding: 'utf8';
+    },
+) => Promise<{ stdout: string; stderr: string }>;
+
+function isUsageSubcommandUnsupported(error: any): boolean {
+    const combined = `${String(error?.stderr ?? '')}\n${String(error?.stdout ?? '')}\n${String(error?.message ?? '')}`;
+    return /unknown\s+(?:sub)?command|unrecognized\s+(?:command|arguments?)|invalid\s+choice|unexpected\s+argument|usage:\s+agy/i.test(combined);
+}
+
+function classifyAgyCliFailure(error: any): { status: 'ERROR'; error: string } {
+    const combined = `${String(error?.stderr ?? '')}\n${String(error?.message ?? '')}`;
+    if (/not.*available.*location|region|eligibility/i.test(combined)) {
+        return { status: 'ERROR', error: 'region restricted' };
+    }
+    if (/sign in|not authenticated|unauthenticated/i.test(combined)) {
+        return { status: 'ERROR', error: 'sign in required' };
+    }
+    return { status: 'ERROR', error: '' };
+}
+
+function tryParseStructuredJson(text: unknown): Record<string, any> | null {
+    if (typeof text !== 'string' || !text.trim()) return null;
+    try {
+        const parsed = JSON.parse(text);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Query Antigravity quota via `agy usage --json` (agy 1.5.22+ single fast path),
+ * falling back cleanly to `agy models` + `agy --print /usage --output-format json`
+ * only when running against older agy versions that lack the `usage` subcommand.
+ */
+export async function invokeAgyQuotaCommand(
+    exec: ExecAgyFn = execute,
+    binary: string | null | undefined = findAgyBin(),
+): Promise<unknown> {
+    if (!binary) return { status: 'NOT_INSTALLED' };
+    const options = { cwd: tmpdir(), timeout: 20_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
+
+    try {
+        const { stdout } = await exec(binary, ['usage', '--json'], options);
+        const parsed = tryParseStructuredJson(stdout);
+        if (parsed) return parsed;
+        return { status: 'ERROR' };
+    } catch (error: any) {
+        const parsedStdout = tryParseStructuredJson(error?.stdout);
+        if (parsedStdout && typeof parsedStdout.status === 'string') {
+            return parsedStdout;
+        }
+        if (!isUsageSubcommandUnsupported(error)) {
+            return classifyAgyCliFailure(error);
+        }
+    }
+
+    // Legacy fallback for agy < 1.5.22 (`models` fails closed when signed out).
+    try { await exec(binary, ['models'], options); }
+    catch (error: any) { return classifyAgyCliFailure(error); }
+    try { return JSON.parse((await exec(binary, ['--print', '/usage', '--output-format', 'json', '--print-timeout', '15s'], options)).stdout); }
+    catch (error: any) {
+        const parsedStdout = tryParseStructuredJson(error?.stdout);
+        return parsedStdout ?? classifyAgyCliFailure(error);
+    }
+}
+
 export function unavailableAgy(status: AccountQuotaProvider['status'], now = Date.now()): AccountQuotaProvider {
     return { engine: 'agy', plan: null, status, checkedAt: now, capturedAt: null, stale: true, refreshFailed: true, windows: [], groups: [], resetCredits: null };
 }
@@ -46,16 +122,7 @@ export function retainAgyQuotaSample(previous: AccountQuotaProvider | null | und
 }
 
 /** Opt-in, serialized, five-minute cache. Native read-only command; no credential access. */
-export function createAgyQuotaReader(run = async (): Promise<unknown> => {
-    const binary = findAgyBin();
-    if (!binary) return { status: 'NOT_INSTALLED' };
-    const options = { cwd: tmpdir(), timeout: 20_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
-    // models fails closed when signed out, unlike starting the interactive CLI.
-    try { await execute(binary, ['models'], options); }
-    catch (error: any) { return { status: 'ERROR', error: /sign in|not authenticated/i.test(String(error.stderr)) ? 'sign in required' : '' }; }
-    try { return JSON.parse((await execute(binary, ['--print', '/usage', '--output-format', 'json', '--print-timeout', '15s'], options)).stdout); }
-    catch (error: any) { try { return JSON.parse(error.stdout); } catch { return { status: 'ERROR' }; } }
-}) {
+export function createAgyQuotaReader(run = (): Promise<unknown> => invokeAgyQuotaCommand()) {
     let cached: AccountQuotaProvider | null = null, at = 0, pending: Promise<AccountQuotaProvider> | null = null;
     return (force = false) => {
         if (!force && cached && Date.now() - at < (cached.status === 'ready' ? 300_000 : 30_000)) return Promise.resolve(cached);

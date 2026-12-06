@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { projectAgyQuota, createAgyQuotaReader } from './antigravityQuota';
+import { projectAgyQuota, createAgyQuotaReader, invokeAgyQuotaCommand } from './antigravityQuota';
 import { applyQuotaConfiguration, projectAccountQuota } from './accountQuota';
 afterEach(() => vi.useRealTimers());
 const now = Date.now();
@@ -88,5 +88,45 @@ describe('quota recovery after a transient rejection', () => {
         const results = await Promise.all([(read as any)(true), (read as any)(true)]);
         expect(run).toHaveBeenCalledTimes(2);
         expect(results.every(p => p.status === 'ready')).toBe(true);
+    });
+});
+
+describe('invokeAgyQuotaCommand (agy 1.5.22+ direct usage --json + legacy fallback)', () => {
+    it('uses single-shot `agy usage --json` directly without calling `models` or `--print /usage`', async () => {
+        const exec = vi.fn().mockResolvedValue({ stdout: JSON.stringify(raw()), stderr: '' });
+        const result = await invokeAgyQuotaCommand(exec, '/usr/local/bin/agy');
+        expect(exec).toHaveBeenCalledTimes(1);
+        expect(exec).toHaveBeenCalledWith('/usr/local/bin/agy', ['usage', '--json'], expect.any(Object));
+        expect(projectAgyQuota(result).status).toBe('ready');
+    });
+
+    it('preserves structured JSON error returned on stdout when `agy usage --json` exits non-zero', async () => {
+        const exec = vi.fn().mockRejectedValue({
+            stdout: JSON.stringify({ status: 'ERROR', error: 'Please sign in first' }),
+            stderr: '',
+        });
+        const result = await invokeAgyQuotaCommand(exec, '/usr/local/bin/agy');
+        expect(exec).toHaveBeenCalledTimes(1);
+        expect(projectAgyQuota(result).status).toBe('sign_in_required');
+    });
+
+    it('falls back to legacy `models` + `--print /usage` only when `usage` subcommand is unrecognized', async () => {
+        const exec = vi.fn()
+            .mockRejectedValueOnce({ stdout: '', stderr: 'Error: unknown command "usage" for "agy"' })
+            .mockResolvedValueOnce({ stdout: 'gemini-3.1-pro', stderr: '' })
+            .mockResolvedValueOnce({ stdout: JSON.stringify(raw()), stderr: '' });
+        const result = await invokeAgyQuotaCommand(exec, '/usr/local/bin/agy');
+        expect(exec).toHaveBeenCalledTimes(3);
+        expect(exec.mock.calls[0]?.[1]).toEqual(['usage', '--json']);
+        expect(exec.mock.calls[1]?.[1]).toEqual(['models']);
+        expect(exec.mock.calls[2]?.[1]).toEqual(['--print', '/usage', '--output-format', 'json', '--print-timeout', '15s']);
+        expect(projectAgyQuota(result).status).toBe('ready');
+    });
+
+    it('classifies signed-out stderr cleanly without falling back to legacy commands', async () => {
+        const exec = vi.fn().mockRejectedValue({ stdout: '', stderr: 'Not authenticated. Please sign in.' });
+        const result = await invokeAgyQuotaCommand(exec, '/usr/local/bin/agy');
+        expect(exec).toHaveBeenCalledTimes(1);
+        expect(projectAgyQuota(result).status).toBe('sign_in_required');
     });
 });

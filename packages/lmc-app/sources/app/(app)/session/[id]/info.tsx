@@ -156,6 +156,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
     const {
         canMigrateMachine,
         canShowResume,
+        canDuplicate,
         canFork,
         forking,
         forkSession,
@@ -396,6 +397,21 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             }}
                         />
                     )}
+                    {session.metadata?.agyConversationId && (
+                        <Item
+                            title="Antigravity ID"
+                            subtitle={`${session.metadata.agyConversationId.substring(0, 8)}...${session.metadata.agyConversationId.substring(session.metadata.agyConversationId.length - 8)}`}
+                            icon={<Ionicons name="sparkles-outline" size={29} color="#4F46E5" />}
+                            onPress={async () => {
+                                try {
+                                    await Clipboard.setStringAsync(session.metadata!.agyConversationId!);
+                                    Modal.alert(t('common.success'), t('common.copied'));
+                                } catch {
+                                    Modal.alert(t('common.error'), t('common.error'));
+                                }
+                            }}
+                        />
+                    )}
                     {/* Resume command — shown for disconnected local-owner sessions with a backend session ID */}
                     {/* TODO: migrate to `happy resume <happy-session-id>` once it works without happy-agent auth */}
                     {!sessionStatus.isConnected && !session.shared && !session.metadata?.sharedDevice && getResumeCommand(session) && (
@@ -495,7 +511,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             loading={forking}
                         />
                     )}
-                    {canFork && (
+                    {canDuplicate && (
                         <Item
                             title={t('session.duplicateAction')}
                             subtitle={t('session.duplicateSubtitle')}

@@ -38,7 +38,7 @@ export function spawnLogSummary(options: Partial<SpawnSessionOptions>) {
         engine: allowedEngine ? (options.agent ?? 'claude') : 'unsupported',
         hasSuppliedCredential: options.token !== undefined,
         environmentVariableCount: Object.keys(options.environmentVariables ?? {}).length,
-        resume: !!(options.sessionId || options.resumeClaudeSessionId || options.resumeCodexThreadId),
+        resume: !!(options.sessionId || options.resumeClaudeSessionId || options.resumeCodexThreadId || options.resumeAgyConversationId),
         fork: !!options.parentSessionId,
     };
 }

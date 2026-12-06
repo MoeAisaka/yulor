@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.92 — 会话列表上下滚动边缘柔和渐隐 & 移动端划词菜单避让系统原生菜单",
+  "latestTitle": "Yulor 2.0.93 — 全面适配 Antigravity 1.5 新能力：原生 ACP 分叉会话、实时任务步骤条、直连配额查询与本地存储维护",
   "entries": [
+    {
+      "title": "Yulor 2.0.93 — 全面适配 Antigravity 1.5 新能力：原生 ACP 分叉会话、实时任务步骤条、直连配额查询与本地存储维护",
+      "summary": "2026-12-06 · Agent 同步升级至 1.2.204：Antigravity 配额改用 `agy usage --json` 单次直连查询（旧版自动回退）；接入 ACP 原生 `session/fork` 与 `-32002` 快速失败保护，解锁 Antigravity 分叉会话与旁聊追问；输入框上方新增可折叠、完成后自动隐藏的实时任务步骤进度条；设备设置新增 Antigravity 本地会话存储占用排查、无损压缩与按时间安全清理面板。",
+      "markdown": "- **Antigravity 配额直连升级（Agent 1.2.204）**：配额采样优先单次调用 `agy usage --json`（`agy 1.5.22+`），大幅降低探测延迟与子进程开销，仅在旧版 CLI 缺少子命令时自动回退至旧探测路径。\n- **原生 ACP `session/fork` 与 `-32002` 异常治理**：新增 `agy-fork-session` 设备 RPC 与 `--resume` 会话血缘透传，支持从任意 Antigravity 会话一键分叉或发起划词旁聊追问（继承完整上下文且免重放历史）；会话详情页新增 Antigravity 会话 ID 一键复制；ACP 遇到 `-32002`（会话不存在或跨应用 ID）立即明确报错，不再浪费重试。\n- **输入框上方悬浮实时任务步骤进度条**：自动投影当前会话最新的 `update_steps`（Antigravity）或 `TodoWrite`（Claude Code）清单至输入框上方，支持顶部进度细线、折叠/展开与滚动限高，全部步骤完成后自动隐退不占屏。\n- **Antigravity 会话存储维护面板**：在「设置 → 设备」与设备详情页新增「Antigravity 会话存储」入口，支持查看本地总占用、Top 占用排行、无损压缩（`compact`）、清理压缩备份（`--delete-backups`）以及先预览后二次确认的按时间清理（`clean`）。"
+    },
     {
       "title": "Yulor 2.0.92 — 会话列表上下滚动边缘柔和渐隐 & 移动端划词菜单避让系统原生菜单",
       "summary": "2026-12-06 · 为移动端抽屉与 PC 侧栏会话列表上下滚动边界增加自适应柔和渐隐遮罩，消除硬截断分界线；优化移动端触屏划词工具栏定位，自动落于选区下方（近底时高越系统菜单），彻底避免与 iOS/Android 原生复制菜单重叠。",

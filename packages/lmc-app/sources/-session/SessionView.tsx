@@ -74,6 +74,8 @@ import { queueSteerState, sessionDequeue, sessionPromoteQueued, sessionSetQueueM
 import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSideChatSessions } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { getSessionForkSource } from '@/utils/sessionFork';
+import { extractLatestLiveStepChecklist } from '@/utils/liveSteps';
+import { LiveStepChecklistBar } from '@/components/lmc/LiveStepChecklistBar';
 import { useLmcAction } from '@/hooks/useLmcAction';
 import { LmcError } from '@/utils/errors';
 import { Session } from '@/sync/storageTypes';
@@ -2031,6 +2033,11 @@ export function SessionViewLoaded({
         </AnimatedFade>
     ) : null;
 
+    const liveStepChecklist = React.useMemo(
+        () => extractLatestLiveStepChecklist(messages, { sessionThinking: session.thinking }),
+        [messages, session.thinking],
+    );
+
     const input = (
         <>
             {inactiveHint}
@@ -2050,6 +2057,13 @@ export function SessionViewLoaded({
                     <AgentQuestionBanner sessionId={sessionId} />
                 </CenteredInputWidth>
             </AnimatedFade>
+            {liveStepChecklist && (
+                <AnimatedFade visible={showBottomDockDetails}>
+                    <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                        <LiveStepChecklistBar checklist={liveStepChecklist} />
+                    </CenteredInputWidth>
+                </AnimatedFade>
+            )}
             <AnimatedFade visible={showBottomDockDetails}>
                 <RigActivityBar metadata={session.metadata} />
             </AnimatedFade>

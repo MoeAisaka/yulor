@@ -559,6 +559,9 @@ export async function startDaemon(): Promise<void> {
         if (options.resumeCodexThreadId) {
           extraEnv.HAPPY_FORK_CODEX_THREAD_ID = options.resumeCodexThreadId;
         }
+        if (options.resumeAgyConversationId) {
+          extraEnv.HAPPY_FORK_AGY_CONVERSATION_ID = options.resumeAgyConversationId;
+        }
         logger.debug(`[DAEMON RUN] Environment variable keys (before expansion) (${Object.keys(extraEnv).length}): ${Object.keys(extraEnv).join(', ')}`);
 
         // Expand ${VAR} references from the sanitized daemon environment.
@@ -571,6 +574,7 @@ export async function startDaemon(): Promise<void> {
           extraEnv.LMC_SESSION_RUNTIME_FILE = options.sharedRuntimeFile;
           delete extraEnv.HAPPY_FORK_CLAUDE_SESSION_ID;
           delete extraEnv.HAPPY_FORK_CODEX_THREAD_ID;
+          delete extraEnv.HAPPY_FORK_AGY_CONVERSATION_ID;
         }
         logger.debug(`[DAEMON RUN] After variable expansion: ${Object.keys(extraEnv).join(', ')}`);
 
@@ -639,7 +643,9 @@ export async function startDaemon(): Promise<void> {
           const agent = options.agent === 'gemini' ? 'gemini' : (options.agent === 'codex' ? 'codex' : (options.agent === 'openclaw' ? 'openclaw' : (options.agent === 'agy' ? 'agy' : 'claude')));
           const resumeId = agent === 'claude'
             ? options.resumeClaudeSessionId
-            : (agent === 'codex' ? options.resumeCodexThreadId : undefined);
+            : (agent === 'codex'
+              ? options.resumeCodexThreadId
+              : (agent === 'agy' ? options.resumeAgyConversationId : undefined));
           const resumeFragment = resumeId
             ? ` --resume ${shellescape(resumeId)}`
             : '';
@@ -752,6 +758,9 @@ export async function startDaemon(): Promise<void> {
           }
           if (options.resumeCodexThreadId && agentCommand === 'codex') {
             args.push('--resume', options.resumeCodexThreadId);
+          }
+          if (options.resumeAgyConversationId && agentCommand === 'agy') {
+            args.push('--resume', options.resumeAgyConversationId);
           }
 
           // TODO: In future, sessionId could be used with --resume to continue existing sessions

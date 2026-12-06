@@ -150,6 +150,11 @@ export interface SpawnSessionOptions {
      * session attaches to a forked Codex app-server thread.
      */
     resumeCodexThreadId?: string;
+    /**
+     * If set, the daemon spawns Antigravity (`agy`) with `--resume <id>` so a fresh
+     * LMC session attaches to a natively forked ACP conversation (`session/fork`).
+     */
+    resumeAgyConversationId?: string;
     /** LMC session id this fork was branched from (lineage). */
     parentSessionId?: string;
     /** Start the session bound as this hub's worker (auto binding, written at birth). */

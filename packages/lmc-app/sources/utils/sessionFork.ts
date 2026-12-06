@@ -16,7 +16,19 @@ export type CodexForkSource = {
     codexThreadId: string;
 };
 
-export type ForkSource = ClaudeForkSource | CodexForkSource;
+export type AgyForkSource = {
+    kind: 'agy';
+    sessionId: string;
+    machineId: string;
+    directory: string;
+    agyConversationId: string;
+};
+
+export type ForkSource = ClaudeForkSource | CodexForkSource | AgyForkSource;
+
+export function supportsRewindDuplicate(source: ForkSource | null | undefined): boolean {
+    return Boolean(source && source.kind !== 'agy');
+}
 
 function nonEmpty(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
@@ -40,6 +52,20 @@ export function getSessionForkSource(session: Session): ForkSource | null {
             machineId,
             directory,
             codexThreadId,
+        };
+    }
+
+    if (session.metadata?.flavor === 'agy') {
+        const agyConversationId = session.metadata?.agyConversationId;
+        if (!nonEmpty(agyConversationId)) {
+            return null;
+        }
+        return {
+            kind: 'agy',
+            sessionId: session.id,
+            machineId,
+            directory,
+            agyConversationId,
         };
     }
 

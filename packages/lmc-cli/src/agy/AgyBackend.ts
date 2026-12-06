@@ -228,6 +228,8 @@ type AttemptOutcome =
       unseededBaseline?: boolean;
       unkillableProcess?: boolean;
       fatalSpawnError?: Error;
+      rpcErrorCode?: number;
+      sessionNotFound?: boolean;
     };
 
 interface PrintProcessHandle {
@@ -497,6 +499,13 @@ export class AgyBackend implements AgentBackend {
         throw outcome.fatalSpawnError;
       }
 
+      // ACP JSON-RPC -32002 (unknown or foreign-app conversation ID) is terminal:
+      // never burn automatic retries on an ID that does not exist on this host.
+      if (outcome.sessionNotFound) {
+        this.emit({ type: 'status', status: 'error', detail: outcome.detail });
+        throw new Error(outcome.detail);
+      }
+
       if (
         this.transport === 'print' &&
         !this.cancelled &&
@@ -745,6 +754,8 @@ export class AgyBackend implements AgentBackend {
       unseededBaseline: acpOutcome.unseededBaseline,
       unkillableProcess: acpOutcome.unkillableProcess,
       fatalSpawnError: acpOutcome.fatalSpawnError,
+      rpcErrorCode: acpOutcome.rpcErrorCode,
+      sessionNotFound: acpOutcome.sessionNotFound,
     };
   }
 

@@ -207,6 +207,11 @@ export interface SpawnSessionOptions {
      * session attaches to an app-server thread created by fork / duplicate.
      */
     resumeCodexThreadId?: string;
+    /**
+     * If set, the daemon spawns Antigravity (`agy`) with `--resume <id>` so the new
+     * Yulor session attaches to a natively forked ACP conversation (`session/fork`).
+     */
+    resumeAgyConversationId?: string;
     /** LMC session id this fork was branched from (lineage). */
     parentSessionId?: string;
     /** Happy message id used as the rewind point (only set for "duplicate"). */
@@ -260,6 +265,82 @@ export type CodexListRewindPointsResult =
     | { type: 'success'; points: CodexRewindPoint[] }
     | { type: 'error'; errorMessage: string };
 
+export interface AgyForkSessionOptions {
+    machineId: string;
+    /** Working directory of the source session, passed to ACP session/fork. */
+    directory: string;
+    /** Source Antigravity conversation ID (Session.metadata.agyConversationId). */
+    agyConversationId: string;
+}
+
+export type AgyForkSessionResult =
+    | { type: 'success'; newAgyConversationId: string }
+    | { type: 'error'; errorMessage: string };
+
+export interface AgyConversationsRequest {
+    action: 'list' | 'compact' | 'clean';
+    limit?: number;
+    sort?: 'size' | 'age';
+    dryRun?: boolean;
+    deleteBackups?: boolean;
+    olderThan?: string;
+    keepRecent?: number;
+    minSize?: string;
+    ids?: string[];
+}
+
+export interface AgyConversationListItem {
+    id: string;
+    sizeText: string;
+    sizeBytes: number | null;
+    modifiedAt: string;
+    status: string;
+    title: string;
+}
+
+export interface AgyConversationMatchedItem {
+    id: string;
+    sizeText: string;
+    sizeBytes: number | null;
+    modifiedAt: string;
+    role?: string;
+    title: string;
+}
+
+export interface AgyBackupStats {
+    count: number;
+    totalBytes: number;
+    totalSizeText: string;
+}
+
+export type AgyConversationsResponse =
+    | {
+        type: 'success';
+        action: 'list';
+        supported: true;
+        totalCount: number;
+        totalSizeText: string;
+        totalBytes: number | null;
+        backupStats: AgyBackupStats;
+        items: AgyConversationListItem[];
+    }
+    | {
+        type: 'success';
+        action: 'compact' | 'clean';
+        supported: true;
+        dryRun: boolean;
+        deleteBackups?: boolean;
+        matchedCount: number;
+        matchedSizeText: string | null;
+        matchedBytes: number | null;
+        skippedRecentCount: number;
+        items: AgyConversationMatchedItem[];
+        summaryLines: string[];
+        backupStats: AgyBackupStats;
+    }
+    | { type: 'unsupported'; message: string }
+    | { type: 'error'; errorMessage: string };
+
 export interface ResumeSessionOptions {
     machineId: string;
     sessionId: string;
@@ -272,7 +353,7 @@ export interface ResumeSessionOptions {
  */
 export async function machineSpawnNewSession(options: SpawnSessionOptions): Promise<SpawnSessionResult> {
 
-    const { machineId, directory, approvedNewDirectoryCreation = false, token, agent, permissionMode, modelMode, effortLevel, fastMode, clientRequestId, providerId, modelId, effort, happyAgentTarget, resumeClaudeSessionId, resumeCodexThreadId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId, title } = options;
+    const { machineId, directory, approvedNewDirectoryCreation = false, token, agent, permissionMode, modelMode, effortLevel, fastMode, clientRequestId, providerId, modelId, effort, happyAgentTarget, resumeClaudeSessionId, resumeCodexThreadId, resumeAgyConversationId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId, title } = options;
 
     try {
         if (agent === 'rig' && !clientRequestId) {
@@ -297,6 +378,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             effort?: string,
             resumeClaudeSessionId?: string,
             resumeCodexThreadId?: string,
+            resumeAgyConversationId?: string,
             parentSessionId?: string,
             forkedFromMessageId?: string,
             isSideChat?: boolean,
@@ -341,7 +423,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
                 ...(modelId ? { modelId } : {}),
                 ...((effort ?? effortLevel) ? { effort: effort ?? effortLevel } : {}),
             }
-            : { type: 'spawn-in-directory', directory, approvedNewDirectoryCreation, token, agent, permissionMode, modelMode, effortLevel, ...(fastMode !== undefined ? { fastMode } : {}), resumeClaudeSessionId, resumeCodexThreadId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId, title };
+            : { type: 'spawn-in-directory', directory, approvedNewDirectoryCreation, token, agent, permissionMode, modelMode, effortLevel, ...(fastMode !== undefined ? { fastMode } : {}), resumeClaudeSessionId, resumeCodexThreadId, resumeAgyConversationId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId, title };
         const result = await apiSocket.machineRPC<unknown, SpawnRequest>(
             machineId,
             'spawn-happy-session',
@@ -526,6 +608,51 @@ export async function codexListRewindPoints(
         return {
             type: 'error',
             errorMessage: error instanceof Error ? error.message : 'Failed to list Codex rewind points',
+        };
+    }
+}
+
+export async function agyForkSession(options: AgyForkSessionOptions): Promise<AgyForkSessionResult> {
+    const { machineId, directory, agyConversationId } = options;
+    try {
+        const result = await apiSocket.machineRPC<AgyForkSessionResult | { error?: string }, {
+            directory: string;
+            agyConversationId: string;
+        }>(
+            machineId,
+            'agy-fork-session',
+            { directory, agyConversationId },
+        );
+        if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') {
+            return { type: 'error', errorMessage: result.error };
+        }
+        return result as AgyForkSessionResult;
+    } catch (error) {
+        return {
+            type: 'error',
+            errorMessage: error instanceof Error ? error.message : 'Failed to fork Antigravity conversation',
+        };
+    }
+}
+
+export async function machineAgyConversations(
+    machineId: string,
+    request: AgyConversationsRequest,
+): Promise<AgyConversationsResponse> {
+    try {
+        const result = await apiSocket.machineRPC<AgyConversationsResponse | { error?: string }, AgyConversationsRequest>(
+            machineId,
+            'agy-conversations',
+            request,
+        );
+        if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') {
+            return { type: 'error', errorMessage: result.error };
+        }
+        return result as AgyConversationsResponse;
+    } catch (error) {
+        return {
+            type: 'error',
+            errorMessage: error instanceof Error ? error.message : 'Failed to manage Antigravity conversations',
         };
     }
 }
@@ -1379,8 +1506,16 @@ type CodexForkSource = {
     codexThreadId: string;
 };
 
+type AgyForkSource = {
+    kind: 'agy';
+    sessionId: string;
+    machineId: string;
+    directory: string;
+    agyConversationId: string;
+};
+
 // Forking source description used by forkAndSpawn.
-export type ForkSource = ClaudeForkSource | CodexForkSource;
+export type ForkSource = ClaudeForkSource | CodexForkSource | AgyForkSource;
 
 type ForkOptions = {
     cutAfterUuid?: string;
@@ -1406,6 +1541,39 @@ export async function forkAndSpawn(
     source: ForkSource,
     opts: ForkOptions = {},
 ): Promise<SpawnSessionResult> {
+    if (source.kind === 'agy') {
+        const forkResult = await agyForkSession({
+            machineId: source.machineId,
+            directory: source.directory,
+            agyConversationId: source.agyConversationId,
+        });
+
+        if (forkResult.type !== 'success') {
+            return { type: 'error', errorMessage: forkResult.errorMessage };
+        }
+
+        const spawnResult = await machineSpawnNewSession({
+            machineId: source.machineId,
+            directory: source.directory,
+            agent: 'agy',
+            approvedNewDirectoryCreation: false,
+            resumeAgyConversationId: forkResult.newAgyConversationId,
+            parentSessionId: source.sessionId,
+            forkedFromMessageId: opts.forkedFromMessageId,
+            isSideChat: opts.isSideChat,
+        });
+
+        if (spawnResult.type === 'success') {
+            try {
+                await sync.refreshSessions();
+            } catch {
+                // Refresh is best-effort; broadcast sync will still hydrate.
+            }
+        }
+
+        return spawnResult;
+    }
+
     if (source.kind === 'codex') {
         const forkResult = opts.cutAfterItemId
             ? await codexDuplicateThread({
