@@ -72,7 +72,8 @@ describe('LiveStepChecklistBar', () => {
         });
 
         expect(tree.root.findAllByProps({ testID: 'live-step-checklist-bar' })).toHaveLength(1);
-        expect(tree.root.findAllByProps({ testID: 'live-step-header-ring' })).toHaveLength(1);
+        const headerRing = tree.root.findByProps({ testID: 'live-step-header-ring' });
+        expect(headerRing.props.dataSet).toEqual({ yulorChecklistSpin: 'true' });
         expect(tree.root.findByProps({ testID: 'live-step-checklist-counter' }).children.join('')).toBe('1/3');
         expect(tree.root.findAllByProps({ testID: 'live-step-row-0' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'live-step-row-1' })).toHaveLength(1);

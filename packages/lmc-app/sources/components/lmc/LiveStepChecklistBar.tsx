@@ -94,8 +94,10 @@ function ChecklistHeaderRing({
         );
     }
 
-    const showSpinningArc = isRunning && ratio <= 0;
-    const effectiveRatio = showSpinningArc ? 0.28 : Math.max(0.08, Math.min(1, ratio));
+    const showSpinningArc = isRunning;
+    const effectiveRatio = showSpinningArc
+        ? (ratio <= 0 ? 0.28 : Math.max(0.24, Math.min(0.82, ratio)))
+        : Math.max(0.08, Math.min(1, ratio));
     const dashOffset = RING_CIRCUMFERENCE * (1 - effectiveRatio);
 
     return (

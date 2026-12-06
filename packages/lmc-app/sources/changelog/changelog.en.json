@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.1 — Fix Horizontal Scroll Dead Zone Aligned with the Scroll-to-Bottom Button",
+  "latestTitle": "Yulor 2.2.2 — Keep Inline Task Checklist Ring Spinning While Steps Are In Progress",
   "entries": [
+    {
+      "title": "Yulor 2.2.2 — Keep Inline Task Checklist Ring Spinning While Steps Are In Progress",
+      "summary": "2026-12-06 · Fixed `LiveStepChecklistBar`'s header SVG progress ring freezing once the first step finished even while remaining steps were still running; the ring now spins smoothly throughout execution with a dynamically growing arc until all steps complete.",
+      "markdown": "- **Continuous Running-State Ring Spin**: Changed `LiveStepChecklistBar`'s header SVG ring spin condition from `isRunning && ratio <= 0` to `isRunning` so the arc continues rotating smoothly across `1/N`, `2/N`, etc. while growing proportionally (`24%-82%` to preserve a clear spinning gap) until switching to the green checkmark badge on completion, with `will-change: transform` for smooth WebKit rendering."
+    },
     {
       "title": "Yulor 2.2.1 — Fix Horizontal Scroll Dead Zone Aligned with the Scroll-to-Bottom Button",
       "summary": "2026-12-06 · Fixed an invisible full-width overlay around the floating scroll-to-bottom button in `ChatList` that blocked touch and wheel scrolling across the entire horizontal strip aligned with the button on Web and mobile browsers.",

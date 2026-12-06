@@ -526,6 +526,7 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
 [data-yulor-checklist-spin="true"] {
     animation: yulor-checklist-spin 1.35s linear infinite;
     transform-origin: center;
+    will-change: transform;
 }
 [data-yulor-step-pulse="true"] {
     animation: yulor-step-pulse 1.9s ease-in-out infinite;
