@@ -163,7 +163,10 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                     </ScrollView>
                 )}
             </View>
-            <View {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true' } } : {})}>
+            <View
+                {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true' } } : {})}
+                style={{ zIndex: 20 }}
+            >
                 {input}
             </View>
         </View>

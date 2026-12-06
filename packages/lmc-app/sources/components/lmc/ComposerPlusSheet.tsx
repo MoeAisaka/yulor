@@ -144,8 +144,8 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     if (onPickImages) {
         attachCards.push({
             id: 'images',
-            icon: 'image-outline',
-            label: zh ? '照片' : 'Photos',
+            icon: 'images-outline',
+            label: zh ? '照片/视频' : 'Media',
             onPress: () => runAction(onPickImages),
         });
     }

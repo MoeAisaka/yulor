@@ -42,6 +42,12 @@ function withJpegExtension(fileName: string | null | undefined): string {
     return `${stem}.jpg`;
 }
 
+function isPickedVideoAsset(asset: Pick<ImagePicker.ImagePickerAsset, 'type' | 'mimeType' | 'fileName'>): boolean {
+    if (asset.type === 'video') return true;
+    if ((asset.mimeType ?? '').toLowerCase().startsWith('video/')) return true;
+    return /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(asset.fileName ?? '');
+}
+
 export async function normalizePickedAssetForUpload(asset: ImagePicker.ImagePickerAsset): Promise<{
     uri: string;
     width: number;
@@ -49,6 +55,16 @@ export async function normalizePickedAssetForUpload(asset: ImagePicker.ImagePick
     mimeType: string;
     name: string;
 }> {
+    if (isPickedVideoAsset(asset)) {
+        return {
+            uri: asset.uri,
+            width: 0,
+            height: 0,
+            mimeType: asset.mimeType || 'video/mp4',
+            name: asset.fileName?.trim() || `video_${Date.now()}.mp4`,
+        };
+    }
+
     if (Platform.OS !== 'ios') {
         return {
             uri: asset.uri,
@@ -138,10 +154,10 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
         }
 
         const result = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ['images'], // expo-image-picker ~55: MediaTypeOptions deprecated
+            mediaTypes: ['images', 'videos'], // allow picking both photos and screen recordings/videos from the album
             allowsMultipleSelection: true,
             selectionLimit: remaining,
-            quality: 1, // request full-resolution source; iOS upload is normalized below
+            quality: 1, // request full-resolution source; iOS image upload is normalized below
             exif: false,
         });
 
@@ -153,20 +169,31 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
 
         for (const asset of assets) {
             const size = asset.fileSize ?? 0;
+            const isVideo = isPickedVideoAsset(asset);
+            const inferredMime = asset.mimeType ?? (isVideo ? 'video/mp4' : 'image/jpeg');
+            const limit = attachmentSizeLimit(inferredMime, Platform.OS === 'web');
 
-            if (size > MAX_FILE_SIZE) {
-                Modal.alert(
-                    t('imageUpload.fileTooLargeTitle'),
-                    t('imageUpload.fileTooLargeMessage', { name: asset.fileName ?? 'image', maxMb: 10 }),
-                    [{ text: t('common.ok') }],
-                );
+            if (size > limit) {
+                if (isVideo) {
+                    Modal.alert(
+                        t('lmc.common.fileTooLarge'),
+                        t('lmc.common.fileTooLargeBody', { name: asset.fileName ?? 'video', limit: formatSizeLimit(limit) }),
+                        [{ text: t('common.ok') }],
+                    );
+                } else {
+                    Modal.alert(
+                        t('imageUpload.fileTooLargeTitle'),
+                        t('imageUpload.fileTooLargeMessage', { name: asset.fileName ?? 'image', maxMb: 10 }),
+                        [{ text: t('common.ok') }],
+                    );
+                }
                 continue;
             }
 
             const normalized = await normalizePickedAssetForUpload(asset);
 
-            // Skip thumbhash if dimensions are unavailable (prevents divide-by-zero).
-            const thumbhash = (normalized.width > 0 && normalized.height > 0)
+            // Skip thumbhash for videos or when dimensions are unavailable.
+            const thumbhash = (!isVideo && normalized.width > 0 && normalized.height > 0)
                 ? await generateThumbhash(normalized.uri, normalized.width, normalized.height)
                 : undefined;
 

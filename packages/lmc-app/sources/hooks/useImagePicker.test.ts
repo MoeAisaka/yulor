@@ -73,6 +73,27 @@ describe('normalizePickedAssetForUpload', () => {
             height: 3024,
         });
     });
+
+    it('preserves picked video assets without running image JPEG manipulation', async () => {
+        const normalized = await normalizePickedAssetForUpload({
+            uri: 'blob:https://example.test/screen-recording',
+            type: 'video',
+            width: 1170,
+            height: 2532,
+            mimeType: 'video/mp4',
+            fileName: 'ScreenRecording.mp4',
+            fileSize: 18_500_000,
+        });
+
+        expect(mocks.manipulateAsync).not.toHaveBeenCalled();
+        expect(normalized).toEqual({
+            uri: 'blob:https://example.test/screen-recording',
+            mimeType: 'video/mp4',
+            name: 'ScreenRecording.mp4',
+            width: 0,
+            height: 0,
+        });
+    });
 });
 
 describe('unsent attachments survive switching sessions', () => {

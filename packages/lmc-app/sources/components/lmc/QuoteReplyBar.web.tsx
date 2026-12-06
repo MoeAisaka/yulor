@@ -232,8 +232,11 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                 const headerEl = document.querySelector<HTMLElement>('[data-lmc-session-header="true"]');
                 const dockEl = document.querySelector<HTMLElement>('[data-lmc-bottom-dock="true"]')
                     ?? document.querySelector<HTMLElement>('[data-lmc-composer="true"]');
+                const checklistEl = document.querySelector<HTMLElement>('[data-testid="live-step-checklist-bar"]');
                 const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 0;
-                const dockTop = dockEl ? dockEl.getBoundingClientRect().top : window.innerHeight - 118;
+                const rawDockTop = dockEl ? dockEl.getBoundingClientRect().top : window.innerHeight - 118;
+                const checklistTop = checklistEl ? checklistEl.getBoundingClientRect().top : rawDockTop;
+                const dockTop = Math.min(rawDockTop, checklistTop > 0 ? checklistTop : rawDockTop);
                 touchDock = {
                     topSafeEdge: headerBottom > 24 && headerBottom < window.innerHeight * 0.4 ? headerBottom : 60,
                     bottomSafeEdge: dockTop > window.innerHeight * 0.35 && dockTop < window.innerHeight ? dockTop : window.innerHeight - 118,

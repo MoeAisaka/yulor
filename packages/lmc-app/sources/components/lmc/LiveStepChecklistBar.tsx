@@ -155,23 +155,41 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
 
     return (
         <View
-            testID="live-step-checklist-bar"
             style={{
-                backgroundColor: surfaceBg,
-                borderWidth: 1,
-                borderColor: colors.border,
-                borderRadius: 14,
-                marginBottom: 8,
-                overflow: 'hidden',
-                ...(Platform.OS === 'web'
-                    ? {
-                        boxShadow: theme.dark
-                            ? '0 4px 14px rgba(0, 0, 0, 0.28)'
-                            : '0 4px 14px rgba(15, 23, 42, 0.055)',
-                    } as any
-                    : null),
+                // Keep a constant collapsed-bar footprint in normal dock flow so
+                // expanding/collapsing never alters bottomDockHeight or reflows ChatList.
+                height: 44,
+                position: 'relative',
+                zIndex: 40,
             }}
         >
+            <View
+                testID="live-step-checklist-bar"
+                style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    bottom: 8,
+                    backgroundColor: surfaceBg,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: 14,
+                    overflow: 'hidden',
+                    ...(Platform.OS === 'web'
+                        ? {
+                            boxShadow: theme.dark
+                                ? '0 8px 24px rgba(0, 0, 0, 0.36)'
+                                : '0 8px 24px rgba(15, 23, 42, 0.09)',
+                        } as any
+                        : {
+                            shadowColor: '#000',
+                            shadowOffset: { width: 0, height: 4 },
+                            shadowOpacity: theme.dark ? 0.32 : 0.09,
+                            shadowRadius: 12,
+                            elevation: 6,
+                        }),
+                }}
+            >
             {/* Subtle top progress hairline */}
             <View
                 style={{
@@ -309,6 +327,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     </View>
                 </Animated.View>
             )}
+            </View>
         </View>
     );
 });

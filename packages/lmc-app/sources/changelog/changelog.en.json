@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.95 — Smooth Expand/Collapse Motion on Live Task Checklist Bar",
+  "latestTitle": "Yulor 2.0.96 — Zero-Reflow Live Checklist Expansion & Unified Photo/Video Album Picker",
   "entries": [
+    {
+      "title": "Yulor 2.0.96 — Zero-Reflow Live Checklist Expansion & Unified Photo/Video Album Picker",
+      "summary": "2026-12-06 · Anchored the live task checklist bar inside a constant collapsed footprint so expanding/collapsing glides upward smoothly without reflowing or jolting the chat transcript; upgraded the `+` sheet media picker to allow selecting both photos and videos/screen recordings directly from the photo library.",
+      "markdown": "- **Zero-Reflow Checklist Expand/Collapse**: Kept a steady `44px` collapsed footprint in normal dock flow while the checklist card expands smoothly upward as an elevated overlay—eliminating `ChatList` inset/flex reflows and transcript jumps on both mobile and desktop PC.\n- **Photo & Video Album Picking**: Updated `useImagePicker` to pass `mediaTypes: ['images', 'videos']`, route video assets through the large-file attachment size limit without JPEG conversion, show a dedicated video icon in `AgentInputAttachmentStrip`, and relabel the `+` sheet card to `Media` (`照片/视频`) alongside `Files` (`文件`)."
+    },
     {
       "title": "Yulor 2.0.95 — Smooth Expand/Collapse Motion on Live Task Checklist Bar",
       "summary": "2026-12-06 · Added smooth height, opacity, subtle vertical slide, 180° chevron rotation, and progress-hairline transitions to the live task checklist bar above the composer, honoring reduced-motion preferences.",

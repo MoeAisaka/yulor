@@ -121,10 +121,11 @@ function AttachmentThumbnail({
 
     const isImage = image.mimeType.startsWith('image/');
     if (!isImage) {
+        const isVideo = image.mimeType.startsWith('video/');
         const kb = image.size > 0 ? (image.size >= 1024 * 1024 ? `${(image.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(image.size / 1024))} KB`) : '';
         return (
             <View testID="agent-input-attachment" style={styles.fileCard}>
-                <Ionicons name="document-outline" size={20} color={theme.colors.textSecondary} />
+                <Ionicons name={isVideo ? 'videocam-outline' : 'document-outline'} size={20} color={theme.colors.textSecondary} />
                 <View style={styles.fileDetails}>
                     <Text numberOfLines={1} style={styles.fileName}>{image.name}</Text>
                     <Text numberOfLines={1} style={styles.fileStatus}>{kb || t('lmc.common.attachedFile')} · {t('lmc.newSessionBar.sendToSessionMac')}</Text>
