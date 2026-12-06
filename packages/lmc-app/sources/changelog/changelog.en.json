@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.0.96 — Zero-Reflow Live Checklist Expansion & Unified Photo/Video Album Picker",
+  "latestTitle": "Yulor 2.0.97 — Lockstep 60fps Transcript & Live Checklist Expansion (No Text Overlap)",
   "entries": [
+    {
+      "title": "Yulor 2.0.97 — Lockstep 60fps Transcript & Live Checklist Expansion (No Text Overlap)",
+      "summary": "2026-12-06 · Eliminated text covering when the live task checklist expands by pairing its 220ms transition with a matched animated bottom spacer inside `ChatList`—keeping both the checklist and transcript gliding together smoothly with zero ResizeObserver stutter.",
+      "markdown": "- **Lockstep Transcript & Checklist Motion**: `LiveStepChecklistBar` measures its content height via `onContentSizeChange` and syncs a single target height to `ChatList`'s visual-bottom `ChecklistSpacer`, running both transitions on the identical `220ms var(--yulor-interaction-ease)` curve (Reanimated on native) so zero chat lines are covered while eliminating per-frame reflow jank."
+    },
     {
       "title": "Yulor 2.0.96 — Zero-Reflow Live Checklist Expansion & Unified Photo/Video Album Picker",
       "summary": "2026-12-06 · Anchored the live task checklist bar inside a constant collapsed footprint so expanding/collapsing glides upward smoothly without reflowing or jolting the chat transcript; upgraded the `+` sheet media picker to allow selecting both photos and videos/screen recordings directly from the photo library.",

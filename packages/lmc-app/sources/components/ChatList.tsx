@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useSession, useSessionMessages, useSetting } from "@/sync/storage";
 import { sync } from '@/sync/sync';
 import { ActivityIndicator, AppState, FlatList, NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useCallback } from 'react';
 import { useHeaderHeight } from '@/utils/responsive';
@@ -44,6 +45,8 @@ export const ChatList = React.memo((props: {
     promptNavigation?: boolean;
     topContentInset?: number;
     bottomContentInset?: number;
+    /** Smoothly animated extra bottom clearance synchronized with LiveStepChecklistBar expansion. */
+    checklistSpacerHeight?: number;
     /** Distance from the screen bottom to the composer. Independent of status-chrome fade. */
     scrollButtonInset?: number;
     headerOverlayHeight?: number;
@@ -65,6 +68,7 @@ export const ChatList = React.memo((props: {
             promptNavigation={props.promptNavigation}
             topContentInset={props.topContentInset}
             bottomContentInset={props.bottomContentInset}
+            checklistSpacerHeight={props.checklistSpacerHeight}
             scrollButtonInset={props.scrollButtonInset}
             headerOverlayHeight={props.headerOverlayHeight}
             onHeaderBackdropVisibilityChange={props.onHeaderBackdropVisibilityChange}
@@ -98,7 +102,32 @@ const ListHeader = React.memo((props: { isLoadingOlder: boolean; topContentInset
     );
 });
 
-const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?: boolean }) => {
+const ChecklistSpacer = React.memo(({ height }: { height: number }) => {
+    const animatedHeight = useSharedValue(height);
+    React.useEffect(() => {
+        if (Platform.OS === 'web') return;
+        animatedHeight.value = withTiming(height, {
+            duration: height > 0 ? 220 : 180,
+            easing: Easing.out(Easing.cubic),
+        });
+    }, [animatedHeight, height]);
+    const nativeStyle = useAnimatedStyle(() => ({
+        height: animatedHeight.value,
+    }));
+
+    if (Platform.OS === 'web') {
+        return (
+            <View
+                {...({ dataSet: { yulorChecklistSpacer: 'true' } } as object)}
+                pointerEvents="none"
+                style={{ height: Math.max(0, height) }}
+            />
+        );
+    }
+    return <Animated.View pointerEvents="none" style={nativeStyle} />;
+});
+
+const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?: boolean; checklistSpacerHeight?: number }) => {
     const session = useSession(props.sessionId)!;
     const { theme } = useUnistyles();
     const chatWidth = useChatMaxWidth();
@@ -134,6 +163,7 @@ const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?
                 </View>
             )}
             <ChatFooter controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)} />
+            <ChecklistSpacer height={props.checklistSpacerHeight ?? 0} />
         </View>
     )
 });
@@ -147,6 +177,7 @@ const ChatListInternal = React.memo((props: {
     promptNavigation?: boolean,
     topContentInset?: number,
     bottomContentInset?: number,
+    checklistSpacerHeight?: number,
     scrollButtonInset?: number,
     headerOverlayHeight?: number,
     onHeaderBackdropVisibilityChange?: (visible: boolean) => void,
@@ -631,6 +662,7 @@ const ChatListInternal = React.memo((props: {
                 ListHeaderComponent={(
                     <ListFooter
                         sessionId={props.sessionId}
+                        checklistSpacerHeight={props.checklistSpacerHeight}
                         waitingForFirstToken={Boolean(
                             session?.thinking
                             && !hasPendingPermission

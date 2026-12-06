@@ -12,16 +12,32 @@ import { lmcColors } from './lmcColors';
 
 export interface LiveStepChecklistBarProps {
     checklist: LiveStepChecklist;
+    /** Reports the exact extra expanded height above the steady collapsed bar so ChatList glides in lockstep without reflow jitter or text covering. */
+    onExpandedHeightChange?: (extraHeight: number) => void;
 }
 
 export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     checklist,
+    onExpandedHeightChange,
 }: LiveStepChecklistBarProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { width } = useWindowDimensions();
     const zh = isChineseLanguage(getCurrentLanguage());
     const [collapsed, setCollapsed] = React.useState(false);
+
+    const isNarrow = width < 640;
+    const maxListHeight = isNarrow ? 128 : 168;
+    const estimatedBodyHeight = Math.min(maxListHeight, checklist.steps.length * 26 + 10);
+    const [measuredBodyHeight, setMeasuredBodyHeight] = React.useState<number>(estimatedBodyHeight);
+
+    React.useEffect(() => {
+        onExpandedHeightChange?.(collapsed ? 0 : Math.min(maxListHeight, measuredBodyHeight));
+    }, [collapsed, maxListHeight, measuredBodyHeight, onExpandedHeightChange]);
+
+    React.useEffect(() => () => {
+        onExpandedHeightChange?.(0);
+    }, [onExpandedHeightChange]);
 
     // Native smooth height + chevron animation (Web uses zero-jitter CSS grid 0fr <-> 1fr in interaction.css).
     const [nativeBodyHeight, setNativeBodyHeight] = React.useState(0);
@@ -46,8 +62,6 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const progressRatio = checklist.totalCount > 0
         ? Math.min(1, Math.max(0, checklist.completedCount / checklist.totalCount))
         : 0;
-    const isNarrow = width < 640;
-    const maxListHeight = isNarrow ? 128 : 168;
     const headerTitle = collapsed
         ? (checklist.inProgressStep?.title
             ?? checklist.steps.find((step) => step.status === 'failed')?.title
@@ -146,6 +160,12 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                 paddingBottom: 9,
                 gap: 3,
             }}
+            onContentSizeChange={(_w, h) => {
+                const next = Math.min(maxListHeight, Math.ceil(h));
+                if (next > 0) {
+                    setMeasuredBodyHeight((prev) => (Math.abs(prev - next) < 1 ? prev : next));
+                }
+            }}
             nestedScrollEnabled
             showsVerticalScrollIndicator={checklist.steps.length > 5}
         >
@@ -157,8 +177,9 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
         <View
             style={{
                 // Keep a constant collapsed-bar footprint in normal dock flow so
-                // expanding/collapsing never alters bottomDockHeight or reflows ChatList.
-                height: 44,
+                // expanding/collapsing never alters bottomDockHeight (avoiding ResizeObserver churn);
+                // ChatList glides its matched spacer in lockstep on the exact same 220ms curve.
+                height: 46,
                 position: 'relative',
                 zIndex: 40,
             }}
