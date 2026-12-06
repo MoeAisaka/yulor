@@ -234,8 +234,19 @@ vi.mock('react-native', () => ({
     Switch: 'Switch',
     ActivityIndicator: 'ActivityIndicator',
     Modal: 'RNModal',
+    StyleSheet: { hairlineWidth: 1 },
     Platform: { OS: 'ios', select: (m: any) => m.ios ?? m.default },
     useWindowDimensions: () => ({ width: mockWindowWidth.current, height: 800 }),
+}));
+vi.mock('react-native-svg', () => ({
+    default: 'Svg',
+    Circle: 'Circle',
+    Defs: 'Defs',
+    Ellipse: 'Ellipse',
+    LinearGradient: 'LinearGradient',
+    Path: 'Path',
+    Rect: 'Rect',
+    Stop: 'Stop',
 }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
@@ -305,61 +316,90 @@ describe('MarketplacePane', () => {
         refreshMock.mockClear();
     });
 
-    it('uses fixed 4-tab SegmentedTabs (MCP/Skills/Workflows/Contexts), renders admin-grant badge & managed credentials strip, and toggles optional items', async () => {
+    it('renders installed Squircle rail, 4 lightweight underline category tabs, progressive-disclosure detail & secrets overlays, and toggles optional items', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         let tree: any;
         await act(async () => {
             tree = create(React.createElement(MarketplacePane, {}));
         });
 
-        // SegmentedTabs must expose strictly MCP / Skills / Workflows / Contexts (no 'all' tab)
-        const seg = tree.root.findByProps({ testID: 'marketplace-kind-tabs' });
-        expect(seg.props.items.map((i: any) => i.value)).toEqual(['mcp', 'skill', 'workflow', 'context']);
-        expect(seg.props.selected).toBe('mcp');
+        // Installed icon rail + 4 underline category tabs (mcp / skill / workflow / context)
+        expect(tree.root.findAllByProps({ testID: 'marketplace-installed-rail' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-kind-tabs' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-tab-mcp' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-tab-skill' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-tab-workflow' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-tab-context' })).toHaveLength(1);
 
-        // Locked items (nowledge-mem, dingtalk-docs, ungranted yulor-desktop) must NOT render a Switch toggle
+        // Locked items (nowledge-mem, dingtalk-docs, ungranted yulor-desktop) must NOT render an interactive toggle
         expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-nowledge-mem' })).toHaveLength(0);
         expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-dingtalk-docs' })).toHaveLength(0);
         expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-yulor-desktop' })).toHaveLength(0);
-        // Optional unlocked item (fetch) DOES render a Switch toggle
+        expect(tree.root.findAllByProps({ testID: 'marketplace-lock-yulor-desktop' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-local-badge-local-mcp-chrome-bridge' })).toHaveLength(1);
+
+        // Optional unlocked item (fetch) renders a clean toggle button
         const fetchToggle = tree.root.findByProps({ testID: 'marketplace-toggle-fetch' });
-        expect(fetchToggle.props.value).toBe(false);
+        expect(fetchToggle.props.accessibilityState).toEqual({ checked: false });
 
         const allText = () => tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
         expect(allText()).toContain('Nowledge Mem (nmem)');
-        expect(allText()).toContain('需管理员授权');
-        expect(allText()).toContain('密钥已由管理员托管');
-        expect(allText()).toContain('PROD_SSH');
-        expect(allText()).toContain('ssh prod-jump');
         expect(allText()).toContain('chrome-bridge');
+
+        // Progressive disclosure: tapping a row opens the unified ItemDetailOverlay with status metadata
+        const dingtalkRow = tree.root.findByProps({ testID: 'marketplace-card-dingtalk-docs' }).findByType('Pressable');
+        await act(async () => {
+            dingtalkRow.props.onPress();
+        });
+        expect(tree.root.findAllByType('View').filter((n: any) => n.props.testID === 'marketplace-detail-overlay')).toHaveLength(1);
+        expect(allText()).toContain('密钥已由管理员托管');
+
+        // Clicking a local-discovered row shows host source details inside the detail overlay
+        const localRow = tree.root.findByProps({ testID: 'marketplace-card-local-mcp-chrome-bridge' }).findByType('Pressable');
+        await act(async () => {
+            localRow.props.onPress();
+        });
         expect(allText()).toContain('本机已配好 · AGY');
         expect(allText()).toContain('仅宿主机本机');
-        expect(tree.root.findAllByProps({ testID: 'marketplace-local-badge-local-mcp-chrome-bridge' })).toHaveLength(1);
-        expect(allText()).not.toContain('全部 ');
+
+        // Clicking an admin-grant-locked item shows the admin-grant explanation
+        const desktopRow = tree.root.findByProps({ testID: 'marketplace-card-yulor-desktop' }).findByType('Pressable');
+        await act(async () => {
+            desktopRow.props.onPress();
+        });
+        expect(allText()).toContain('需管理员授权');
+
+        // Clicking the compact Managed Secrets pill opens ManagedSecretsOverlay with slot details
+        const secretsPill = tree.root.findByProps({ testID: 'marketplace-managed-secrets-pill' });
+        await act(async () => {
+            secretsPill.props.onPress();
+        });
+        expect(tree.root.findAllByType('View').filter((n: any) => n.props.testID === 'marketplace-managed-secrets-overlay')).toHaveLength(1);
+        expect(allText()).toContain('PROD_SSH');
+        expect(allText()).toContain('ssh prod-jump');
 
         // Switch to Workflows tab and verify /daily-recap renders cleanly
         await act(async () => {
-            seg.props.onSelect('workflow');
+            tree.root.findByProps({ testID: 'marketplace-tab-workflow' }).props.onPress();
         });
         expect(allText()).toContain('/daily-recap');
 
         // Switch to Contexts tab and verify Pinned Context + token estimate renders cleanly
         await act(async () => {
-            seg.props.onSelect('context');
+            tree.root.findByProps({ testID: 'marketplace-tab-context' }).props.onPress();
         });
         expect(allText()).toContain('MySQL / DataWorks 建表 DDL 规范');
-        expect(allText()).toContain('mysql-ddl-spec');
-        expect(allText()).toContain('tokens');
+        expect(allText()).toContain('tok');
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-budget-strip' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-tokens-ctx-mysql-ddl-spec' })).toHaveLength(1);
 
-        // Switch back to MCP and test toggle
+        // Switch back to MCP and test direct 1-click toggle
         await act(async () => {
-            seg.props.onSelect('mcp');
+            tree.root.findByProps({ testID: 'marketplace-tab-mcp' }).props.onPress();
         });
         const fetchToggleAgain = tree.root.findByProps({ testID: 'marketplace-toggle-fetch' });
         await act(async () => {
-            await fetchToggleAgain.props.onValueChange(true);
+            await fetchToggleAgain.props.onPress();
         });
         expect(updateSubscriptionMock).toHaveBeenCalledWith('fetch', { enabled: true });
 
@@ -367,7 +407,7 @@ describe('MarketplacePane', () => {
         vi.unstubAllGlobals();
     });
 
-    it('moves summary, search, and filters inside the ScrollView on mobile widths so card list is not squeezed', async () => {
+    it('renders floating bottom search capsule and scroll controls on mobile widths without desktop sticky bar', async () => {
         mockWindowWidth.current = 390;
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         let tree: any;
@@ -375,8 +415,8 @@ describe('MarketplacePane', () => {
             tree = create(React.createElement(MarketplacePane, {}));
         });
 
-        expect(tree.root.findAllByProps({ testID: 'marketplace-compact-tabs-bar' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-sticky-controls' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-mobile-floating-search' })).toHaveLength(1);
         const scrollBody = tree.root.findByProps({ testID: 'marketplace-scroll-body' });
         expect(scrollBody.findAllByProps({ testID: 'marketplace-scroll-controls' })).toHaveLength(1);
 

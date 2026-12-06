@@ -16,6 +16,7 @@ import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from '../lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '../elevation';
+import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import {
     createAdminMarketplaceItem,
     createPersonalMarketplaceItem,
@@ -1417,6 +1418,587 @@ export function ItemPreviewOverlay({
                     {body}
                 </Text>
             </View>
+        </FloatingBlurShell>
+    );
+}
+
+function formatOverlayLocalSources(sources: MarketplaceItemView['localSources'], zh: boolean): string {
+    if (!sources || sources.length === 0) return '';
+    const map: Record<string, string> = {
+        agy: 'AGY',
+        claude: 'Claude',
+        codex: 'Codex',
+        agents: zh ? '共享目录' : 'Shared',
+    };
+    return sources.map((s) => map[s] ?? s).join(' / ');
+}
+
+function formatOverlaySecretType(type: ManagedSecretSlotView['secretType'], zh: boolean): string {
+    switch (type) {
+        case 'ssh': return 'SSH';
+        case 'account': return zh ? '账号密码' : 'Account';
+        case 'database': return zh ? '数据库' : 'Database';
+        case 'custom': return zh ? '其他密钥' : 'Custom';
+        default: return 'API Key';
+    }
+}
+
+function formatOverlaySecretMeta(slot: ManagedSecretSlotView, zh: boolean): string {
+    const m = slot.metadata ?? {};
+    if (slot.secretType === 'ssh') {
+        const target = [m.username ? `${m.username}@` : '', m.host || '', m.port && m.port !== '22' ? `:${m.port}` : ''].join('');
+        const aliasPart = m.alias ? `ssh ${m.alias}` : '';
+        return [aliasPart, target].filter(Boolean).join(' · ') || slot.description;
+    }
+    if (slot.secretType === 'database') {
+        const perm = m.permission === 'read_only'
+            ? (zh ? '只读' : 'RO')
+            : m.permission === 'read_write'
+                ? (zh ? '读写' : 'RW')
+                : m.permission === 'admin'
+                    ? (zh ? '管理' : 'Admin')
+                    : '';
+        return [m.dbType?.toUpperCase(), m.host, m.database, perm].filter(Boolean).join(' · ') || slot.description;
+    }
+    if (slot.secretType === 'account') {
+        return [m.service, m.username].filter(Boolean).join(' · ') || slot.description;
+    }
+    return [m.service, slot.description].filter(Boolean).join(' · ');
+}
+
+export function ItemDetailOverlay({
+    item,
+    isAdmin,
+    adminMode,
+    busy,
+    onClose,
+    onToggle,
+    onConfigure,
+    onPreview,
+    onRun,
+    onDelete,
+    onPolicyChange,
+}: {
+    item: MarketplaceItemView | null;
+    isAdmin: boolean;
+    adminMode: boolean;
+    busy: boolean;
+    onClose: () => void;
+    onToggle: (item: MarketplaceItemView, nextEnabled: boolean) => Promise<void> | void;
+    onConfigure: (item: MarketplaceItemView) => void;
+    onPreview: (item: MarketplaceItemView) => void;
+    onRun: (item: MarketplaceItemView) => void;
+    onDelete: (item: MarketplaceItemView) => Promise<void> | void;
+    onPolicyChange: (item: MarketplaceItemView, policy: MarketplacePolicy) => Promise<void> | void;
+}) {
+    const { theme } = useUnistyles();
+    const zh = isChineseLanguage(getCurrentLanguage());
+    if (!item) return null;
+
+    const isLocalDiscovered = item.scope === 'local';
+    const hasFields = !isLocalDiscovered && (item.mcp?.fields?.length ?? 0) > 0;
+    const canPreview = !isLocalDiscovered && (item.kind === 'skill' || item.kind === 'workflow' || item.kind === 'context');
+    const canRun = !isLocalDiscovered && item.kind === 'workflow' && item.enabled;
+    const canDelete = item.scope === 'personal' || (item.scope === 'team' && isAdmin && adminMode);
+    const canManagePolicy = isAdmin && item.scope !== 'personal' && item.scope !== 'local' && !item.coreLocked;
+    const displayTitle = zh ? item.name : item.nameEn;
+    const displayDesc = zh ? item.description : item.descriptionEn;
+    const localSourceText = formatOverlayLocalSources(item.localSources, zh);
+    const contextTokens = item.kind === 'context'
+        ? (item.estimatedTokens ?? estimateContextTokens(item.context?.content))
+        : 0;
+
+    const metaParts: string[] = [];
+    if (item.kind === 'mcp' && item.mcp?.transport) metaParts.push(`MCP · ${item.mcp.transport.toUpperCase()}`);
+    if (item.kind === 'skill') metaParts.push(item.skill?.slug ? `SKILL · ${item.skill.slug}` : 'SKILL');
+    if (item.kind === 'workflow') metaParts.push(item.workflow?.slashCommand ? `WORKFLOW · /${item.workflow.slashCommand}` : 'WORKFLOW');
+    if (item.kind === 'context') {
+        metaParts.push(item.context?.slug ? `CONTEXT · ${item.context.slug}` : 'CONTEXT');
+        if (contextTokens > 0) metaParts.push(`~${contextTokens.toLocaleString()} tokens`);
+    }
+
+    const statusRows: Array<{ color: string; text: string }> = [];
+    if (item.installedLocally) {
+        statusRows.push({
+            color: '#0EA5E9',
+            text: item.kind === 'mcp'
+                ? (zh ? `本机已配好${localSourceText ? ` · ${localSourceText}` : ''}` : `Configured Locally${localSourceText ? ` · ${localSourceText}` : ''}`)
+                : (zh ? `本机已安装${localSourceText ? ` · ${localSourceText}` : ''}` : `Installed Locally${localSourceText ? ` · ${localSourceText}` : ''}`),
+        });
+    }
+    if (item.managedByAdmin) {
+        statusRows.push({
+            color: '#10B981',
+            text: zh ? '密钥已由管理员托管（运行时自动加密注入）' : 'Admin-managed blind credentials',
+        });
+    }
+    if (item.scope === 'host') {
+        statusRows.push({ color: '#6366F1', text: zh ? '主机共享 · 按需开启' : 'Host Shared' });
+    } else if (item.scope === 'local') {
+        statusRows.push({ color: '#64748B', text: zh ? '仅宿主机本机' : 'Host Private' });
+    } else if (item.scope === 'personal') {
+        statusRows.push({ color: '#2563EB', text: zh ? '个人自定义' : 'Personal Custom' });
+    } else if (item.scope === 'team') {
+        statusRows.push({ color: '#9333EA', text: zh ? '团队发布' : 'Team Published' });
+    }
+    if (item.locked) {
+        statusRows.push({
+            color: item.lockReason === 'admin_grant_required' ? '#D97706' : '#16A34A',
+            text: item.lockReason === 'admin_grant_required'
+                ? (zh ? '涉及宿主机桌面 · 需管理员授权开启' : 'Requires admin grant to enable')
+                : item.lockReason === 'admin_managed'
+                    ? (zh ? '管理员托管锁定' : 'Admin Locked')
+                    : (zh ? '管理员统一启用 · 不可停用' : 'Admin Required'),
+        });
+    }
+    if (item.enabled && item.missingRequiredFields.length > 0) {
+        statusRows.push({
+            color: '#D97706',
+            text: zh ? '待填写必填凭据配置后生效' : 'Required credentials missing',
+        });
+    }
+
+    const subtleCardBg = theme.dark ? 'rgba(255,255,255,0.035)' : '#F8FAFC';
+    const primaryBtnBg = theme.dark ? '#F8FAFC' : '#111827';
+    const primaryBtnText = theme.dark ? '#0F172A' : '#FFFFFF';
+
+    return (
+        <FloatingBlurShell
+            visible={Boolean(item)}
+            title={displayTitle}
+            subtitle={metaParts.join(' · ')}
+            onClose={onClose}
+            maxWidth={540}
+            testID="marketplace-detail-overlay"
+        >
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 14 }}>
+                <MarketplaceSquircleIcon item={item} size={52} />
+                <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                    <Text style={{ fontSize: 13.5, lineHeight: 20.5, color: theme.colors.text, ...Typography.default() }}>
+                        {displayDesc}
+                    </Text>
+                </View>
+            </View>
+
+            {statusRows.length > 0 ? (
+                <View
+                    style={{
+                        borderRadius: 12,
+                        paddingHorizontal: 13,
+                        paddingVertical: 11,
+                        backgroundColor: subtleCardBg,
+                        borderWidth: 1,
+                        borderColor: theme.colors.divider,
+                        gap: 7,
+                    }}
+                >
+                    {statusRows.map((row, idx) => (
+                        <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <View style={{ width: 6.5, height: 6.5, borderRadius: 4, backgroundColor: row.color }} />
+                            <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
+                                {row.text}
+                            </Text>
+                        </View>
+                    ))}
+                </View>
+            ) : null}
+
+            {canManagePolicy ? (
+                <View style={{ gap: 7 }}>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '全员策略（管理员）' : 'Team Policy (Admin)'}
+                    </Text>
+                    <View
+                        style={{
+                            flexDirection: 'row',
+                            padding: 3,
+                            borderRadius: 10,
+                            backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : '#F1F5F9',
+                            gap: 3,
+                        }}
+                    >
+                        {(['required', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
+                            const active = item.policy === p;
+                            return (
+                                <Pressable
+                                    key={p}
+                                    interaction="none"
+                                    disabled={busy}
+                                    onPress={() => void onPolicyChange(item, p)}
+                                    style={{
+                                        flex: 1,
+                                        alignItems: 'center',
+                                        paddingVertical: 7,
+                                        borderRadius: 8,
+                                        backgroundColor: active ? theme.colors.surface : 'transparent',
+                                    }}
+                                >
+                                    <Text
+                                        style={{
+                                            fontSize: 12.5,
+                                            color: active ? theme.colors.text : theme.colors.textSecondary,
+                                            ...Typography.default(active ? 'semiBold' : 'regular'),
+                                        }}
+                                    >
+                                        {p === 'required' ? (zh ? '全员强制' : 'Required') : p === 'optional' ? (zh ? '成员可选' : 'Optional') : (zh ? '隐藏停用' : 'Disabled')}
+                                    </Text>
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+                </View>
+            ) : null}
+
+            <View
+                style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    paddingTop: 6,
+                    borderTopWidth: 1,
+                    borderTopColor: theme.colors.divider,
+                }}
+            >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {canDelete ? (
+                        <Pressable
+                            onPress={() => {
+                                onClose();
+                                void onDelete(item);
+                            }}
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                paddingHorizontal: 10,
+                                paddingVertical: 7,
+                                borderRadius: 9,
+                                borderWidth: 1,
+                                borderColor: 'rgba(220,38,38,0.28)',
+                            }}
+                        >
+                            <Ionicons name="trash-outline" size={13.5} color="#DC2626" />
+                            <Text style={{ fontSize: 12.5, color: '#DC2626', ...Typography.default('semiBold') }}>
+                                {zh ? '删除' : 'Delete'}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+                    {canPreview ? (
+                        <Pressable
+                            onPress={() => {
+                                onClose();
+                                onPreview(item);
+                            }}
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: 11,
+                                paddingVertical: 7,
+                                borderRadius: 9,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                            }}
+                        >
+                            <Ionicons name="document-text-outline" size={13.5} color={theme.colors.text} />
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {zh ? '查看全文' : 'Inspect'}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+                    {hasFields ? (
+                        <Pressable
+                            testID={`marketplace-config-${item.id}`}
+                            onPress={() => {
+                                onClose();
+                                onConfigure(item);
+                            }}
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: 11,
+                                paddingVertical: 7,
+                                borderRadius: 9,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                            }}
+                        >
+                            <Ionicons name="key-outline" size={13.5} color={theme.colors.text} />
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {item.installedLocally
+                                    ? (zh ? '云端覆盖' : 'Cloud Override')
+                                    : (zh ? '配置凭据' : 'Configure')}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 'auto' as any }}>
+                    {canRun ? (
+                        <Pressable
+                            onPress={() => {
+                                onClose();
+                                onRun(item);
+                            }}
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: 13,
+                                paddingVertical: 7.5,
+                                borderRadius: 9,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                            }}
+                        >
+                            <Ionicons name="play" size={12} color={theme.colors.text} />
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {zh ? '运行' : 'Run'}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+
+                    {busy ? (
+                        <ActivityIndicator size="small" color={theme.colors.text} />
+                    ) : item.lockReason === 'admin_grant_required' ? (
+                        <View
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: 12,
+                                paddingVertical: 7.5,
+                                borderRadius: 9,
+                                backgroundColor: theme.dark ? 'rgba(217,119,6,0.18)' : 'rgba(217,119,6,0.12)',
+                            }}
+                        >
+                            <Ionicons name="shield-half-outline" size={13.5} color="#D97706" />
+                            <Text style={{ fontSize: 12.5, color: '#D97706', ...Typography.default('semiBold') }}>
+                                {zh ? '需管理员授权' : 'Admin Grant'}
+                            </Text>
+                        </View>
+                    ) : item.locked ? (
+                        <View
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: 12,
+                                paddingVertical: 7.5,
+                                borderRadius: 9,
+                                backgroundColor: theme.dark ? 'rgba(34,197,94,0.16)' : 'rgba(22,163,74,0.10)',
+                            }}
+                        >
+                            <Ionicons name="lock-closed" size={12.5} color="#16A34A" />
+                            <Text style={{ fontSize: 12.5, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                {zh ? '已锁定开启' : 'Locked On'}
+                            </Text>
+                        </View>
+                    ) : isLocalDiscovered ? (
+                        <View
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: 12,
+                                paddingVertical: 7.5,
+                                borderRadius: 9,
+                                backgroundColor: theme.dark ? 'rgba(14,165,233,0.16)' : 'rgba(2,132,199,0.10)',
+                            }}
+                        >
+                            <Ionicons name="checkmark-circle" size={13.5} color={theme.dark ? '#38BDF8' : '#0284C7'} />
+                            <Text style={{ fontSize: 12.5, color: theme.dark ? '#38BDF8' : '#0284C7', ...Typography.default('semiBold') }}>
+                                {zh ? '本机已安装' : 'Installed Locally'}
+                            </Text>
+                        </View>
+                    ) : (
+                        <Pressable
+                            testID={`marketplace-detail-toggle-${item.id}`}
+                            disabled={busy || item.policy === 'disabled'}
+                            onPress={() => void onToggle(item, !item.enabled)}
+                            style={{
+                                paddingHorizontal: 15,
+                                paddingVertical: 7.5,
+                                borderRadius: 9,
+                                backgroundColor: item.enabled
+                                    ? (theme.dark ? 'rgba(255,255,255,0.10)' : '#F1F5F9')
+                                    : primaryBtnBg,
+                                opacity: item.policy === 'disabled' ? 0.45 : 1,
+                            }}
+                        >
+                            <Text
+                                style={{
+                                    fontSize: 12.5,
+                                    color: item.enabled ? theme.colors.text : primaryBtnText,
+                                    ...Typography.default('semiBold'),
+                                }}
+                            >
+                                {item.enabled ? (zh ? '停用' : 'Disable') : (zh ? '开启能力' : 'Enable')}
+                            </Text>
+                        </Pressable>
+                    )}
+                </View>
+            </View>
+        </FloatingBlurShell>
+    );
+}
+
+export function ManagedSecretsOverlay({
+    visible,
+    managedSecrets,
+    onClose,
+}: {
+    visible: boolean;
+    managedSecrets: ManagedSecretSlotView[];
+    onClose: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const zh = isChineseLanguage(getCurrentLanguage());
+    if (!visible) return null;
+
+    return (
+        <FloatingBlurShell
+            visible={visible}
+            title={zh ? `管理员已托管凭据 (${managedSecrets.length})` : `Admin-Managed Credentials (${managedSecrets.length})`}
+            subtitle={zh ? '运行时自动加密注入 · 零明文可见' : 'Auto-injected securely at runtime with zero plaintext exposure'}
+            onClose={onClose}
+            maxWidth={520}
+            testID="marketplace-managed-secrets-overlay"
+        >
+            {managedSecrets.length === 0 ? (
+                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                    {zh ? '当前账号暂无管理员托管凭据。' : 'No admin-managed credentials configured.'}
+                </Text>
+            ) : (
+                <View style={{ gap: 8 }}>
+                    {managedSecrets.map((slot) => {
+                        const detail = formatOverlaySecretMeta(slot, zh);
+                        return (
+                            <View
+                                key={slot.key}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 10,
+                                    paddingHorizontal: 13,
+                                    paddingVertical: 11,
+                                    borderRadius: 11,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.divider,
+                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                                }}
+                            >
+                                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                                        <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.mono('semiBold') }}>
+                                            {slot.key}
+                                        </Text>
+                                        <Text style={{ fontSize: 11, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                            {formatOverlaySecretType(slot.secretType, zh)}
+                                        </Text>
+                                    </View>
+                                    {detail ? (
+                                        <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                            {detail}
+                                        </Text>
+                                    ) : null}
+                                </View>
+                                <Ionicons name="lock-closed-outline" size={15} color="#16A34A" />
+                            </View>
+                        );
+                    })}
+                </View>
+            )}
+        </FloatingBlurShell>
+    );
+}
+
+export function InstalledOverviewOverlay({
+    visible,
+    items,
+    onClose,
+    onSelectItem,
+}: {
+    visible: boolean;
+    items: MarketplaceItemView[];
+    onClose: () => void;
+    onSelectItem: (item: MarketplaceItemView) => void;
+}) {
+    const { theme } = useUnistyles();
+    const zh = isChineseLanguage(getCurrentLanguage());
+    if (!visible) return null;
+
+    const groups: Array<{ kind: MarketplaceKind; label: string; rows: MarketplaceItemView[] }> = ([
+        { kind: 'mcp' as const, label: zh ? 'MCP 连接器' : 'MCP Connectors' },
+        { kind: 'skill' as const, label: zh ? 'Skills 技能' : 'Skills' },
+        { kind: 'workflow' as const, label: zh ? 'Workflows 工作流' : 'Workflows' },
+        { kind: 'context' as const, label: zh ? '固定上下文' : 'Pinned Contexts' },
+    ]).map((g) => ({
+        ...g,
+        rows: items.filter((i) => i.kind === g.kind),
+    })).filter((g) => g.rows.length > 0);
+
+    return (
+        <FloatingBlurShell
+            visible={visible}
+            title={zh ? `已启用能力 (${items.length})` : `Enabled Capabilities (${items.length})`}
+            subtitle={zh ? '点击任一项查看详情、凭据或停用' : 'Tap any capability to inspect details, credentials, or toggle'}
+            onClose={onClose}
+            maxWidth={540}
+            testID="marketplace-installed-overlay"
+        >
+            {groups.length === 0 ? (
+                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                    {zh ? '当前尚未启用任何能力。' : 'No capabilities enabled yet.'}
+                </Text>
+            ) : (
+                <View style={{ gap: 16 }}>
+                    {groups.map((g) => (
+                        <View key={g.kind} style={{ gap: 6 }}>
+                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {`${g.label} · ${g.rows.length}`}
+                            </Text>
+                            <View>
+                                {g.rows.map((it) => (
+                                    <Pressable
+                                        key={it.id}
+                                        onPress={() => {
+                                            onClose();
+                                            onSelectItem(it);
+                                        }}
+                                        style={({ pressed }) => ({
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 12,
+                                            paddingVertical: 8,
+                                            paddingHorizontal: 6,
+                                            borderRadius: 10,
+                                            backgroundColor: pressed
+                                                ? (theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.04)')
+                                                : 'transparent',
+                                        })}
+                                    >
+                                        <MarketplaceSquircleIcon item={it} size={36} />
+                                        <View style={{ flex: 1, minWidth: 0 }}>
+                                            <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                {zh ? it.name : it.nameEn}
+                                            </Text>
+                                            <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                                {zh ? it.description : it.descriptionEn}
+                                            </Text>
+                                        </View>
+                                        <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />
+                                    </Pressable>
+                                ))}
+                            </View>
+                        </View>
+                    ))}
+                </View>
+            )}
         </FloatingBlurShell>
     );
 }

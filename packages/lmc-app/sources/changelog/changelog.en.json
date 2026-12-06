@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.1.7 — Uniform 14px Left/Right/Bottom Card Spacing Across Settings Modal Tabs",
+  "latestTitle": "Yulor 2.1.8 — Redesigned Capability Marketplace: Brand Squircle Rail, Zero-Box Grid & Unified Detail Sheet",
   "entries": [
+    {
+      "title": "Yulor 2.1.8 — Redesigned Capability Marketplace: Brand Squircle Rail, Zero-Box Grid & Unified Detail Sheet",
+      "summary": "2026-12-06 · Overhauled the Capability Marketplace with bespoke light/dark vector brand Squircle icons, a cross-category Enabled icon rail, minimalist underline category tabs, a zero-box 2-column desktop / hairline mobile list, a unified progressive-disclosure detail sheet, and a single floating mobile search capsule.",
+      "markdown": "- **Bespoke Brand & Semantic Squircle Icons**: Added `MarketplaceSquircleIcon` with crisp light/dark vector squircles for Figma, GitHub, DingTalk Docs/Sheets/AI Table, Yunxiao, Isolated Browser, Computer Use, Nowledge Mem, Sentry, SQL, Playwright, Context7, Workflows, and Pinned Contexts.\n- **Enabled Squircle Rail & Minimalist Underline Tabs**: Replaced dense text summaries and the permanent green credentials banner with a clean horizontal Enabled Squircle rail (`+N` overview modal), hairline underline tabs (`MCP / Skills / Workflows / Contexts`), quiet text status filters, and a compact header Secrets pill.\n- **Zero-Box List & Unified Detail Sheet**: Removed heavy bordered cards and badge clutter in favor of clean rows (icon, title, single-line subtitle, and a single minimal right-hand action: `✓`, `+`, person-lock, `▶`, or amber config dot). Tapping any row opens `ItemDetailOverlay` with full metadata, credential setup, preview, and admin policy controls.\n- **Single Floating Mobile Search Capsule**: Removed the duplicate top search box on mobile Marketplace in favor of a bottom floating glass search pill."
+    },
     {
       "title": "Yulor 2.1.7 — Uniform 14px Left/Right/Bottom Card Spacing Across Settings Modal Tabs",
       "summary": "2026-12-06 · Fixed bottom cards sitting flush against the bottom edge in the Devices and About settings tabs, aligning all settings tabs and top summary cards to an even 14px left/right/bottom inset and 16px radius.",

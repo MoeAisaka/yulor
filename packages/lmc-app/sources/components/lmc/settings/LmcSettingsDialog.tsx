@@ -594,15 +594,19 @@ export function LmcSettingsDialog({
             <View style={[styles.header, paneScrolled && styles.headerScrolled]}>
                 <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>
-                        {paneScrolled && !q && !activeSubpage && section !== 'marketplace' ? current.label : t('settings.title')}
+                        {section === 'marketplace' && !q && !activeSubpage
+                            ? current.label
+                            : (paneScrolled && !q && !activeSubpage ? current.label : t('settings.title'))}
                     </Text>
                 </View>
                 {closeButtonNode}
             </View>
-            <View {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.search}>
-                <Ionicons name="search-outline" size={18} color={colors.tertiary} />
-                <TextInput accessibilityLabel={t('lmc.settings.search')} placeholder={t('lmc.settings.search')} placeholderTextColor={colors.tertiary} value={query} onChangeText={setQuery} autoCorrect={false} autoCapitalize="none" style={styles.searchInput} />
-            </View>
+            {section !== 'marketplace' || Boolean(q) ? (
+                <View {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.search}>
+                    <Ionicons name="search-outline" size={18} color={colors.tertiary} />
+                    <TextInput accessibilityLabel={t('lmc.settings.search')} placeholder={t('lmc.settings.search')} placeholderTextColor={colors.tertiary} value={query} onChangeText={setQuery} autoCorrect={false} autoCapitalize="none" style={styles.searchInput} />
+                </View>
+            ) : null}
             <ScrollView ref={nav} horizontal showsHorizontalScrollIndicator={false} style={styles.nav} contentContainerStyle={[styles.navContent, { position: 'relative' }]} keyboardShouldPersistTaps="handled">
                 {Platform.OS === 'web' && !q && activeHorizontalTabRect && (
                     <div
