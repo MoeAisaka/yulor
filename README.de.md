@@ -101,14 +101,14 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
       <ul>
         <li>Multi-Account- &amp; Shared-Host-Isolation ohne Lizenzschranke</li>
         <li>4-Rollen-Marketplace: MCPs, Skills, Workflows, Kontexte &amp; Blind Secrets</li>
-        <li>Host-Tunnel-Setup (FRP/Tailscale/Cloudflare), Webhooks &amp; LAN-SSH</li>
+        <li>Host-Tunnel-Setup (FRP/Tailscale/Cloudflare), Webhooks, LAN-SSH &amp; Zero-Credential-Companion</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **Vollständige Open-Source-Edition (MIT)**: Yulor erscheint **vollständig und uneingeschränkt** unter der MIT-Lizenz – **ohne Lizenzschranke und ohne Sitzplatzlimit**. Enthalten sind Multi-Host-3-CLI-Hub (konsolidierte Living-Desk-Worker-Karten, CLI-/Quota-/Concurrency-Routing, Auto-Archivierung &amp; Routine-Keep-Alive), Multi-Account- &amp; Shared-Host-Isolation, neu gestalteter 4-Rollen-Capability-Marketplace (Marken-Squircle-Icons, einheitliche 4-Tab-Statuszeile &amp; Blind Secrets Vault), Lucide-`1.75px`-SVG-Icons, SVG-Ring-Aufgabenkarte, schnelles Brotli/`immutable`-Zero-CLS-Web-Loading, Host-Tunnel-Setup, Webhooks, Browser Design Mode, Inline-Diff-Review, Custom-CLI-Engines und passwortloses LAN-SSH.
+> **Vollständige Open-Source-Edition (MIT)**: Yulor erscheint **vollständig und uneingeschränkt** unter der MIT-Lizenz – **ohne Lizenzschranke und ohne Sitzplatzlimit**. Enthalten sind Multi-Host-3-CLI-Hub (konsolidierte Living-Desk-Worker-Karten, CLI-/Quota-/Concurrency-Routing, Auto-Archivierung &amp; Routine-Keep-Alive), Multi-Account- (Admin / Co-Admin / Mitglied) &amp; Shared-Host-Isolation, neu gestalteter 4-Rollen-Capability-Marketplace (Marken-Squircle-Icons, einheitliche 4-Tab-Statuszeile &amp; Blind Secrets Vault), Lucide-`1.75px`-SVG-Icons, SVG-Ring-Aufgabenkarte, schnelles Brotli/`immutable`-Zero-CLS-Web-Loading, Host-Tunnel-Setup, Webhooks, Browser Design Mode, Inline-Diff-Review, Custom-CLI-Engines sowie passwortloses LAN-SSH mit optionalem Zero-Credential Yulor Companion per Ein-Klick-Installation.
 
 <br />
 

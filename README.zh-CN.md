@@ -101,14 +101,14 @@
       <ul>
         <li>多账号邀请与共享宿主机硬隔离，零授权墙、零人数上限</li>
         <li>4 角色能力市场：MCP、Skills、工作流、固定上下文与盲托管密钥</li>
-        <li>宿主机网络穿透（FRP/Tailscale/Cloudflare）、Webhook 触发器与免密 LAN SSH</li>
+        <li>宿主机网络穿透（FRP/Tailscale/Cloudflare）、Webhook 触发器、免密 LAN SSH 与零凭证轻伴侣</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **全功能慷慨开源版（MIT）**：本仓库以 **MIT 协议完整开源全套能力**，**无授权墙、无坐席上限**（个人宿主机默认不限并发 `0/0/0`）——内置多机三 CLI 中枢（默认即中枢、汇报与验收全收拢的「工位呼吸卡」、CLI/额度/并发感知按需选型与自动归档/定时保活）、统一成员与头像侧边栏、手机端顶栏工作台工具箱、多账号与共享宿主机硬隔离协作、全新视觉 4 角色能力市场（品牌 Squircle 图标墙、统一四栏状态条与盲托管密钥）、全站 Lucide `1.75px` 纯 SVG 图标体系、微光泽 SVG 进度环内联任务卡、Brotli/`immutable` 外网极速零闪烁首屏、宿主机网络穿透、Webhook 触发器、隔离浏览器 Design Mode、内联 Diff 逐行批注、`yulor.yaml` Worktree、自定义 CLI 引擎与局域网免密 SSH。
+> **全功能慷慨开源版（MIT）**：本仓库以 **MIT 协议完整开源全套能力**，**无授权墙、无坐席上限**（个人宿主机默认不限并发 `0/0/0`）——内置多机三 CLI 中枢（默认即中枢、汇报与验收全收拢的「工位呼吸卡」、CLI/额度/并发感知按需选型与自动归档/定时保活）、统一成员与头像侧边栏、手机端顶栏工作台工具箱、多账号（管理员 / 协管员 / 成员）与共享宿主机硬隔离协作、全新视觉 4 角色能力市场（品牌 Squircle 图标墙、统一四栏状态条与盲托管密钥）、全站 Lucide `1.75px` 纯 SVG 图标体系、微光泽 SVG 进度环内联任务卡、Brotli/`immutable` 外网极速零闪烁首屏、宿主机网络穿透、Webhook 触发器、隔离浏览器 Design Mode、内联 Diff 逐行批注、`yulor.yaml` Worktree、自定义 CLI 引擎、局域网免密 SSH 与可选一键安装零凭证客户机轻伴侣（Yulor Companion）。
 
 <br />
 
@@ -161,8 +161,8 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎛️ 多机订阅纳管、统一成员侧栏与免密 SSH</h3>
-      原生纳管 macOS / Linux / Windows 上的 <strong>Claude Code</strong>、<strong>Codex</strong> 与 <strong>Antigravity</strong>，以<strong>统一成员头像侧栏</strong>跨设备汇总会话（每行直显所属设备、默认不限并发），内置高速 5 小时/月历用量分析、<strong>宿主机网络穿透配置</strong>与<strong>多机免密 LAN SSH</strong> 向导。
+      <h3>🎛️ 多机订阅纳管、统一成员侧栏与零凭证轻伴侣</h3>
+      原生纳管 macOS / Linux / Windows 上的 <strong>Claude Code</strong>、<strong>Codex</strong> 与 <strong>Antigravity</strong>，以<strong>统一成员头像侧栏</strong>跨设备汇总会话（每行直显所属设备、默认不限并发），内置高速 5 小时/月历用量分析、<strong>宿主机网络穿透配置</strong>、<strong>多机免密 LAN SSH</strong> 及可选一键安装的<strong>零凭证客户机轻伴侣（Yulor Companion）</strong>。
     </td>
     <td width="50%" valign="top">
       <h3>📚 焕新 4 角色能力市场 &amp; 盲托管密钥</h3>
@@ -200,7 +200,7 @@
 |---|---|---|---|
 | **多机与团队管理** | **三引擎 + 自定义 CLI 执行机统一纳管** | 原生接入 Claude Code、OpenAI Codex、Google Antigravity，自动发现各机可用模型与单机多订阅槽位，并支持按宿主机插拔 Qwen Code、Kimi CLI、OpenCode、Gemini CLI、Aider 等自定义终端 Agent | `macOS · Linux · Win` |
 | **多机与团队管理** | **多账号与共享宿主机硬隔离（零坐席限制）** | 邀请制多账号工作空间、共享宿主机成员目录硬隔离、管理员与成员完全对齐的「成员 + 头像」统一侧栏，默认不限并发（`0/0/0`）并支持按需开启共享限流 | `零授权墙 · MIT` |
-| **多机与团队管理** | **宿主机网络穿透配置与免密 LAN SSH** | 内置 `FRP` / `Tailscale` / `Cloudflare Tunnel` 一键出口穿透与可选时区/DNS/IPv6 环境对齐，搭配多机免密局域网 SSH 向导（`manage_lan_ssh`） | `macOS · Linux · Win` |
+| **多机与团队管理** | **宿主机网络穿透配置与免密 LAN SSH** | 内置 `FRP` / `Tailscale` / `Cloudflare Tunnel` 一键出口穿透与可选时区/DNS/IPv6 环境对齐，搭配多机免密局域网 SSH 向导（`manage_lan_ssh`）与可选一键安装的零凭证客户机轻伴侣（`lan_companion`），会话与凭证 100% 留在宿主机、不涉及任何反代 | `macOS · Linux · Win` |
 | **多机与团队管理** | **高速真实配额与用量分析** | 基于 CLI 本地真实账本聚合 5 小时官方窗口、月历热图、按模型/机器/成员 Token 统计与缓存命中率，后端复合索引 + 5000 条零排序游标分页 + 前端增量缓存秒出 | `多机聚合 · 本地账本` |
 | **能力市场与治理** | **焕新 4 角色能力市场与盲托管密钥** | 统一管理 MCP（HTTP/SSE 与 Stdio）、Skills、斜杠工作流与固定上下文；配备官方风格品牌 Squircle 图标、「已启用」图标墙、统一四栏单行状态提示条、去卡片化双列/单栏列表、统一详情弹层、移动端悬浮毛玻璃搜索、策略治理、盲托管加密密钥与 Token 估算 | `全引擎注入` |
 | **能力市场与治理** | **本机自动发现与提示词助手** | 自动扫描本机已装 Skills / Workflows / MCP；发送键旁集成语境自适应提示词助手（空输入提供建议、有草稿一键三模式优化） | `全端 Web` |
@@ -388,7 +388,7 @@ flowchart TB
 <a id="sharing-and-privacy"></a>
 ## 🛡️ 安全与隐私
 
-- **多账号隔离治理与本地 MCP 鉴权**：支持邀请制多账号与共享宿主机目录围栏隔离、管理员盲托管加密密钥、可选宿主机网络穿透与环境配置，本机 Happy MCP 服务强制要求会话级 32 字节随机 Bearer Token 鉴权，局域网免密 SSH 内置回环与本地地址防误连保护。
+- **多账号隔离治理与本地 MCP 鉴权**：支持邀请制多账号与共享宿主机目录围栏隔离、管理员盲托管加密密钥、可选宿主机网络穿透与环境配置，本机 Happy MCP 服务强制要求会话级 32 字节随机 Bearer Token 鉴权，支持协管员分权配置且严隔私密会话，局域网免密 SSH 内置防反代/回环保护，客户机轻伴侣零凭证且仅允许宿主机 IP 鉴权访问。
 - **客户端 E2EE**：会话内容与文件分片在客户端加密后上传，账号根密钥由 `LMC_MASTER_KEY` 保护（**中心运维者位于信任边界内**），详见[加密说明](docs/encryption.md)。
 - **100% 自托管控制面**：不依赖 Happy 中继、强制 App 或上游语音/推送/遥测；Yulor 权限不替代操作系统沙箱。
 

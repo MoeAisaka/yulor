@@ -101,14 +101,14 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
       <ul>
         <li>Multi-account &amp; shared-host isolation with zero seat caps</li>
         <li>4-Role Capability Marketplace: MCPs, Skills, Workflows &amp; Pinned Contexts</li>
-        <li>Host network tunnel setup (FRP/Tailscale/Cloudflare), webhooks &amp; LAN SSH</li>
+        <li>Host network tunnel setup (FRP/Tailscale/Cloudflare), webhooks, LAN SSH &amp; zero-credential Companion</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **Generous Full Open-Source Edition (MIT)**: Yulor ships **complete and unrestricted** under the MIT license—with **zero license wall and zero seat caps** (and unlimited default host concurrency `0/0/0`). That includes the multi-machine 3-CLI Hub (Hub-by-default with consolidated Living Desk execution unit cards, CLI/quota/concurrency-aware routing &amp; smart auto-archive/scheduled keep-alive), unified member &amp; avatar sidebar, mobile header workbench toolbox, multi-account &amp; shared-host isolation, redesigned 4-role Capability Marketplace (brand Squircle icon rail, unified 4-tab status strip &amp; blind managed secrets), Lucide `1.75px` pure-SVG icon system, sculpted SVG-ring task checklist card, Brotli/`immutable` zero-CLS fast Web loading, host network tunnel setup, webhook bot triggers, Browser Design Mode, line-level diff review, `yulor.yaml` worktrees, custom CLI engines, and passwordless LAN SSH.
+> **Generous Full Open-Source Edition (MIT)**: Yulor ships **complete and unrestricted** under the MIT license—with **zero license wall and zero seat caps** (and unlimited default host concurrency `0/0/0`). That includes the multi-machine 3-CLI Hub (Hub-by-default with consolidated Living Desk execution unit cards, CLI/quota/concurrency-aware routing &amp; smart auto-archive/scheduled keep-alive), unified member &amp; avatar sidebar, mobile header workbench toolbox, multi-account (Admin / Co-Admin / Member) &amp; shared-host isolation, redesigned 4-role Capability Marketplace (brand Squircle icon rail, unified 4-tab status strip &amp; blind managed secrets), Lucide `1.75px` pure-SVG icon system, sculpted SVG-ring task checklist card, Brotli/`immutable` zero-CLS fast Web loading, host network tunnel setup, webhook bot triggers, Browser Design Mode, line-level diff review, `yulor.yaml` worktrees, custom CLI engines, and passwordless LAN SSH with optional one-click zero-credential Yulor Companion.
 
 <br />
 
@@ -161,8 +161,8 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎛️ Unified Fleet, Member Sidebar &amp; LAN SSH</h3>
-      Manage <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong> across macOS, Linux, and Windows in a <strong>unified member-and-avatar sidebar</strong> (device badges per session, unlimited default concurrency), with fast indexed 5h/monthly usage analytics, <strong>host tunnel setup</strong>, and <strong>multi-PC passwordless LAN SSH</strong>.
+      <h3>🎛️ Unified Fleet, Member Sidebar &amp; LAN Companion</h3>
+      Manage <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong> across macOS, Linux, and Windows in a <strong>unified member-and-avatar sidebar</strong> (device badges per session, unlimited default concurrency), with fast indexed 5h/monthly usage analytics, <strong>host tunnel setup</strong>, and <strong>multi-PC passwordless LAN SSH + optional zero-credential Yulor Companion</strong>.
     </td>
     <td width="50%" valign="top">
       <h3>📚 Redesigned Capability Marketplace &amp; Blind Secrets</h3>
@@ -200,7 +200,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 |---|---|---|---|
 | **Fleet &amp; Team** | **Unified Subscriptions, Custom CLIs &amp; Multi-Host Control** | First-class Claude Code, OpenAI Codex, and Google Antigravity drivers with live model discovery, per-host subscription slots, plus pluggable custom CLI slots (Qwen Code, Kimi CLI, OpenCode, Gemini CLI, Aider, etc.) | `macOS · Linux · Win` |
 | **Fleet &amp; Team** | **Multi-Account &amp; Shared-Host Isolation (Zero Seat Caps)** | Invite-only multi-account workspaces with per-member shared-host directory confinement, unified member-and-avatar session sidebar across admin &amp; member views, and unlimited default concurrency (`0/0/0`) with optional per-host caps | `Zero License Wall` |
-| **Fleet &amp; Team** | **Host Network Tunnel Setup &amp; Passwordless LAN SSH** | One-click tunnel setup &amp; diagnostics (`FRP` / `Tailscale` / `Cloudflare Tunnel` + optional timezone/DNS/IPv6 alignment) alongside guided passwordless LAN SSH (`manage_lan_ssh`) across macOS, Linux, and Windows | `macOS · Linux · Win` |
+| **Fleet &amp; Team** | **Host Network Tunnel Setup &amp; Passwordless LAN SSH** | One-click tunnel setup &amp; diagnostics (`FRP` / `Tailscale` / `Cloudflare Tunnel` + optional timezone/DNS/IPv6 alignment) alongside guided passwordless LAN SSH (`manage_lan_ssh`) and optional one-click zero-credential Yulor Companion (`lan_companion`) across macOS, Linux, and Windows — keeping 100% of AI sessions &amp; credentials on the host with zero reverse-proxying | `macOS · Linux · Win` |
 | **Fleet &amp; Team** | **Fast Indexed Usage &amp; Quota Analytics** | Grounded 5-hour official rolling windows, monthly heatmaps, per-model/host/user token breakdowns, and cache-hit tracking powered by composite MySQL indexes, 5000-row keyset paging, and incremental client cache | `Multi-Host · Local` |
 | **Capabilities &amp; Context** | **Redesigned 4-Role Capability Marketplace &amp; Blind Secrets** | Manage MCPs (HTTP/SSE &amp; Stdio), Skills, slash Workflows, and Pinned Contexts with bespoke brand Squircle icons, Enabled icon rail, minimalist underline tabs with unified 4-tab status summary strip, zero-box 2-col/mobile rows, progressive-disclosure detail sheet, floating mobile glass search, admin policies, blind secrets, and live token estimates | `All Engines` |
 | **Capabilities &amp; Context** | **Automatic Local Discovery &amp; Prompt Assistant** | Scans installed host Skills/Workflows/MCPs automatically; contextual composer assistant switches between Prompt Suggestions (empty) and 3-mode Prompt Optimizer (drafting) | `Full Web UI` |
@@ -388,7 +388,7 @@ Local interactive diagrams: [architecture](docs/diagrams/architecture.html), [se
 <a id="sharing-and-privacy"></a>
 ## 🛡️ Security & Privacy
 
-- **Multi-account isolation &amp; authenticated local MCP.** Supports invite-only multi-account workspaces with per-member shared-host workspace confinement, blind encrypted managed secrets, optional host tunnel &amp; network environment setup, per-session 32-byte Bearer tokens for localhost MCP, and loopback/link-local guards for LAN SSH.
+- **Multi-account isolation &amp; authenticated local MCP.** Supports invite-only multi-account workspaces with per-member shared-host workspace confinement, blind encrypted managed secrets, optional host tunnel &amp; network environment setup, per-session 32-byte Bearer tokens for localhost MCP, co-admin capability delegation without exposing private sessions, loopback/link-local &amp; anti-reverse-proxy guards for LAN SSH, and zero-credential host-IP-pinned Yulor Companion.
 - **Client-side E2EE.** Session content and file chunks encrypt before upload; account root keys are sealed by `LMC_MASTER_KEY` (**centre operator is inside the trust boundary**). See [encryption details](docs/encryption.md).
 - **100% self-hosted control plane.** No Happy relay, mandatory mobile app, upstream voice, push, or telemetry; Yulor permissions are not an OS sandbox.
 

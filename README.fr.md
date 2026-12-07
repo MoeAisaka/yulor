@@ -101,14 +101,14 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
       <ul>
         <li>Comptes multi-utilisateurs et isolation d'hôtes partagés sans mur de licence</li>
         <li>Marketplace 4 rôles : MCP, Skills, Workflows, contextes et secrets aveugles</li>
-        <li>Configuration tunnel réseau (FRP/Tailscale/Cloudflare), Webhooks et SSH LAN</li>
+        <li>Configuration tunnel réseau (FRP/Tailscale/Cloudflare), Webhooks, SSH LAN et Companion sans identifiants</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **Édition Open-Source complète (MIT)** : Yulor est distribué **intégralement et sans restriction** sous licence MIT, **sans mur de licence ni limite de sièges** — incluant le Hub 3-CLI multi-machines (cartes d'exécution Living Desk unifiées, routage CLI/quotas/concurrence, archivage auto et maintien actif des routines), les comptes multi-utilisateurs et l'isolation d'hôtes partagés, le Capability Marketplace repensé à 4 rôles (icônes Squircle de marque, bandeau d'état unifié et coffre de secrets aveugles), les icônes SVG Lucide `1.75px`, la carte de tâches à anneau SVG, le chargement Web rapide Brotli/`immutable` zéro CLS, la configuration tunnel d'hôte, les Webhooks, le Browser Design Mode, la revue de diffs en ligne, les moteurs CLI personnalisés et le SSH LAN sans mot de passe.
+> **Édition Open-Source complète (MIT)** : Yulor est distribué **intégralement et sans restriction** sous licence MIT, **sans mur de licence ni limite de sièges** — incluant le Hub 3-CLI multi-machines (cartes d'exécution Living Desk unifiées, routage CLI/quotas/concurrence, archivage auto et maintien actif des routines), les comptes multi-utilisateurs (Admin / Co-admin / Membre) et l'isolation d'hôtes partagés, le Capability Marketplace repensé à 4 rôles (icônes Squircle de marque, bandeau d'état unifié et coffre de secrets aveugles), les icônes SVG Lucide `1.75px`, la carte de tâches à anneau SVG, le chargement Web rapide Brotli/`immutable` zéro CLS, la configuration tunnel d'hôte, les Webhooks, le Browser Design Mode, la revue de diffs en ligne, les moteurs CLI personnalisés et le SSH LAN sans mot de passe avec Yulor Companion sans identifiants installable en un clic.
 
 <br />
 

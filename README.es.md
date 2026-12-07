@@ -101,14 +101,14 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
       <ul>
         <li>Cuentas multiusuario y aislamiento en hosts compartidos sin muro de licencia</li>
         <li>Marketplace de 4 roles: MCP, Skills, Workflows, contextos y secretos ciegos</li>
-        <li>Túneles de red en host (FRP/Tailscale/Cloudflare), Webhooks y SSH LAN</li>
+        <li>Túneles de red en host (FRP/Tailscale/Cloudflare), Webhooks, SSH LAN y Companion sin credenciales</li>
       </ul>
     </td>
   </tr>
 </table>
 
 > [!NOTE]
-> **Edición Open-Source completa (MIT)**: Yulor se entrega **completo y sin restricciones** bajo licencia MIT, **sin muro de licencia ni límite de puestos**: incluye el Hub multi-máquina de 3 CLI (tarjetas de ejecución Living Desk consolidadas, enrutamiento por CLI/cuotas/concurrencia, autoarchivado y continuidad de rutinas), cuentas multiusuario y aislamiento en hosts compartidos, Capability Marketplace rediseñado de 4 roles (iconos Squircle de marca, barra de estado unificada y bóveda ciega de secretos), iconos SVG Lucide `1.75px`, tarjeta de tareas con anillo SVG, carga Web rápida Brotli/`immutable` sin CLS, túneles de host, Webhooks, Browser Design Mode, revisión de diffs en línea, motores CLI personalizados y SSH LAN sin contraseña.
+> **Edición Open-Source completa (MIT)**: Yulor se entrega **completo y sin restricciones** bajo licencia MIT, **sin muro de licencia ni límite de puestos**: incluye el Hub multi-máquina de 3 CLI (tarjetas de ejecución Living Desk consolidadas, enrutamiento por CLI/cuotas/concurrencia, autoarchivado y continuidad de rutinas), cuentas multiusuario (Admin / Coadmin / Miembro) y aislamiento en hosts compartidos, Capability Marketplace rediseñado de 4 roles (iconos Squircle de marca, barra de estado unificada y bóveda ciega de secretos), iconos SVG Lucide `1.75px`, tarjeta de tareas con anillo SVG, carga Web rápida Brotli/`immutable` sin CLS, túneles de host, Webhooks, Browser Design Mode, revisión de diffs en línea, motores CLI personalizados y SSH LAN sin contraseña con Yulor Companion opcional sin credenciales de instalación en un clic.
 
 <br />
 
