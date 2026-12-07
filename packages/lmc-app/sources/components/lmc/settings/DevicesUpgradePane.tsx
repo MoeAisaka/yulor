@@ -51,8 +51,10 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     const colors = lmcColors(theme);
     const settingsNav = useSettingsNavigation();
     const currentAccount = useCurrentLmcAccount();
-    const canManageHostNetwork = currentAccount.isAdmin || currentAccount.showQuota;
+    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
+    const canManageHostNetwork = canManageDevices;
     const zh = isChineseLanguage(getCurrentLanguage());
+    const buttonTextNoWrap = Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : undefined;
     const machines = useAllMachines({ includeOffline: true });
     const preferredMachineId = React.useMemo(
         () => machines.find((m) => m.active)?.id ?? machines[0]?.id,
@@ -95,132 +97,137 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
 
     return (
         <View>
-            <View
-                style={{
-                    marginHorizontal: 14,
-                    marginTop: 10,
-                    marginBottom: 8,
-                    padding: 12,
-                    borderRadius: 16,
-                    borderWidth: 1,
-                    borderColor: theme.dark ? 'rgba(255, 255, 255, 0.09)' : theme.colors.divider,
-                    backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.03)' : theme.colors.surfaceHigh,
-                    gap: 10,
-                }}
-            >
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: onlineCount > 0 ? '#22C55E' : colors.offline }} />
-                        <Text style={{ fontSize: 13.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {`${onlineCount} / ${machines.length} ${t('status.online')}`}
-                        </Text>
-                    </View>
-                    {versions.length > 0 && (
-                        <View
-                            style={{
-                                paddingHorizontal: 8,
-                                paddingVertical: 2,
-                                borderRadius: 999,
-                                borderWidth: 1,
-                                borderColor: chipBorder,
-                                backgroundColor: chipBg,
-                            }}
-                        >
-                            <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                {versions.length === 1 ? `Agent ${versions[0]}` : `Agent ${versions.join(' / ')}`}
-                            </Text>
+            {canManageDevices && (
+                <>
+                    <View
+                        testID="devices-management-header"
+                        style={{
+                            marginHorizontal: 14,
+                            marginTop: 10,
+                            marginBottom: 8,
+                            padding: 12,
+                            borderRadius: 16,
+                            borderWidth: 1,
+                            borderColor: theme.dark ? 'rgba(255, 255, 255, 0.09)' : theme.colors.divider,
+                            backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.03)' : theme.colors.surfaceHigh,
+                            gap: 10,
+                        }}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: onlineCount > 0 ? '#22C55E' : colors.offline }} />
+                                <Text style={{ fontSize: 13.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {`${onlineCount} / ${machines.length} ${t('status.online')}`}
+                                </Text>
+                            </View>
+                            {versions.length > 0 && (
+                                <View
+                                    style={{
+                                        paddingHorizontal: 8,
+                                        paddingVertical: 2,
+                                        borderRadius: 999,
+                                        borderWidth: 1,
+                                        borderColor: chipBorder,
+                                        backgroundColor: chipBg,
+                                    }}
+                                >
+                                    <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {versions.length === 1 ? `Agent ${versions[0]}` : `Agent ${versions.join(' / ')}`}
+                                    </Text>
+                                </View>
+                            )}
                         </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.account.connectDevice')}
+                                disabled={pairing}
+                                onPress={connectTerminal}
+                                style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: chipBorder,
+                                    backgroundColor: chipBg,
+                                    opacity: pairing ? 0.5 : pressed ? 0.7 : 1,
+                                })}
+                            >
+                                <Ionicons name="add-circle-outline" size={14} color={theme.colors.textSecondary} />
+                                <Text numberOfLines={1} style={[{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }, buttonTextNoWrap]}>
+                                    {t('lmc.account.connectDevice')}
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.account.quickConnectTitle')}
+                                onPress={copyQuickConnect}
+                                style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: chipBorder,
+                                    backgroundColor: chipBg,
+                                    opacity: pressed ? 0.7 : 1,
+                                })}
+                            >
+                                <Ionicons name="terminal-outline" size={13} color={theme.colors.textSecondary} />
+                                <Text numberOfLines={1} style={[{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }, buttonTextNoWrap]}>
+                                    {t('lmc.account.quickConnectTitle')}
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                testID="devices-open-setup-guide"
+                                accessibilityRole="button"
+                                accessibilityLabel={zh ? '部署与接入向导' : 'Guided Setup'}
+                                onPress={openSetupGuide}
+                                style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: chipBorder,
+                                    backgroundColor: chipBg,
+                                    opacity: pressed ? 0.7 : 1,
+                                })}
+                            >
+                                <Ionicons name="sparkles-outline" size={13} color={theme.colors.textLink ?? colors.brand} />
+                                <Text numberOfLines={1} style={[{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }, buttonTextNoWrap]}>
+                                    {zh ? '接入向导' : 'Setup Guide'}
+                                </Text>
+                            </Pressable>
+                        </View>
+                    </View>
+                    {machines.length === 0 ? (
+                        <ItemGroup title={t('lmc.devices.section')}>
+                            <Item title={t('lmc.devices.none')} subtitle={t('lmc.devices.noneHint')} showChevron={false} />
+                        </ItemGroup>
+                    ) : (
+                        <ItemGroup title={t('lmc.devices.section')} footer={t('lmc.updates.footer')}>
+                            {machines.map((machine) => (
+                                <DeviceCard
+                                    key={machine.id}
+                                    machine={machine}
+                                    expanded={open === machine.id}
+                                    onToggle={() => setOpen((current) => (current === machine.id ? null : machine.id))}
+                                    onNavigate={onNavigate}
+                                />
+                            ))}
+                        </ItemGroup>
                     )}
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('lmc.account.connectDevice')}
-                        disabled={pairing}
-                        onPress={connectTerminal}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 5,
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 8,
-                            borderWidth: 1,
-                            borderColor: chipBorder,
-                            backgroundColor: chipBg,
-                            opacity: pairing ? 0.5 : pressed ? 0.7 : 1,
-                        })}
-                    >
-                        <Ionicons name="add-circle-outline" size={14} color={theme.colors.textSecondary} />
-                        <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {t('lmc.account.connectDevice')}
-                        </Text>
-                    </Pressable>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('lmc.account.quickConnectTitle')}
-                        onPress={copyQuickConnect}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 5,
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 8,
-                            borderWidth: 1,
-                            borderColor: chipBorder,
-                            backgroundColor: chipBg,
-                            opacity: pressed ? 0.7 : 1,
-                        })}
-                    >
-                        <Ionicons name="terminal-outline" size={13} color={theme.colors.textSecondary} />
-                        <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {t('lmc.account.quickConnectTitle')}
-                        </Text>
-                    </Pressable>
-                    <Pressable
-                        testID="devices-open-setup-guide"
-                        accessibilityRole="button"
-                        accessibilityLabel={zh ? '部署与接入向导' : 'Guided Setup'}
-                        onPress={openSetupGuide}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 5,
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 8,
-                            borderWidth: 1,
-                            borderColor: chipBorder,
-                            backgroundColor: chipBg,
-                            opacity: pressed ? 0.7 : 1,
-                        })}
-                    >
-                        <Ionicons name="sparkles-outline" size={13} color={theme.colors.textLink ?? colors.brand} />
-                        <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {zh ? '接入向导' : 'Setup Guide'}
-                        </Text>
-                    </Pressable>
-                </View>
-            </View>
-            {machines.length === 0 ? (
-                <ItemGroup title={t('lmc.devices.section')}>
-                    <Item title={t('lmc.devices.none')} subtitle={t('lmc.devices.noneHint')} showChevron={false} />
-                </ItemGroup>
-            ) : (
-                <ItemGroup title={t('lmc.devices.section')} footer={t('lmc.updates.footer')}>
-                    {machines.map((machine) => (
-                        <DeviceCard
-                            key={machine.id}
-                            machine={machine}
-                            expanded={open === machine.id}
-                            onToggle={() => setOpen((current) => (current === machine.id ? null : machine.id))}
-                            onNavigate={onNavigate}
-                        />
-                    ))}
-                </ItemGroup>
+                </>
             )}
-            <View {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'settings-lan-ssh' } } : {})}>
+            <View testID="devices-lan-ssh-section" {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'settings-lan-ssh' } } : {})}>
                 <ItemGroup>
                     <Item
                         title={t('lmc.lanSsh.title')}

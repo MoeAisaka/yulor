@@ -160,6 +160,7 @@ export function LmcSettingsDialog({
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const currentAccount = useCurrentLmcAccount();
+    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
     const preferredLanguage = useSetting('preferredLanguage');
     const activeLanguage = typeof preferredLanguage === 'string' && preferredLanguage in SUPPORTED_LANGUAGES
         ? preferredLanguage
@@ -200,7 +201,9 @@ export function LmcSettingsDialog({
             t('settingsFeatures.fileDiffsSidebar'), t('settingsFeatures.groupToolCalls'), t('settingsAppearance.showLineNumbersInToolViews'),
             t('lmc.interactive.settingTitle'), t('lmc.interactive.settingSubtitle'),
         ],
-        devices: [t('lmc.menu.devices'), t('lmc.devices.detail'), t('lmc.lanSsh.title'), 'SSH'],
+        devices: canManageDevices
+            ? [t('lmc.menu.devices'), t('lmc.devices.detail'), t('lmc.lanSsh.title'), 'SSH']
+            : [t('lmc.devices.section'), t('lmc.lanSsh.title'), 'SSH'],
         agents: [t('localFeatures.model'), t('localFeatures.effort'), t('localFeatures.permission'), 'Claude Code', 'Codex'],
         marketplace: [t('lmc.settings.marketplace'), 'MCP', 'Skills', 'Workflows', 'Nowledge Mem', 'nmem', 'DingTalk', '钉钉', '云效', 'Figma', 'GitHub'],
         account: [
@@ -222,7 +225,11 @@ export function LmcSettingsDialog({
             'GitHub',
         ],
     };
-    const visible = LMC_SETTINGS_SECTIONS.filter((s) => [s.label, s.keywords, ...terms[s.key]].some(text => text.toLowerCase().includes(q)));
+    const sectionLabel = (item: (typeof LMC_SETTINGS_SECTIONS)[number]) =>
+        item.key === 'devices' && !canManageDevices ? t('lmc.devices.section') : item.label;
+    const sectionKeywords = (item: (typeof LMC_SETTINGS_SECTIONS)[number]) =>
+        item.key === 'devices' && !canManageDevices ? `${t('lmc.lanSsh.title')} SSH` : item.keywords;
+    const visible = LMC_SETTINGS_SECTIONS.filter((s) => [sectionLabel(s), sectionKeywords(s), ...terms[s.key]].some(text => text.toLowerCase().includes(q)));
     const current = LMC_SETTINGS_SECTIONS.find((s) => s.key === section)!;
     const close = React.useCallback(() => onClose?.(), [onClose]);
     const pushSubpage = React.useCallback((entry: SettingsSubpageInput) => {
@@ -403,8 +410,8 @@ export function LmcSettingsDialog({
                 <Pressable accessibilityRole="button" onPress={() => select(item.key)} style={({ pressed }) => [styles.result, Platform.OS !== 'web' && pressed && { opacity: 0.6 }]}>
                     <YulorIcon name={item.icon} size={18} color={theme.colors.text} />
                     <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={styles.navLabel}>{item.label}</Text>
-                        <Text style={styles.resultHint}>{terms[item.key].filter(text => text.toLowerCase().includes(q)).join(' · ') || item.keywords}</Text>
+                        <Text style={styles.navLabel}>{sectionLabel(item)}</Text>
+                        <Text style={styles.resultHint}>{terms[item.key].filter(text => text.toLowerCase().includes(q)).join(' · ') || sectionKeywords(item)}</Text>
                     </View>
                     <YulorIcon name="chevron-right" size={15} color={theme.colors.textSecondary} />
                 </Pressable>
@@ -575,7 +582,7 @@ export function LmcSettingsDialog({
                                 </View>
                             ) : (
                                 <Text accessibilityRole="header" numberOfLines={1} style={styles.contentHeaderTitle}>
-                                    {q ? t('lmc.settings.search') : current.label}
+                                    {q ? t('lmc.settings.search') : sectionLabel(current)}
                                 </Text>
                             )}
                             {closeButtonNode}
@@ -595,8 +602,8 @@ export function LmcSettingsDialog({
                 <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>
                         {section === 'marketplace' && !q && !activeSubpage
-                            ? current.label
-                            : (paneScrolled && !q && !activeSubpage ? current.label : t('settings.title'))}
+                            ? sectionLabel(current)
+                            : (paneScrolled && !q && !activeSubpage ? sectionLabel(current) : t('settings.title'))}
                     </Text>
                 </View>
                 {closeButtonNode}
@@ -681,7 +688,7 @@ export function LmcSettingsDialog({
                                     : (paneScrolled ? { height: 0, overflow: 'hidden', opacity: 0 } : undefined),
                             ]}
                         >
-                            <Text accessibilityRole="header" style={styles.paneLargeTitle}>{current.label}</Text>
+                            <Text accessibilityRole="header" style={styles.paneLargeTitle}>{sectionLabel(current)}</Text>
                         </View>
                     ) : null}
                     {mountedPaneNode}

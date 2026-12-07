@@ -7,9 +7,10 @@ import { Typography } from '@/constants/Typography';
 import { RoundButton } from '@/components/RoundButton';
 import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useAllMachines } from '@/sync/storage';
+import { useAllMachines, useSharedMachines } from '@/sync/storage';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { collectMachineChoices } from '@/sync/machineChoices';
 import { useOfflineMachineTroubleshooting } from '@/hooks/useOfflineMachineTroubleshooting';
 import { OnboardingWorkbench } from '@/components/lmc/OnboardingWorkbench';
@@ -157,8 +158,13 @@ export function EmptyMainScreen({
     const styles = stylesheet;
     const router = useRouter();
     const machines = useAllMachines({ includeOffline: true });
+    const sharedMachines = useSharedMachines({ includeOffline: true });
+    const currentAccount = useCurrentLmcAccount();
+    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
+    const zh = isChineseLanguage(getCurrentLanguage());
     const machineChoices = React.useMemo(() => collectMachineChoices(machines), [machines]);
-    const hasOnlineMachines = machineChoices.some((machine) => machine.online);
+    const hasOnlineMachines = machineChoices.some((machine) => machine.online) || sharedMachines.some((machine) => machine.active);
+    const hasAnyMachines = machineChoices.length > 0 || sharedMachines.length > 0;
     const troubleshoot = useOfflineMachineTroubleshooting(machineChoices);
     const showArchivedAction = hasArchivedSessions && onShowArchived ? (
         <Pressable
@@ -188,7 +194,7 @@ export function EmptyMainScreen({
         }
     }, [connectWithUrl]);
 
-    if (machineChoices.length > 0) {
+    if (hasAnyMachines) {
         if (hasOnlineMachines) {
             return (
                 <View style={styles.container}>
@@ -208,8 +214,29 @@ export function EmptyMainScreen({
             <View style={styles.container}>
                 <Ionicons name="cloud-offline-outline" size={56} color={theme.colors.textSecondary} style={styles.stateIcon} />
                 <Text style={styles.stateTitle}>{title}</Text>
-                <Text style={styles.stateDescription}>{t('lmc.empty.deviceHint')}</Text>
-                <RoundButton title={t('lmc.empty.checkConnection')} size="large" onPress={troubleshoot} />
+                <Text style={styles.stateDescription}>
+                    {canManageDevices
+                        ? t('lmc.empty.deviceHint')
+                        : (zh ? '共享执行设备当前离线，请稍后再试或联系管理员检查。' : 'Shared execution devices are currently offline. Please try again later or contact your administrator.')}
+                </Text>
+                {canManageDevices && (
+                    <RoundButton title={t('lmc.empty.checkConnection')} size="large" onPress={troubleshoot} />
+                )}
+                {showArchivedAction}
+            </View>
+        );
+    }
+
+    if (!canManageDevices) {
+        return (
+            <View style={styles.container}>
+                <Ionicons name="laptop-outline" size={56} color={theme.colors.textSecondary} style={styles.stateIcon} />
+                <Text style={styles.stateTitle}>{zh ? '暂无可用设备' : 'No devices available'}</Text>
+                <Text style={styles.stateDescription}>
+                    {zh
+                        ? '当前账号尚未分配共享执行设备，请联系管理员在成员设置中为你开启设备权限。'
+                        : 'No shared execution devices are assigned to your account yet. Ask an administrator to grant access.'}
+                </Text>
                 {showArchivedAction}
             </View>
         );

@@ -16,6 +16,7 @@ const {
     mockMachines,
     mockSessions,
     mockLanguage,
+    mockCurrentAccount,
 } = vi.hoisted(() => ({
     modalShow: vi.fn(),
     routerPush: vi.fn(),
@@ -65,6 +66,9 @@ const {
         },
     ] as any[],
     mockLanguage: { current: 'zh-Hans' as string },
+    mockCurrentAccount: {
+        current: { isAdmin: true, role: 'admin' as 'admin' | 'member' | null, showQuota: true, effectivePolicy: null as any },
+    },
 }));
 
 vi.mock('react-native', () => ({
@@ -206,7 +210,7 @@ vi.mock('@/brand', () => ({
 }));
 vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('@/sync/adminSharingOverview', () => ({
-    useCurrentLmcAccount: () => ({ isAdmin: true, role: 'admin', showQuota: true, effectivePolicy: null }),
+    useCurrentLmcAccount: () => mockCurrentAccount.current,
 }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example.com' }));
 vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn(), connectService: vi.fn() }));
@@ -254,6 +258,10 @@ vi.mock('@/sync/apiAccounts', () => ({
     putSharing: putSharingMock,
     getOnboardingDefaults: vi.fn().mockResolvedValue(null),
     updateOnboardingDefaults: vi.fn().mockResolvedValue(null),
+    fetchSharedMachines: vi.fn().mockResolvedValue({ machines: [] }),
+    fetchMachineLanSshStatus: vi.fn().mockResolvedValue({ publicKey: '', devices: [] }),
+    testAndSaveMachineLanSsh: vi.fn().mockResolvedValue({ ok: true, devices: [] }),
+    removeMachineLanSsh: vi.fn().mockResolvedValue({ devices: [] }),
 }));
 vi.mock('@/text', () => ({
     SUPPORTED_LANGUAGES: {
@@ -318,8 +326,14 @@ vi.mock('@/text', () => ({
             'lmc.about.developerMode': '开发者模式',
             'lmc.about.developerModeSubtitle': '',
             'lmc.devices.section': '设备',
+            'lmc.devices.none': '还没有设备',
+            'lmc.devices.noneHint': '在 Mac 上运行 lmc daemon start 登录，就会出现在这里',
             'lmc.devices.detail': '设备详情',
             'lmc.devices.stopDaemon': '停止守护进程',
+            'lmc.lanSsh.title': '个人局域网设备（SSH 免密）',
+            'lmc.lanSsh.entrySubtitle': '3 步完成免密配置，让宿主机 Agent 安全 SSH 访问你的个人电脑',
+            'lmc.account.connectDevice': '连接设备',
+            'lmc.account.quickConnectTitle': '复制快捷接入命令',
             'lmc.account.sharingSection': '共享与成员',
             'lmc.account.mySharing': '我的共享',
             'lmc.account.mySharingSubtitle': '',
@@ -344,6 +358,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mockLanguage.current = 'zh-Hans';
+        mockCurrentAccount.current = { isAdmin: true, role: 'admin', showQuota: true, effectivePolicy: null };
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.stubGlobal(
             'fetch',
@@ -679,6 +694,70 @@ describe('LmcSettingsDialog single-window navigation', () => {
             expect(paneTexts).not.toContain('关于');
             await act(async () => tree.unmount());
         }
+        vi.unstubAllGlobals();
+    });
+
+    it('restricts the Devices settings pane to LAN SSH only for regular members without pairing or onboarding prompts', async () => {
+        mockCurrentAccount.current = { isAdmin: false, role: 'member', showQuota: false, effectivePolicy: null };
+        const onClose = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LmcSettingsDialog, { section: 'devices', onClose }));
+        });
+
+        // Header shows plain "设备" rather than "设备与 Agent 升级"
+        const headers = tree.root
+            .findAllByProps({ accessibilityRole: 'header' })
+            .map((n: any) => n.children.join(''));
+        expect(headers).toContain('设备');
+        expect(headers).not.toContain('设备与 Agent 升级');
+
+        // No management header, pairing/setup buttons, owned machine cards, or host network entry
+        expect(tree.root.findAllByProps({ testID: 'devices-management-header' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'devices-open-setup-guide' })).toHaveLength(0);
+
+        const rootPaneItems = tree.root
+            .findByProps({ testID: 'settings-root-pane' })
+            .findAllByType('Item');
+        const itemTitles = rootPaneItems.map((n: any) => n.props.title);
+        expect(itemTitles).toEqual(['个人局域网设备（SSH 免密）']);
+
+        // Pressing the SSH entry opens LanSshGuideDialog in-place inside Settings
+        expect(tree.root.findByProps({ testID: 'devices-lan-ssh-section' })).toBeDefined();
+        const sshItem = rootPaneItems[0];
+        await act(async () => {
+            sshItem.props.onPress();
+            await Promise.resolve();
+        });
+        expect(modalShow).not.toHaveBeenCalled();
+        expect(tree.root.findByProps({ testID: 'settings-subpage-header' })).toBeDefined();
+
+        // Back to Devices root, verify search matches SSH but not admin-only "升级"
+        await act(async () => {
+            tree.root.findByProps({ testID: 'settings-back-button' }).props.onPress();
+        });
+        const searchInput = tree.root.findByType('TextInput');
+        await act(async () => {
+            searchInput.props.onChangeText('SSH');
+        });
+        const sshSearchTexts = tree.root
+            .findByProps({ testID: 'settings-pane' })
+            .findAllByType('Text')
+            .map((n: any) => n.children.join(''));
+        expect(sshSearchTexts).toContain('设备');
+        expect(sshSearchTexts).not.toContain('设备与 Agent 升级');
+
+        await act(async () => {
+            searchInput.props.onChangeText('升级');
+        });
+        const upgradeSearchTexts = tree.root
+            .findByProps({ testID: 'settings-pane' })
+            .findAllByType('Text')
+            .map((n: any) => n.children.join(''));
+        expect(upgradeSearchTexts).not.toContain('设备');
+        expect(upgradeSearchTexts).not.toContain('设备与 Agent 升级');
+
+        await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });
 });

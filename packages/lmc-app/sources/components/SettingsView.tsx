@@ -11,6 +11,7 @@ import { Typography } from '@/constants/Typography';
 import { Avatar } from '@/components/Avatar';
 import { openExternalUrl } from '@/utils/openExternalUrl';
 import { useAllMachines, useProfile } from '@/sync/storage';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { getServerUrl } from '@/sync/serverConfig';
 import { machineAgentVersion, machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
@@ -45,16 +46,20 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
     const { theme } = useUnistyles();
     const profile = useProfile();
     const machines = useAllMachines({ includeOffline: true });
+    const currentAccount = useCurrentLmcAccount();
+    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
 
     const subtitles: Record<LmcSettingsSection, string | undefined> = {
         general: t('lmc.settings.generalSubtitle'),
         appearance: t('lmc.settings.appearanceSubtitle'),
         conversation: t('lmc.settings.conversationSubtitle'),
-        devices: machines.length === 0
-            ? t('lmc.settings.noDevices')
-            : machines
-                .map((machine) => `${machineDisplayName(machine, machine.id.slice(0, 8))}${machineAgentVersion(machine) ? ' ' + machineAgentVersion(machine) : ''}${machine.active ? '' : t('lmc.settings.offlineSuffix')}`)
-                .join(' · '),
+        devices: !canManageDevices
+            ? t('lmc.lanSsh.title')
+            : machines.length === 0
+                ? t('lmc.settings.noDevices')
+                : machines
+                    .map((machine) => `${machineDisplayName(machine, machine.id.slice(0, 8))}${machineAgentVersion(machine) ? ' ' + machineAgentVersion(machine) : ''}${machine.active ? '' : t('lmc.settings.offlineSuffix')}`)
+                    .join(' · '),
         agents: t('lmc.settings.agentsSubtitle'),
         marketplace: 'MCP · Skills · Workflows',
         account: getServerUrl(),
@@ -83,7 +88,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                 {LMC_SETTINGS_SECTIONS.map((section) => (
                     <Item
                         key={section.key}
-                        title={section.label}
+                        title={section.key === 'devices' && !canManageDevices ? t('lmc.devices.section') : section.label}
                         subtitle={subtitles[section.key]}
                         subtitleLines={1}
                         icon={<YulorIcon name={section.icon} size={20} color={theme.colors.textSecondary} />}

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.3 — Admin Member Remarks in Parentheses & Compact Non-Wrapping Setup Buttons",
+  "latestTitle": "Yulor 2.2.4 — Streamline Member Device Settings to Passwordless SSH Only",
   "entries": [
+    {
+      "title": "Yulor 2.2.4 — Streamline Member Device Settings to Passwordless SSH Only",
+      "summary": "2026-12-07 · Simplified the Devices settings pane and empty state for regular member accounts by hiding admin-only pairing actions, quick-connect commands, setup guide triggers, and owned-agent upgrade panels so members see only Personal LAN Devices (Passwordless SSH).",
+      "markdown": "- **Member Device Settings Limited to SSH**: Regular members opening Settings -> Devices no longer see the host online summary card, Connect a device, Copy quick-connect command, Setup Guide, or the empty owned-device daemon hint; only Personal LAN Devices (Passwordless SSH) is shown, and the pane heading, mobile subtitle, and settings search terms align to Devices / SSH.\n- **Prevent Member Empty State from Showing Admin Onboarding**: Updated `EmptyMainScreen` and `SessionsListWrapper` to account for shared machines and member roles so regular members with zero sessions go straight to starting a new session on shared devices or see a clear message to contact an administrator instead of the admin 0-to-1 agent setup workbench."
+    },
     {
       "title": "Yulor 2.2.3 — Admin Member Remarks in Parentheses & Compact Non-Wrapping Setup Buttons",
       "summary": "2026-12-07 · Added admin-only member remarks displayed in parentheses right after usernames (`username (note)`) across Members, sidebar session groups, and sharing pickers without signing members out; tightened all setup wizard and onboarding buttons into concise single-line labels.",

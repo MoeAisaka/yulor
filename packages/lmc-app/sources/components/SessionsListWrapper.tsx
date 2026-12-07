@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SessionsList } from './SessionsList';
 import { EmptyMainScreen } from './EmptyMainScreen';
 import { useHasArchivedSessions, useVisibleSessionListViewData } from '@/hooks/useVisibleSessionListViewData';
-import { useAllMachines, useSettingMutable } from '@/sync/storage';
+import { useAllMachines, useSettingMutable, useSharedMachines } from '@/sync/storage';
 import { collectMachineChoices } from '@/sync/machineChoices';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -52,8 +52,9 @@ export const SessionsListWrapper = React.memo(({
     const sessionListViewData = useVisibleSessionListViewData();
     const hasArchivedSessions = useHasArchivedSessions();
     const machines = useAllMachines({ includeOffline: true });
+    const sharedMachines = useSharedMachines({ includeOffline: true });
     const machineChoices = React.useMemo(() => collectMachineChoices(machines), [machines]);
-    const hasOnlineMachines = machineChoices.some((machine) => machine.online);
+    const hasOnlineMachines = machineChoices.some((machine) => machine.online) || sharedMachines.some((machine) => machine.active);
     const [, setHideArchivedSessions] = useSettingMutable('hideInactiveSessions');
     const styles = stylesheet;
 
