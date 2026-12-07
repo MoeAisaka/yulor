@@ -1,16 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { buildLanSshSetupScript } from './lanSshScript';
+import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from './lanSshScript';
 
 describe('buildLanSshSetupScript', () => {
     const sampleKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyBlob1234567890 yulor-alice';
 
-    it('builds Windows PowerShell script supporting both admin and standard authorized_keys with icacls', () => {
+    it('builds Windows PowerShell script supporting both admin and standard authorized_keys with locale-safe icacls SIDs', () => {
         const script = buildLanSshSetupScript(sampleKey, 'windows');
         expect(script).toContain('OpenSSH.Server~~~~0.0.1.0');
         expect(script).toContain('administrators_authorized_keys');
         expect(script).toContain('icacls.exe');
+        expect(script).toContain('*S-1-5-32-544:F');
+        expect(script).toContain('*S-1-5-18:F');
         expect(script).toContain(sampleKey);
         expect(script).toContain('$env:USERNAME');
+    });
+
+    it('wraps Windows script into a CMD/PowerShell-safe single-line EncodedCommand', () => {
+        const cmd = buildLanSshWindowsCmdCommand(sampleKey);
+        expect(cmd.startsWith('powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ')).toBe(true);
+        const b64 = cmd.slice(cmd.lastIndexOf(' ') + 1);
+        const decoded = Buffer.from(b64, 'base64').toString('utf16le');
+        expect(decoded).toBe(buildLanSshSetupScript(sampleKey, 'windows'));
+        expect(buildLanSshWindowsCmdCommand('   ')).toBe('');
     });
 
     it('builds macOS and Linux scripts with strict permissions and rejects dirty/injected keys', () => {

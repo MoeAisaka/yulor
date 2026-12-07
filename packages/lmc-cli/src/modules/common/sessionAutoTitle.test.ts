@@ -13,6 +13,8 @@ describe('shouldAutoTitleSession', () => {
         expect(shouldAutoTitleSession({})).toBe(true);
         expect(shouldAutoTitleSession({ summary: { text: '   ', updatedAt: 1 } })).toBe(true);
         expect(shouldAutoTitleSession({ name: '   ' })).toBe(true);
+        expect(shouldAutoTitleSession({ name: '新对话' })).toBe(true);
+        expect(shouldAutoTitleSession({ name: 'New chat' })).toBe(true);
     });
 
     it('skips sessions that already have a title or preset name', () => {

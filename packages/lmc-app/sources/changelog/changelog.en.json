@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.4 — Streamline Member Device Settings to Passwordless SSH Only",
+  "latestTitle": "Yulor 2.2.5 — Fix Shared-Session First-Turn Auto-Rename, Dashboard Member Remarks & Windows CMD/PowerShell Setup",
   "entries": [
+    {
+      "title": "Yulor 2.2.5 — Fix Shared-Session First-Turn Auto-Rename, Dashboard Member Remarks & Windows CMD/PowerShell Setup",
+      "summary": "2026-12-07 · Fixed first-turn auto-titling being skipped on shared-device sessions caused by pre-populating a placeholder `metadata.name`; added admin member remarks (`username (note)`) to the team analytics dashboard and governance dialogs; upgraded Windows onboarding and LAN SSH scripts for seamless CMD and PowerShell execution.",
+      "markdown": "- **Fix Shared-Session First-Turn Auto-Rename**: Stopped `deviceRuns` from hardcoding a placeholder `metadata.name` on untitled shared-device sessions (so the UI localizes the fallback cleanly and all three engines — Claude Code, OpenAI Codex, and Antigravity — trigger first-turn auto-titling immediately), and added defensive placeholder-name checks in CLI `shouldAutoTitleSession`.\n- **Show Admin Member Remarks in Team Analytics Dashboard**: Returned `adminNote` from admin-only `/v2/usage/team-breakdown` and wired `TeamUserAnalyticsSection` and `MemberGovernanceEditor` to display `username (note)` across both active and disabled member rows.\n- **Foolproof Windows CMD & PowerShell Setup**: Updated Windows Agent install commands in `OnboardingWorkbench` and `docs/setup-wizard.html` to a `$`-free `powershell -NoProfile -ExecutionPolicy Bypass -Command ...` one-liner verified in both CMD and PowerShell; hardened Windows LAN SSH setup scripts with locale-independent SIDs (`*S-1-5-32-544:F`, `*S-1-5-18:F`), an administrator privilege precheck, a clear PowerShell notice, and a one-click **CMD one-liner** button."
+    },
     {
       "title": "Yulor 2.2.4 — Streamline Member Device Settings to Passwordless SSH Only",
       "summary": "2026-12-07 · Simplified the Devices settings pane and empty state for regular member accounts by hiding admin-only pairing actions, quick-connect commands, setup guide triggers, and owned-agent upgrade panels so members see only Personal LAN Devices (Passwordless SSH).",

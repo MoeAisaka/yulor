@@ -6,6 +6,7 @@ import { inTx } from '@/storage/inTx';
 import type { Fastify } from './types';
 import type { ClientConnection } from '@/app/events/eventRouter';
 import { getUserTelemetrySnapshot } from '@/lmc/access/userTelemetry';
+import { memberPolicyStore } from '@/lmc/access/memberPolicies';
 
 export function mergeUsage(previous: UsageRecord, incoming: UsageRecord): UsageRecord {
     // Codex records are immutable cumulative deltas; replay may have a different
@@ -72,6 +73,7 @@ export function usageAnalyticsHandler(userId: string, connection: ClientConnecti
 export interface TeamUserUsageRow {
     accountId: string;
     username: string;
+    adminNote?: string;
     role: string;
     enabled: boolean;
     totals: {
@@ -362,6 +364,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         }
 
         const now = Date.now();
+        const adminNotesByAccount = memberPolicyStore.listAdminNotes(accounts.map((acc) => acc.id));
         const users: TeamUserUsageRow[] = accounts.map((acc) => {
             const st = byAccount.get(acc.id) ?? makeEmpty();
             const telemetry = getUserTelemetrySnapshot(acc.id, now);
@@ -371,9 +374,11 @@ export function usageAnalyticsRoutes(app: Fastify) {
             }
             const attachmentBytes = attachBytesByAccount.get(acc.id) ?? 0;
             const totalRequests = Math.max(st.requests, telemetry.liveRequestCount);
+            const adminNote = adminNotesByAccount[acc.id];
             return {
                 accountId: acc.id,
                 username: acc.username ?? acc.id.slice(-8),
+                ...(adminNote ? { adminNote } : {}),
                 role: acc.role,
                 enabled: acc.enabled,
                 totals: {

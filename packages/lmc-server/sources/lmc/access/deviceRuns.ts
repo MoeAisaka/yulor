@@ -518,12 +518,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     };
                     const now = Date.now();
                     const trimmedTitle = input.title?.trim();
+                    const normalizedTitle = trimmedTitle ? trimmedTitle.slice(0, 120) : undefined;
                     const metadata = {
-                        name: trimmedTitle || '新对话',
+                        ...(normalizedTitle ? { name: normalizedTitle, summary: { text: normalizedTitle, updatedAt: now } } : {}),
                         flavor: input.engine,
                         machineId,
                         sharedDevice: true,
-                        ...(trimmedTitle ? { summary: { text: trimmedTitle.slice(0, 120), updatedAt: now } } : {}),
                         ...(input.hubSessionId ? {
                             orchestration: {
                                 role: 'worker',

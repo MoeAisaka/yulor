@@ -86,12 +86,14 @@ describe('OnboardingWorkbench (0-to-1 guided setup)', () => {
         expect(cmdText()).toContain('https://yulor.example.com');
         expect(cmdText()).toContain('install.sh');
 
-        // Switch to Windows PowerShell tab
+        // Switch to Windows tab (CMD + PowerShell universal one-liner)
         await act(async () => {
             tree.root.findByProps({ testID: 'onboarding-os-windows' }).props.onPress();
         });
+        expect(cmdText()).toContain('powershell -NoProfile -ExecutionPolicy Bypass -Command');
         expect(cmdText()).toContain('install.ps1');
         expect(cmdText()).toContain('https://yulor.example.com');
+        expect(cmdText()).not.toContain('$env:');
 
         // Copy install command
         await act(async () => {

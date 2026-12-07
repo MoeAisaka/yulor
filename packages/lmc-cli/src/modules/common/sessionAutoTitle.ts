@@ -7,11 +7,25 @@ export interface ShouldAutoTitleOptions {
     inheritedHandoff?: boolean;
 }
 
+const UNTITLED_PLACEHOLDER_NAMES = new Set([
+    '新对话',
+    '新会话',
+    'new chat',
+    'new session',
+    'untitled',
+]);
+
+function isMeaningfulPresetName(raw: string | null | undefined): boolean {
+    const trimmed = raw?.trim();
+    if (!trimmed) return false;
+    return !UNTITLED_PLACEHOLDER_NAMES.has(trimmed.toLowerCase());
+}
+
 /**
  * Determine whether a session is eligible for one-time automatic naming on its first turn.
  *
  * Eligible ONLY when:
- * - The session does not already have a summary title (`metadata.summary.text`) or pre-set name (`metadata.name`)
+ * - The session does not already have a summary title (`metadata.summary.text`) or meaningful pre-set name (`metadata.name`, ignoring untitled placeholders like `新对话` / `New chat`)
  * - The session is not a bound worker (`orchestration.role === 'worker'`)
  * - The session is not an ephemeral side chat (`isSideChat === true`)
  * - The session is not resuming an existing conversation/thread or taking over an engine handoff
@@ -29,7 +43,7 @@ export function shouldAutoTitleSession(
     if (metadata.summary?.text?.trim()) {
         return false;
     }
-    if (metadata.name?.trim()) {
+    if (isMeaningfulPresetName(metadata.name)) {
         return false;
     }
     if (metadata.orchestration?.role === 'worker') {

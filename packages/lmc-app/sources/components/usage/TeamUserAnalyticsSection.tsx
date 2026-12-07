@@ -9,6 +9,8 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { compactTokens, type UsageTimeRange } from '@/sync/usageAnalytics';
 import { fetchTeamUsageBreakdown, type TeamUserUsageRow } from '@/sync/apiUsage';
+import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
+import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { t } from '@/text';
 
 const ENGINE_COLORS: Record<string, string> = {
@@ -60,6 +62,7 @@ export function TeamUserAnalyticsSection({
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const sharingOverview = useAdminSharingOverview(0);
     const [users, setUsers] = React.useState<TeamUserUsageRow[]>([]);
     const [loading, setLoading] = React.useState<boolean>(true);
     const [error, setError] = React.useState<string>('');
@@ -121,6 +124,8 @@ export function TeamUserAnalyticsSection({
                 const maxHourReq = Math.max(1, ...user.hourlyActivity.map((h) => h.requests));
                 const maxHourTok = Math.max(1, ...user.hourlyActivity.map((h) => h.tokens));
                 const tokenSharePct = Math.min(100, (user.totals.totalTokens / maxTeamTokens) * 100);
+                const liveMemberLabel = sharingOverview.loaded ? sharingOverview.memberNameById[user.accountId] : undefined;
+                const displayUsername = liveMemberLabel || formatMemberUsernameWithNote(user.username, user.adminNote);
 
                 return (
                     <View
@@ -149,7 +154,7 @@ export function TeamUserAnalyticsSection({
                                         color={theme.colors.textSecondary}
                                     />
                                     <Text style={{ fontSize: 14, fontWeight: '600', color: theme.colors.text }}>
-                                        {user.username}
+                                        {displayUsername}
                                     </Text>
                                     <View
                                         style={{

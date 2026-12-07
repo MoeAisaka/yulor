@@ -40,7 +40,8 @@ export interface OnboardingWorkbenchProps {
 
 function buildAgentInstallCommand(osTab: AgentOsTab, origin: string): string {
     if (osTab === 'windows') {
-        return `$env:YULOR_CONNECT="${origin}"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex`;
+        const safeOrigin = origin.replace(/'/g, "''");
+        return `powershell -NoProfile -ExecutionPolicy Bypass -Command "[Environment]::SetEnvironmentVariable('YULOR_CONNECT','${safeOrigin}'); irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex"`;
     }
     return `curl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect ${origin}`;
 }
@@ -424,9 +425,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                         </Text>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                             <Text style={{ fontSize: 11.5, color: '#94A3B8' }}>
-                                {zh
-                                    ? '已安装 Yulor CLI？可直接运行 `yulor setup` 启动交互式引导与开机自启配置。'
-                                    : 'Already installed? Run `yulor setup` for guided pairing, CLI check & boot autostart.'}
+                                {osTab === 'windows'
+                                    ? (zh
+                                        ? 'PowerShell / CMD 均可直接粘贴运行；已安装 CLI 可运行 `yulor setup` 启动交互式引导。'
+                                        : 'Works in both PowerShell and CMD; already installed? Run `yulor setup` for guided setup.')
+                                    : (zh
+                                        ? '已安装 Yulor CLI？可直接运行 `yulor setup` 启动交互式引导与开机自启配置。'
+                                        : 'Already installed? Run `yulor setup` for guided pairing, CLI check & boot autostart.')}
                             </Text>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                 <Pressable

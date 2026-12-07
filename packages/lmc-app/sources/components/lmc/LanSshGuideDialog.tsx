@@ -19,7 +19,7 @@ import {
 import { useAllMachines } from '@/sync/storage';
 import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
-import { buildLanSshSetupScript } from '@/utils/lmc/lanSshScript';
+import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from '@/utils/lmc/lanSshScript';
 import { lmcSurfaceBorder } from './elevation';
 import { lmcColors } from './lmcColors';
 import { UtilityDialog } from './UtilityDialog';
@@ -97,6 +97,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     targetOsRef.current = targetOs;
     const [copiedKey, setCopiedKey] = React.useState(false);
     const [copiedScript, setCopiedScript] = React.useState(false);
+    const [copiedCmdOneLiner, setCopiedCmdOneLiner] = React.useState(false);
 
     const [drafts, setDrafts] = React.useState<LanSshDraftRow[]>(() => [makeDraftRow('my-pc', 'windows')]);
     const scrollRef = React.useRef<ScrollView | null>(null);
@@ -208,13 +209,20 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         () => buildLanSshSetupScript(sshStatus?.publicKey ?? '', targetOs),
         [sshStatus?.publicKey, targetOs],
     );
+    const windowsCmdOneLiner = React.useMemo(
+        () => (targetOs === 'windows' ? buildLanSshWindowsCmdCommand(sshStatus?.publicKey ?? '') : ''),
+        [sshStatus?.publicKey, targetOs],
+    );
 
-    const handleCopy = async (text: string, kind: 'key' | 'script') => {
+    const handleCopy = async (text: string, kind: 'key' | 'script' | 'cmd') => {
         if (!text) return;
         await Clipboard.setStringAsync(text);
         if (kind === 'key') {
             setCopiedKey(true);
             setTimeout(() => setCopiedKey(false), 1800);
+        } else if (kind === 'cmd') {
+            setCopiedCmdOneLiner(true);
+            setTimeout(() => setCopiedCmdOneLiner(false), 1800);
         } else {
             setCopiedScript(true);
             setTimeout(() => setCopiedScript(false), 1800);
@@ -714,28 +722,101 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                     );
                                 })}
                             </View>
-                            <Pressable
-                                onPress={() => void handleCopy(setupScript, 'script')}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
+                                    <Pressable
+                                        onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 5,
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 6,
+                                            borderRadius: 7,
+                                            borderWidth: 1,
+                                            borderColor: copiedCmdOneLiner ? '#16A34A' : theme.colors.divider,
+                                            backgroundColor: copiedCmdOneLiner ? '#16A34A' : theme.colors.surfaceHigh,
+                                            flexShrink: 0,
+                                        }}
+                                    >
+                                        <Ionicons
+                                            name={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
+                                            size={14}
+                                            color={copiedCmdOneLiner ? '#FFFFFF' : theme.colors.text}
+                                        />
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{
+                                                fontSize: 12.5,
+                                                fontWeight: '600',
+                                                color: copiedCmdOneLiner ? '#FFFFFF' : theme.colors.text,
+                                                ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
+                                            }}
+                                        >
+                                            {copiedCmdOneLiner ? t('common.copied') : (zh ? 'CMD 通用命令' : 'CMD one-liner')}
+                                        </Text>
+                                    </Pressable>
+                                )}
+                                <Pressable
+                                    onPress={() => void handleCopy(setupScript, 'script')}
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 5,
+                                        paddingHorizontal: 11,
+                                        paddingVertical: 6,
+                                        borderRadius: 7,
+                                        backgroundColor: copiedScript ? '#16A34A' : brandInk,
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    <Ionicons
+                                        name={copiedScript ? 'checkmark-outline' : 'copy-outline'}
+                                        size={14}
+                                        color="#FFFFFF"
+                                    />
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{
+                                            fontSize: 12.5,
+                                            fontWeight: '600',
+                                            color: '#FFFFFF',
+                                            ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
+                                        }}
+                                    >
+                                        {copiedScript ? t('common.copied') : t('lmc.lanSsh.copyCommand')}
+                                    </Text>
+                                </Pressable>
+                            </View>
+                        </View>
+
+                        {targetOs === 'windows' && (
+                            <View
                                 style={{
                                     flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 5,
-                                    paddingHorizontal: 11,
-                                    paddingVertical: 6,
-                                    borderRadius: 7,
-                                    backgroundColor: copiedScript ? '#16A34A' : brandInk,
+                                    alignItems: 'flex-start',
+                                    gap: 7,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 8,
+                                    borderRadius: 8,
+                                    backgroundColor: theme.dark ? 'rgba(245, 158, 11, 0.14)' : 'rgba(245, 158, 11, 0.10)',
+                                    borderWidth: 1,
+                                    borderColor: theme.dark ? 'rgba(245, 158, 11, 0.35)' : 'rgba(217, 119, 6, 0.30)',
                                 }}
                             >
                                 <Ionicons
-                                    name={copiedScript ? 'checkmark-outline' : 'copy-outline'}
-                                    size={14}
-                                    color="#FFFFFF"
+                                    name="warning-outline"
+                                    size={15}
+                                    color={theme.dark ? '#FBBF24' : '#B45309'}
+                                    style={{ marginTop: 1.5 }}
                                 />
-                                <Text style={{ fontSize: 12.5, fontWeight: '600', color: '#FFFFFF' }}>
-                                    {copiedScript ? t('common.copied') : t('lmc.lanSsh.copyCommand')}
+                                <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: theme.dark ? '#FDE68A' : '#92400E' }}>
+                                    {zh
+                                        ? '请以「管理员身份」打开 PowerShell 粘贴下方多行脚本（不要直接粘贴到 CMD 命令提示符）：右键开始菜单 → 终端(管理员) / Windows PowerShell(管理员)。若使用管理员 CMD，请点上方「CMD 通用命令」一键复制。'
+                                        : 'Run the script below in an Administrator PowerShell (do not paste multi-line PowerShell directly into CMD): Right-click Start -> Terminal (Admin) or Windows PowerShell (Admin). If using Admin CMD, click "CMD one-liner" above instead.'}
                                 </Text>
-                            </Pressable>
-                        </View>
+                            </View>
+                        )}
 
                         <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, lineHeight: 18 }}>
                             {targetOs === 'windows'

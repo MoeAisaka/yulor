@@ -642,7 +642,8 @@ volumes:
       cmdText = `# 方式 A（推荐）：交互式傻瓜部署向导 / Interactive Guided Setup Wizard:\ncurl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/setup.sh | sh -s -- --lang ${state.lang}\n\n# 方式 B：按当前选项一行静默部署 / Non-Interactive One-Liner:\ncurl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/scripts/quick-start.sh | sh -s -- ${flags.join(' ')}`;
     }
 
-    const agentText = `# 1) macOS / Linux 开发机（自动安装 CLI、配对、启后台守护并做 AI CLI 就绪体检）：\ncurl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect ${cfg.origin}\n\n# 2) Windows 开发机 (PowerShell)：\n$env:YULOR_CONNECT="${cfg.origin}"; irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex\n\n# 3) 或者在装好后运行全交互式 Agent 引导（含开机自启配置）：\nyulor setup`;
+    const safeOriginPs = String(cfg.origin || '').replace(/'/g, "''");
+    const agentText = `# 1) macOS / Linux 开发机（自动安装 CLI、配对、启后台守护并做 AI CLI 就绪体检）：\ncurl -fsSL https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.sh | sh -s -- --connect ${cfg.origin}\n\n# 2) Windows 开发机（PowerShell / CMD 均可直接粘贴运行）：\npowershell -NoProfile -ExecutionPolicy Bypass -Command "[Environment]::SetEnvironmentVariable('YULOR_CONNECT','${safeOriginPs}'); irm https://raw.githubusercontent.com/MoeAisaka/yulor/main/install.ps1 | iex"\n\n# 3) 或者在装好后运行全交互式 Agent 引导（含开机自启配置）：\nyulor setup`;
 
     const setupUrl = cfg.needsToken
       ? `${cfg.origin}/?setup=${state.secrets.setupToken}&lang=${webLang}`

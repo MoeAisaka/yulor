@@ -20,6 +20,7 @@ import { Modal } from '@/modal';
 import { isMachineOnline } from '@/utils/machineUtils';
 import type { Machine } from '@/sync/storageTypes';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
+import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import {
     SHARED_ENGINE_LABELS,
@@ -184,7 +185,7 @@ export function MemberGovernanceEditor({
         const ok = await Modal.confirm(
             t('lmc.sharing.memberMigrateConfirmTitle'),
             t('lmc.sharing.memberMigrateConfirmBody', {
-                member: member.username ?? member.id,
+                member: formatMemberUsernameWithNote(member.username, member.adminNote, member.id),
                 source: srcName,
                 target: dstName,
             }),
@@ -783,7 +784,7 @@ export function MemberGovernanceEditor({
             {/* Managed Secrets & Capability Provisioning */}
             <MemberManagedSecretsSection
                 accountId={member.id}
-                displayName={member.username?.trim() || member.id}
+                displayName={formatMemberUsernameWithNote(member.username, member.adminNote, member.id)}
             />
 
             {/* Footer actions */}

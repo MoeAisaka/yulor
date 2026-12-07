@@ -135,6 +135,7 @@ export function calculateTotals(usage: UsageDataPoint[]): {
 export interface TeamUserUsageRow {
     accountId: string;
     username: string;
+    adminNote?: string;
     role: 'admin' | 'member';
     enabled: boolean;
     totals: {

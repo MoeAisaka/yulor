@@ -3,11 +3,16 @@ import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { UsageRecordSchema, type UsageRecord } from 'lmc-wire';
 const mocks = vi.hoisted(() => ({
-    session: { findFirst: vi.fn() }, machine: { findFirst: vi.fn() },
+    account: { findUnique: vi.fn(), findMany: vi.fn() },
+    session: { findFirst: vi.fn(), groupBy: vi.fn() },
+    machine: { findFirst: vi.fn() },
+    fileAsset: { findMany: vi.fn() },
     usageReport: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
+    listAdminNotes: vi.fn(),
 }));
 vi.mock('@/storage/db', () => ({ db: mocks }));
 vi.mock('@/storage/inTx', () => ({ inTx: (fn: any) => fn(mocks) }));
+vi.mock('@/lmc/access/memberPolicies', () => ({ memberPolicyStore: { listAdminNotes: mocks.listAdminNotes } }));
 import { mergeUsage, usageAnalyticsHandler, usageAnalyticsRoutes } from './usageAnalytics';
 const record: UsageRecord = { key: 'u2:claude:one', sessionId: 's1', machineId: 'm1', engine: 'claude', model: 'claude', occurredAt: 1791158400000, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 } };
 beforeEach(() => { vi.resetAllMocks(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); });
@@ -65,6 +70,33 @@ describe('usage storage contract', () => {
         expect(secondPage.json().nextCursor).toBeNull();
         expect(mocks.usageReport.findFirst).toHaveBeenCalledTimes(1);
         expect((await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end: start + 40 * 86400_000 } })).statusCode).toBe(400);
+        await app.close();
+    });
+
+    it('includes adminNote on admin team-breakdown rows for both active and disabled members', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'admin-1'; });
+        usageAnalyticsRoutes(app as any);
+
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.account.findMany.mockResolvedValueOnce([
+            { id: 'u-1', username: 'zhouzhenjie', role: 'member', enabled: true },
+            { id: 'u-2', username: 'disabled_user', role: 'member', enabled: false },
+        ]);
+        mocks.usageReport.findMany.mockResolvedValueOnce([]);
+        mocks.fileAsset.findMany.mockResolvedValueOnce([]);
+        mocks.session.groupBy.mockResolvedValueOnce([]);
+        mocks.listAdminNotes.mockReturnValueOnce({ 'u-1': '镇杰', 'u-2': '测试号' });
+
+        const start = record.occurredAt;
+        const end = start + 86400_000;
+        const res = await app.inject({ method: 'POST', url: '/v2/usage/team-breakdown', payload: { start, end } });
+        expect(res.statusCode).toBe(200);
+        const body = res.json();
+        expect(body.users).toEqual([
+            expect.objectContaining({ accountId: 'u-1', username: 'zhouzhenjie', adminNote: '镇杰' }),
+            expect.objectContaining({ accountId: 'u-2', username: 'disabled_user', adminNote: '测试号', enabled: false }),
+        ]);
         await app.close();
     });
 });

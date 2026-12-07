@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.4 — 成员视角设备设置精简为仅保留 SSH 免密配置",
+  "latestTitle": "Yulor 2.2.5 — 修复共享会话首次自动重命名、用量看板透出成员备注与 Windows CMD/PowerShell 兼容引导",
   "entries": [
+    {
+      "title": "Yulor 2.2.5 — 修复共享会话首次自动重命名、用量看板透出成员备注与 Windows CMD/PowerShell 兼容引导",
+      "summary": "2026-12-07 · 根治共享设备新建会话因默认写入 `metadata.name = '新对话'` 导致三引擎跳过首次自动重命名的缺陷；用量看板与成员治理页全面透出 `用户名（备注）`；将 Windows 接入命令与局域网 SSH 免密引导升级为 CMD/PowerShell 通用防呆方案。",
+      "markdown": "- **修复共享会话首次自动重命名未生效**：`deviceRuns` 在创建无标题共享会话时不再硬编码写入 `metadata.name = '新对话'`（由前端按语言兜底展示，避免命中 `shouldAutoTitleSession` 判重而跳过首次命名），同时在 CLI 侧防御性将常见占位标题视为未命名，覆盖 Claude Code / OpenAI Codex / Antigravity 全三引擎。\n- **用量看板与成员治理透出成员备注**：管理员专用 `/v2/usage/team-breakdown` 与前端 `TeamUserAnalyticsSection` 全面接入 `用户名（备注）`（覆盖在线与已停用成员并实时联动备注更新），同步补齐成员治理与托管凭据页的备注展示。\n- **Windows CMD / PowerShell 引导防呆升级**：将 Web 0→1 工作台与离线配置生成器的 Windows 接入命令升级为 `powershell -NoProfile -ExecutionPolicy Bypass -Command ...`（CMD 与 PowerShell 均可直接粘贴运行）；局域网免密 SSH 的 Windows 脚本改用跨语种通用 SID（`*S-1-5-32-544:F` / `*S-1-5-18:F`）、增加管理员权限前置检查与醒目 PowerShell 提醒，并配备一键「CMD 通用命令」复制按钮。"
+    },
     {
       "title": "Yulor 2.2.4 — 成员视角设备设置精简为仅保留 SSH 免密配置",
       "summary": "2026-12-07 · 收口普通成员账号下的「设置 → 设备」与空态页展示：移除面向管理员的设备在线统计、配对设备、快捷接入命令、接入向导与自有 Agent 守护进程管理入口，仅保留「个人局域网设备（SSH 免密）」，避免干扰成员日常使用。",
