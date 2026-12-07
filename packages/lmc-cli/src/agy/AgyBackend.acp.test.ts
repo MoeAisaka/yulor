@@ -5045,4 +5045,65 @@ describe('AgyBackend persistent ACP mode', () => {
     expect(outcomes.spoofExtra).toEqual({ outcome: 'selected', optionId: 'deny' });
     await backend.dispose();
   });
+
+  it('hibernates an idle warm ACP process while preserving conversationId and seamlessly resumes on next prompt', async () => {
+    let spawnCount = 0;
+    const methodsPerSpawn: string[][] = [];
+    const observedConvIds: string[] = [];
+    const spawnFn = ((() => {
+      const idx = spawnCount++;
+      const methods: string[] = [];
+      methodsPerSpawn.push(methods);
+      return createMockAcpProcess((msg, self) => {
+        if (typeof msg.method === 'string') methods.push(msg.method);
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-hibernate-conv') });
+        } else if (msg.method === 'session/resume') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload(msg.params.sessionId) });
+        } else if (msg.method === 'session/set_mode' || msg.method === 'session/set_model') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/prompt') {
+          self.send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply-${idx}` } },
+            },
+          });
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+          });
+        } else if (msg.method === 'session/close') {
+          setTimeout(() => self.emit('exit', 0, null), 10);
+        }
+      });
+    }) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: '/work',
+      permissionMode: 'default',
+      autonomousPollMs: 0,
+      onConversationId: (id) => observedConvIds.push(id),
+      spawnFn,
+    });
+    await backend.startSession();
+    await backend.sendPrompt('/work', 'first turn');
+    expect(spawnCount).toBe(1);
+    expect(observedConvIds).toContain('acp-hibernate-conv');
+
+    const hibernated = await backend.hibernateIdleAcp();
+    expect(hibernated).toBe(true);
+    expect(await backend.hibernateIdleAcp()).toBe(false);
+
+    await backend.sendPrompt('/work', 'second turn after idle sleep');
+    expect(spawnCount).toBe(2);
+    expect(methodsPerSpawn[1]).toContain('session/resume');
+    expect(methodsPerSpawn[1]).not.toContain('session/new');
+    await backend.dispose();
+  });
 });

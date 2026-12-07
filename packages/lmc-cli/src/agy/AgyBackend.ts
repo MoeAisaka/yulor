@@ -1202,6 +1202,19 @@ export class AgyBackend implements AgentBackend {
   }
 
   /**
+   * Gracefully hibernate an idle warm `agy acp --stdio` child process (releasing
+   * agy + MCP helper memory on shared hosts) while preserving conversationId so
+   * the next prompt transparently respawns and calls `session/resume`.
+   */
+  async hibernateIdleAcp(): Promise<boolean> {
+    if (this.disposed || this.activePrompts > 0 || !this.acpSession || !this.acpSession.isAlive) {
+      return false;
+    }
+    await this.acpSession.closeProcess({ requireExit: false });
+    return true;
+  }
+
+  /**
    * Retire any owned Antigravity child process and require confirmed OS exit before
    * daemon session refresh / ownership handoff may proceed.
    */

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isInsideRoot } from '@/daemon/sharedAccountWorkspace';
+import { killProcessTreeSync } from '@/utils/killProcessTree';
 
 export const WORKTREE_CONFIG_FILENAMES = [
     'yulor.yaml',
@@ -386,6 +387,7 @@ function runShellCommands(opts: {
             timedOut = true;
             try { child.kill('SIGTERM'); } catch {}
             setTimeout(() => {
+                killProcessTreeSync(child.pid);
                 try { child.kill('SIGKILL'); } catch {}
             }, 2500).unref();
         }, opts.timeoutSeconds * 1000);

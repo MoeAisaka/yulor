@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { killProcessTreeAsync, killProcessTreeSync } from '@/utils/killProcessTree';
 
 export interface PreviewViewport {
     width: number;
@@ -220,7 +221,7 @@ async function captureWithHeadlessCdp(
             `--window-size=${viewport.width},${viewport.height}`,
             'about:blank',
         ],
-        { stdio: 'ignore' },
+        { stdio: 'ignore', detached: process.platform !== 'win32', windowsHide: true },
     );
 
     const consoleEntries: PreviewConsoleEntry[] = [];
@@ -411,9 +412,21 @@ async function captureWithHeadlessCdp(
     } catch {
         return null;
     } finally {
+        try {
+            if (ws && ws.readyState === 1) {
+                ws.send(JSON.stringify({ id: 999_999, method: 'Browser.close' }));
+                await new Promise((r) => setTimeout(r, 150));
+            }
+        } catch {}
         try { ws?.close?.(); } catch {}
+        await killProcessTreeAsync(proc.pid, { detached: process.platform !== 'win32' }).catch(() => {});
         try { proc.kill('SIGKILL'); } catch {}
-        try { rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+        try {
+            rmSync(userDataDir, { recursive: true, force: true });
+        } catch {
+            await new Promise((r) => setTimeout(r, 250));
+            try { rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+        }
     }
 }
 
@@ -502,8 +515,10 @@ export class WorkspacePreviewManager {
             const entry = this.previews.get(key);
             if (!entry) continue;
             if (entry.proc && !entry.proc.killed) {
+                const pid = entry.proc.pid;
                 try { entry.proc.kill('SIGTERM'); } catch {}
                 setTimeout(() => {
+                    killProcessTreeSync(pid);
                     try { if (entry.proc && !entry.proc.killed) entry.proc.kill('SIGKILL'); } catch {}
                 }, 1500).unref?.();
             }

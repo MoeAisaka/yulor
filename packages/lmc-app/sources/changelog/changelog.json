@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.13 — 修复长会话刷新丢失身份与新增「零凭证客户机增强组件（Yulor Companion）」SSH 一键可选安装",
+  "latestTitle": "Yulor 2.2.14 — 根治成员会话 Windows SSH 管道卡死、预览 Chrome 泄漏与共享宿主机闲置内存占用",
   "entries": [
+    {
+      "title": "Yulor 2.2.14 — 根治成员会话 Windows SSH 管道卡死、预览 Chrome 泄漏与共享宿主机闲置内存占用",
+      "summary": "2026-12-07 · 针对共享宿主机成员会话卡死与宿主机提交内存吃紧的 4 项根因一次性治理：修复 Windows 无头预览截图 Chrome 与 `agy` 强停未杀进程树导致的僵尸泄漏、为成员 SSH 封装加入非交互 `-T` 与 300s 防死锁超时并自动升级全部存量成员封装、新增会话长静默卡顿提醒，以及共享成员会话闲置 30 分钟自动休眠 `agy acp` 释放内存（Agent 1.2.212）。",
+      "markdown": "- **根治 Windows 预览截图无头 Chrome 泄漏与 `agy` 进程树残留（Agent `1.2.212`）**：新增统一跨平台进程树终止工具 `killProcessTree`（Windows 调用 `taskkill /PID /T /F`，POSIX 清理进程组），接入 `preview_inspect` 无头 CDP 截图（先发送 `Browser.close` 再进程树清理并重试删除 `lmc-preview-cdp-*` 临时目录）、`preview_stop`、交互终端与 Worktree 脚本，以及 `AgyAcpSession` 终止路径（解决 Windows 下仅杀外层 `npm\\agy.exe` 导致内层 `agy.exe` / MCP / 挂起 `ssh.exe` 残留为僵尸进程的问题）；守护进程同步启动定时巡检自动回收超过 10 分钟的残留无头预览 Chrome。\n- **彻底防范 Windows 局域网 SSH 管道 EOF 永久卡死**：Windows `ssh-guard.cjs` 与 POSIX 封装层在非 TTY 场景下自动注入 `-T` 禁用远端 ConPTY 分配，并为非交互 SSH 命令新增可配置兜底超时（默认 300 秒，可通过 `LMC_SSH_TIMEOUT_SEC` 调整），超时后树状清理 `ssh.exe` 并返回明确指引（改用 `lan_companion` 或 `scp`）；守护进程启动时自动无损升级全部存量共享成员的 `.ssh/bin` 封装，不改动已有私钥与主机配置。\n- **共享成员会话闲置 30 分钟自动休眠 `agy acp` 释放宿主机内存**：共享宿主机上连续 30 分钟无活跃回合、无排队消息且无定时任务的 `agy` 会话会自动休眠底层 `agy acp` 及其附属 MCP 子进程（单会话可释放数百 MB 提交内存），会话本身保持在线且完整保留 `conversationId`，成员发来下一条消息时自动拉起并无感 `session/resume` 接续。\n- **新增回合静默卡顿提示**：当活跃回合连续超过 1 分钟无新流式输出且成员继续发消息排队，或连续 5 分钟无任何后端输出时，会话内自动弹出清晰提示，引导成员直接点击消息旁的「插入」或底部红色停止按钮中断挂起命令。"
+    },
     {
       "title": "Yulor 2.2.13 — 修复长会话刷新丢失身份与新增「零凭证客户机增强组件（Yulor Companion）」SSH 一键可选安装",
       "summary": "2026-12-07 · 彻底修复连续运行超过 14 天的长会话因持久化淘汰导致刷新报「Session identity or resume data unavailable」的问题，并支持已淘汰老会话原地无损自愈刷新；加固成员局域网 SSH 封装（修复 Windows 误杀 `..` 命令、硬禁 `-R`/`-D` 反向转发与代理、POSIX 开启连接复用）；新增可选通过 SSH 一键部署的零凭证客户机增强组件（Yulor Companion），严格遵循会话运行在宿主机、不涉及反代（Agent 1.2.211）。",

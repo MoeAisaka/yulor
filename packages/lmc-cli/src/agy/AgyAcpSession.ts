@@ -1,4 +1,4 @@
-import type { ChildProcess } from 'node:child_process';
+import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path';
 import type { PermissionMode } from '@/api/types';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 import { buildSessionChildEnvironment } from '@/daemon/sessionEnvironment';
+import { killProcessTreeAsync } from '@/utils/killProcessTree';
 import {
   captureAgyBinaryFingerprint,
   describeAgyBinaryChange,
@@ -1649,6 +1650,25 @@ export class AgyAcpSession {
       try {
         proc.child.stdin?.end();
       } catch {}
+      const isRealWindowsChild = process.platform === 'win32' && this.spawnFn === nodeSpawn && typeof proc.child.pid === 'number';
+      if (isRealWindowsChild) {
+        // On Windows, `child.kill('SIGTERM')` calls TerminateProcess on the outer npm shim only,
+        // leaving the real `agy.exe`, MCP servers, and any hung child `ssh.exe` orphaned.
+        // Give `session/close` + stdin EOF a brief graceful window, then tree-kill cleanly.
+        const gracefulMs = Math.min(400, Math.max(50, this.closeSigtermMs));
+        const exitedGracefully = await this.waitForExitOrTimeout(proc, gracefulMs);
+        if (exitedGracefully) return true;
+        await killProcessTreeAsync(proc.child.pid, { timeoutMs: Math.max(1500, this.closeSigkillMs) }).catch(() => {});
+        try {
+          proc.child.kill('SIGKILL');
+        } catch {}
+        const exitedAfterTreeKill = await this.waitForExitOrTimeout(proc, this.closeSigkillMs);
+        if (!exitedAfterTreeKill && !proc.exited) {
+          this.unkillableHandles.add(proc);
+        }
+        return exitedAfterTreeKill;
+      }
+
       try {
         proc.child.kill('SIGTERM');
       } catch {}

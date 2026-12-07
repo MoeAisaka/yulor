@@ -21,6 +21,7 @@ import {
     buildIsolatedSshEnv,
     computeSshPublicKeyFingerprint,
     ensureSharedAccountSsh,
+    refreshExistingSharedUserSshWrappers,
     removeSharedLanDevice,
     SHARED_LAN_DEVICES_BEGIN,
     SHARED_RULES_BEGIN,
@@ -406,5 +407,40 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             alias: 'nonexistent',
         });
         expect(rem.removed).toBe(false);
+    });
+
+    it('refreshes existing shared users SSH wrappers non-destructively and enforces -T + timeout in ssh-guard.cjs', () => {
+        const root = makeTempDir('lmc-ssh-refresh-');
+        const lmcHome = join(root, 'lmc-home');
+        const hostHome = join(root, 'host-home');
+        const sharedRoot = join(root, 'SharedUsers');
+        const userSshDir = join(sharedRoot, 'member-a-123456', '.ssh');
+        const binDir = join(userSshDir, 'bin');
+        mkdirSync(lmcHome, { recursive: true });
+        mkdirSync(hostHome, { recursive: true });
+        mkdirSync(binDir, { recursive: true });
+        writeFileSync(
+            join(lmcHome, 'shared-account-policies.json'),
+            JSON.stringify({ schemaVersion: 2, defaultPolicy: { workspaceRoot: sharedRoot } }),
+        );
+        writeFileSync(join(userSshDir, 'id_ed25519'), 'PRIVATE_KEY_PRESERVED');
+        writeFileSync(join(userSshDir, 'config'), 'Host my-pc\n  HostName 192.0.2.55\n');
+        writeFileSync(join(binDir, 'ssh.cmd'), '@echo off\r\nREM legacy batch wrapper\r\n');
+
+        const refreshed = refreshExistingSharedUserSshWrappers({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            platform: 'win32',
+        });
+        expect(refreshed).toBe(1);
+        expect(readFileSync(join(userSshDir, 'id_ed25519'), 'utf8')).toBe('PRIVATE_KEY_PRESERVED');
+        expect(readFileSync(join(userSshDir, 'config'), 'utf8')).toContain('192.0.2.55');
+        const guardCode = readFileSync(join(binDir, 'ssh-guard.cjs'), 'utf8');
+        expect(guardCode).toContain('prefix.push("-T")');
+        expect(guardCode).toContain('LMC_SSH_TIMEOUT_SEC');
+        expect(guardCode).toContain('process.exit(124)');
+        const cmdWrapper = readFileSync(join(binDir, 'ssh.cmd'), 'utf8');
+        expect(cmdWrapper).toContain('ssh-guard.cjs');
+        expect(cmdWrapper).toContain('DisableDelayedExpansion');
     });
 });

@@ -5,6 +5,7 @@ import {
     chmodSync,
     existsSync,
     mkdirSync,
+    readdirSync,
     readFileSync,
     renameSync,
     unlinkSync,
@@ -626,7 +627,7 @@ function writeSshWrapperScripts(opts: {
         };
         const guardScript = [
             "'use strict';",
-            "const { spawnSync } = require('node:child_process');",
+            "const { spawn, spawnSync } = require('node:child_process');",
             "const fs = require('node:fs');",
             "const path = require('node:path');",
             `const REAL_BINS = ${JSON.stringify(realBins)};`,
@@ -661,6 +662,7 @@ function writeSshWrapperScripts(opts: {
             'const VALUE_TAKING_FLAGS = new Set(["-b", "-B", "-c", "-e", "-I", "-L", "-l", "-m", "-O", "-p", "-Q", "-w"]);',
             'let prev = "";',
             'let stopFlags = false;',
+            'let hasTtyFlag = false;',
             'for (const arg of args) {',
             '  const norm = arg.replace(/\\\\/g, "/").toLowerCase();',
             '  if (hostSshNorm && norm.includes(hostSshNorm)) {',
@@ -678,11 +680,13 @@ function writeSshWrapperScripts(opts: {
             '  if (/^-[^-]*[AJFSRDW]/.test(arg)) {',
             '    fail("Refused: restricted SSH flag (-A/-J/-F/-S/-R/-D/-W) is disabled for shared sessions.");',
             '  }',
+            '  if (/^-[^-]*[tT]/.test(arg)) { hasTtyFlag = true; }',
             '  checkRestrictedOpt(arg);',
             '}',
             'const env = { ...process.env };',
             'delete env.SSH_AUTH_SOCK;',
             'delete env.SSH_AGENT_PID;',
+            'const isNonInteractive = !process.stdin.isTTY;',
             'const prefix = [',
             '  "-F", CONFIG_PATH,',
             '  "-i", PRIVATE_KEY_PATH,',
@@ -694,9 +698,35 @@ function writeSshWrapperScripts(opts: {
             '  "-o", "ServerAliveCountMax=3",',
             '  "-o", "UserKnownHostsFile=" + KNOWN_HOSTS_PATH,',
             '];',
-            'const res = spawnSync(realBin, [...prefix, ...args], { stdio: "inherit", env, windowsHide: true });',
-            'if (res.error) { process.stderr.write(String(res.error.message || res.error) + "\\n"); process.exit(1); }',
-            'process.exit(typeof res.status === "number" ? res.status : 1);',
+            '// Disable remote PTY allocation in non-TTY scripts to prevent Windows OpenSSH ConPTY stdin-EOF deadlocks.',
+            'if (tool === "ssh" && isNonInteractive && !hasTtyFlag) {',
+            '  prefix.push("-T");',
+            '}',
+            'const rawTimeout = Number(env.LMC_SSH_TIMEOUT_SEC ?? 300);',
+            'const timeoutSec = isNonInteractive && Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.max(5, Math.floor(rawTimeout)) : 0;',
+            'const child = spawn(realBin, [...prefix, ...args], { stdio: "inherit", env, windowsHide: true });',
+            'let timedOut = false;',
+            'let timer = null;',
+            'if (timeoutSec > 0) {',
+            '  timer = setTimeout(() => {',
+            '    timedOut = true;',
+            '    if (process.platform === "win32" && typeof child.pid === "number" && child.pid > 0) {',
+            '      try { spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 4000 }); } catch {}',
+            '    }',
+            '    try { child.kill("SIGKILL"); } catch {}',
+            '    process.stderr.write("Aborted: LAN SSH command timed out after " + timeoutSec + "s. Avoid piping stdin into remote PowerShell ReadToEnd(); transfer files via lan_companion or scp instead.\\n");',
+            '    process.exit(124);',
+            '  }, timeoutSec * 1000);',
+            '  if (typeof timer.unref === "function") timer.unref();',
+            '}',
+            'child.on("error", (err) => {',
+            '  if (timer) clearTimeout(timer);',
+            '  if (!timedOut) { process.stderr.write(String(err && err.message ? err.message : err) + "\\n"); process.exit(1); }',
+            '});',
+            'child.on("exit", (code) => {',
+            '  if (timer) clearTimeout(timer);',
+            '  if (!timedOut) process.exit(typeof code === "number" ? code : 1);',
+            '});',
             '',
         ].join('\n');
         writeFileSync(guardPath, guardScript, 'utf8');
@@ -761,6 +791,7 @@ function writeSshWrapperScripts(opts: {
                 '}',
                 'prev=""',
                 'stop_flags=0',
+                'has_tty_flag=0',
                 'for arg in "$@"; do',
                 '  case "$arg" in',
                 '    *"$HOST_SSH_DIR"*)',
@@ -807,6 +838,9 @@ function writeSshWrapperScripts(opts: {
                 '      exit 126',
                 '      ;;',
                 '    -*)',
+                '      case "$arg" in',
+                '        -[^-]*[tT]*) has_tty_flag=1 ;;',
+                '      esac',
                 '      check_restricted_opt "$arg"',
                 '      ;;',
                 '    *)',
@@ -814,6 +848,11 @@ function writeSshWrapperScripts(opts: {
                 '      ;;',
                 '  esac',
                 'done',
+                ...(tool === 'ssh' ? [
+                    'if [ ! -t 0 ] && [ "$has_tty_flag" -eq 0 ]; then',
+                    '  set -- -T "$@"',
+                    'fi',
+                ] : []),
                 `exec ${escapePosixSingleQuote(realBin)} \\`,
                 `  -F ${escapePosixSingleQuote(opts.configPath)} \\`,
                 `  -i ${escapePosixSingleQuote(opts.privateKeyPath)} \\`,
@@ -933,6 +972,86 @@ export function ensureSharedAccountSsh(opts: {
         keyGenerated,
         devices,
     };
+}
+
+/**
+ * Refresh `.ssh/bin` guard wrappers across all existing shared-user directories on
+ * this host (non-destructively preserving keys, known_hosts, config, and lan-devices.json)
+ * so existing members immediately inherit anti-reverse-proxy, `-T`, and timeout hardening.
+ */
+export function refreshExistingSharedUserSshWrappers(opts: {
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    platform?: NodeJS.Platform;
+}): number {
+    const platform = opts.platform ?? process.platform;
+    const resolvedLmcHome = resolve(opts.lmcHomeDir);
+    const hostHomeDir = resolve(opts.hostHomeDir ?? os.homedir());
+    const hostSshDir = join(hostHomeDir, '.ssh');
+
+    const candidateRoots = new Set<string>([join(resolvedLmcHome, 'shared-workspaces')]);
+    const policyPath = join(resolvedLmcHome, 'shared-account-policies.json');
+    if (existsSync(policyPath)) {
+        try {
+            const parsed = JSON.parse(readFileSync(policyPath, 'utf8'));
+            const expand = (p: string) => {
+                const t = p.trim();
+                if (!t) return null;
+                if (t === '~') return hostHomeDir;
+                if (t.startsWith('~/') || t.startsWith('~\\')) return resolve(join(hostHomeDir, t.slice(2)));
+                return resolve(t);
+            };
+            if (isPlainRecord(parsed)) {
+                if (isPlainRecord(parsed.defaultPolicy) && typeof parsed.defaultPolicy.workspaceRoot === 'string') {
+                    const r = expand(parsed.defaultPolicy.workspaceRoot);
+                    if (r) candidateRoots.add(r);
+                }
+                if (isPlainRecord(parsed.accounts)) {
+                    for (const acct of Object.values(parsed.accounts)) {
+                        if (isPlainRecord(acct) && typeof acct.workspaceRoot === 'string') {
+                            const r = expand(acct.workspaceRoot);
+                            if (r) candidateRoots.add(r);
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Non-fatal; still scan default shared-workspaces root.
+        }
+    }
+
+    let refreshed = 0;
+    for (const root of candidateRoots) {
+        if (!existsSync(root)) continue;
+        let entries: Array<{ name: string; isDirectory: () => boolean }> = [];
+        try {
+            entries = readdirSync(root, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            const sshDir = join(root, entry.name, '.ssh');
+            const privateKeyPath = join(sshDir, 'id_ed25519');
+            const configPath = join(sshDir, 'config');
+            if (!existsSync(privateKeyPath) && !existsSync(configPath)) continue;
+            try {
+                writeSshWrapperScripts({
+                    binDir: join(sshDir, 'bin'),
+                    sshDir,
+                    hostSshDir,
+                    configPath,
+                    privateKeyPath,
+                    knownHostsPath: join(sshDir, 'known_hosts'),
+                    platform,
+                });
+                refreshed += 1;
+            } catch {
+                // Continue upgrading remaining users.
+            }
+        }
+    }
+    return refreshed;
 }
 
 /**

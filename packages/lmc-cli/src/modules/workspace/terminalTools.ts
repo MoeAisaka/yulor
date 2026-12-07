@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { killProcessTreeSync } from '@/utils/killProcessTree';
 
 export interface ActiveTerminalMeta {
     id: string;
@@ -441,8 +442,10 @@ export class WorkspaceTerminalManager {
         for (const key of targets) {
             const entry = this.terminals.get(key);
             if (!entry) continue;
+            const pid = entry.child.pid;
             try { entry.child.kill('SIGTERM'); } catch {}
             setTimeout(() => {
+                killProcessTreeSync(pid);
                 try { if (!entry.child.killed) entry.child.kill('SIGKILL'); } catch {}
             }, 1000).unref?.();
             this.terminals.delete(key);

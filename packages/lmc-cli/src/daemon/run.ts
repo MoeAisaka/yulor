@@ -7,6 +7,8 @@ import { startMachineSystemDiagnostics } from './machineSystemDiagnostics';
 import { startMachineResources } from './machineResources';
 import { startAiTraffic } from './aiTraffic';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
+import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
+import { reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
 import { getActiveSharedAccountIds, getInFlightSharedSessionCount } from './sharedRuntime';
 import { formatConcurrencyLimitError, readConcurrencyLimits, writeConcurrencyLimits } from './concurrencyLimits';
 import { startModelDiscovery } from '@/runtime/modelDiscovery';
@@ -1882,6 +1884,31 @@ export async function startDaemon(): Promise<void> {
       lmcHomeDir: configuration.lmcHomeDir,
       getActiveAccountIds: () => getActiveSharedAccountIds(),
     });
+    try {
+      const upgradedSshUsers = refreshExistingSharedUserSshWrappers({ lmcHomeDir: configuration.lmcHomeDir });
+      if (upgradedSshUsers > 0) {
+        logger.debug(`[DAEMON] Refreshed isolated SSH guard wrappers for ${upgradedSshUsers} existing shared user(s)`);
+      }
+    } catch (error) {
+      logger.debug('[DAEMON] Failed to refresh existing shared user SSH wrappers:', error);
+    }
+    const runPreviewCdpReap = () => {
+      void reapOrphanedPreviewCdpBrowsers()
+        .then((killed) => {
+          if (killed > 0) {
+            logger.debug(`[DAEMON] Reaped ${killed} orphaned headless preview CDP browser process(es)`);
+          }
+        })
+        .catch(() => {});
+    };
+    const previewCdpStartupTimer = setTimeout(runPreviewCdpReap, 15_000);
+    previewCdpStartupTimer.unref?.();
+    const previewCdpReapInterval = setInterval(runPreviewCdpReap, 10 * 60 * 1000);
+    previewCdpReapInterval.unref?.();
+    const stopPreviewCdpReaper = () => {
+      clearTimeout(previewCdpStartupTimer);
+      clearInterval(previewCdpReapInterval);
+    };
     const stopSystemDiagnostics = startMachineSystemDiagnostics(fullDiskAccess => apiMachine.updateMachineMetadata(metadata => ({ ...metadata!, systemDiagnostics: { fullDiskAccess } })));
     const stopModelDiscovery = startModelDiscovery(async modelCatalogs => {
       await apiMachine.updateMachineMetadata(metadata => ({ ...metadata!, modelDiscovery: true, modelCatalogs }));
@@ -2069,6 +2096,7 @@ export async function startDaemon(): Promise<void> {
       stopMarketplaceInventoryPublisher();
       daemonBrowserManager.dispose();
       stopIsolatedBrowserReaper();
+      stopPreviewCdpReaper();
       stopEngineLogin();
       apiMachine.shutdown();
       await stopControlServer();
@@ -2204,6 +2232,7 @@ export async function startDaemon(): Promise<void> {
       stopMarketplaceInventoryPublisher();
       daemonBrowserManager.dispose();
       stopIsolatedBrowserReaper();
+      stopPreviewCdpReaper();
       stopEngineLogin();
       apiMachine.shutdown();
       await stopControlServer();

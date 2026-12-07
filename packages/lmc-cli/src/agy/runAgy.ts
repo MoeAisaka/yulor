@@ -356,6 +356,26 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   let abortController = new AbortController();
   let thinking = false;
   let turnActive = false;
+  let lastTurnActivityAt = 0;
+  let stallNoticeEmittedForTurn = false;
+  let turnStallTimer: NodeJS.Timeout | null = null;
+  let idleAcpHibernateTimer: NodeJS.Timeout | null = null;
+  const rawSharedAcpIdleMs = Number(process.env.LMC_SHARED_ACP_IDLE_MS ?? 30 * 60 * 1000);
+  const sharedAcpIdleMs = Number.isFinite(rawSharedAcpIdleMs) && rawSharedAcpIdleMs > 0
+    ? Math.max(60_000, Math.floor(rawSharedAcpIdleMs))
+    : 0;
+  const clearTurnStallTimer = () => {
+    if (turnStallTimer) {
+      clearInterval(turnStallTimer);
+      turnStallTimer = null;
+    }
+  };
+  const clearIdleAcpHibernateTimer = () => {
+    if (idleAcpHibernateTimer) {
+      clearTimeout(idleAcpHibernateTimer);
+      idleAcpHibernateTimer = null;
+    }
+  };
   let autonomousTurnActive = false;
   let autonomousCancelRequested = false;
   const autonomousSettledWaiters: Array<() => void> = [];
@@ -651,6 +671,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (reconciled) sendEnvelopes([reconciled]);
       return;
     }
+    if (turnActive && msg.type !== 'status') {
+      lastTurnActivityAt = Date.now();
+    }
     if (msg.type === 'model-output' && msg.textDelta) {
       messageBuffer.addMessage(msg.textDelta, 'assistant');
     } else if (msg.type === 'status') {
@@ -660,6 +683,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         session.keepAlive(thinking, 'remote');
       }
       if (msg.status === 'running' && !turnActive && !autonomousTurnActive) {
+        clearIdleAcpHibernateTimer();
         autonomousTurnActive = true;
         autonomousCancelRequested = false;
         usageTurn = { id: randomUUID(), model: displayedModel, startedAt: Date.now() };
@@ -688,6 +712,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         session.sendSessionEvent({ type: 'ready' });
         notifyAutonomousTurnSettled();
         void refresh.drain();
+        scheduleSharedAcpHibernate();
       }
     }
 
@@ -723,7 +748,29 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }
 
   registerAgyAttachments(session, process.cwd());
+  const scheduleSharedAcpHibernate = () => {
+    clearIdleAcpHibernateTimer();
+    if (!policyAccountId || sharedAcpIdleMs <= 0 || shouldExit) return;
+    idleAcpHibernateTimer = setTimeout(() => {
+      idleAcpHibernateTimer = null;
+      if (shouldExit || turnActive || autonomousTurnActive || messageQueue.size() > 0 || nativeSchedules.hasActiveSchedules()) {
+        return;
+      }
+      void backend.hibernateIdleAcp()
+        .then((hibernated) => {
+          if (hibernated) {
+            log(`Hibernated idle shared ACP process after ${Math.round(sharedAcpIdleMs / 60000)}m inactivity (context preserved for auto-resume)`);
+          }
+        })
+        .catch((err) => {
+          logger.debug('[agy] Idle ACP hibernate failed:', err);
+        });
+    }, sharedAcpIdleMs);
+    idleAcpHibernateTimer.unref?.();
+  };
+
   session.onUserMessage(async (message) => {
+    clearIdleAcpHibernateTimer();
     const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
     const prompt = await prepareAgyAttachmentPrompt(session, message.content.text ?? '', process.cwd());
     if (!prompt.trim()) return;
@@ -737,7 +784,15 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (turnActive || autonomousTurnActive) await handleAbort();
     } else {
       messageQueue.push(prompt, mode, undefined, { key: message.localKey });
-      if (intent === 'steer' && (turnActive || autonomousTurnActive)) session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
+      if (turnActive && lastTurnActivityAt > 0 && Date.now() - lastTurnActivityAt >= 60_000) {
+        const silentMin = Math.max(1, Math.round((Date.now() - lastTurnActivityAt) / 60_000));
+        session.sendSessionEvent({
+          type: 'message',
+          message: `当前回合已连续约 ${silentMin} 分钟无新输出（可能有后台命令或远程 SSH 挂起），新消息已排队；如需立即打断，请点击消息旁的「插入」或底部红色停止按钮。`,
+        });
+      } else if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
+        session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
+      }
     }
   });
   const agentMail = startAgentMail(session, opts.credentials.token, () => {
@@ -874,7 +929,24 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         autonomousCancelRequested = false;
         notifyAutonomousTurnSettled();
       }
+      clearIdleAcpHibernateTimer();
       turnActive = true;
+      lastTurnActivityAt = Date.now();
+      stallNoticeEmittedForTurn = false;
+      clearTurnStallTimer();
+      turnStallTimer = setInterval(() => {
+        if (!turnActive || stallNoticeEmittedForTurn || lastTurnActivityAt <= 0) return;
+        const silentMs = Date.now() - lastTurnActivityAt;
+        if (silentMs >= 5 * 60 * 1000) {
+          stallNoticeEmittedForTurn = true;
+          const silentMin = Math.round(silentMs / 60_000);
+          session.sendSessionEvent({
+            type: 'message',
+            message: `当前回合已连续 ${silentMin} 分钟无新输出（可能有后台命令或远程 SSH 挂起）；如确认卡住，可点击红色停止按钮或发送消息后点「插入」立即中断。`,
+          });
+        }
+      }, 60_000);
+      turnStallTimer.unref?.();
       backend.setModel(batch.mode.model);
       backend.setPermissionMode(batch.mode.permissionMode);
       if (hasTTY) messageBuffer.addMessage(`[MODEL:${batch.mode.model}]`, 'system');
@@ -920,11 +992,13 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           sendEnvelopes(sessionManager.endTurn('failed'));
         }
       }
+      clearTurnStallTimer();
       thinking = false;
       session.keepAlive(false, 'remote');
       session.sendSessionEvent({ type: 'ready' });
       turnActive = false;
       await refresh.drain();
+      scheduleSharedAcpHibernate();
     }
   } catch (error) {
     if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) {
@@ -933,6 +1007,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
     throw error;
   } finally {
+    clearTurnStallTimer();
+    clearIdleAcpHibernateTimer();
     agentMail.stop();
     stopWatchingConfiguration();
     clearInterval(keepAliveInterval);
