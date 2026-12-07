@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.5 — 修复共享会话首次自动重命名、用量看板透出成员备注与 Windows CMD/PowerShell 兼容引导",
+  "latestTitle": "Yulor 2.2.6 — 修复「用户发言 → 加载更早的发言」在长会话中点击无响应的问题",
   "entries": [
+    {
+      "title": "Yulor 2.2.6 — 修复「用户发言 → 加载更早的发言」在长会话中点击无响应的问题",
+      "summary": "2026-12-07 · 修复会话右侧「用户发言」导航面板点击「加载更早的发言」在多工具调用长回合下只拉 100 条原始消息导致零新增发言、以及 `sessionOldestSeq` 游标异常时静默空转无响应的问题。",
+      "markdown": "- **穿透长 Agent 回合自动定位更早用户发言**：将「用户发言」面板的「加载更早的发言」升级为多页向后扫描（`sync.loadOlderMessagesUntil`，单页 `limit=200`，最多跨 15 页 / 3,000 条原始消息），跳过纯工具调用/思考消息直至真正加载出新的可见用户发言或到达会话起点，并在整段扫描期间稳定展示「加载中」防重复点击。\n- **消除历史分页游标静默死锁**：为 `sync.loadOlderMessages` 增加 `sourceMessages` 最小 `serverSeq` 游标自动恢复、并发后台预取锁等待（不再静默丢弃点击）、到达 `seq=1` 或分页停滞时自动收敛 `hasMoreOlder=false`，同时修复 `noteSessionViewed` 误清当前视图会话游标与 `before_seq` 倒序分页进入增量 `reducer` 前的升序排序。"
+    },
     {
       "title": "Yulor 2.2.5 — 修复共享会话首次自动重命名、用量看板透出成员备注与 Windows CMD/PowerShell 兼容引导",
       "summary": "2026-12-07 · 根治共享设备新建会话因默认写入 `metadata.name = '新对话'` 导致三引擎跳过首次自动重命名的缺陷；用量看板与成员治理页全面透出 `用户名（备注）`；将 Windows 接入命令与局域网 SSH 免密引导升级为 CMD/PowerShell 通用防呆方案。",

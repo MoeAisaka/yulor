@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.5 — Fix Shared-Session First-Turn Auto-Rename, Dashboard Member Remarks & Windows CMD/PowerShell Setup",
+  "latestTitle": "Yulor 2.2.6 — Fix \"Load earlier messages\" in User Prompt Navigation Appearing Unresponsive on Long Sessions",
   "entries": [
+    {
+      "title": "Yulor 2.2.6 — Fix \"Load earlier messages\" in User Prompt Navigation Appearing Unresponsive on Long Sessions",
+      "summary": "2026-12-07 · Fixed clicking \"Load earlier messages\" inside the User Messages navigator doing nothing during heavy multi-tool agent turns or stalling silently when the backward pagination cursor was missing or already at sequence 1.",
+      "markdown": "- **Scan Past Heavy Tool-Call Turns for Earlier User Prompts**: Upgraded the User Messages navigator's \"Load earlier messages\" action to use `sync.loadOlderMessagesUntil` (`limit=200` per page, up to 15 pages / 3,000 raw messages per click) so a single click scans through tool-call/thinking pages until at least one new visible user prompt appears or history begins, while maintaining a continuous loading state and preventing duplicate triggers.\n- **Eliminate Silent Backward-Pagination No-Ops**: Added automatic `sessionOldestSeq` recovery from loaded `sourceMessages`, lock waiting when a background prefetch is in flight, clean `hasMoreOlder = false` reconciliation upon reaching `seq <= 1` or stalled cursors, guarded `noteSessionViewed` cursor eviction, and chronological ascending sort before applying `before_seq` pages to the incremental reducer."
+    },
     {
       "title": "Yulor 2.2.5 — Fix Shared-Session First-Turn Auto-Rename, Dashboard Member Remarks & Windows CMD/PowerShell Setup",
       "summary": "2026-12-07 · Fixed first-turn auto-titling being skipped on shared-device sessions caused by pre-populating a placeholder `metadata.name`; added admin member remarks (`username (note)`) to the team analytics dashboard and governance dialogs; upgraded Windows onboarding and LAN SSH scripts for seamless CMD and PowerShell execution.",

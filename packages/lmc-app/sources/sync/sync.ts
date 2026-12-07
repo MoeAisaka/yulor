@@ -1,4 +1,5 @@
 import { resolveSessionSendIntent } from '@/sync/sessionState';
+import { computeOlderPaginationResult, findMinServerSeq, runOlderMessagesScan } from './olderMessagesPagination';
 import { isMatchingQueueReceipt, isMatchingQueuedPromptMessage } from './queueReceiptRecovery';
 import { visibleTranscriptMessages } from './queuedMessageVisibility';
 import { resolveSessionLifecycle, resolveFetchedSessionLifecycle, type SessionLifecycle } from './sessionLifecycle';
@@ -481,6 +482,12 @@ class Sync {
         while (this.recentlyViewedSessions.length > Sync.MAX_MATERIALIZED_SESSIONS) {
             const evicted = this.recentlyViewedSessions.pop()!;
             storage.getState().releaseSessionMessages(evicted);
+            // If releaseSessionMessages kept the session (e.g. it is still the
+            // active viewing session), do not drop its pagination cursors.
+            if (storage.getState().sessionMessages[evicted]) {
+                this.recentlyViewedSessions.unshift(evicted);
+                break;
+            }
             this.encryptionCache.clearSessionCache(evicted);
             // Reset fetch cursors so the next visit does a clean initial load
             // instead of a forward sync on top of a window that no longer exists.
@@ -2747,11 +2754,12 @@ class Sync {
         this.sessionLastSeq.set(sessionId, maxSeq);
         const rebuiltFloor = this.sessionOldestSeq.get(sessionId);
         const evictedFromInitialPage = rebuiltFloor !== undefined && rebuiltFloor > minSeq;
-        if (messages.length > 0) {
-            this.sessionOldestSeq.set(sessionId, evictedFromInitialPage ? rebuiltFloor : minSeq);
+        const effectiveOldestSeq = evictedFromInitialPage ? rebuiltFloor : minSeq;
+        if (messages.length > 0 && Number.isFinite(effectiveOldestSeq)) {
+            this.sessionOldestSeq.set(sessionId, effectiveOldestSeq);
         }
         storage.getState().applyOlderMessagesPagination(sessionId, {
-            hasMore: (!!data.hasMore || evictedFromInitialPage) && messages.length > 0
+            hasMore: (!!data.hasMore || evictedFromInitialPage) && messages.length > 0 && effectiveOldestSeq > 1
         });
     }
 
@@ -2825,46 +2833,85 @@ class Sync {
                 normalizedMessages.push({ ...normalized, serverSeq: messages[i].seq });
             }
         }
+        if (normalizedMessages.length > 1) {
+            normalizedMessages.sort((a, b) => (a.serverSeq ?? 0) - (b.serverSeq ?? 0));
+        }
         if (normalizedMessages.length > 0) {
             this.applyMessages(sessionId, normalizedMessages, { edge });
         }
         return true;
     }
 
+    private resolveOldestSeq = (sessionId: string): number | undefined => {
+        const existing = this.sessionOldestSeq.get(sessionId);
+        if (existing !== undefined) {
+            return existing;
+        }
+        const minSeq = findMinServerSeq(storage.getState().sessionMessages[sessionId]?.sourceMessages);
+        if (minSeq !== undefined) {
+            this.sessionOldestSeq.set(sessionId, minSeq);
+        }
+        return minSeq;
+    }
+
     /**
      * Fetch one page of older messages for a session and prepend them to the
      * store. Called from the chat UI when the user scrolls past the top of
-     * the currently loaded history. No-op when we have already fetched the
-     * earliest message, when no initial fetch has happened yet, or when an
-     * older-fetch is already in flight for this session.
+     * the currently loaded history. Returns true if older messages were fetched
+     * and the cursor advanced backward.
      */
-    loadOlderMessages = async (sessionId: string) => {
-        const oldestSeq = this.sessionOldestSeq.get(sessionId);
-        if (oldestSeq === undefined || oldestSeq <= 1) {
-            return;
+    loadOlderMessages = async (
+        sessionId: string,
+        options?: { limit?: number; waitForInFlight?: boolean }
+    ): Promise<boolean> => {
+        const pageLimit = Math.max(1, Math.min(options?.limit ?? 100, 500));
+        const waitForInFlight = options?.waitForInFlight === true;
+        const lock = this.getSessionMessageLock(sessionId);
+
+        const initialMessages = storage.getState().sessionMessages[sessionId];
+        if (!initialMessages || !initialMessages.hasMoreOlder) {
+            return false;
         }
-        const sessionMessages = storage.getState().sessionMessages[sessionId];
-        if (!sessionMessages || sessionMessages.isLoadingOlder || !sessionMessages.hasMoreOlder) {
-            return;
+        if (!waitForInFlight && initialMessages.isLoadingOlder) {
+            return false;
+        }
+        const initialOldestSeq = this.resolveOldestSeq(sessionId);
+        if (!waitForInFlight && (initialOldestSeq === undefined || initialOldestSeq <= 1)) {
+            if (initialOldestSeq !== undefined && initialOldestSeq <= 1) {
+                storage.getState().applyOlderMessagesPagination(sessionId, { hasMore: false });
+            }
+            return false;
         }
 
-        storage.getState().applyOlderMessagesLoading(sessionId, true);
-        const lock = this.getSessionMessageLock(sessionId);
+        let progressed = false;
+        let markedLoading = false;
         try {
             await lock.inLock(async () => {
+                const currentMessages = storage.getState().sessionMessages[sessionId];
+                if (!currentMessages || !currentMessages.hasMoreOlder) {
+                    return;
+                }
                 const encryption = this.encryption.getSessionEncryption(sessionId);
                 if (!encryption) {
                     log.log(`💬 loadOlderMessages: encryption not ready for ${sessionId}`);
                     return;
                 }
-                // Re-read the cursor inside the lock. A concurrent
-                // socket-pushed update or reload could have changed it.
-                const beforeSeq = this.sessionOldestSeq.get(sessionId);
+                // Re-read or recover the cursor inside the lock. A concurrent
+                // socket-pushed update, window rebuild, or prefetch could have
+                // changed it while waiting.
+                const beforeSeq = this.resolveOldestSeq(sessionId);
                 if (beforeSeq === undefined || beforeSeq <= 1) {
+                    if (beforeSeq !== undefined && beforeSeq <= 1) {
+                        storage.getState().applyOlderMessagesPagination(sessionId, { hasMore: false });
+                    }
                     return;
                 }
+
+                storage.getState().applyOlderMessagesLoading(sessionId, true);
+                markedLoading = true;
+
                 const response = await apiSocket.request(
-                    `/v3/sessions/${sessionId}/messages?before_seq=${beforeSeq}&limit=100`
+                    `/v3/sessions/${sessionId}/messages?before_seq=${beforeSeq}&limit=${pageLimit}`
                 );
                 if (!response.ok) {
                     throw new Error(`Failed to load older messages for ${sessionId}: ${response.status}`);
@@ -2874,20 +2921,52 @@ class Sync {
 
                 if (!await this.applyFetchedMessages(sessionId, encryption, messages, 'older')) return;
 
-                let minSeq = beforeSeq;
-                for (const message of messages) {
-                    if (message.seq < minSeq) minSeq = message.seq;
-                }
-                if (messages.length > 0) {
-                    this.sessionOldestSeq.set(sessionId, minSeq);
+                const pageResult = computeOlderPaginationResult({
+                    beforeSeq,
+                    fetchedSeqs: messages.map((message) => message.seq),
+                    serverHasMore: !!data.hasMore,
+                });
+                if (pageResult.advanced) {
+                    this.sessionOldestSeq.set(sessionId, pageResult.minSeq);
+                    progressed = true;
                 }
                 storage.getState().applyOlderMessagesPagination(sessionId, {
-                    hasMore: !!data.hasMore && messages.length > 0
+                    hasMore: pageResult.hasMore
                 });
             });
         } finally {
-            if (storage.getState().sessions[sessionId]) storage.getState().applyOlderMessagesLoading(sessionId, false);
+            if (markedLoading && storage.getState().sessions[sessionId]) {
+                storage.getState().applyOlderMessagesLoading(sessionId, false);
+            }
         }
+        return progressed;
+    }
+
+    /**
+     * Repeatedly page backward until `hasReachedTarget()` becomes true, history
+     * is exhausted, or `maxPages` is reached. Used by explicit user-prompt
+     * navigation ("Load earlier messages") so a single click scans past heavy
+     * multi-hundred-message tool-call turns instead of appearing to do nothing.
+     */
+    loadOlderMessagesUntil = async (
+        sessionId: string,
+        hasReachedTarget: () => boolean,
+        options?: { maxPages?: number; pageLimit?: number },
+    ): Promise<void> => {
+        const pageLimit = Math.max(1, Math.min(options?.pageLimit ?? 200, 500));
+        await runOlderMessagesScan({
+            maxPages: options?.maxPages ?? 15,
+            hasMore: () => !!storage.getState().sessionMessages[sessionId]?.hasMoreOlder,
+            isLoading: () => !!storage.getState().sessionMessages[sessionId]?.isLoadingOlder,
+            waitForInFlight: async () => {
+                await this.getSessionMessageLock(sessionId).inLock(async () => {});
+            },
+            loadPage: () => this.loadOlderMessages(sessionId, {
+                limit: pageLimit,
+                waitForInFlight: true,
+            }),
+            hasReachedTarget,
+        });
     }
 
     private registerPushToken = async () => {};

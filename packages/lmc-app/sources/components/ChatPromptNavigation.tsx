@@ -4,6 +4,7 @@ import { Octicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getDateLocale, t } from '@/text';
 import type { DisplayItem } from '@/hooks/useGroupedMessages';
+import type { Message } from '@/sync/typesMessage';
 import { isHandoffDelivery } from '@/sync/engineHandoff';
 import { isEngineSwitchRequest } from '@/sync/engineSwitchProgress';
 import { isMailDelivery } from '@/sync/orchestrationTasks';
@@ -17,6 +18,24 @@ export const CHAT_PROMPT_NAVIGATION_GUTTER = 38;
 
 export type ChatPromptEntry = { id: string; summary: string; createdAt: number; index: number };
 
+export function isNavigableChatPromptMessage(
+    message: Message,
+    messageEngines: ReadonlyMap<string, string | null> | null,
+    sessionFlavor: string | null | undefined,
+): message is Extract<Message, { kind: 'user-text' }> {
+    if (message.kind !== 'user-text') return false;
+    const { id, text, displayText, localId } = message;
+    if (isHandoffDelivery(text, localId != null, displayText) || isEngineSwitchRequest(text) || isMailDelivery(text)) return false;
+
+    const flavor = messageEngines?.get(id);
+    const resolvedFlavor = flavor === undefined ? sessionFlavor : flavor;
+    if ((!resolvedFlavor || resolvedFlavor === 'claude') && isUserSlashCommandEcho(text, localId != null)) return false;
+
+    const parsed = parseLocalCommandMessage(displayText || text);
+    if (parsed.kind === 'caveat' || parsed.kind === 'goal-confirmation') return false;
+    return true;
+}
+
 export function collectChatPrompts(
     items: DisplayItem[],
     messageEngines: ReadonlyMap<string, string | null> | null,
@@ -24,14 +43,9 @@ export function collectChatPrompts(
 ): ChatPromptEntry[] {
     const entries: ChatPromptEntry[] = [];
     items.forEach((item, index) => {
-        if (item.type !== 'message' || item.message.kind !== 'user-text') return;
-        const { id, text, displayText, localId, createdAt } = item.message;
-        if (isHandoffDelivery(text, localId != null, displayText) || isEngineSwitchRequest(text) || isMailDelivery(text)) return;
-
-        const flavor = messageEngines?.get(id);
-        const resolvedFlavor = flavor === undefined ? sessionFlavor : flavor;
-        if ((!resolvedFlavor || resolvedFlavor === 'claude') && isUserSlashCommandEcho(text, localId != null)) return;
-
+        if (item.type !== 'message') return;
+        if (!isNavigableChatPromptMessage(item.message, messageEngines, sessionFlavor)) return;
+        const { id, text, displayText, createdAt } = item.message;
         const parsed = parseLocalCommandMessage(displayText || text);
         if (parsed.kind === 'caveat' || parsed.kind === 'goal-confirmation') return;
         const summary = parsed.kind === 'text' ? parsed.text
@@ -72,6 +86,10 @@ export const ChatPromptNavigation = React.memo(function ChatPromptNavigation(pro
     const [open, setOpen] = React.useState(false);
     const [previewId, setPreviewId] = React.useState<string | null>(null);
     const [loadFailed, setLoadFailed] = React.useState(false);
+    const [loadingOlder, setLoadingOlder] = React.useState(false);
+    const loadingOlderRef = React.useRef(false);
+    const mountedRef = React.useRef(true);
+    React.useEffect(() => () => { mountedRef.current = false; }, []);
     const rootRef = React.useRef<View>(null);
     const triggerRef = React.useRef<View>(null);
     const focusTrigger = () => (triggerRef.current as unknown as HTMLElement | null)?.focus();
@@ -79,6 +97,7 @@ export const ChatPromptNavigation = React.memo(function ChatPromptNavigation(pro
     const recent = React.useMemo(() => props.entries.slice(0, RECENT_COUNT).reverse(), [props.entries]);
     const preview = recent.find((entry) => entry.id === previewId);
     const dateLocale = getDateLocale();
+    const isLoadingOlder = props.isLoadingOlder || loadingOlder;
 
     React.useEffect(() => {
         if (!open) return;
@@ -107,11 +126,17 @@ export const ChatPromptNavigation = React.memo(function ChatPromptNavigation(pro
         props.onJump(id);
     };
     const loadOlder = async () => {
+        if (loadingOlderRef.current) return;
+        loadingOlderRef.current = true;
         setLoadFailed(false);
+        setLoadingOlder(true);
         try {
             await props.onLoadOlder();
         } catch {
-            setLoadFailed(true);
+            if (mountedRef.current) setLoadFailed(true);
+        } finally {
+            loadingOlderRef.current = false;
+            if (mountedRef.current) setLoadingOlder(false);
         }
     };
 
@@ -138,7 +163,7 @@ export const ChatPromptNavigation = React.memo(function ChatPromptNavigation(pro
                             <Text style={styles.heading}>{label}</Text>
                             <FlatList
                                 data={props.entries}
-                                style={{ maxHeight: Math.min(280, props.viewportHeight - 128) }}
+                                style={{ maxHeight: Math.max(80, Math.min(280, props.viewportHeight - 128)) }}
                                 keyExtractor={(entry) => entry.id}
                                 getItemLayout={(_, index) => ({ index, length: ITEM_HEIGHT, offset: index * ITEM_HEIGHT })}
                                 initialNumToRender={10}
@@ -162,12 +187,13 @@ export const ChatPromptNavigation = React.memo(function ChatPromptNavigation(pro
                             />
                             {props.hasMoreOlder && (
                                 <Pressable
+                                    testID="chat-prompt-navigation-load-older"
                                     accessibilityRole="button"
-                                    disabled={props.isLoadingOlder}
+                                    disabled={isLoadingOlder}
                                     style={styles.footer}
                                     onPress={() => { void loadOlder(); }}
                                 >
-                                    <Text style={styles.footerText}>{props.isLoadingOlder ? t('common.loading')
+                                    <Text style={styles.footerText}>{isLoadingOlder ? t('common.loading')
                                         : t('session.promptNavigation.loadOlder')}</Text>
                                 </Pressable>
                             )}

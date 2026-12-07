@@ -1,6 +1,6 @@
 import { isTimelineExpanded } from '@/utils/turnTimeline';
 import * as React from 'react';
-import { useSession, useSessionMessages, useSetting } from "@/sync/storage";
+import { storage, useSession, useSessionMessages, useSetting } from "@/sync/storage";
 import { sync } from '@/sync/sync';
 import { ActivityIndicator, AppState, FlatList, NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -23,7 +23,7 @@ import { buildMessageEngineMap } from '@/sync/messageEngine';
 import { MessageEngineProvider } from './MessageEngineContext';
 import { visibleTranscriptMessages } from '@/sync/queuedMessageVisibility';
 import { CHAT_WIDE_WIDTH, useChatMaxWidth } from './ChatWidthContext';
-import { CHAT_PROMPT_NAVIGATION_GUTTER, ChatPromptNavigation, collectChatPrompts } from './ChatPromptNavigation';
+import { CHAT_PROMPT_NAVIGATION_GUTTER, ChatPromptNavigation, collectChatPrompts, isNavigableChatPromptMessage } from './ChatPromptNavigation';
 import { useChatPromptJump } from './useChatPromptJump';
 import { ChatSearchBar } from './lmc/ChatSearchBar';
 import { buildHubWorkerCardIndex, HubWorkerCardIndexProvider } from './lmc/hubWorkerCardIndex';
@@ -555,9 +555,40 @@ const ChatListInternal = React.memo((props: {
     const sessionId = props.sessionId;
     const hasMoreOlder = props.hasMoreOlder;
     const isLoadingOlder = props.isLoadingOlder;
+    const sessionFlavor = props.metadata?.flavor;
     const loadOlder = useCallback(async () => {
         if (hasMoreOlder && !isLoadingOlder) await sync.loadOlderMessages(sessionId);
     }, [sessionId, hasMoreOlder, isLoadingOlder]);
+    const loadOlderPrompts = useCallback(async () => {
+        const readVisiblePromptIds = () => {
+            const state = storage.getState();
+            const sm = state.sessionMessages[sessionId];
+            if (!sm) return new Set<string>();
+            const currentSession = state.sessions[sessionId];
+            const flavor = currentSession?.metadata?.flavor ?? sessionFlavor;
+            const visible = visibleTranscriptMessages(sm.messages, currentSession?.agentState?.queue);
+            const absorbed = buildHubWorkerCardIndex(visible).absorbedMessageIds;
+            const engines = buildMessageEngineMap(visible, flavor);
+            const ids = new Set<string>();
+            for (const msg of visible) {
+                if (!absorbed.has(msg.id) && isNavigableChatPromptMessage(msg, engines, flavor)) {
+                    ids.add(msg.id);
+                }
+            }
+            return ids;
+        };
+        const baselineIds = readVisiblePromptIds();
+        await sync.loadOlderMessagesUntil(
+            sessionId,
+            () => {
+                for (const id of readVisiblePromptIds()) {
+                    if (!baselineIds.has(id)) return true;
+                }
+                return false;
+            },
+            { maxPages: 15, pageLimit: 200 },
+        );
+    }, [sessionId, sessionFlavor]);
     const pendingPrompt = promptJump.pendingId;
     const handleLoadOlder = useCallback(() => {
         if (!pendingPrompt.current) void loadOlder();
@@ -681,7 +712,7 @@ const ChatListInternal = React.memo((props: {
                     isLoadingOlder={isLoadingOlder}
                     jumpFailed={promptJump.jumpFailed}
                     onJump={promptJump.jumpToPrompt}
-                    onLoadOlder={loadOlder}
+                    onLoadOlder={loadOlderPrompts}
                 />
             )}
             {showScrollButton && (
