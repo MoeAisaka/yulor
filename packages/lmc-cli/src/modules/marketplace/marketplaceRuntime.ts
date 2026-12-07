@@ -259,7 +259,7 @@ export function renderMarketplaceCatalogPromptBlock(
         : '';
     const roleBanner = opts.actorRole === 'admin'
         ? [
-            '- **Current Actor Role: Administrator / Host Owner**: You are acting for the host administrator with full team governance tools — use `admin_manage_marketplace` to set team-wide policies (`required`/`optional`/`disabled`) or publish/edit team MCPs, Skills, Workflows, and Pinned Contexts, and use `admin_manage_members` to list members, grant/revoke gated capabilities (such as `yulor-desktop`), or provision blind encrypted member secrets (zero plaintext echoed).',
+            '- **Current Actor Role: Administrator / Host Owner**: You are acting for the host administrator with full team governance tools — use `admin_manage_marketplace` to set team-wide policies (`required`/`default_on`/`optional`/`disabled`) or publish/edit team MCPs, Skills, Workflows, and Pinned Contexts, and use `admin_manage_members` to list members, grant/revoke gated capabilities (such as `yulor-desktop`), or provision blind encrypted member secrets (zero plaintext echoed).',
         ]
         : opts.actorRole === 'member'
             ? [

@@ -438,12 +438,14 @@ function buildResolvedItemView(
     role: AccountRole = 'member',
 ): ResolvedMarketplaceItemView {
     const isRequired = entry.coreLocked || entry.policy === 'required';
+    const isDefaultOn = !isRequired && entry.policy === 'default_on';
     const isDisabledPolicy = entry.policy === 'disabled';
     const managedLocked = Boolean(managed?.locked);
     const missingAdminGrant = Boolean(
         entry.requiresAdminGrant
         && role !== 'admin'
         && !isRequired
+        && !isDefaultOn
         && managed?.enabled !== true,
     );
     const locked = entry.coreLocked || isRequired || managedLocked || missingAdminGrant;
@@ -466,6 +468,8 @@ function buildResolvedItemView(
         enabled = managed.locked ? managed.enabled : (sub ? sub.enabled : managed.enabled);
     } else if (entry.scope === 'personal') {
         enabled = entry.personalEnabled !== false;
+    } else if (isDefaultOn) {
+        enabled = sub ? sub.enabled : true;
     } else {
         enabled = Boolean(sub?.enabled);
     }
@@ -1379,8 +1383,9 @@ export const marketplaceStore = {
 
         const managed = acct.managedItemOverrides[itemId];
         const isRequired = entry.coreLocked || entry.policy === 'required';
-        if (entry.requiresAdminGrant && role !== 'admin' && patch.enabled === true && !isRequired && managed?.enabled !== true) {
-            throw new AccessError(403, 'admin_grant_required', '宿主机桌面控制涉及共享屏幕画面，需管理员在「策略管理」设为全员启用或在「成员管理」中为您单独授权');
+        const isDefaultOn = !isRequired && entry.policy === 'default_on';
+        if (entry.requiresAdminGrant && role !== 'admin' && patch.enabled === true && !isRequired && !isDefaultOn && managed?.enabled !== true) {
+            throw new AccessError(403, 'admin_grant_required', '宿主机桌面控制涉及共享屏幕画面，需管理员在「策略管理」设为全员启用（强制/默认开启）或在「成员管理」中为您单独授权');
         }
         if (patch.enabled === false && (isRequired || managed?.locked)) {
             throw new AccessError(403, 'locked_by_admin', '该项目由管理员统一启用，成员无法停用或卸载');
@@ -1397,7 +1402,7 @@ export const marketplaceStore = {
         }
 
         const prev = acct.subscriptions[itemId] ?? {
-            enabled: isRequired || entry.scope === 'personal',
+            enabled: isRequired || isDefaultOn || entry.scope === 'personal',
             config: {},
             sealedSecrets: {},
             updatedAt: Date.now(),

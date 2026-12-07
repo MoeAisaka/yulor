@@ -3,7 +3,7 @@ import { accountRequest } from './apiAccounts';
 import { sync } from './sync';
 
 export type MarketplaceKind = 'mcp' | 'skill' | 'workflow' | 'context';
-export type MarketplacePolicy = 'required' | 'optional' | 'disabled';
+export type MarketplacePolicy = 'required' | 'default_on' | 'optional' | 'disabled';
 export type MarketplaceCategory =
     | 'core'
     | 'collaboration'

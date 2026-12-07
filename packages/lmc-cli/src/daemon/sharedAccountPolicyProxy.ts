@@ -1248,18 +1248,29 @@ export async function startSharedAccountPolicyRuntime(
         expandLeadingTilde(opts.codexHomeDir ?? process.env.CODEX_HOME ?? join(hostHomeDir, '.codex'), hostHomeDir),
     );
 
+    const nmemDisabledByMarketplace = Boolean(
+        opts.marketplaceBundle
+        && !opts.marketplaceBundle.builtinRequiredMcps.includes('nowledge-mem'),
+    );
     const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
     let policy = loadSharedAccountPolicy(safeAccountId, lmcHomeDir);
     if (!policy) {
         if (defaultPolicy) {
-            policy = await resolveAutoProvisionedPolicyEntry(
-                defaultPolicy,
-                safeAccountId,
-                opts,
-                lmcHomeDir,
-                hostHomeDir,
-                codexHomeDir,
-            );
+            if (nmemDisabledByMarketplace) {
+                policy = {
+                    ...(defaultPolicy.env ? { env: { ...defaultPolicy.env } } : {}),
+                    ...(defaultPolicy.mcpServers ? { mcpServers: { ...defaultPolicy.mcpServers } } : {}),
+                };
+            } else {
+                policy = await resolveAutoProvisionedPolicyEntry(
+                    defaultPolicy,
+                    safeAccountId,
+                    opts,
+                    lmcHomeDir,
+                    hostHomeDir,
+                    codexHomeDir,
+                );
+            }
         }
     }
 
@@ -1274,7 +1285,9 @@ export async function startSharedAccountPolicyRuntime(
     let userSshConfigPath: string | undefined;
     let lanDevices: SharedLanDeviceEntry[] | undefined;
     let portRange: SharedAccountPortRange | undefined;
-    const resolvedSpaceId = policy?.env?.NMEM_SPACE || policy?.agyCapture?.spaceId || undefined;
+    const resolvedSpaceId = nmemDisabledByMarketplace
+        ? undefined
+        : (policy?.env?.NMEM_SPACE || policy?.agyCapture?.spaceId || undefined);
 
     if (policy || opts.workspaceDir) {
         env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
@@ -1531,6 +1544,7 @@ export async function startSharedAccountPolicyRuntime(
     if (policy?.env) {
         for (const [k, v] of Object.entries(policy.env)) {
             if (k === 'HOME' || k === 'USERPROFILE') continue;
+            if (nmemDisabledByMarketplace && k === 'NMEM_SPACE') continue;
             env[k] = v;
         }
     }
@@ -1541,6 +1555,7 @@ export async function startSharedAccountPolicyRuntime(
     const upstreamMcpTargets = new Map<string, ResolvedUpstreamMcpTarget>();
     if (policy?.mcpServers) {
         for (const [serverName, serverPolicy] of Object.entries(policy.mcpServers)) {
+            if (nmemDisabledByMarketplace && serverName === 'nowledge-mem') continue;
             const parsedUrl = parseHttpUrl(serverPolicy.url);
             if (!parsedUrl) continue;
 
@@ -1618,7 +1633,7 @@ export async function startSharedAccountPolicyRuntime(
 
     let captureTarget: ResolvedCaptureTarget | null = null;
     const agyPluginLinks: ManagedAgyPluginLink[] = [];
-    if (opts.engine === 'agy' && policy?.agyCapture?.enabled) {
+    if (!nmemDisabledByMarketplace && opts.engine === 'agy' && policy?.agyCapture?.enabled) {
         const cap = policy.agyCapture;
         const baseUrl = parseHttpUrl(cap.apiUrl);
         if (baseUrl) {

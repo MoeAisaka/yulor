@@ -1534,7 +1534,7 @@ export async function runAdminManageMarketplace(
     args: {
         action: 'set_policy' | 'create_team_item' | 'update_team_item' | 'delete_team_item';
         item_id?: string;
-        policy?: 'required' | 'optional' | 'disabled';
+        policy?: 'required' | 'default_on' | 'optional' | 'disabled';
         payload?: Record<string, unknown>;
     },
 ): Promise<YulorToolResponse> {
@@ -1544,7 +1544,7 @@ export async function runAdminManageMarketplace(
         switch (args.action) {
             case 'set_policy': {
                 if (!args.item_id || !args.policy) {
-                    return { isError: true, text: 'set_policy requires item_id and policy (required|optional|disabled).' };
+                    return { isError: true, text: 'set_policy requires item_id and policy (required|default_on|optional|disabled).' };
                 }
                 const res = await port.marketplaceRequest(
                     'PUT',

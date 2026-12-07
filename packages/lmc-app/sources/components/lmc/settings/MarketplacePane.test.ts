@@ -51,15 +51,15 @@ const {
                     scope: 'builtin' as const,
                     name: 'Nowledge Mem (nmem)',
                     nameEn: 'Nowledge Mem (nmem)',
-                    description: '默认内置个人记忆图谱',
-                    descriptionEn: 'Built-in personal memory graph',
+                    description: '默认开启（可自行关闭）：个人记忆图谱',
+                    descriptionEn: 'Default on personal memory graph',
                     category: 'core' as const,
                     icon: 'library-outline',
-                    policy: 'required' as const,
+                    policy: 'default_on' as const,
                     coreLocked: false,
                     enabled: true,
-                    locked: true,
-                    lockReason: 'required' as const,
+                    locked: false,
+                    lockReason: null,
                     managedByAdmin: false,
                     configured: true,
                     missingRequiredFields: [],
@@ -332,8 +332,10 @@ describe('MarketplacePane', () => {
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-workflow' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-context' })).toHaveLength(1);
 
-        // Locked items (nowledge-mem, dingtalk-docs, ungranted yulor-desktop) must NOT render an interactive toggle
-        expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-nowledge-mem' })).toHaveLength(0);
+        // Default-on unlocked item (nowledge-mem) renders an interactive enabled toggle so members can opt out
+        const nmemToggle = tree.root.findByProps({ testID: 'marketplace-toggle-nowledge-mem' });
+        expect(nmemToggle.props.accessibilityState).toEqual({ checked: true });
+        // Locked items (dingtalk-docs, ungranted yulor-desktop) must NOT render an interactive toggle
         expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-dingtalk-docs' })).toHaveLength(0);
         expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-yulor-desktop' })).toHaveLength(0);
         expect(tree.root.findAllByProps({ testID: 'marketplace-lock-yulor-desktop' })).toHaveLength(1);
@@ -403,15 +405,40 @@ describe('MarketplacePane', () => {
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-budget-strip' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-tokens-ctx-mysql-ddl-spec' })).toHaveLength(1);
 
-        // Switch back to MCP and test direct 1-click toggle
+        // Switch back to MCP and test direct 1-click toggle (both optional ON and default_on OFF)
         await act(async () => {
             tree.root.findByProps({ testID: 'marketplace-tab-mcp' }).props.onPress();
         });
+        const nmemRow = tree.root.findByProps({ testID: 'marketplace-card-nowledge-mem' }).findByType('Pressable');
+        await act(async () => {
+            nmemRow.props.onPress();
+        });
+        expect(allText()).toContain('默认开启 · 成员可自行关闭或重新开启');
+        const defaultOnPolicyBtn = tree.root.findByProps({ testID: 'marketplace-detail-policy-default_on' });
+        expect(defaultOnPolicyBtn).toBeTruthy();
+
+        const nmemToggleAgain = tree.root.findByProps({ testID: 'marketplace-toggle-nowledge-mem' });
+        await act(async () => {
+            await nmemToggleAgain.props.onPress();
+        });
+        expect(updateSubscriptionMock).toHaveBeenCalledWith('nowledge-mem', { enabled: false });
+
         const fetchToggleAgain = tree.root.findByProps({ testID: 'marketplace-toggle-fetch' });
         await act(async () => {
             await fetchToggleAgain.props.onPress();
         });
         expect(updateSubscriptionMock).toHaveBeenCalledWith('fetch', { enabled: true });
+
+        // Admin inline policy selector exposes default_on and dispatches setAdminMarketplacePolicy
+        const adminToggle = tree.root.findByProps({ testID: 'marketplace-admin-mode-toggle' });
+        await act(async () => {
+            adminToggle.props.onPress();
+        });
+        const fetchDefaultOnPill = tree.root.findByProps({ testID: 'marketplace-policy-fetch-default_on' });
+        await act(async () => {
+            await fetchDefaultOnPill.props.onPress();
+        });
+        expect(setAdminPolicyMock).toHaveBeenCalledWith('fetch', 'default_on');
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();

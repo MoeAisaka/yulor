@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const MARKETPLACE_KINDS = ['mcp', 'skill', 'workflow', 'context'] as const;
 export type MarketplaceKind = (typeof MARKETPLACE_KINDS)[number];
 
-export const MARKETPLACE_POLICIES = ['required', 'optional', 'disabled'] as const;
+export const MARKETPLACE_POLICIES = ['required', 'default_on', 'optional', 'disabled'] as const;
 export type MarketplacePolicy = (typeof MARKETPLACE_POLICIES)[number];
 
 export const MARKETPLACE_CATEGORIES = [
@@ -114,7 +114,7 @@ export interface BuiltinCatalogItem {
     defaultPolicy: MarketplacePolicy;
     /** True only for `lmc` itself — cannot be disabled even via admin policy override. */
     coreLocked?: boolean;
-    /** True for privileged host-level capabilities (e.g. `yulor-desktop`) that non-admin members cannot self-enable without admin grant or required policy. */
+    /** True for privileged host-level capabilities (e.g. `yulor-desktop`) that non-admin members cannot self-enable without admin grant or team-enabled (required/default_on) policy. */
     requiresAdminGrant?: boolean;
     docsUrl?: string;
     mcp?: McpSpec;

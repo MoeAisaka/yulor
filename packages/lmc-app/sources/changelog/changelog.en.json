@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.8 — Remove Clipped Bottom Shadow Band on Task Checklist Card & Enable Owner macOS Foreground Desktop Control",
+  "latestTitle": "Yulor 2.2.9 — Add \"Default On\" Marketplace Policy (nmem Enabled by Default, Toggleable by Members)",
   "entries": [
+    {
+      "title": "Yulor 2.2.9 — Add \"Default On\" Marketplace Policy (nmem Enabled by Default, Toggleable by Members)",
+      "summary": "2026-12-07 · Added a fourth \"Default On\" (`default_on`) policy alongside Required, Optional, and Disabled in the Capability Marketplace: enabled automatically for every member while remaining unlocked so members can opt out or re-enable anytime; switched built-in `Nowledge Mem (nmem)` to Default On with full runtime opt-out support.",
+      "markdown": "- **New \"Default On\" (`default_on`) Marketplace Policy**: Unlike `required` (which locks capabilities ON), items set to `default_on` start enabled for all members without locking them, allowing individual members to disable or re-enable them freely. Added full 4-state policy support across inline admin policy pills, the item detail dialog, team catalog publishing, server resolution, and the `admin_manage_marketplace` MCP tool.\n- **Switch Built-In `Nowledge Mem (nmem)` to Default On**: Updated `nowledge-mem`'s default catalog policy from `required` to `default_on`. When a member disables `nowledge-mem`, both the server runtime bundle and the shared-device policy proxy (`sharedAccountPolicyProxy`) omit the `nowledge-mem` MCP server, `NMEM_SPACE`, and auto-capture plugin on new sessions."
+    },
     {
       "title": "Yulor 2.2.8 — Remove Clipped Bottom Shadow Band on Task Checklist Card & Enable Owner macOS Foreground Desktop Control",
       "summary": "2026-12-07 · Fixed a dark clipped shadow band appearing directly underneath the inline Task Checklist card caused by an oversized blur shadow colliding with the parent container's `overflow: hidden`; enabled macOS `yulor-desktop` foreground capability for host owner accounts while stripping `--allow-foreground` for isolated shared member sessions.",

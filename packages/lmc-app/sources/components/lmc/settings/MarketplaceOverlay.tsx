@@ -866,10 +866,14 @@ export function CustomExtensionOverlay({
             {isAdmin && publishScope === 'team' ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                     <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>{zh ? '全员默认策略：' : 'Default Policy:'}</Text>
-                    {(['optional', 'required'] as MarketplacePolicy[]).map((p) => (
+                    {(['optional', 'default_on', 'required'] as MarketplacePolicy[]).map((p) => (
                         <Pressable key={p} onPress={() => setTeamPolicy(p)} style={pillBtn(teamPolicy === p)}>
                             <Text style={{ fontSize: 12, color: teamPolicy === p ? colors.brand : theme.colors.text }}>
-                                {p === 'required' ? (zh ? '全员强制启用' : 'Required') : (zh ? '成员可选' : 'Optional')}
+                                {p === 'required'
+                                    ? (zh ? '全员强制' : 'Required')
+                                    : p === 'default_on'
+                                        ? (zh ? '默认开启' : 'Default On')
+                                        : (zh ? '成员可选' : 'Optional')}
                             </Text>
                         </Pressable>
                     ))}
@@ -1531,6 +1535,11 @@ export function ItemDetailOverlay({
                     ? (zh ? '管理员托管锁定' : 'Admin Locked')
                     : (zh ? '管理员统一启用 · 不可停用' : 'Admin Required'),
         });
+    } else if (item.policy === 'default_on') {
+        statusRows.push({
+            color: '#0EA5E9',
+            text: zh ? '默认开启 · 成员可自行关闭或重新开启' : 'Default on · Members can toggle off or on',
+        });
     }
     if (item.enabled && item.missingRequiredFields.length > 0) {
         statusRows.push({
@@ -1598,30 +1607,39 @@ export function ItemDetailOverlay({
                             gap: 3,
                         }}
                     >
-                        {(['required', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
+                        {(['required', 'default_on', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
                             const active = item.policy === p;
                             return (
                                 <Pressable
                                     key={p}
+                                    testID={`marketplace-detail-policy-${p}`}
                                     interaction="none"
                                     disabled={busy}
                                     onPress={() => void onPolicyChange(item, p)}
                                     style={{
                                         flex: 1,
                                         alignItems: 'center',
+                                        paddingHorizontal: 4,
                                         paddingVertical: 7,
                                         borderRadius: 8,
                                         backgroundColor: active ? theme.colors.surface : 'transparent',
                                     }}
                                 >
                                     <Text
+                                        numberOfLines={1}
                                         style={{
-                                            fontSize: 12.5,
+                                            fontSize: 12,
                                             color: active ? theme.colors.text : theme.colors.textSecondary,
                                             ...Typography.default(active ? 'semiBold' : 'regular'),
                                         }}
                                     >
-                                        {p === 'required' ? (zh ? '全员强制' : 'Required') : p === 'optional' ? (zh ? '成员可选' : 'Optional') : (zh ? '隐藏停用' : 'Disabled')}
+                                        {p === 'required'
+                                            ? (zh ? '全员强制' : 'Required')
+                                            : p === 'default_on'
+                                                ? (zh ? '默认开启' : 'Default On')
+                                                : p === 'optional'
+                                                    ? (zh ? '成员可选' : 'Optional')
+                                                    : (zh ? '隐藏停用' : 'Disabled')}
                                     </Text>
                                 </Pressable>
                             );

@@ -146,11 +146,11 @@ export const manageLanSshSchema = {
 
 export const adminManageMarketplaceSchema = {
     action: z.enum(['set_policy', 'create_team_item', 'update_team_item', 'delete_team_item'])
-        .describe('Admin-only governance over the shared Team Capability Marketplace (MCPs, Skills, Workflows, Pinned Contexts): enforce required/optional/disabled policies or create/update/delete team catalog items.'),
+        .describe('Admin-only governance over the shared Team Capability Marketplace (MCPs, Skills, Workflows, Pinned Contexts): enforce required/default_on/optional/disabled policies or create/update/delete team catalog items.'),
     item_id: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional()
         .describe('Marketplace item ID (required for set_policy, update_team_item, delete_team_item).'),
-    policy: z.enum(['required', 'optional', 'disabled']).optional()
-        .describe('Policy level for set_policy: required (forced on & locked for all members), optional, or disabled.'),
+    policy: z.enum(['required', 'default_on', 'optional', 'disabled']).optional()
+        .describe('Policy level for set_policy: required (forced on & locked for all members), default_on (enabled by default, members can turn off), optional, or disabled.'),
     payload: z.record(z.string(), z.unknown()).optional()
         .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, and spec).'),
 };
@@ -264,7 +264,7 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     admin_manage_marketplace: {
         title: 'Admin: Manage Team Capability Marketplace',
-        description: 'Administrator-only tool to govern team-wide Capability Marketplace policies (force-enable/optional/disable MCPs, Skills, Workflows, or Pinned Contexts) and create, update, or delete team catalog items.',
+        description: 'Administrator-only tool to govern team-wide Capability Marketplace policies (force-enable/default-on/optional/disable MCPs, Skills, Workflows, or Pinned Contexts) and create, update, or delete team catalog items.',
         inputSchema: adminManageMarketplaceSchema,
     },
     admin_manage_members: {

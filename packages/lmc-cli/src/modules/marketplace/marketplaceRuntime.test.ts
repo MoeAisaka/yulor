@@ -560,4 +560,69 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Hub Session + Worker Units');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('proactively ask first whether they want you to enable or configure it for them directly');
     });
+
+    it('omits nowledge-mem MCP, agyCapture plugin, and NMEM_SPACE when a member disables default_on nowledge-mem in Marketplace', async () => {
+        const hostHomeDir = join(tempDir, 'host-home-nmem-optout');
+        const lmcHomeDir = join(tempDir, 'lmc-home-nmem-optout');
+        const wsDir = join(tempDir, 'ws-nmem-optout');
+        const pluginDir = join(hostHomeDir, '.gemini', 'config', 'plugins', 'nowledge-mem-capture');
+        mkdirSync(pluginDir, { recursive: true });
+        mkdirSync(lmcHomeDir, { recursive: true });
+        mkdirSync(wsDir, { recursive: true });
+        writeFileSync(join(lmcHomeDir, 'shared-account-policies.json'), JSON.stringify({
+            accounts: {
+                acct_nmem_member: {
+                    env: { NMEM_SPACE: 'member-alice', CUSTOM_FLAG: 'keep-me' },
+                    mcpServers: {
+                        'nowledge-mem': { url: 'http://127.0.0.1:14242/mcp' },
+                    },
+                    agyCapture: {
+                        enabled: true,
+                        apiUrl: 'http://127.0.0.1:14242',
+                        spaceId: 'member-alice',
+                        agentId: 'member-alice-helper',
+                        pluginDir,
+                    },
+                },
+            },
+        }));
+
+        // Enabled by default -> nowledge-mem proxy + capture plugin + NMEM_SPACE active
+        const rtOn = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_nmem_member',
+            accountUsername: 'alice',
+            engine: 'agy',
+            workspaceDir: wsDir,
+            lmcHomeDir,
+            hostHomeDir,
+            marketplaceBundle: { ...sampleBundle, builtinRequiredMcps: ['lmc', 'nowledge-mem', 'yulor-browser'] },
+        });
+        try {
+            expect(rtOn.mcpServers['nowledge-mem']).toBeTruthy();
+            expect(rtOn.agyPluginLinks.some((p) => p.name === 'nowledge-mem-capture')).toBe(true);
+            expect(rtOn.env.NMEM_SPACE).toBe('member-alice');
+            expect(rtOn.env.CUSTOM_FLAG).toBe('keep-me');
+        } finally {
+            await rtOn.stop();
+        }
+
+        // Disabled by member -> nowledge-mem proxy, agyCapture plugin, and NMEM_SPACE all omitted
+        const rtOff = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_nmem_member',
+            accountUsername: 'alice',
+            engine: 'agy',
+            workspaceDir: wsDir,
+            lmcHomeDir,
+            hostHomeDir,
+            marketplaceBundle: { ...sampleBundle, builtinRequiredMcps: ['lmc', 'yulor-browser'] },
+        });
+        try {
+            expect(rtOff.mcpServers['nowledge-mem']).toBeUndefined();
+            expect(rtOff.agyPluginLinks).toHaveLength(0);
+            expect(rtOff.env.NMEM_SPACE).toBeUndefined();
+            expect(rtOff.env.CUSTOM_FLAG).toBe('keep-me');
+        } finally {
+            await rtOff.stop();
+        }
+    });
 });

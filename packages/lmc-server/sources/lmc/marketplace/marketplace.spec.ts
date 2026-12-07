@@ -59,7 +59,7 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         expect(() => openMarketplaceSecret(sealed, 'acct_other:managed-secret:YUNXIAO_TOKEN')).toThrow();
     });
 
-    it('includes lmc, nowledge-mem (nmem), and yulor-browser as default required locked MCPs, and gates yulor-desktop behind admin grant for members', async () => {
+    it('includes lmc and yulor-browser as required locked MCPs, nowledge-mem (nmem) as default_on toggleable MCP, and gates yulor-desktop behind admin grant for members', async () => {
         const app = buildApp();
         const res = await app.inject({
             method: 'GET',
@@ -69,13 +69,19 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         expect(res.statusCode).toBe(200);
         const body = res.json();
         const byId = new Map(body.items.map((item: any) => [item.id, item]));
-        for (const requiredId of ['lmc', 'nowledge-mem', 'yulor-browser']) {
+        for (const requiredId of ['lmc', 'yulor-browser']) {
             const item: any = byId.get(requiredId);
             expect(item).toBeTruthy();
             expect(item.enabled).toBe(true);
             expect(item.locked).toBe(true);
             expect(item.policy).toBe('required');
         }
+        const nmemItem: any = byId.get('nowledge-mem');
+        expect(nmemItem).toBeTruthy();
+        expect(nmemItem.enabled).toBe(true);
+        expect(nmemItem.locked).toBe(false);
+        expect(nmemItem.lockReason).toBeNull();
+        expect(nmemItem.policy).toBe('default_on');
         const desktopItem: any = byId.get('yulor-desktop');
         expect(desktopItem).toBeTruthy();
         expect(desktopItem.enabled).toBe(false);
@@ -159,15 +165,75 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         expect(ctxRt.summary.contextEstimatedTokens).toBeGreaterThan(30);
         expect(ctxRt.catalogDigest.some((d) => d.kind === 'context' && d.id === 'ctx-frontend-ui-spec' && !d.enabled && (d.estimatedTokens ?? 0) > 10)).toBe(true);
 
-        // Member cannot disable admin-required MCP
-        const disableRes = await app.inject({
+        // Member cannot disable admin-required MCP (yulor-browser)
+        const disableRequiredRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/yulor-browser/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: false },
+        });
+        expect(disableRequiredRes.statusCode).toBe(403);
+        expect(disableRequiredRes.json().code).toBe('locked_by_admin');
+
+        // Member CAN disable and re-enable default_on MCP (nowledge-mem), updating runtime bundle immediately
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member').builtinRequiredMcps).toContain('nowledge-mem');
+        const disableNmemRes = await app.inject({
             method: 'PUT',
             url: '/v1/lmc/marketplace/items/nowledge-mem/subscription',
             headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
             payload: { enabled: false },
         });
-        expect(disableRes.statusCode).toBe(403);
-        expect(disableRes.json().code).toBe('locked_by_admin');
+        expect(disableNmemRes.statusCode).toBe(200);
+        expect(disableNmemRes.json().item).toMatchObject({ id: 'nowledge-mem', policy: 'default_on', enabled: false, locked: false });
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member').builtinRequiredMcps).not.toContain('nowledge-mem');
+        // Another untouched account still gets nowledge-mem enabled by default
+        expect(marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin').builtinRequiredMcps).toContain('nowledge-mem');
+        const reenableNmemRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/nowledge-mem/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true },
+        });
+        expect(reenableNmemRes.statusCode).toBe(200);
+        expect(reenableNmemRes.json().item).toMatchObject({ id: 'nowledge-mem', policy: 'default_on', enabled: true, locked: false });
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member').builtinRequiredMcps).toContain('nowledge-mem');
+
+        // Admin can set any optional item to default_on -> enabled & unlocked by default, config patch preserves enabled, member can disable
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/fetch/policy',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: { policy: 'default_on' },
+        })).statusCode).toBe(200);
+        const memberDefaultOnView = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace',
+            headers: { authorization: 'Bearer member-web-token' },
+        })).json();
+        expect(memberDefaultOnView.items.find((i: any) => i.id === 'fetch')).toMatchObject({
+            policy: 'default_on',
+            enabled: true,
+            locked: false,
+            lockReason: null,
+        });
+        // Updating subscription without explicit enabled preserves default_on=true
+        const patchFetchRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/fetch/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { config: {} },
+        });
+        expect(patchFetchRes.statusCode).toBe(200);
+        expect(patchFetchRes.json().item.enabled).toBe(true);
+        // Member can opt out of default_on item
+        const optOutFetchRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/fetch/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: false },
+        });
+        expect(optOutFetchRes.statusCode).toBe(200);
+        expect(optOutFetchRes.json().item).toMatchObject({ policy: 'default_on', enabled: false, locked: false });
         await app.close();
     });
 

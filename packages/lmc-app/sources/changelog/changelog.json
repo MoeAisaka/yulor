@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.8 — 消除任务进度卡片底部裁切黑影 & 主账号放开 macOS 前台桌面操控",
+  "latestTitle": "Yulor 2.2.9 — 能力市场新增「默认开启」策略（nmem 默认开启且支持成员自行关闭）",
   "entries": [
+    {
+      "title": "Yulor 2.2.9 — 能力市场新增「默认开启」策略（nmem 默认开启且支持成员自行关闭）",
+      "summary": "2026-12-07 · 在能力市场原有「全员强制 / 成员可选 / 隐藏停用」三档策略基础上新增「默认开启（`default_on`）」策略：新成员无需手动配置即默认启用，同时保留随时自行关闭或重新开启的自由；内置 `Nowledge Mem (nmem)` 调整为「默认开启」，成员关闭后新会话运行时自动停止挂载记忆 MCP 与自动捕获插件。",
+      "markdown": "- **能力市场新增「默认开启（`default_on`）」策略**：与「全员强制（`required`）」强制锁定不可关闭不同，设为「默认开启」的 MCP、Skill、Workflow 或固定上下文会在未单独配置时为全员默认启用，同时不加锁，成员可随时在能力市场关闭或重新开启；管理后台卡片行内策略条、详情弹窗、发布到全员市场弹窗以及 `admin_manage_marketplace` 工具全面支持四档策略切换。\n- **内置 `Nowledge Mem (nmem)` 切换为默认开启**：将内置目录中 `nowledge-mem` 的默认策略由 `required` 调整为 `default_on`；当成员自行关闭 `nowledge-mem` 后，服务端运行时清单与共享设备代理（`sharedAccountPolicyProxy`）同步跳过注入 `nowledge-mem` MCP、`NMEM_SPACE` 与自动记忆捕获插件，新会话即时生效。"
+    },
     {
       "title": "Yulor 2.2.8 — 消除任务进度卡片底部裁切黑影 & 主账号放开 macOS 前台桌面操控",
       "summary": "2026-12-07 · 修复对话内联「任务进度」卡片过深的底部投影被外层 `overflow: hidden` 容器在 10px 处硬裁切发黑的问题，并为主账号自动放开 macOS `yulor-desktop` 前台操作权限（共享成员隔离会话仍默认剥离前台抢占参数）。",

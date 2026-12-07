@@ -545,11 +545,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             flexWrap: 'wrap',
                         }}
                     >
-                        {(['required', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
+                        {(['required', 'default_on', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
                             const active = item.policy === p;
                             return (
                                 <Pressable
                                     key={p}
+                                    testID={`marketplace-policy-${item.id}-${p}`}
                                     interaction="none"
                                     disabled={busy}
                                     onPress={() => void handlePolicyChange(item, p)}
@@ -569,7 +570,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                             ...Typography.default('semiBold'),
                                         }}
                                     >
-                                        {p === 'required' ? (zh ? '全员强制' : 'Required') : p === 'optional' ? (zh ? '成员可选' : 'Optional') : (zh ? '隐藏停用' : 'Disabled')}
+                                        {p === 'required'
+                                            ? (zh ? '全员强制' : 'Required')
+                                            : p === 'default_on'
+                                                ? (zh ? '默认开启' : 'Default On')
+                                                : p === 'optional'
+                                                    ? (zh ? '成员可选' : 'Optional')
+                                                    : (zh ? '隐藏停用' : 'Disabled')}
                                     </Text>
                                 </Pressable>
                             );
