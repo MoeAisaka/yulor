@@ -1519,7 +1519,7 @@ export async function startSharedAccountPolicyRuntime(
         : desktopControlCfg?.enabled === true;
     if (desktopControlCfg?.enabled !== false && desktopAllowedByMarketplace) {
         try {
-            const desktopSpec = discoverHostDesktopMcpServer({ hostHomeDir, lmcHomeDir });
+            const desktopSpec = discoverHostDesktopMcpServer({ hostHomeDir, lmcHomeDir, allowForeground: false });
             if (desktopSpec) {
                 stdioMcpServers['yulor-desktop'] = desktopSpec;
             }

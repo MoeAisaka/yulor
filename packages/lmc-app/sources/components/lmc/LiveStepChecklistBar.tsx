@@ -173,21 +173,23 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
         : isAllDone
             ? (theme.dark ? 'rgba(74, 222, 128, 0.18)' : 'rgba(22, 163, 74, 0.15)')
             : (theme.dark ? 'rgba(255, 255, 255, 0.095)' : 'rgba(15, 23, 42, 0.075)');
+    // Keep card elevation ultra-tight (<= 3px) so AgentWorkGroupView's overflow: hidden
+    // container never hard-clips a tall drop shadow into a dark band below the card.
     const cardWebSurface = Platform.OS === 'web'
         ? ({
             backgroundImage: theme.dark
                 ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.048) 0%, rgba(255, 255, 255, 0.018) 100%)'
                 : 'linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%)',
             boxShadow: theme.dark
-                ? '0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.07)'
-                : '0 1px 2px rgba(15, 23, 42, 0.045), 0 6px 20px rgba(15, 23, 42, 0.048), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+                ? '0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.06)'
+                : '0 1px 2px rgba(15, 23, 42, 0.032), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
         } as any)
         : {
             shadowColor: '#0F172A',
-            shadowOffset: { width: 0, height: 3 },
-            shadowOpacity: theme.dark ? 0.32 : 0.06,
-            shadowRadius: 10,
-            elevation: 2,
+            shadowOffset: { width: 0, height: 1 },
+            shadowOpacity: theme.dark ? 0.22 : 0.035,
+            shadowRadius: 2,
+            elevation: 1,
         };
 
     const ringTrackColor = theme.dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.09)';

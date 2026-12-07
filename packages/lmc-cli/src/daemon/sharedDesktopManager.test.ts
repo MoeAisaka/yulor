@@ -47,7 +47,7 @@ describe('discoverHostDesktopMcpServer', () => {
         const found = discoverHostDesktopMcpServer({ hostHomeDir: hostHome, lmcHomeDir: lmcHome });
         expect(found).toEqual({
             command: process.execPath,
-            args: [lockScript, '--', desktopBin, 'mcp'],
+            args: [lockScript, '--', desktopBin, 'mcp', '--allow-foreground'],
             env: {
                 LMC_DESKTOP_LOCK_FILE: join(lmcHome, 'desktop-write.lock'),
                 ANONYMIZED_TELEMETRY: 'false',
@@ -55,6 +55,13 @@ describe('discoverHostDesktopMcpServer', () => {
             },
         });
         expect((found?.env as any).SECRET_HOST_TOKEN).toBeUndefined();
+
+        const memberFound = discoverHostDesktopMcpServer({
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            allowForeground: false,
+        });
+        expect(memberFound?.args).toEqual([lockScript, '--', desktopBin, 'mcp']);
     });
 
     it('falls back to computer-use.json when mcp_config.json lacks yulor-desktop', () => {
@@ -85,7 +92,7 @@ describe('discoverHostDesktopMcpServer', () => {
         const found = discoverHostDesktopMcpServer({ hostHomeDir: hostHome, lmcHomeDir: lmcHome });
         expect(found).toEqual({
             command: process.execPath,
-            args: [lockScript, '--', peekaboo, 'mcp'],
+            args: [lockScript, '--', peekaboo, 'mcp', '--allow-foreground'],
             env: {
                 LMC_DESKTOP_LOCK_FILE: join(lmcHome, 'desktop-write.lock'),
             },
@@ -149,7 +156,17 @@ describe('discoverHostDesktopMcpServer', () => {
             nodeExecutable: process.execPath,
         });
         expect(fallback?.command).toBe(process.execPath);
-        expect(fallback?.args).toEqual([lockScript, '--', join(toolsDir, 'computer-use-10.0.0', 'lmc-peekaboo'), 'mcp']);
+        expect(fallback?.args).toEqual([lockScript, '--', join(toolsDir, 'computer-use-10.0.0', 'lmc-peekaboo'), 'mcp', '--allow-foreground']);
+
+        // Shared member sessions strip --allow-foreground so members cannot hijack host foreground UI
+        const memberFallback = discoverHostDesktopMcpServer({
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            platform: 'darwin',
+            nodeExecutable: process.execPath,
+            allowForeground: false,
+        });
+        expect(memberFallback?.args).toEqual([lockScript, '--', join(toolsDir, 'computer-use-10.0.0', 'lmc-peekaboo'), 'mcp']);
 
         // Bare 'node' resolves to absolute nodeExecutable and preserves explicit absolute LMC_DESKTOP_LOCK_FILE
         const customLock = join(root, 'shared.lock');

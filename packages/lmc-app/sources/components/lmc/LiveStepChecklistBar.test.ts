@@ -120,6 +120,14 @@ describe('LiveStepChecklistBar', () => {
         const allText = () => tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
         expect(allText()).toContain('任务进度 · 已完成');
 
+        // Keep Web boxShadow tight so AgentWorkGroupView's overflow: hidden never clips a dark smudge band below the card
+        const card = tree.root.findByProps({ testID: 'live-step-checklist-bar' });
+        const flatStyles = Array.isArray(card.props.style) ? card.props.style : [card.props.style];
+        const shadow = flatStyles.map((s: any) => s?.boxShadow).filter(Boolean).join(' ');
+        expect(shadow).toContain('0 1px 2px');
+        expect(shadow).not.toContain('20px');
+        expect(shadow).not.toContain('24px');
+
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

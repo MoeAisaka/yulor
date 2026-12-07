@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.7 — 修复 Web 端能力市场配置弹窗无法输入 MCP 地址与密钥的问题",
+  "latestTitle": "Yulor 2.2.8 — 消除任务进度卡片底部裁切黑影 & 主账号放开 macOS 前台桌面操控",
   "entries": [
+    {
+      "title": "Yulor 2.2.8 — 消除任务进度卡片底部裁切黑影 & 主账号放开 macOS 前台桌面操控",
+      "summary": "2026-12-07 · 修复对话内联「任务进度」卡片过深的底部投影被外层 `overflow: hidden` 容器在 10px 处硬裁切发黑的问题，并为主账号自动放开 macOS `yulor-desktop` 前台操作权限（共享成员隔离会话仍默认剥离前台抢占参数）。",
+      "markdown": "- **消除任务进度卡片下方裁切黑影**：将 `LiveStepChecklistBar` 的外部投影由大范围扩散（`0 6px 20px` / 暗黑 `0 10px 24px`）收敛为紧贴卡片边缘的轻细轮廓投影（`0 1px 2px` + 顶部微高光），不再超出 `marginBottom: 10` 被外层容器硬裁成灰黑影带。\n- **主账号放开 macOS 前台桌面控制，共享成员保持边界隔离**：`discoverHostDesktopMcpServer` 为宿主机主账号默认开启 `lmc-peekaboo mcp --allow-foreground`，同时在共享成员隔离会话代理（`sharedAccountPolicyProxy`）中显式剥离 `--allow-foreground`，兼顾主账号完整操控体验与多人共享安全边界。"
+    },
     {
       "title": "Yulor 2.2.7 — 修复 Web 端能力市场配置弹窗无法输入 MCP 地址与密钥的问题",
       "summary": "2026-12-07 · 修复在「设置 → 能力市场」中打开配置弹窗（如钉钉文档 / 钉钉表格 / 新建扩展 / 托管密钥等）时，因 Web 端弹窗绕过 RN Modal 独立挂载导致被父级设置窗口焦点陷阱抢走焦点、输入框无法键入与粘贴的问题。",

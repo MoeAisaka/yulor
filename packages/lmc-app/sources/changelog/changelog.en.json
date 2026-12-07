@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.7 — Fix Web Marketplace Config Overlays Unable to Focus or Type into MCP URL & Secret Inputs",
+  "latestTitle": "Yulor 2.2.8 — Remove Clipped Bottom Shadow Band on Task Checklist Card & Enable Owner macOS Foreground Desktop Control",
   "entries": [
+    {
+      "title": "Yulor 2.2.8 — Remove Clipped Bottom Shadow Band on Task Checklist Card & Enable Owner macOS Foreground Desktop Control",
+      "summary": "2026-12-07 · Fixed a dark clipped shadow band appearing directly underneath the inline Task Checklist card caused by an oversized blur shadow colliding with the parent container's `overflow: hidden`; enabled macOS `yulor-desktop` foreground capability for host owner accounts while stripping `--allow-foreground` for isolated shared member sessions.",
+      "markdown": "- **Remove Clipped Shadow Band Below Task Checklist Card**: Replaced `LiveStepChecklistBar`'s oversized `0 6px 20px` (light) / `0 10px 24px` (dark) drop shadow with a crisp tight `0 1px 2px` elevation + top inner highlight that stays cleanly within its `10px` bottom margin instead of getting sliced into a dark smudge band by `AgentWorkGroupView`'s `overflow: hidden`.\n- **Owner-Only macOS Foreground Desktop Control**: Updated `discoverHostDesktopMcpServer` to authorize `lmc-peekaboo mcp --allow-foreground` for host owner sessions while `sharedAccountPolicyProxy` explicitly strips `--allow-foreground` when projecting `yulor-desktop` into shared member sessions."
+    },
     {
       "title": "Yulor 2.2.7 — Fix Web Marketplace Config Overlays Unable to Focus or Type into MCP URL & Secret Inputs",
       "summary": "2026-12-07 · Fixed an issue where opening Marketplace configuration dialogs (such as DingTalk Docs, custom extensions, managed secrets, or workflow runners) from Settings on Web prevented typing or pasting into TextInputs because the parent Settings modal's focus trap reclaimed focus.",

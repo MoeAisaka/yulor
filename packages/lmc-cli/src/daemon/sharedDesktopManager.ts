@@ -63,12 +63,20 @@ function compareComputerUseDirsDesc(a: string, b: string): number {
     return pb.raw.localeCompare(pa.raw);
 }
 
+function normalizePeekabooForegroundArgs(args: string[], allowForeground: boolean): string[] {
+    const isPeekabooMcp = args.some((a) => a.includes('lmc-peekaboo')) && args.includes('mcp');
+    if (!isPeekabooMcp) return args;
+    const withoutFlag = args.filter((a) => a !== '--allow-foreground');
+    return allowForeground ? [...withoutFlag, '--allow-foreground'] : withoutFlag;
+}
+
 function validateDesktopEntry(
     command: unknown,
     args: unknown,
     rawEnv: unknown,
     lockFilePath: string,
     nodeExecutable: string,
+    allowForeground: boolean,
 ): HostDesktopMcpServerSpec | null {
     if (typeof command !== 'string' || !command.trim()) return null;
     let cmd = command.trim();
@@ -77,18 +85,18 @@ function validateDesktopEntry(
     }
     // Require an absolute executable path on disk so member sessions cannot hijack PATH.
     if (!isAbsolute(cmd) || !existsSync(cmd)) return null;
-    const argList = Array.isArray(args)
+    const rawArgList = Array.isArray(args)
         ? args.filter((a): a is string => typeof a === 'string')
         : [];
     // If args reference an absolute script or wrapped desktop binary (e.g. desktop-lock-mcp.mjs -- <bin>),
     // verify the referenced files exist so we never inject a broken stdio MCP into sessions.
-    for (const arg of argList) {
+    for (const arg of rawArgList) {
         if (arg === '--' || arg.startsWith('-')) continue;
         if (isAbsolute(arg) && !existsSync(arg)) return null;
     }
     return {
         command: cmd,
-        args: argList,
+        args: normalizePeekabooForegroundArgs(rawArgList, allowForeground),
         env: pickSafeDesktopEnv(rawEnv, lockFilePath),
     };
 }
@@ -104,11 +112,14 @@ export function discoverHostDesktopMcpServer(opts: {
     lmcHomeDir?: string;
     platform?: NodeJS.Platform;
     nodeExecutable?: string;
+    /** Authorize foreground/global GUI control on macOS Peekaboo (true for host owner, false for shared members). */
+    allowForeground?: boolean;
 } = {}): HostDesktopMcpServerSpec | null {
     const hostHome = resolve(opts.hostHomeDir ?? os.homedir());
     const lmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
     const platform = opts.platform ?? process.platform;
     const nodeExec = opts.nodeExecutable ?? resolveNodeExecutable();
+    const allowForeground = opts.allowForeground ?? true;
     const lockFilePath = join(lmcHome, 'desktop-write.lock');
 
     // 1. Primary source: host Antigravity `mcp_config.json` -> `mcpServers["yulor-desktop"]`
@@ -120,7 +131,7 @@ export function discoverHostDesktopMcpServer(opts: {
             const parsed = JSON.parse(readFileSync(agyMcpPath, 'utf8'));
             const entry = isPlainRecord(parsed?.mcpServers) ? parsed.mcpServers['yulor-desktop'] : null;
             if (isPlainRecord(entry) && entry.disabled !== true) {
-                const validated = validateDesktopEntry(entry.command, entry.args, entry.env, lockFilePath, nodeExec);
+                const validated = validateDesktopEntry(entry.command, entry.args, entry.env, lockFilePath, nodeExec, allowForeground);
                 if (validated) return validated;
             }
         } catch {
@@ -140,6 +151,7 @@ export function discoverHostDesktopMcpServer(opts: {
                     undefined,
                     lockFilePath,
                     nodeExec,
+                    allowForeground,
                 );
                 if (validated) return validated;
             }
@@ -162,7 +174,7 @@ export function discoverHostDesktopMcpServer(opts: {
                     if (existsSync(bin)) {
                         return {
                             command: nodeExec,
-                            args: [lockScript, '--', bin, 'mcp'],
+                            args: normalizePeekabooForegroundArgs([lockScript, '--', bin, 'mcp'], allowForeground),
                             env: { LMC_DESKTOP_LOCK_FILE: lockFilePath },
                         };
                     }
