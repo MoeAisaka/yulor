@@ -42,7 +42,7 @@ import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { spawnLmcCLI } from '@/utils/spawnLmcCLI';
-import { writeDaemonState, heartbeatDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, readSettings, updateSettings } from '@/persistence';
+import { writeDaemonState, heartbeatDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, touchPersistedSession, readSettings, updateSettings } from '@/persistence';
 import type { PersistedSession } from '@/persistence';
 
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledLmcVersion, stopDaemon } from './controlClient';
@@ -1156,12 +1156,25 @@ export async function startDaemon(): Promise<void> {
     const prepareSessionRefresh = async (sessionId: string, pid: number, options: SessionRefreshOptions): Promise<{ error?: string }> => {
       const tracked = findTrackedSessionById(sessionId);
       if (!await canRefreshSession(tracked, pid, () => listSessionProcesses())) {
+        logger.warn('[DAEMON] prepareSessionRefresh rejected: missing identity/resume data', {
+          sessionId,
+          pid,
+          trackedFound: Boolean(tracked),
+          trackedPid: tracked?.pid,
+          trackedStartedBy: tracked?.startedBy,
+          trackedHasEncryption: Boolean(tracked?.encryption),
+          trackedFlavor: tracked?.happySessionMetadataFromLocalWebhook?.flavor,
+          trackedHostPid: tracked?.happySessionMetadataFromLocalWebhook?.hostPid,
+        });
         return { error: 'Session identity or resume data unavailable; no process was stopped' };
       }
       try {
         const metadata = await fetchServerSessionMetadata(sessionId, tracked!.encryption!.encryptionKey, tracked!.encryption!.encryptionVariant);
         if (!metadata || metadata.flavor !== tracked!.happySessionMetadataFromLocalWebhook?.flavor
             || metadata.hostPid !== pid) throw new Error('无法核验恢复身份，原会话已保留');
+        if ((metadata as any).sharedDevice) {
+          throw new Error('共享设备会话请通过网页刷新按钮触发，原会话已保留');
+        }
         // A switch is checked against where the session is going, not where it
         // is: the Codex-only settings belong to the destination.
         const target = options.engine ?? metadata.flavor;
@@ -1691,6 +1704,76 @@ export async function startDaemon(): Promise<void> {
       }
     });
 
+    // Self-heal owner session tracking when an ancient (>14d) live wrapper was
+    // previously evicted from sessions.json before upgrading to non-evicting persistence.
+    // Strictly E2E-encrypted owner machine RPC; verifies key against real server metadata
+    // and verifies hostPid is a genuine live LMC wrapper process on this machine.
+    apiMachine.registerDeviceHandler('rehydrate-session-identity', async (params: any) => {
+      try {
+        const req = params && typeof params === 'object' ? params : {};
+        const sessionId = typeof req.sessionId === 'string' ? req.sessionId.trim() : '';
+        const encryptionKeyB64 = typeof req.encryptionKey === 'string' ? req.encryptionKey.trim() : '';
+        const encryptionVariant: 'legacy' | 'dataKey' = req.encryptionVariant === 'legacy' ? 'legacy' : 'dataKey';
+        if (!sessionId || !encryptionKeyB64) {
+          return { ok: false, error: 'Missing sessionId or encryptionKey' };
+        }
+        const keyBytes = decodeBase64(encryptionKeyB64);
+        if (keyBytes.length === 0) {
+          return { ok: false, error: 'Invalid encryptionKey' };
+        }
+        const serverMetadata = await fetchServerSessionMetadata(sessionId, keyBytes, encryptionVariant);
+        if (!serverMetadata) {
+          return { ok: false, error: 'Unable to verify session metadata on server' };
+        }
+        if ((serverMetadata as any).sharedDevice) {
+          return { ok: false, error: 'Shared device sessions cannot be rehydrated via owner RPC' };
+        }
+        if (serverMetadata.machineId && serverMetadata.machineId !== machineId) {
+          return { ok: false, error: 'Session belongs to a different machine' };
+        }
+        const hostPid = serverMetadata.hostPid;
+        if (!Number.isSafeInteger(hostPid) || !hostPid || hostPid <= 0) {
+          return { ok: false, error: 'Session has no active hostPid' };
+        }
+        const encryption: SessionEncryptionData = {
+          encryptionKey: keyBytes,
+          encryptionVariant,
+          seq: typeof req.seq === 'number' && Number.isFinite(req.seq) ? req.seq : 0,
+          metadataVersion: typeof req.metadataVersion === 'number' && Number.isFinite(req.metadataVersion) ? req.metadataVersion : -1,
+          agentStateVersion: typeof req.agentStateVersion === 'number' && Number.isFinite(req.agentStateVersion) ? req.agentStateVersion : -1,
+        };
+        const candidate: TrackedSession = {
+          startedBy: 'persisted',
+          happySessionId: sessionId,
+          happySessionMetadataFromLocalWebhook: serverMetadata,
+          encryption,
+          pid: 0,
+        };
+        const verifiedPid = await findOrphanedSessionPid(candidate, () => listSessionProcesses());
+        if (verifiedPid !== hostPid) {
+          return { ok: false, error: 'Live session process could not be verified on this machine' };
+        }
+        assertSessionOwnerAvailable(sessionId, hostPid, pidToTrackedSession.values());
+        persistSession(sessionId, {
+          encryptionKey: encryptionKeyB64,
+          encryptionVariant,
+          seq: encryption.seq,
+          metadataVersion: encryption.metadataVersion,
+          agentStateVersion: encryption.agentStateVersion,
+          metadata: serverMetadata,
+          savedAt: Date.now(),
+        });
+        rememberActiveSession(sessionId, hostPid);
+        sessionIdToFinishedSession.set(sessionId, candidate);
+        pidToTrackedSession.set(hostPid, { ...candidate, pid: hostPid, startedBy: 'adopted' });
+        notifyCapabilitiesChanged();
+        logger.debug(`[DAEMON RUN] Rehydrated live session identity for ${sessionId} (PID ${hostPid})`);
+        return { ok: true, hostPid };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
     // Set RPC handlers
     apiMachine.setRPCHandlers({
       isSessionRunning: async id => { const tracked = findTrackedSessionById(id); return !!findLiveSession(id) || !!(tracked && await findOrphanedSessionPid(tracked, listSessionProcesses, sessionBoot(id))); },
@@ -1714,6 +1797,7 @@ export async function startDaemon(): Promise<void> {
         if (!pid) continue;
         pidToTrackedSession.set(pid, { ...tracked, pid, startedBy: 'adopted' });
         rememberActiveSession(id, pid);
+        touchPersistedSession(id);
       }
     } catch (error) { logger.warn('[DAEMON] Live session adoption deferred', error); }
     const startupRecovery = new StartupSessionRecovery({

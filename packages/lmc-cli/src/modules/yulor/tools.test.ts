@@ -265,6 +265,37 @@ describe('Yulor Agent MCP tools', () => {
         const removed = await runManageLanSsh(memberPort, { action: 'remove', alias: 'office-win' });
         expect(removed.isError).toBe(false);
         expect(JSON.parse(removed.text).removed).toBe(true);
+
+        // Optional one-click Yulor Companion actions over SSH
+        (memberPort.lanSshRequest as any).mockImplementationOnce(async () => ({
+            ok: true,
+            alias: 'my-pc',
+            device: { alias: 'my-pc', companion: { installed: true, version: '1.0.0', port: 39200 } },
+            devices: [],
+        }));
+        const compInstall = await runManageLanSsh(memberPort, { action: 'install_companion', alias: 'my-pc' });
+        expect(compInstall.isError).toBe(false);
+        expect(compInstall.text).toContain('lan_companion');
+
+        (memberPort.lanSshRequest as any).mockImplementationOnce(async () => ({
+            ok: true,
+            alias: 'my-pc',
+            installed: true,
+            online: true,
+        }));
+        const compStatus = await runManageLanSsh(memberPort, { action: 'companion_status', alias: 'my-pc' });
+        expect(compStatus.isError).toBe(false);
+        expect(JSON.parse(compStatus.text).online).toBe(true);
+
+        (memberPort.lanSshRequest as any).mockImplementationOnce(async () => ({
+            ok: true,
+            alias: 'my-pc',
+            removed: true,
+            devices: [],
+        }));
+        const compUninstall = await runManageLanSsh(memberPort, { action: 'uninstall_companion', alias: 'my-pc' });
+        expect(compUninstall.isError).toBe(false);
+        expect(JSON.parse(compUninstall.text).removed).toBe(true);
     });
 
     it('Tier 6: admin governance tools succeed for admin and fail closed for member sessions', async () => {

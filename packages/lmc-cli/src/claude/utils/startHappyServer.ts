@@ -57,6 +57,7 @@ import {
     runListPublishedFiles,
     runManageExtensions,
     runManageLanSsh,
+    runLanCompanion,
     runManageRoutines,
     runSearchSessions,
     runSendNotification,
@@ -330,6 +331,7 @@ export function createMcpServer(
             mcp.registerTool('manage_extensions', YULOR_PLATFORM_TOOL_DEFS.manage_extensions, (args) => wrapYulor(() => runManageExtensions(yulor, args as any))());
             mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
             mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
+            mcp.registerTool('lan_companion', YULOR_PLATFORM_TOOL_DEFS.lan_companion, (args) => wrapYulor(() => runLanCompanion(yulor, args as any))());
         }
         if (includeAdmin) {
             mcp.registerTool('admin_manage_marketplace', YULOR_PLATFORM_TOOL_DEFS.admin_manage_marketplace, (args) => wrapYulor(() => runAdminManageMarketplace(yulor, args as any))());

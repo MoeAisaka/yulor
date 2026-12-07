@@ -442,6 +442,94 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return result;
         });
 
+        scope.post('/v1/lmc/machines/:id/ssh/:alias/companion/install', { bodyLimit: 4096 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const { id: machineId, alias } = z.object({
+                id: z.string().regex(/^[\w-]{1,191}$/),
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            if (actor.kind === 'session') {
+                const rtScope = parseRuntimeScope(actor.extras);
+                if (!rtScope || rtScope.machineId !== machineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可在所属宿主机上安装个人电脑增强组件');
+                }
+            }
+            const input = z.object({
+                port: z.number().int().min(1024).max(65535).optional(),
+                allowDesktop: z.boolean().optional(),
+                allowBrowser: z.boolean().optional(),
+            }).strict().optional().parse(req.body ?? {});
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'install-companion', alias, ...(input ?? {}) },
+                120_000,
+                actor.kind as 'web' | 'device' | 'session',
+            );
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: actor.userId,
+                    kind: 'machine',
+                    targetId: machineId,
+                    action: 'device.ssh.companion_install',
+                    after: { alias, ok: result.ok === true },
+                },
+            }).catch(() => {});
+            return result;
+        });
+
+        scope.get('/v1/lmc/machines/:id/ssh/:alias/companion/status', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const { id: machineId, alias } = z.object({
+                id: z.string().regex(/^[\w-]{1,191}$/),
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            if (actor.kind === 'session') {
+                const rtScope = parseRuntimeScope(actor.extras);
+                if (!rtScope || rtScope.machineId !== machineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可查询所属宿主机的个人电脑增强组件状态');
+                }
+            }
+            return callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'companion-status', alias },
+                15_000,
+                actor.kind as 'web' | 'device' | 'session',
+            );
+        });
+
+        scope.delete('/v1/lmc/machines/:id/ssh/:alias/companion', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const { id: machineId, alias } = z.object({
+                id: z.string().regex(/^[\w-]{1,191}$/),
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            if (actor.kind === 'session') {
+                const rtScope = parseRuntimeScope(actor.extras);
+                if (!rtScope || rtScope.machineId !== machineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可卸载所属宿主机的个人电脑增强组件');
+                }
+            }
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'uninstall-companion', alias },
+                40_000,
+                actor.kind as 'web' | 'device' | 'session',
+            );
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: actor.userId,
+                    kind: 'machine',
+                    targetId: machineId,
+                    action: 'device.ssh.companion_uninstall',
+                    after: { alias, removed: result.removed === true },
+                },
+            }).catch(() => {});
+            return result;
+        });
+
         scope.post('/v1/lmc/machines/:id/runs', { bodyLimit: 4096 }, async req => {
             const actor = await identity(req.headers.authorization, ['web', 'session']);
             const { id: machineId } = idSchema.parse(req.params);

@@ -6,7 +6,7 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }));
 vi.mock('@/configuration', () => ({ configuration: { currentCliVersion: '1.2.96' } }));
 vi.mock('./sessionProcesses', () => ({ listSessionProcesses: mocks.processes }));
 
-import { checkIfDaemonRunningAndCleanupStaleState, cleanupDaemonState, prepareDaemonSessionRefresh } from './controlClient';
+import { checkIfDaemonRunningAndCleanupStaleState, cleanupDaemonState, notifyDaemonSessionStarted, prepareDaemonSessionRefresh } from './controlClient';
 
 const state = { pid: 123, httpPort: 5001, startedWithCliVersion: '1.2.96' };
 const daemon = { pid: 123, cmd: String.raw`"C:\Program Files\nodejs\node.exe" --no-warnings C:\Users\alice\AppData\Roaming\npm\node_modules\link-my-cli\dist\index.mjs daemon start-sync` };
@@ -93,5 +93,22 @@ describe('prepareDaemonSessionRefresh across daemon handoff', () => {
         const result = await prepareDaemonSessionRefresh('session-1', 4242, {}, { timeoutMs: 20, intervalMs: 5 });
         expect(result).toEqual({ error: 'No daemon running, no state file found' });
         expect(mocks.read.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('re-registers cached session webhook and retries once when daemon reports missing identity', async () => {
+        vi.mocked(fetch)
+            .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ status: 'ok' }) } as Response) // initial /session-started
+            .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ error: 'Session identity or resume data unavailable; no process was stopped' }) } as Response) // 1st /prepare-session-refresh
+            .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ status: 'ok' }) } as Response) // re-register /session-started
+            .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({}) } as Response); // 2nd /prepare-session-refresh
+
+        await notifyDaemonSessionStarted(
+            'session-selfheal',
+            { path: '/tmp', host: 'h', hostPid: 4242, flavor: 'agy' } as any,
+            { encryptionKey: 'a2V5', encryptionVariant: 'dataKey', seq: 1, metadataVersion: 1, agentStateVersion: 1 },
+        );
+        const result = await prepareDaemonSessionRefresh('session-selfheal', 4242, { receiveSeq: 9 }, { timeoutMs: 2_000, intervalMs: 5 });
+        expect(result).toEqual({});
+        expect(fetch).toHaveBeenCalledTimes(4);
     });
 });

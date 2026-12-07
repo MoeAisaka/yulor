@@ -17,9 +17,16 @@ import {
 import {
     ensureSharedAccountSsh,
     removeSharedLanDevice,
+    sanitizeLanDeviceForClient,
+    sanitizeLanDevicesForClient,
     testAndSaveSharedLanDevice,
     type SharedLanDeviceOs,
 } from './sharedUserEnv';
+import {
+    checkLanCompanionStatus,
+    installLanCompanionViaSsh,
+    uninstallLanCompanionViaSsh,
+} from './lanCompanion';
 
 let runtime: SharedRuntime | null | undefined;
 let invalidRuntime = false;
@@ -133,6 +140,8 @@ export function sharedSshHandler() {
             port?: unknown;
             username?: unknown;
             os?: unknown;
+            allowDesktop?: unknown;
+            allowBrowser?: unknown;
         } | null;
         if (!value || typeof value.accountId !== 'string' || !/^[\w-]{1,191}$/.test(value.accountId)) {
             throw new Error('Invalid shared SSH request');
@@ -154,7 +163,7 @@ export function sharedSshHandler() {
                 hostPlatform: process.platform,
                 hostName: os.hostname(),
                 sshConfigPath: info.configPath,
-                devices: info.devices,
+                devices: sanitizeLanDevicesForClient(info.devices),
             };
         }
 
@@ -167,7 +176,7 @@ export function sharedSshHandler() {
                 value.os === 'windows' || value.os === 'macos' || value.os === 'linux'
                     ? value.os
                     : undefined;
-            return testAndSaveSharedLanDevice({
+            const res = await testAndSaveSharedLanDevice({
                 accountId,
                 accountUsername,
                 lmcHomeDir: configuration.lmcHomeDir,
@@ -177,13 +186,62 @@ export function sharedSshHandler() {
                 username: value.username,
                 os: targetOs,
             });
+            return {
+                ...res,
+                ...(res.device ? { device: sanitizeLanDeviceForClient(res.device) } : {}),
+                devices: sanitizeLanDevicesForClient(res.devices),
+            };
         }
 
         if (action === 'remove') {
             if (typeof value.alias !== 'string' || !value.alias.trim()) {
                 throw new Error('Invalid LAN SSH remove payload');
             }
-            return removeSharedLanDevice({
+            const res = removeSharedLanDevice({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+            });
+            return {
+                ...res,
+                devices: sanitizeLanDevicesForClient(res.devices),
+            };
+        }
+
+        if (action === 'install-companion') {
+            if (typeof value.alias !== 'string' || !value.alias.trim()) {
+                throw new Error('Invalid Companion install payload');
+            }
+            const port = typeof value.port === 'number' ? value.port : undefined;
+            return installLanCompanionViaSsh({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+                port,
+                allowDesktop: value.allowDesktop === true,
+                allowBrowser: value.allowBrowser === true,
+            });
+        }
+
+        if (action === 'companion-status') {
+            if (typeof value.alias !== 'string' || !value.alias.trim()) {
+                throw new Error('Invalid Companion status payload');
+            }
+            return checkLanCompanionStatus({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+            });
+        }
+
+        if (action === 'uninstall-companion') {
+            if (typeof value.alias !== 'string' || !value.alias.trim()) {
+                throw new Error('Invalid Companion uninstall payload');
+            }
+            return uninstallLanCompanionViaSsh({
                 accountId,
                 accountUsername,
                 lmcHomeDir: configuration.lmcHomeDir,

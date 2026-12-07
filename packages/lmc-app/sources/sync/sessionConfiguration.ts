@@ -45,6 +45,47 @@ export function applyPendingEngineModel(sessionId: string, flavor: string | null
  */
 export type BackgroundWorkChoice = 'stop' | 'wait';
 
+async function bestEffortRehydrateSessionIdentity(
+    sessionId: string,
+    session: {
+        shared?: boolean;
+        seq?: number;
+        metadataVersion?: number;
+        agentStateVersion?: number;
+        metadata?: { machineId?: string; sharedDevice?: boolean } | null;
+    },
+): Promise<void> {
+    if (session.shared || session.metadata?.sharedDevice) return;
+    const machineId = session.metadata?.machineId;
+    if (!machineId) return;
+    if (typeof sync?.encryption?.getSessionReconnectKey !== 'function') return;
+    if (typeof apiSocket?.machineRPC !== 'function') return;
+    const reconnectKey = sync.encryption.getSessionReconnectKey(sessionId);
+    if (!reconnectKey) return;
+    try {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+            apiSocket.machineRPC<{ ok?: boolean; error?: string }, Record<string, unknown>>(
+                machineId,
+                'rehydrate-session-identity',
+                {
+                    sessionId,
+                    encryptionKey: reconnectKey.encryptionKey,
+                    encryptionVariant: reconnectKey.encryptionVariant,
+                    seq: typeof session.seq === 'number' ? session.seq : 0,
+                    metadataVersion: typeof session.metadataVersion === 'number' ? session.metadataVersion : -1,
+                    agentStateVersion: typeof session.agentStateVersion === 'number' ? session.agentStateVersion : -1,
+                },
+            ),
+            new Promise<void>((resolve) => { timer = setTimeout(resolve, 5_000); }),
+        ]).finally(() => {
+            if (timer) clearTimeout(timer);
+        });
+    } catch {
+        // Best-effort: older daemons without rehydrate-session-identity fall through cleanly.
+    }
+}
+
 export async function refreshSessionCli(sessionId: string, backgroundWork?: BackgroundWorkChoice) {
     const session = storage.getState().sessions[sessionId];
     if (!session?.metadata) throw new Error(t('localFeatures.legacySessionConfig'));
@@ -75,6 +116,7 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
     if (submitting.has(sessionId) || (!backgroundWork && refreshProgress(session.metadata, Date.now()).pending)) return { status: 'queued' };
     submitting.add(sessionId);
     try {
+        await bestEffortRehydrateSessionIdentity(sessionId, session);
         const result = await apiSocket.sessionRPC<{ status?: string; error?: string }, unknown>(sessionId, 'configure-session', { refreshCli: true, ...(backgroundWork ? { backgroundWork } : {}) });
         if (typeof result?.error === 'string' && result.error.trim()) throw new Error(result.error.trim());
         if (result?.status === 'queued' || result?.status === 'refreshing') return result;
@@ -132,6 +174,7 @@ export async function switchSessionEngine(sessionId: string, engine: SwitchableE
         const model = engine === 'agy' ? findCatalogModel(catalog, modelKey) : undefined;
         const defaultEffort = resolveAgyCatalogDefaultEffort(model);
         const nativeModel = model?.effortModels && defaultEffort ? model.effortModels[defaultEffort] : modelKey;
+        await bestEffortRehydrateSessionIdentity(sessionId, session);
         const result = await apiSocket.sessionRPC<{ status?: string; error?: string }, unknown>(sessionId, 'configure-session', {
             engine,
             // The mode the composer shows is the one the person believes is in

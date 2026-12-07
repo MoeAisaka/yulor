@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.12 — 新增成员安全硬红线：严禁反代、穿透或二次封装转发 Yulor",
+  "latestTitle": "Yulor 2.2.13 — 修复长会话刷新丢失身份与新增「零凭证客户机增强组件（Yulor Companion）」SSH 一键可选安装",
   "entries": [
+    {
+      "title": "Yulor 2.2.13 — 修复长会话刷新丢失身份与新增「零凭证客户机增强组件（Yulor Companion）」SSH 一键可选安装",
+      "summary": "2026-12-07 · 彻底修复连续运行超过 14 天的长会话因持久化淘汰导致刷新报「Session identity or resume data unavailable」的问题，并支持已淘汰老会话原地无损自愈刷新；加固成员局域网 SSH 封装（修复 Windows 误杀 `..` 命令、硬禁 `-R`/`-D` 反向转发与代理、POSIX 开启连接复用）；新增可选通过 SSH 一键部署的零凭证客户机增强组件（Yulor Companion），严格遵循会话运行在宿主机、不涉及反代（Agent 1.2.211）。",
+      "markdown": "- **修复长会话刷新报 `Session identity or resume data unavailable` 及原地无损自愈（Agent `1.2.211`）**：`persistence.ts` 读取与写入 `sessions.json` 时不再按 14 天上限淘汰任何仍处于活动日志（`active-sessions.json`）或进程存活的长会话，非活跃会话保留期延长至 90 天并在守护进程重启接管时刷新 `savedAt`；同步修复 Windows/外置卷异地 `agent-releases` 目录在 `sessionSpawnGuard` 中的进程归属识别；为 `v1.2.211+` 会话增加刷新缺身份自动重报机制，并新增宿主机 E2E 加密的 `rehydrate-session-identity` 恢复通道，让此前已被淘汰的存量老会话（无需重启或丢上下文）点击「重试」即可直接刷新升级。\n- **新增「零凭证客户机增强组件（Yulor Companion）」与 SSH 一键可选安装**：在保持 **会话 100% 运行在宿主机、客户机零 AI 凭证、严格不涉及任何反代** 的前提下，在「设置 → 账号 → 个人局域网设备」SSH 向导与已保存设备卡片中新增可选开关与「一键安装增强组件 / 检测组件 / 更新 / 卸载」按钮，同时支持由 Agent 通过 `manage_lan_ssh(action=\"install_companion\")` 经已配置的免密 SSH 一键推送、安装并拉起零依赖客户机 Companion（Windows 以交互桌面计划任务运行于 Session 1+，macOS 运行于用户 Aqua LaunchAgent，仅放行宿主机局域网 IP + 256 位随机密钥直连，支持本机暂停开关）；新增 `lan_companion` MCP 工具，解锁本机文件树/读写/编辑/搜索、Git、低延迟命令执行、成员本机 `127.0.0.1` 开发服务预览、真实交互桌面截屏/窗口/键鼠操控以及工作区文件同步交付。\n- **加固成员局域网 SSH 封装与提速**：Windows 宿主机改用独立 `ssh-guard.cjs` 参数校验，彻底解决此前 `ssh.cmd` 误杀 `git log HEAD~3..HEAD`、`cd ../app` 等含 `..` 合法远程命令的问题；双平台封装层硬禁 `-R`/`-D`/`-W` 及 `RemoteForward`/`DynamicForward`/`GatewayPorts` 等反向转发与代理选项；POSIX 宿主机启用每成员隔离短路径 `ControlMaster` 连接复用，显著降低连续 SSH 命令延迟。"
+    },
     {
       "title": "Yulor 2.2.12 — 新增成员安全硬红线：严禁反代、穿透或二次封装转发 Yulor",
       "summary": "2026-12-07 · 在服务端提示词合规网关与共享成员三引擎全局规则双层新增不可绕过的「严禁反代 Yulor」成员安全硬红线，拦截将 Yulor 或共享 AI 能力反代、内网穿透或二次封装为外部 API 中转站的行为，同时精准避免误伤常规业务的反向代理开发（Agent 1.2.210）。",

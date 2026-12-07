@@ -215,6 +215,17 @@ export type SharedMachineSummary = {
 };
 export type SharedProjectEntry = { name: string; path: string; isDefault?: boolean };
 export type LanSshDeviceOs = 'windows' | 'macos' | 'linux';
+export type LanSshDeviceCompanionMeta = {
+    installed: boolean;
+    version: string;
+    port: number;
+    installedAt: string;
+    capabilities?: string[];
+    desktopAvailable?: boolean;
+    browserAvailable?: boolean;
+    lastHealthAt?: string;
+    lastHealthStatus?: 'online' | 'offline' | 'paused';
+};
 export type LanSshDeviceEntry = {
     alias: string;
     host: string;
@@ -223,6 +234,7 @@ export type LanSshDeviceEntry = {
     os: LanSshDeviceOs;
     verifiedAt: string;
     lastTestStatus: 'ok';
+    companion?: LanSshDeviceCompanionMeta;
 };
 export type MachineLanSshStatus = {
     publicKey: string;
@@ -269,10 +281,69 @@ export const testAndSaveMachineLanSsh = (
             body: JSON.stringify(payload),
         },
     );
+export type MachineLanCompanionInstallResponse = {
+    ok: boolean;
+    alias: string;
+    device?: LanSshDeviceEntry;
+    devices: LanSshDeviceEntry[];
+    health?: Record<string, unknown>;
+    error?: string;
+    detail?: string;
+    latencyMs: number;
+};
+export type MachineLanCompanionStatusResponse = {
+    ok: boolean;
+    alias: string;
+    installed: boolean;
+    online: boolean;
+    paused?: boolean;
+    device?: LanSshDeviceEntry;
+    devices: LanSshDeviceEntry[];
+    health?: Record<string, unknown>;
+    error?: string;
+    latencyMs: number;
+};
+export type MachineLanCompanionUninstallResponse = {
+    ok: boolean;
+    alias: string;
+    removed: boolean;
+    devices: LanSshDeviceEntry[];
+    error?: string;
+    detail?: string;
+};
 export const removeMachineLanSsh = (machineId: string, alias: string) =>
     accountRequest<{ removed: boolean; devices: LanSshDeviceEntry[] }>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias),
         { method: 'DELETE' },
+    );
+export const installMachineLanCompanion = (
+    machineId: string,
+    alias: string,
+    payload: { port?: number; allowDesktop?: boolean; allowBrowser?: boolean } = {},
+) =>
+    accountRequest<MachineLanCompanionInstallResponse>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion/install',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(125_000),
+            body: JSON.stringify(payload),
+        },
+    );
+export const checkMachineLanCompanionStatus = (machineId: string, alias: string) =>
+    accountRequest<MachineLanCompanionStatusResponse>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion/status',
+        {
+            method: 'GET',
+            signal: AbortSignal.timeout(20_000),
+        },
+    );
+export const uninstallMachineLanCompanion = (machineId: string, alias: string) =>
+    accountRequest<MachineLanCompanionUninstallResponse>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion',
+        {
+            method: 'DELETE',
+            signal: AbortSignal.timeout(45_000),
+        },
     );
 export const createSharedDeviceSession = (
     machineId: string,

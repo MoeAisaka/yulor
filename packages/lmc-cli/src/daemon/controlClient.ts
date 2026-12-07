@@ -69,6 +69,18 @@ async function daemonPost(path: string, body?: any, timeoutMs = 10_000): Promise
 const SESSION_STARTED_RETRY_TIMEOUT_MS = 3000;
 const SESSION_STARTED_RETRY_INTERVAL_MS = 100;
 
+type CachedSessionWebhook = {
+  metadata: Metadata;
+  encryption?: {
+    encryptionKey: string;
+    encryptionVariant: 'legacy' | 'dataKey';
+    seq: number;
+    metadataVersion: number;
+    agentStateVersion: number;
+  };
+};
+const cachedSessionWebhooks = new Map<string, CachedSessionWebhook>();
+
 export async function notifyDaemonSessionStarted(
   sessionId: string,
   metadata: Metadata,
@@ -80,6 +92,9 @@ export async function notifyDaemonSessionStarted(
     agentStateVersion: number;
   }
 ): Promise<{ error?: string } | any> {
+  if (encryption && metadata?.hostPid) {
+    cachedSessionWebhooks.set(sessionId, { metadata, encryption });
+  }
   // Retry briefly — ensureDaemonRunning already waits for readiness, but we may
   // race a daemon that is mid-restart (version upgrade, crash recovery). Without
   // this, the session's encryption data never reaches the daemon and the mobile
@@ -329,9 +344,26 @@ export async function prepareDaemonSessionRefresh(
   const intervalMs = retry.intervalMs ?? PREPARE_REFRESH_RETRY_INTERVAL_MS;
   const deadline = Date.now() + timeoutMs;
   const payload = { sessionId, pid, options };
+  let reRegistered = false;
 
   while (true) {
     const result = await daemonPost('/prepare-session-refresh', payload, 45_000);
+    if (
+      !reRegistered
+      && typeof result?.error === 'string'
+      && result.error.includes('Session identity or resume data unavailable')
+    ) {
+      const cached = cachedSessionWebhooks.get(sessionId);
+      if (cached?.encryption && cached.metadata?.hostPid === pid) {
+        reRegistered = true;
+        try {
+          await notifyDaemonSessionStarted(sessionId, cached.metadata, cached.encryption);
+          continue;
+        } catch {
+          return result;
+        }
+      }
+    }
     if (!result?.error || !isTransientRefreshError(result.error)) {
       return result;
     }

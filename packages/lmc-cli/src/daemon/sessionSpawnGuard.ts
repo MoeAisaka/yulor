@@ -1,7 +1,8 @@
 import type { TrackedSession } from './types';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { projectPath } from '@/projectPath';
 
 /**
  * A LMC session must have exactly one CLI process behind it.
@@ -130,23 +131,47 @@ function lmcCliArguments(proc: RunningProcess): string | undefined {
     const entry = withoutNode.match(/^["']?(.+?\.[cm]?js)["']?(?:\s+(.*))?$/);
     if (!entry) return undefined;
     const installedHappy = /(?:^|\/)(?:happy|happy-cli|happy-coder|link-my-cli)\/dist\/index\.[cm]?js$/.test(entry[1]);
-    const installedLmc = /\/\.lmc\/agent-releases\/[a-zA-Z0-9_-]+\/dist\/index\.[cm]?js$/.test(entry[1]);
+    const installedLmc = /\/\.lmc\/agent-releases\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+\/dist\/index\.[cm]?js$/.test(entry[1]);
     if (!installedHappy && !installedLmc && !isRelocatedAgentEntry(entry[1])) return undefined;
     return (entry[2] ?? '').trim();
 }
 
-/** The compatibility install directory may point to an external volume. */
+/**
+ * The compatibility install directory (or relocated release storage on Windows/external
+ * volumes such as D:\Services\UserData\LMC\agent-releases) may live outside ~/.lmc.
+ * Accept releases strictly inside either ~/.lmc/agent-releases (following symlinks)
+ * or the currently running daemon's own parent release root.
+ */
 function isRelocatedAgentEntry(entry: string): boolean {
+    const candidateRoots: string[] = [join(homedir(), '.lmc', 'agent-releases')];
     try {
-        const root = realpathSync(join(homedir(), '.lmc', 'agent-releases'));
-        // Match only releases inside this machine's actual installation root,
-        // not an arbitrary directory named agent-releases elsewhere on disk.
-        const local = relative(root, entry).split(sep).join('/');
-        return /^[a-zA-Z0-9_-]+\/dist\/index\.[cm]?js$/.test(local);
-    } catch {
-        // Unavailable installation data cannot establish process ownership.
-        return false;
+        const ownProject = projectPath();
+        const ownParent = ownProject ? dirname(ownProject) : '';
+        if (ownParent && basename(ownParent).toLowerCase() === 'agent-releases') {
+            candidateRoots.push(ownParent);
+        }
+    } catch {}
+    const normalizedEntry = resolve(entry);
+    for (const rawRoot of candidateRoots) {
+        try {
+            const root = realpathSync(rawRoot);
+            let local = relative(root, normalizedEntry).split(sep).join('/');
+            if (process.platform === 'win32' && /^[A-Za-z]:/.test(local)) {
+                // Case-insensitive drive letter comparison on Windows
+                const rootLower = root.toLowerCase();
+                const entryLower = normalizedEntry.toLowerCase();
+                if (entryLower.startsWith(`${rootLower}\\`) || entryLower.startsWith(`${rootLower}/`)) {
+                    local = normalizedEntry.slice(root.length + 1).replace(/\\/g, '/');
+                }
+            }
+            if (/^(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+\/dist\/index\.[cm]?js$/.test(local)) {
+                return true;
+            }
+        } catch {
+            // Try next candidate root.
+        }
     }
+    return false;
 }
 
 /** Probes a pid without signalling it. */

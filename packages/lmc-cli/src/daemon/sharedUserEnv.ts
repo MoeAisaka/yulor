@@ -38,6 +38,20 @@ export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
 
 export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
 
+export interface SharedLanDeviceCompanionMeta {
+    installed: boolean;
+    version: string;
+    port: number;
+    /** 256-bit per-device shared secret stored strictly on host (0600) and client PC (0600); never sent to Web UI or prompts. */
+    authToken?: string;
+    installedAt: string;
+    capabilities?: string[];
+    desktopAvailable?: boolean;
+    browserAvailable?: boolean;
+    lastHealthAt?: string;
+    lastHealthStatus?: 'online' | 'offline' | 'paused';
+}
+
 export interface SharedLanDeviceEntry {
     alias: string;
     host: string;
@@ -46,6 +60,20 @@ export interface SharedLanDeviceEntry {
     os: SharedLanDeviceOs;
     verifiedAt: string;
     lastTestStatus: 'ok';
+    companion?: SharedLanDeviceCompanionMeta;
+}
+
+export function sanitizeLanDeviceForClient(dev: SharedLanDeviceEntry): SharedLanDeviceEntry {
+    if (!dev.companion) return { ...dev };
+    const { authToken: _redacted, ...publicCompanion } = dev.companion;
+    return {
+        ...dev,
+        companion: publicCompanion,
+    };
+}
+
+export function sanitizeLanDevicesForClient(devices: SharedLanDeviceEntry[]): SharedLanDeviceEntry[] {
+    return devices.map(sanitizeLanDeviceForClient);
 }
 
 export interface SharedAccountPortRange {
@@ -436,6 +464,40 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+function normalizeCompanionMeta(raw: unknown): SharedLanDeviceCompanionMeta | undefined {
+    if (!isPlainRecord(raw)) return undefined;
+    if (raw.installed !== true) return undefined;
+    const version = typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim().slice(0, 32) : '1.0.0';
+    const port = typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port >= 1024 && raw.port <= 65535
+        ? raw.port
+        : 0;
+    if (!port) return undefined;
+    const authToken = typeof raw.authToken === 'string' && /^[a-fA-F0-9]{32,128}$/.test(raw.authToken.trim())
+        ? raw.authToken.trim()
+        : undefined;
+    const installedAt = typeof raw.installedAt === 'string' && raw.installedAt.trim()
+        ? raw.installedAt.trim()
+        : new Date(0).toISOString();
+    const capabilities = Array.isArray(raw.capabilities)
+        ? raw.capabilities.filter((c): c is string => typeof c === 'string' && c.length > 0).slice(0, 24)
+        : undefined;
+    const lastHealthStatus = raw.lastHealthStatus === 'online' || raw.lastHealthStatus === 'offline' || raw.lastHealthStatus === 'paused'
+        ? raw.lastHealthStatus
+        : undefined;
+    return {
+        installed: true,
+        version,
+        port,
+        ...(authToken ? { authToken } : {}),
+        installedAt,
+        ...(capabilities ? { capabilities } : {}),
+        ...(typeof raw.desktopAvailable === 'boolean' ? { desktopAvailable: raw.desktopAvailable } : {}),
+        ...(typeof raw.browserAvailable === 'boolean' ? { browserAvailable: raw.browserAvailable } : {}),
+        ...(typeof raw.lastHealthAt === 'string' && raw.lastHealthAt.trim() ? { lastHealthAt: raw.lastHealthAt.trim() } : {}),
+        ...(lastHealthStatus ? { lastHealthStatus } : {}),
+    };
+}
+
 function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
     if (!isPlainRecord(raw)) return null;
     const alias = typeof raw.alias === 'string' ? raw.alias.trim() : '';
@@ -451,6 +513,7 @@ function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
     if (!SAFE_ALIAS_RE.test(alias) || !host || !SAFE_USERNAME_RE.test(username)) {
         return null;
     }
+    const companion = normalizeCompanionMeta(raw.companion);
     return {
         alias,
         host,
@@ -459,6 +522,7 @@ function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
         os: osRaw,
         verifiedAt,
         lastTestStatus: 'ok',
+        ...(companion ? { companion } : {}),
     };
 }
 
@@ -485,7 +549,7 @@ export function readSharedLanDevices(devicesPath: string): SharedLanDeviceEntry[
     }
 }
 
-function writeSharedLanDevices(devicesPath: string, devices: SharedLanDeviceEntry[]): void {
+export function writeSharedLanDevices(devicesPath: string, devices: SharedLanDeviceEntry[]): void {
     mkdirSync(dirname(devicesPath), { recursive: true, mode: 0o700 });
     writeFileSync(
         devicesPath,
@@ -495,23 +559,37 @@ function writeSharedLanDevices(devicesPath: string, devices: SharedLanDeviceEntr
     safeChmod(devicesPath, 0o600);
 }
 
+export function resolvePosixControlSocketDir(accountId: string, platform: NodeJS.Platform = process.platform): string | undefined {
+    if (platform === 'win32') return undefined;
+    const digest = createHash('sha256').update(`yulor-ssh-cm:${accountId}`).digest('hex').slice(0, 12);
+    // Keep Unix domain socket path strictly short (< 104 bytes on macOS): /tmp/yc-<12>/%C (~58 bytes)
+    return join('/tmp', `yc-${digest}`);
+}
+
 export function renderSharedSshConfig(opts: {
     privateKeyPath: string;
     knownHostsPath: string;
     devices: SharedLanDeviceEntry[];
+    controlSocketDir?: string;
 }): string {
     const lines = [
         '# Managed by Yulor — isolated per-account SSH configuration.',
-        '# Host ~/.ssh keys and agent forwarding are permanently disabled.',
+        '# Host ~/.ssh keys, agent forwarding, and reverse/SOCKS tunnels are permanently disabled.',
         'Host *',
         '  IdentitiesOnly yes',
         '  IdentityAgent none',
         '  ForwardAgent no',
+        '  GatewayPorts no',
         `  IdentityFile ${escapeSshConfigValue(opts.privateKeyPath)}`,
         `  UserKnownHostsFile ${escapeSshConfigValue(opts.knownHostsPath)}`,
         '  StrictHostKeyChecking accept-new',
-        '  ServerAliveInterval 30',
+        '  ServerAliveInterval 15',
         '  ServerAliveCountMax 3',
+        ...(opts.controlSocketDir ? [
+            '  ControlMaster auto',
+            `  ControlPath ${escapeSshConfigValue(join(opts.controlSocketDir, '%C'))}`,
+            '  ControlPersist 300',
+        ] : []),
         '',
     ];
     for (const dev of opts.devices) {
@@ -538,60 +616,113 @@ function writeSshWrapperScripts(opts: {
     safeChmod(opts.binDir, 0o700);
 
     const tools: Array<'ssh' | 'scp' | 'sftp'> = ['ssh', 'scp', 'sftp'];
-    for (const tool of tools) {
-        const realBin = resolveSystemOpenSshBinary(tool, platform);
-        if (platform === 'win32') {
+    if (platform === 'win32') {
+        const nodeBin = (process.platform === 'win32' ? process.execPath : 'node').replace(/"/g, '');
+        const guardPath = join(opts.binDir, 'ssh-guard.cjs');
+        const realBins: Record<'ssh' | 'scp' | 'sftp', string> = {
+            ssh: resolveSystemOpenSshBinary('ssh', platform),
+            scp: resolveSystemOpenSshBinary('scp', platform),
+            sftp: resolveSystemOpenSshBinary('sftp', platform),
+        };
+        const guardScript = [
+            "'use strict';",
+            "const { spawnSync } = require('node:child_process');",
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `const REAL_BINS = ${JSON.stringify(realBins)};`,
+            `const USER_SSH_DIR = ${JSON.stringify(resolve(opts.sshDir))};`,
+            `const HOST_SSH_DIR = ${JSON.stringify(resolve(opts.hostSshDir))};`,
+            `const CONFIG_PATH = ${JSON.stringify(opts.configPath)};`,
+            `const PRIVATE_KEY_PATH = ${JSON.stringify(opts.privateKeyPath)};`,
+            `const KNOWN_HOSTS_PATH = ${JSON.stringify(opts.knownHostsPath)};`,
+            'const RESTRICTED_OPT_RE = /(?:identityfile|identityagent|forwardagent|userknownhostsfile|globalknownhostsfile|proxycommand|proxyjump|certificatefile|include|localcommand|remotecommand|controlpath|controlmaster|controlpersist|remoteforward|dynamicforward|gatewayports|permitremoteopen|tunnel)/i;',
+            'const fail = (msg) => { process.stderr.write(msg + "\\n"); process.exit(126); };',
+            'const tool = process.argv[2];',
+            'const realBin = REAL_BINS[tool];',
+            'if (!realBin) fail("Refused: unsupported SSH wrapper tool.");',
+            'const args = process.argv.slice(3);',
+            'const userSshNorm = USER_SSH_DIR.replace(/\\\\/g, "/").toLowerCase().replace(/\\/+$/, "");',
+            'const hostSshNorm = HOST_SSH_DIR.replace(/\\\\/g, "/").toLowerCase().replace(/\\/+$/, "");',
+            'function checkUserSshPath(p) {',
+            '  const raw = String(p || "");',
+            '  if (raw.split(/[\\\\/]/).includes("..")) fail("Refused: path traversal is disabled in shared SSH key/config paths.");',
+            '  let candidate = path.resolve(raw);',
+            '  try { candidate = fs.realpathSync(candidate); } catch {}',
+            '  const resolved = candidate.replace(/\\\\/g, "/").toLowerCase();',
+            '  if (resolved !== userSshNorm && !resolved.startsWith(userSshNorm + "/")) {',
+            '    fail("Refused: shared session cannot use external SSH key or config.");',
+            '  }',
+            '}',
+            'function checkRestrictedOpt(val) {',
+            '  if (RESTRICTED_OPT_RE.test(String(val || ""))) {',
+            '    fail("Refused: overriding restricted SSH options is disabled for shared sessions.");',
+            '  }',
+            '}',
+            'const VALUE_TAKING_FLAGS = new Set(["-b", "-B", "-c", "-e", "-I", "-L", "-l", "-m", "-O", "-p", "-Q", "-w"]);',
+            'let prev = "";',
+            'let stopFlags = false;',
+            'for (const arg of args) {',
+            '  const norm = arg.replace(/\\\\/g, "/").toLowerCase();',
+            '  if (hostSshNorm && norm.includes(hostSshNorm)) {',
+            '    fail("Refused: shared session cannot access host SSH keys or config.");',
+            '  }',
+            '  if (stopFlags) continue;',
+            '  if (prev === "-i" || prev === "-E") { checkUserSshPath(arg); prev = ""; continue; }',
+            '  if (prev === "-o") { checkRestrictedOpt(arg); prev = ""; continue; }',
+            '  if (prev && VALUE_TAKING_FLAGS.has(prev)) { prev = ""; continue; }',
+            '  if (arg === "--") { stopFlags = true; continue; }',
+            '  if (!arg.startsWith("-") || arg === "-") { stopFlags = true; continue; }',
+            '  if (arg === "-i" || arg === "-E" || arg === "-o" || VALUE_TAKING_FLAGS.has(arg)) { prev = arg; continue; }',
+            '  if (arg.startsWith("-i") || arg.startsWith("-E")) { checkUserSshPath(arg.slice(2)); continue; }',
+            '  if (arg.startsWith("-o")) { checkRestrictedOpt(arg.slice(2)); continue; }',
+            '  if (/^-[^-]*[AJFSRDW]/.test(arg)) {',
+            '    fail("Refused: restricted SSH flag (-A/-J/-F/-S/-R/-D/-W) is disabled for shared sessions.");',
+            '  }',
+            '  checkRestrictedOpt(arg);',
+            '}',
+            'const env = { ...process.env };',
+            'delete env.SSH_AUTH_SOCK;',
+            'delete env.SSH_AGENT_PID;',
+            'const prefix = [',
+            '  "-F", CONFIG_PATH,',
+            '  "-i", PRIVATE_KEY_PATH,',
+            '  "-o", "IdentitiesOnly=yes",',
+            '  "-o", "IdentityAgent=none",',
+            '  "-o", "ForwardAgent=no",',
+            '  "-o", "GatewayPorts=no",',
+            '  "-o", "ServerAliveInterval=15",',
+            '  "-o", "ServerAliveCountMax=3",',
+            '  "-o", "UserKnownHostsFile=" + KNOWN_HOSTS_PATH,',
+            '];',
+            'const res = spawnSync(realBin, [...prefix, ...args], { stdio: "inherit", env, windowsHide: true });',
+            'if (res.error) { process.stderr.write(String(res.error.message || res.error) + "\\n"); process.exit(1); }',
+            'process.exit(typeof res.status === "number" ? res.status : 1);',
+            '',
+        ].join('\n');
+        writeFileSync(guardPath, guardScript, 'utf8');
+        const guardPathWin = guardPath.replace(/"/g, '');
+        for (const tool of tools) {
             const wrapperPath = join(opts.binDir, `${tool}.cmd`);
-            const sshDirWin = opts.sshDir.replace(/"/g, '');
-            const configWin = opts.configPath.replace(/"/g, '');
-            const keyWin = opts.privateKeyPath.replace(/"/g, '');
-            const knownHostsWin = opts.knownHostsPath.replace(/"/g, '');
-            const realBinWin = realBin.replace(/"/g, '');
             const script = [
                 '@echo off',
-                'setlocal',
-                'set "SSH_AUTH_SOCK="',
-                'set "SSH_AGENT_PID="',
-                'for %%A in (%*) do (',
-                '  if /I "%%~A"=="-A" (',
-                '    echo Refused: SSH agent forwarding is disabled for shared sessions. 1>&2',
-                '    exit /b 126',
-                '  )',
-                '  if /I "%%~A"=="-J" (',
-                '    echo Refused: SSH ProxyJump ^(-J^) is disabled for shared sessions. 1>&2',
-                '    exit /b 126',
-                '  )',
-                '  if /I "%%~A"=="-F" (',
-                '    echo Refused: overriding SSH config ^(-F^) is disabled for shared sessions. 1>&2',
-                '    exit /b 126',
-                '  )',
-                '  if /I "%%~A"=="-S" (',
-                '    echo Refused: SSH ControlPath ^(-S^) is disabled for shared sessions. 1>&2',
-                '    exit /b 126',
-                '  )',
-                '  echo %%~A | findstr /I /R "IdentityFile IdentityAgent ForwardAgent ProxyCommand ProxyJump CertificateFile Include LocalCommand RemoteCommand ControlPath UserKnownHostsFile GlobalKnownHostsFile" >nul && (',
-                '    echo Refused: overriding restricted SSH options is disabled for shared sessions. 1>&2',
-                '    exit /b 126',
-                '  )',
-                '  echo %%~A | findstr /C:".." >nul && (',
-                '    echo Refused: path traversal is disabled in shared SSH arguments. 1>&2',
-                '    exit /b 126',
-                '  )',
-                `  echo %%~A | findstr /I /C:".ssh" | findstr /I /V /C:"${sshDirWin}" >nul && (`,
-                '    echo Refused: shared session cannot access host SSH keys or config. 1>&2',
-                '    exit /b 126',
-                '  )',
-                ')',
-                `"${realBinWin}" -F "${configWin}" -i "${keyWin}" -o IdentitiesOnly=yes -o IdentityAgent=none -o ForwardAgent=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o "UserKnownHostsFile=${knownHostsWin}" %*`,
+                'setlocal DisableDelayedExpansion',
+                `"${nodeBin}" "${guardPathWin}" ${tool} %*`,
+                'exit /b %ERRORLEVEL%',
                 '',
             ].join('\r\n');
             writeFileSync(wrapperPath, script, 'utf8');
-        } else {
+        }
+        return;
+    }
+
+    for (const tool of tools) {
+        const realBin = resolveSystemOpenSshBinary(tool, platform);
+        {
             const wrapperPath = join(opts.binDir, tool);
             const script = [
                 '#!/bin/sh',
                 '# Managed by Yulor shared-account SSH isolation.',
-                '# Blocks host ~/.ssh keys, host ~/.ssh/config, ProxyCommand/ProxyJump, and host SSH_AUTH_SOCK.',
+                '# Blocks host ~/.ssh keys, host ~/.ssh/config, ProxyCommand/ProxyJump, host SSH_AUTH_SOCK, and reverse/SOCKS tunnels.',
                 'unset SSH_AUTH_SOCK',
                 'unset SSH_AGENT_PID',
                 `USER_SSH_DIR=${escapePosixSingleQuote(opts.sshDir)}`,
@@ -622,14 +753,24 @@ function writeSshWrapperScripts(opts: {
                 'check_restricted_opt() {',
                 '  lower="$(printf "%s" "$1" | tr "[:upper:]" "[:lower:]")"',
                 '  case "$lower" in',
-                '    *identityfile*|*identityagent*|*forwardagent*|*userknownhostsfile*|*globalknownhostsfile*|*proxycommand*|*proxyjump*|*certificatefile*|*include*|*localcommand*|*remotecommand*|*controlpath*)',
+                '    *identityfile*|*identityagent*|*forwardagent*|*userknownhostsfile*|*globalknownhostsfile*|*proxycommand*|*proxyjump*|*certificatefile*|*include*|*localcommand*|*remotecommand*|*controlpath*|*controlmaster*|*controlpersist*|*remoteforward*|*dynamicforward*|*gatewayports*|*permitremoteopen*|*tunnel*)',
                 '      echo "Refused: overriding restricted SSH options is disabled for shared sessions." >&2',
                 '      exit 126',
                 '      ;;',
                 '  esac',
                 '}',
                 'prev=""',
+                'stop_flags=0',
                 'for arg in "$@"; do',
+                '  case "$arg" in',
+                '    *"$HOST_SSH_DIR"*)',
+                '      echo "Refused: shared session cannot access host ~/.ssh." >&2',
+                '      exit 126',
+                '      ;;',
+                '  esac',
+                '  if [ "$stop_flags" -eq 1 ]; then',
+                '    continue',
+                '  fi',
                 '  case "$prev" in',
                 '    -i|-F|-S|-E)',
                 '      check_user_ssh_path "$arg"',
@@ -641,9 +782,16 @@ function writeSshWrapperScripts(opts: {
                 '      prev=""',
                 '      continue',
                 '      ;;',
+                '    -b|-B|-c|-e|-I|-L|-l|-m|-O|-p|-Q|-w)',
+                '      prev=""',
+                '      continue',
+                '      ;;',
                 '  esac',
                 '  case "$arg" in',
-                '    -i|-F|-S|-E|-o)',
+                '    --)',
+                '      stop_flags=1',
+                '      ;;',
+                '    -i|-F|-S|-E|-o|-b|-B|-c|-e|-I|-L|-l|-m|-O|-p|-Q|-w)',
                 '      prev="$arg"',
                 '      ;;',
                 '    -i*|-F*|-S*|-E*)',
@@ -654,16 +802,15 @@ function writeSshWrapperScripts(opts: {
                 '      val="${arg#??}"',
                 '      check_restricted_opt "$val"',
                 '      ;;',
-                '    -A|-J|-J*)',
-                '      echo "Refused: SSH agent forwarding (-A) and ProxyJump (-J) are disabled for shared sessions." >&2',
+                '    -A|-J|-J*|-R|-R*|-D|-D*|-W|-W*|-[^-]*[AJRDW]*)',
+                '      echo "Refused: SSH agent forwarding (-A), ProxyJump (-J), and reverse/SOCKS/stdio tunnels (-R/-D/-W) are disabled for shared sessions." >&2',
                 '      exit 126',
                 '      ;;',
-                '    *"$HOST_SSH_DIR"*)',
-                '      echo "Refused: shared session cannot access host ~/.ssh." >&2',
-                '      exit 126',
+                '    -*)',
+                '      check_restricted_opt "$arg"',
                 '      ;;',
                 '    *)',
-                '      check_restricted_opt "$arg"',
+                '      stop_flags=1',
                 '      ;;',
                 '  esac',
                 'done',
@@ -673,6 +820,7 @@ function writeSshWrapperScripts(opts: {
                 '  -o IdentitiesOnly=yes \\',
                 '  -o IdentityAgent=none \\',
                 '  -o ForwardAgent=no \\',
+                '  -o GatewayPorts=no \\',
                 '  -o ServerAliveInterval=15 \\',
                 '  -o ServerAliveCountMax=3 \\',
                 `  -o UserKnownHostsFile=${escapePosixSingleQuote(opts.knownHostsPath)} \\`,
@@ -740,10 +888,16 @@ export function ensureSharedAccountSsh(opts: {
     safeChmod(knownHostsPath, 0o600);
 
     const devices = readSharedLanDevices(devicesPath);
+    const controlSocketDir = resolvePosixControlSocketDir(opts.accountId, platform);
+    if (controlSocketDir) {
+        mkdirSync(controlSocketDir, { recursive: true, mode: 0o700 });
+        safeChmod(controlSocketDir, 0o700);
+    }
     const configContent = renderSharedSshConfig({
         privateKeyPath,
         knownHostsPath,
         devices,
+        controlSocketDir,
     });
     writeFileSync(configPath, configContent, { mode: 0o600 });
     safeChmod(configPath, 0o600);
@@ -848,13 +1002,18 @@ function renderLanDevicesBlock(devices: SharedLanDeviceEntry[], sshConfigPath?: 
         );
         for (const dev of devices) {
             const portNote = dev.port === 22 ? '' : `:${dev.port}`;
-            lines.push(`- \`${dev.alias}\`: \`${dev.username}@${dev.host}${portNote}\` (${dev.os})`);
+            const companionNote = dev.companion?.installed
+                ? ` · **Yulor Companion v${dev.companion.version} READY** (port ${dev.companion.port}; prefer \`lan_companion\` tool for fast local fs/edit/search/git/exec/preview/desktop ops)`
+                : ` · SSH-only (you may offer optional one-click \`manage_lan_ssh(action="install_companion", alias="${dev.alias}")\` for native file/edit/preview/desktop control)`;
+            lines.push(`- \`${dev.alias}\`: \`${dev.username}@${dev.host}${portNote}\` (${dev.os})${companionNote}`);
         }
         lines.push(
             '',
-            '**File Transfer & Delivery Hygiene (IMPORTANT)**:',
+            '**Personal PC Companion & File Transfer Hygiene (IMPORTANT)**:',
+            '- Sessions ALWAYS run on the shared host with zero AI credentials on the member PC and zero reverse-proxying of Yulor.',
+            '- If a device has **Yulor Companion READY**, prefer the `lan_companion` tool (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`preview_inspect`/`desktop_screenshot`/`desktop_windows`/`desktop_action`/`sync_to_workspace`) over raw `ssh` — it runs in the member\'s interactive desktop session (no Windows Session 0 limit, no SSH handshake lag, no quoting/stdin deadlocks).',
             '- NEVER pipe file contents through `ssh <alias> "powershell ... [Console]::In.ReadToEnd()"` on Windows targets — Windows OpenSSH stdin often deadlocks waiting for EOF and hangs the turn.',
-            '- Always write deliverable files into the current session workspace first, transfer them to the remote PC via `scp <local_file> <alias>:<remote_path>`, and call `publish_file` (or keep copies in the workspace) so clicking filename links in Yulor never fails with `ENOENT`.',
+            '- Always write deliverable files into the current session workspace first (or pull via `lan_companion(action="sync_to_workspace")`), transfer them to the remote PC via `scp`/`lan_companion`, and call `publish_file` so clicking filename links in Yulor never fails with `ENOENT`.',
         );
     }
     lines.push(SHARED_LAN_DEVICES_END);
@@ -1319,6 +1478,7 @@ export async function testAndSaveSharedLanDevice(opts: {
         };
     }
 
+    const existingDevice = sshInfo.devices.find((d) => d.alias.toLowerCase() === validation.alias.toLowerCase());
     const entry: SharedLanDeviceEntry = {
         alias: validation.alias,
         host: validation.host,
@@ -1327,6 +1487,7 @@ export async function testAndSaveSharedLanDevice(opts: {
         os: validation.os,
         verifiedAt: new Date().toISOString(),
         lastTestStatus: 'ok',
+        ...(existingDevice?.companion ? { companion: existingDevice.companion } : {}),
     };
     const nextDevices = [
         ...sshInfo.devices.filter((d) => d.alias.toLowerCase() !== entry.alias.toLowerCase()),
@@ -1334,12 +1495,18 @@ export async function testAndSaveSharedLanDevice(opts: {
     ].sort((a, b) => a.alias.localeCompare(b.alias));
 
     writeSharedLanDevices(sshInfo.devicesPath, nextDevices);
+    const controlSocketDir = resolvePosixControlSocketDir(opts.accountId, opts.platform);
+    if (controlSocketDir) {
+        mkdirSync(controlSocketDir, { recursive: true, mode: 0o700 });
+        safeChmod(controlSocketDir, 0o700);
+    }
     writeFileSync(
         sshInfo.configPath,
         renderSharedSshConfig({
             privateKeyPath: sshInfo.privateKeyPath,
             knownHostsPath: sshInfo.knownHostsPath,
             devices: nextDevices,
+            controlSocketDir,
         }),
         { mode: 0o600 },
     );
@@ -1384,12 +1551,14 @@ export function removeSharedLanDevice(opts: {
     const removed = nextDevices.length !== sshInfo.devices.length;
     if (removed) {
         writeSharedLanDevices(sshInfo.devicesPath, nextDevices);
+        const controlSocketDir = resolvePosixControlSocketDir(opts.accountId, opts.platform);
         writeFileSync(
             sshInfo.configPath,
             renderSharedSshConfig({
                 privateKeyPath: sshInfo.privateKeyPath,
                 knownHostsPath: sshInfo.knownHostsPath,
                 devices: nextDevices,
+                controlSocketDir,
             }),
             { mode: 0o600 },
         );
@@ -1403,4 +1572,49 @@ export function removeSharedLanDevice(opts: {
         });
     }
     return { removed, devices: nextDevices };
+}
+
+/**
+ * Persist or clear Yulor Companion metadata on a saved LAN device alias and resync
+ * the member's `AGENTS.md` / `CLAUDE.md` (plus initialized engine rules).
+ * Returns the full stored device list; callers MUST sanitize with `sanitizeLanDevicesForClient`
+ * before returning over HTTP/RPC.
+ */
+export function updateSharedLanDeviceCompanionMeta(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    alias: string;
+    companion: SharedLanDeviceCompanionMeta | null;
+    platform?: NodeJS.Platform;
+}): { updated: boolean; device?: SharedLanDeviceEntry; devices: SharedLanDeviceEntry[] } {
+    const sshInfo = ensureSharedAccountSsh({
+        accountId: opts.accountId,
+        accountUsername: opts.accountUsername,
+        lmcHomeDir: opts.lmcHomeDir,
+        hostHomeDir: opts.hostHomeDir,
+        platform: opts.platform,
+    });
+    const targetLower = opts.alias.trim().toLowerCase();
+    let updated = false;
+    let updatedDevice: SharedLanDeviceEntry | undefined;
+    const nextDevices = sshInfo.devices.map((dev) => {
+        if (dev.alias.toLowerCase() !== targetLower) return dev;
+        updated = true;
+        const { companion: _prev, ...base } = dev;
+        updatedDevice = opts.companion ? { ...base, companion: opts.companion } : base;
+        return updatedDevice;
+    });
+    if (updated) {
+        writeSharedLanDevices(sshInfo.devicesPath, nextDevices);
+        syncSharedUserRulesFiles({
+            userRoot: sshInfo.userRoot,
+            spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+            devices: nextDevices,
+            sshConfigPath: sshInfo.configPath,
+            extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),
+        });
+    }
+    return { updated, ...(updatedDevice ? { device: updatedDevice } : {}), devices: nextDevices };
 }

@@ -125,11 +125,19 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             }
             expect(agentCode).toBe(126);
 
-            // Space-separated -o options, -J ProxyJump, and .. traversal must also be blocked (P1-C2).
+            // Space-separated -o options, -J ProxyJump, reverse/SOCKS tunnels (-R/-D/-W), bundled flags, and .. traversal must also be blocked.
             for (const bypassArgs of [
                 ['-o', 'IdentityFile ~/.ssh/id_ed25519', 'user@192.0.2.10'],
                 ['-o', 'ProxyCommand sh -c id', 'user@192.0.2.10'],
+                ['-o', 'RemoteForward 8080 127.0.0.1:80', 'user@192.0.2.10'],
+                ['-o', 'DynamicForward 1080', 'user@192.0.2.10'],
+                ['-o', 'GatewayPorts yes', 'user@192.0.2.10'],
                 ['-J', 'jump@192.0.2.20', 'user@192.0.2.10'],
+                ['-R', '8080:127.0.0.1:3000', 'user@192.0.2.10'],
+                ['-D', '1080', 'user@192.0.2.10'],
+                ['-W', '127.0.0.1:80', 'user@192.0.2.10'],
+                ['-fNR', '8080:127.0.0.1:3000', 'user@192.0.2.10'],
+                ['-p', '2222', '-R', '8080:127.0.0.1:3000', 'user@192.0.2.10'],
                 ['-i', `${first.sshDir}/../../.ssh/id_ed25519`, 'user@192.0.2.10'],
             ]) {
                 let code = 0;
@@ -140,7 +148,53 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
                 }
                 expect(code).toBe(126);
             }
+
+            // POSIX config includes short-path isolated ControlMaster multiplexing (< 104 bytes).
+            expect(cfg).toContain('ControlMaster auto');
+            expect(cfg).toContain('GatewayPorts no');
+            const cmMatch = cfg.match(/ControlPath "([^"]+)"/);
+            expect(cmMatch?.[1]).toBeTruthy();
+            expect(cmMatch![1].length).toBeLessThan(80);
         }
+
+        // Windows ssh-guard.cjs: verify reverse-tunnel blocks AND confirm remote commands containing ".." are NOT false-blocked!
+        const winInfo = ensureSharedAccountSsh({
+            accountId: 'acct_alice_win',
+            accountUsername: 'alice-win',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            platform: 'win32',
+            skipKeygen: true,
+        });
+        const winGuard = join(winInfo.binDir, 'ssh-guard.cjs');
+        expect(existsSync(winGuard)).toBe(true);
+        for (const blockedWinArgs of [
+            ['-R', '8080:127.0.0.1:3000', 'my-pc'],
+            ['-p', '2222', '-R', '8080:127.0.0.1:3000', 'my-pc'],
+            ['-D', '1080', 'my-pc'],
+            ['-fNR', '8080:127.0.0.1:3000', 'my-pc'],
+            ['-o', 'RemoteForward=8080 127.0.0.1:3000', 'my-pc'],
+            ['-i', `${winInfo.sshDir}/../../.ssh/id_ed25519`, 'my-pc'],
+        ]) {
+            let code = 0;
+            try {
+                execFileSync(process.execPath, [winGuard, 'ssh', ...blockedWinArgs], { stdio: 'pipe' });
+            } catch (err: any) {
+                code = err.status;
+            }
+            expect(code).toBe(126);
+        }
+        // Legitimate remote command containing ".." (e.g. git log HEAD~3..HEAD) must NOT exit 126 from the guard!
+        let dotDotCode = 0;
+        let dotDotErr = '';
+        try {
+            execFileSync(process.execPath, [winGuard, 'ssh', 'my-pc', 'git log HEAD~3..HEAD'], { stdio: 'pipe' });
+        } catch (err: any) {
+            dotDotCode = err.status;
+            dotDotErr = String(err.stderr ?? '');
+        }
+        expect(dotDotCode).not.toBe(126);
+        expect(dotDotErr).not.toContain('Refused');
     });
 
     it('rejects loopback, link-local, and host-local targets in LAN SSH validation', async () => {

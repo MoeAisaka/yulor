@@ -13,6 +13,7 @@ export const YULOR_COMMON_TOOL_NAMES = [
     'manage_extensions',
     'run_workflow',
     'manage_lan_ssh',
+    'lan_companion',
 ] as const;
 
 export const YULOR_ADMIN_TOOL_NAMES = [
@@ -38,6 +39,7 @@ export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
     'manage_extensions',
     'run_workflow',
     'manage_lan_ssh',
+    'lan_companion',
 ] as const;
 
 /**
@@ -128,20 +130,49 @@ export const runWorkflowSchema = {
 };
 
 export const manageLanSshSchema = {
-    action: z.enum(['status', 'get_setup_command', 'test_and_save', 'remove'])
-        .describe('Manage personal multi-PC passwordless SSH devices bound to this account\'s isolated SSH keypair on the host: status (show public key, fingerprint, saved aliases), get_setup_command (generate copy-paste Windows/macOS/Linux one-click setup script), test_and_save (verify SSH connectivity and save alias), remove (delete an alias).'),
+    action: z.enum(['status', 'get_setup_command', 'test_and_save', 'remove', 'install_companion', 'companion_status', 'uninstall_companion'])
+        .describe('Manage personal multi-PC passwordless SSH devices & optional zero-credential Yulor Companion: status (show public key, saved aliases & Companion state), get_setup_command (copy-paste OS OpenSSH setup script), test_and_save (verify SSH and save alias), remove (delete alias), install_companion (one-click push & start zero-credential Yulor Companion over SSH in the member\'s interactive desktop session; zero AI credentials, zero Yulor reverse-proxy), companion_status (check live Companion health), uninstall_companion (stop & remove Companion cleanly over SSH).'),
     machine_id: z.string().regex(/^[\w-]{1,191}$/).optional()
         .describe('Optional host machine ID (defaults to the current session\'s host machine).'),
     os: z.enum(['windows', 'macos', 'linux']).optional()
         .describe('Target personal computer OS for get_setup_command or test_and_save (default: windows).'),
     alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/).optional()
-        .describe('Short SSH alias (e.g. "my-pc", "office-win", "linux-dev"), required for test_and_save and remove. Multiple machines can be added with distinct aliases.'),
+        .describe('Short SSH alias (e.g. "my-pc", "office-win", "linux-dev"), required for test_and_save, remove, install_companion, companion_status, and uninstall_companion.'),
     host: z.string().trim().min(1).max(253).optional()
         .describe('LAN IP address or hostname of the user\'s personal computer (required for test_and_save).'),
     port: z.number().int().min(1).max(65535).optional()
-        .describe('SSH port (default: 22).'),
+        .describe('SSH port for test_and_save (default: 22), or optional Companion TCP port (1024-65535) for install_companion.'),
     username: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/).optional()
         .describe('Login username on the personal computer (required for test_and_save).'),
+    allow_desktop: z.boolean().optional()
+        .describe('Optional for install_companion: explicitly opt in to interactive desktop GUI screenshot/window/input actions (default: false; enable only with user consent).'),
+    allow_browser: z.boolean().optional()
+        .describe('Optional for install_companion: explicitly opt in to local Chrome/Edge CDP tab inspection on 127.0.0.1 (default: false; enable only with user consent).'),
+};
+
+export const lanCompanionSchema = {
+    alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/)
+        .describe('Configured personal LAN device alias with Yulor Companion installed (e.g. "my-pc").'),
+    action: z.enum([
+        'health',
+        'fs_list',
+        'fs_read',
+        'fs_write',
+        'fs_edit',
+        'fs_search',
+        'git',
+        'exec',
+        'preview_inspect',
+        'desktop_windows',
+        'desktop_screenshot',
+        'desktop_action',
+        'browser_tabs',
+        'sync_to_workspace',
+    ]).describe('Operation to execute directly on the member\'s personal PC via authenticated LAN Companion (session stays on host; zero reverse-proxy): health, fs_list, fs_read, fs_write, fs_edit, fs_search, git, exec, preview_inspect (localhost dev servers on member PC), desktop_windows, desktop_screenshot, desktop_action, browser_tabs, sync_to_workspace (copy a file from member PC into the current host session workspace for publish_file).'),
+    params: z.record(z.string(), z.unknown()).optional()
+        .describe('Action-specific JSON parameters: fs_list({path, includeHidden?, limit?}), fs_read({path, startLine?, endLine?, encoding?}), fs_write({path, content, encoding?, overwrite?}), fs_edit({path, target, replacement, replaceAll?}), fs_search({root, query?, filename?, maxResults?}), git({cwd, action: status|diff|log|branch|show, args?}), exec({command, cwd?, timeoutMs?}), preview_inspect({port|url, path?, viewport?, includeScreenshot?}), desktop_action({kind: click|double_click|right_click|type|hotkey|focus_window, x?, y?, text?, keys?, windowTitle?}), browser_tabs({cdpPort?}), sync_to_workspace({remotePath, workspacePath}).'),
+    timeout_ms: z.number().int().min(3000).max(180000).optional()
+        .describe('Optional RPC timeout in milliseconds.'),
 };
 
 export const adminManageMarketplaceSchema = {
@@ -258,9 +289,14 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         inputSchema: runWorkflowSchema,
     },
     manage_lan_ssh: {
-        title: 'Manage Personal Multi-PC Passwordless SSH',
-        description: 'Inspect this account\'s isolated SSH public key and saved personal LAN computers, generate copy-paste Windows/macOS/Linux one-click OpenSSH setup scripts, test and save multiple personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.), or remove an alias. Use proactively whenever a user needs local software installation or heavy tooling instead of modifying the shared host.',
+        title: 'Manage Personal Multi-PC SSH & One-Click Companion',
+        description: 'Inspect isolated SSH public key and saved personal LAN devices, generate Windows/macOS/Linux OpenSSH setup scripts, test/save/remove aliases, and optionally one-click install, check, or uninstall the zero-credential Yulor Companion over SSH (sessions stay 100% on the host; zero reverse-proxying).',
         inputSchema: manageLanSshSchema,
+    },
+    lan_companion: {
+        title: 'Execute Native Operations On Personal PC (Yulor Companion)',
+        description: 'Run fast authenticated file/edit/search/git/exec, localhost dev-server preview inspection, interactive desktop GUI screenshot/window/input control, local Chrome tab inspection, and workspace file sync directly on a Companion-enabled personal LAN computer (zero AI credentials on client PC; zero reverse-proxying).',
+        inputSchema: lanCompanionSchema,
     },
     admin_manage_marketplace: {
         title: 'Admin: Manage Team Capability Marketplace',

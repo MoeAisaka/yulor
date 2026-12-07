@@ -8,6 +8,7 @@ import { FileHandle } from 'node:fs/promises'
 import { readFile, writeFile, mkdir, open, unlink, rename, stat } from 'node:fs/promises'
 import { existsSync, writeFileSync, readFileSync, unlinkSync, renameSync, linkSync } from 'node:fs'
 import { constants } from 'node:fs'
+import { join } from 'node:path'
 import { configuration } from '@/configuration'
 import * as z from 'zod';
 import { encodeBase64, decodeBase64 } from '@/api/encryption';
@@ -455,7 +456,29 @@ type SessionsFile = {
   sessions: Record<string, PersistedSession>;
 };
 
-const SESSION_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const SESSION_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+
+function readActiveSessionJournalIds(): Set<string> {
+  try {
+    const activeFile = join(configuration.lmcHomeDir, 'active-sessions.json');
+    if (!existsSync(activeFile)) return new Set();
+    const data = JSON.parse(readFileSync(activeFile, 'utf-8')) as { sessions?: Array<{ sessionId?: string }> };
+    if (!Array.isArray(data?.sessions)) return new Set();
+    return new Set(data.sessions.map(item => item?.sessionId).filter((id): id is string => typeof id === 'string' && id.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function isPersistedHostPidAlive(pid: number | undefined): boolean {
+  if (!Number.isSafeInteger(pid) || (pid as number) <= 0) return false;
+  try {
+    process.kill(pid as number, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function readPersistedSessions(): Record<string, PersistedSession> {
   try {
@@ -464,15 +487,38 @@ export function readPersistedSessions(): Record<string, PersistedSession> {
     if (!data?.sessions || typeof data.sessions !== 'object') return {};
 
     const now = Date.now();
+    const activeIds = readActiveSessionJournalIds();
     const sessions: Record<string, PersistedSession> = {};
     for (const [id, session] of Object.entries(data.sessions)) {
-      if (now - session.savedAt < SESSION_MAX_AGE_MS) {
+      if (!session || typeof session !== 'object') continue;
+      // Never evict a still-running or active-journaled session regardless of age:
+      // long-lived daily sessions routinely stay alive beyond the inactive TTL.
+      const withinTtl = typeof session.savedAt === 'number' && (now - session.savedAt < SESSION_MAX_AGE_MS);
+      if (withinTtl || activeIds.has(id) || isPersistedHostPidAlive(session.metadata?.hostPid)) {
         sessions[id] = session;
       }
     }
     return sessions;
   } catch {
     return {};
+  }
+}
+
+export function touchPersistedSession(sessionId: string, metadata?: Metadata): void {
+  try {
+    const existing = readPersistedSessions();
+    const current = existing[sessionId];
+    if (!current) return;
+    existing[sessionId] = {
+      ...current,
+      ...(metadata ? { metadata } : {}),
+      savedAt: Date.now(),
+    };
+    const tmpFile = configuration.sessionsFile + '.tmp';
+    writeFileSync(tmpFile, JSON.stringify({ sessions: existing }, null, 2), 'utf-8');
+    renameSync(tmpFile, configuration.sessionsFile);
+  } catch (error) {
+    logger.debug(`[PERSISTENCE] Failed to touch persisted session ${sessionId}:`, error);
   }
 }
 

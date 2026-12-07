@@ -7,10 +7,13 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
 import {
+    checkMachineLanCompanionStatus,
     fetchMachineLanSshStatus,
     fetchSharedMachines,
+    installMachineLanCompanion,
     removeMachineLanSsh,
     testAndSaveMachineLanSsh,
+    uninstallMachineLanCompanion,
     type LanSshDeviceEntry,
     type LanSshDeviceOs,
     type MachineLanSshStatus,
@@ -105,6 +108,16 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
     const [testing, setTesting] = React.useState(false);
     const [removingAlias, setRemovingAlias] = React.useState<string | null>(null);
+    const [autoInstallCompanion, setAutoInstallCompanion] = React.useState(false);
+    const [companionAllowDesktop, setCompanionAllowDesktop] = React.useState(false);
+    const [companionAllowBrowser, setCompanionAllowBrowser] = React.useState(false);
+    const [companionBusy, setCompanionBusy] = React.useState<{ alias: string; action: 'install' | 'check' | 'uninstall' } | null>(null);
+    const [companionFeedback, setCompanionFeedback] = React.useState<{
+        alias: string;
+        ok: boolean;
+        message: string;
+        detail?: string;
+    } | null>(null);
     const [testFeedback, setTestFeedback] = React.useState<{
         ok: boolean;
         message: string;
@@ -408,14 +421,60 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
             if (remainingRows.length === 0) {
                 setDrafts([makeDraftRow(suggestNextLanAlias(latestDevices), targetOs)]);
-                setTestFeedback({
-                    ok: true,
-                    message: savedAliases.length === 1
-                        ? t('lmc.lanSsh.testSuccess', { alias: savedAliases[0], latency: String(lastSuccessLatency) })
-                        : (zh
-                            ? `已成功连通并保存 ${savedAliases.length} 台设备（${savedAliases.map((a) => `ssh ${a}`).join('、')}），下方可继续添加更多机器。`
-                            : `Verified and saved ${savedAliases.length} machines (${savedAliases.map((a) => `ssh ${a}`).join(', ')}).`),
-                });
+                const baseSuccessMsg = savedAliases.length === 1
+                    ? t('lmc.lanSsh.testSuccess', { alias: savedAliases[0], latency: String(lastSuccessLatency) })
+                    : (zh
+                        ? `已成功连通并保存 ${savedAliases.length} 台设备（${savedAliases.map((a) => `ssh ${a}`).join('、')}），下方可继续添加更多机器。`
+                        : `Verified and saved ${savedAliases.length} machines (${savedAliases.map((a) => `ssh ${a}`).join(', ')}).`);
+                if (autoInstallCompanion && savedAliases.length > 0) {
+                    const installedOk: string[] = [];
+                    const installedFail: string[] = [];
+                    let firstFailDetail: string | undefined;
+                    for (const savedAlias of savedAliases) {
+                        setCompanionBusy({ alias: savedAlias, action: 'install' });
+                        try {
+                            const cRes = await installMachineLanCompanion(selectedHostId, savedAlias, {
+                                allowDesktop: companionAllowDesktop,
+                                allowBrowser: companionAllowBrowser,
+                            });
+                            if (Array.isArray(cRes.devices)) {
+                                latestDevices = cRes.devices;
+                                setSshStatus((prev) => (prev ? { ...prev, devices: cRes.devices } : prev));
+                            }
+                            if (cRes.ok) {
+                                installedOk.push(savedAlias);
+                            } else {
+                                installedFail.push(`${savedAlias}: ${cRes.error || (zh ? '安装失败' : 'install failed')}`);
+                                if (!firstFailDetail && cRes.detail) firstFailDetail = cRes.detail;
+                            }
+                        } catch (err) {
+                            installedFail.push(`${savedAlias}: ${err instanceof Error ? err.message : (zh ? '安装失败' : 'install failed')}`);
+                        } finally {
+                            setCompanionBusy(null);
+                        }
+                    }
+                    if (installedFail.length === 0) {
+                        setTestFeedback({
+                            ok: true,
+                            message: zh
+                                ? `${baseSuccessMsg} 已同步一键安装并验证客户机增强组件（Yulor Companion），现可直接进行本机文件读写、本地预览与桌面协作。`
+                                : `${baseSuccessMsg} Yulor Companion installed and verified automatically.`,
+                        });
+                    } else {
+                        setTestFeedback({
+                            ok: false,
+                            message: zh
+                                ? `SSH 已保存，但部分增强组件自动安装未完成（成功 ${installedOk.length} 台，失败：${installedFail.join('；')}）。可稍后在下方设备卡片中重新点击一键安装。`
+                                : `SSH saved, but Companion auto-install had issues (${installedFail.join('; ')}). You can retry from the saved device card below.`,
+                            detail: firstFailDetail,
+                        });
+                    }
+                } else {
+                    setTestFeedback({
+                        ok: true,
+                        message: baseSuccessMsg,
+                    });
+                }
             } else {
                 setDrafts(remainingRows);
                 const firstErr = remainingRows[0];
@@ -434,6 +493,127 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             }
         } finally {
             setTesting(false);
+        }
+    };
+
+    const handleInstallCompanion = async (device: LanSshDeviceEntry) => {
+        if (!selectedHostId || companionBusy) return;
+        setCompanionBusy({ alias: device.alias, action: 'install' });
+        setCompanionFeedback(null);
+        try {
+            const res = await installMachineLanCompanion(selectedHostId, device.alias, {
+                allowDesktop: companionAllowDesktop,
+                allowBrowser: companionAllowBrowser,
+            });
+            if (Array.isArray(res.devices)) {
+                setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+            }
+            if (res.ok) {
+                const portStr = res.device?.companion?.port ? `:${res.device.companion.port}` : '';
+                setCompanionFeedback({
+                    alias: device.alias,
+                    ok: true,
+                    message: zh
+                        ? `增强组件已通过 SSH 一键安装并连通（${device.alias}${portStr}，${res.latencyMs}ms）。会话仍运行在宿主机，客户机零 AI 凭证。`
+                        : `Yulor Companion installed & verified over SSH (${device.alias}${portStr}, ${res.latencyMs}ms). Session stays on host with zero AI credentials on PC.`,
+                });
+            } else {
+                setCompanionFeedback({
+                    alias: device.alias,
+                    ok: false,
+                    message: res.error || (zh ? '一键安装增强组件失败' : 'Companion installation failed'),
+                    detail: res.detail,
+                });
+            }
+        } catch (err) {
+            setCompanionFeedback({
+                alias: device.alias,
+                ok: false,
+                message: err instanceof Error ? err.message : (zh ? '一键安装增强组件失败' : 'Companion installation failed'),
+            });
+        } finally {
+            setCompanionBusy(null);
+        }
+    };
+
+    const handleCheckCompanion = async (device: LanSshDeviceEntry) => {
+        if (!selectedHostId || companionBusy) return;
+        setCompanionBusy({ alias: device.alias, action: 'check' });
+        setCompanionFeedback(null);
+        try {
+            const res = await checkMachineLanCompanionStatus(selectedHostId, device.alias);
+            if (Array.isArray(res.devices)) {
+                setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+            }
+            if (res.ok && res.online) {
+                setCompanionFeedback({
+                    alias: device.alias,
+                    ok: true,
+                    message: zh
+                        ? `增强组件在线（v${res.device?.companion?.version ?? '1.0.0'}，延迟 ${res.latencyMs}ms，桌面协作：${res.device?.companion?.desktopAvailable ? '可用' : '受限'}）`
+                        : `Companion online (v${res.device?.companion?.version ?? '1.0.0'}, ${res.latencyMs}ms, desktop: ${res.device?.companion?.desktopAvailable ? 'ready' : 'limited'})`,
+                });
+            } else if (res.paused) {
+                setCompanionFeedback({
+                    alias: device.alias,
+                    ok: false,
+                    message: zh ? '增强组件已被本机用户暂停（删除 ~/.yulor-companion/paused 可恢复）' : 'Companion is paused by the device owner.',
+                });
+            } else {
+                setCompanionFeedback({
+                    alias: device.alias,
+                    ok: false,
+                    message: res.error || (zh ? '未能连通客户机增强组件，可点击「重新安装」或检查客户机是否开机在线。' : 'Companion is unreachable.'),
+                });
+            }
+        } catch (err) {
+            setCompanionFeedback({
+                alias: device.alias,
+                ok: false,
+                message: err instanceof Error ? err.message : (zh ? '检测增强组件状态失败' : 'Failed to check companion status'),
+            });
+        } finally {
+            setCompanionBusy(null);
+        }
+    };
+
+    const handleUninstallCompanion = async (device: LanSshDeviceEntry) => {
+        if (!selectedHostId || companionBusy) return;
+        const confirmed = await Modal.confirm(
+            zh ? '卸载客户机增强组件' : 'Uninstall Yulor Companion',
+            zh
+                ? `确认通过 SSH 停止并移除「${device.alias}」上的 Yulor Companion？卸载后仍可继续使用纯 SSH 连接。`
+                : `Stop and remove Yulor Companion from "${device.alias}" over SSH? Passwordless SSH will remain configured.`,
+            {
+                cancelText: t('common.cancel'),
+                confirmText: zh ? '确认卸载' : 'Uninstall',
+                destructive: true,
+            },
+        );
+        if (!confirmed) return;
+        setCompanionBusy({ alias: device.alias, action: 'uninstall' });
+        setCompanionFeedback(null);
+        try {
+            const res = await uninstallMachineLanCompanion(selectedHostId, device.alias);
+            if (Array.isArray(res.devices)) {
+                setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+            }
+            setCompanionFeedback({
+                alias: device.alias,
+                ok: res.ok,
+                message: res.ok
+                    ? (zh ? `已卸载「${device.alias}」上的增强组件，恢复为纯 SSH 模式。` : `Uninstalled Companion on "${device.alias}"; SSH-only mode remains active.`)
+                    : (res.error || (zh ? '卸载失败' : 'Uninstall failed')),
+                detail: res.detail,
+            });
+        } catch (err) {
+            setCompanionFeedback({
+                alias: device.alias,
+                ok: false,
+                message: err instanceof Error ? err.message : (zh ? '卸载增强组件失败' : 'Failed to uninstall companion'),
+            });
+        } finally {
+            setCompanionBusy(null);
         }
     };
 
@@ -996,6 +1176,76 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                             })}
                         </View>
 
+                        {/* Optional one-click Yulor Companion auto-install after SSH succeeds */}
+                        <View
+                            style={{
+                                gap: 8,
+                                padding: 10,
+                                borderRadius: 9,
+                                borderWidth: 1,
+                                borderColor: autoInstallCompanion ? brandInk : theme.colors.divider,
+                                backgroundColor: autoInstallCompanion ? `${brandInk}10` : theme.colors.surfaceHigh,
+                            }}
+                        >
+                            <Pressable
+                                testID="lan-ssh-auto-companion-toggle"
+                                onPress={() => setAutoInstallCompanion((prev) => !prev)}
+                                disabled={testing}
+                                style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 9 }}
+                            >
+                                <Ionicons
+                                    name={autoInstallCompanion ? 'checkbox' : 'square-outline'}
+                                    size={18}
+                                    color={autoInstallCompanion ? brandInk : theme.colors.textSecondary}
+                                    style={{ marginTop: 1 }}
+                                />
+                                <View style={{ flex: 1, gap: 2 }}>
+                                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.text }}>
+                                        {zh
+                                            ? '可选：SSH 连通后自动一键安装客户机增强组件（Yulor Companion）'
+                                            : 'Optional: Auto-install Yulor Companion over SSH after verification'}
+                                    </Text>
+                                    <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                        {zh
+                                            ? '会话仍在宿主机运行 · 客户机零 AI 凭证 · 不涉及反代 · 默认解锁本机文件直读/编辑/Git 与本地开发预览（桌面 GUI 与本机 Chrome 检查可按需勾选开启）'
+                                            : 'Sessions stay on host · zero AI credentials on PC · zero reverse-proxy · unlocks native file/edit/git & localhost preview (desktop GUI & Chrome inspection opt-in below)'}
+                                    </Text>
+                                </View>
+                            </Pressable>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, paddingLeft: 27 }}>
+                                <Pressable
+                                    testID="lan-ssh-companion-allow-desktop"
+                                    onPress={() => setCompanionAllowDesktop((v) => !v)}
+                                    disabled={testing}
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}
+                                >
+                                    <Ionicons
+                                        name={companionAllowDesktop ? 'checkbox' : 'square-outline'}
+                                        size={15}
+                                        color={companionAllowDesktop ? brandInk : theme.colors.textSecondary}
+                                    />
+                                    <Text style={{ fontSize: 11.5, color: theme.colors.text }}>
+                                        {zh ? '允许交互桌面协作（截屏/窗口/键鼠）' : 'Allow interactive desktop GUI'}
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    testID="lan-ssh-companion-allow-browser"
+                                    onPress={() => setCompanionAllowBrowser((v) => !v)}
+                                    disabled={testing}
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}
+                                >
+                                    <Ionicons
+                                        name={companionAllowBrowser ? 'checkbox' : 'square-outline'}
+                                        size={15}
+                                        color={companionAllowBrowser ? brandInk : theme.colors.textSecondary}
+                                    />
+                                    <Text style={{ fontSize: 11.5, color: theme.colors.text }}>
+                                        {zh ? '允许本机 Chrome 调试标签检查 (127.0.0.1)' : 'Allow local Chrome tab inspection'}
+                                    </Text>
+                                </Pressable>
+                            </View>
+                        </View>
+
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                             <Pressable
                                 testID="lan-ssh-add-row-button"
@@ -1124,14 +1374,16 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                             </Text>
                         ) : (
                             <View style={{ gap: 8 }}>
-                                {sshStatus.devices.map((dev) => (
+                                {sshStatus.devices.map((dev) => {
+                                    const comp = dev.companion;
+                                    const compInstalled = Boolean(comp?.installed);
+                                    const compOnline = compInstalled && comp?.lastHealthStatus !== 'offline' && comp?.lastHealthStatus !== 'paused';
+                                    const isCompBusy = companionBusy?.alias === dev.alias;
+                                    const devCompFeedback = companionFeedback?.alias === dev.alias ? companionFeedback : null;
+                                    return (
                                     <View
                                         key={dev.alias}
                                         style={{
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            justifyContent: 'space-between',
-                                            flexWrap: 'wrap',
                                             gap: 8,
                                             padding: 10,
                                             borderRadius: 9,
@@ -1140,68 +1392,208 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                             borderColor: theme.colors.divider,
                                         }}
                                     >
-                                        <View style={{ flex: 1, minWidth: 200, gap: 2 }}>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                                <Text style={{ fontSize: 13.5, fontWeight: '700', color: theme.colors.text, fontFamily: monoFont }}>
-                                                    ssh {dev.alias}
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                            <View style={{ flex: 1, minWidth: 200, gap: 2 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                                    <Text style={{ fontSize: 13.5, fontWeight: '700', color: theme.colors.text, fontFamily: monoFont }}>
+                                                        ssh {dev.alias}
+                                                    </Text>
+                                                    <Text
+                                                        style={{
+                                                            fontSize: 11,
+                                                            fontWeight: '600',
+                                                            color: brandInk,
+                                                            paddingHorizontal: 6,
+                                                            paddingVertical: 1,
+                                                            borderRadius: 4,
+                                                            backgroundColor: `${brandInk}18`,
+                                                        }}
+                                                    >
+                                                        {dev.os}
+                                                    </Text>
+                                                    <Text
+                                                        style={{
+                                                            fontSize: 11,
+                                                            fontWeight: '600',
+                                                            color: compInstalled
+                                                                ? (compOnline ? '#15803D' : '#B45309')
+                                                                : theme.colors.textSecondary,
+                                                            paddingHorizontal: 6,
+                                                            paddingVertical: 1,
+                                                            borderRadius: 4,
+                                                            backgroundColor: compInstalled
+                                                                ? (compOnline ? 'rgba(34,197,94,0.14)' : 'rgba(245,158,11,0.15)')
+                                                                : theme.colors.surface,
+                                                        }}
+                                                    >
+                                                        {compInstalled
+                                                            ? (comp?.lastHealthStatus === 'paused'
+                                                                ? (zh ? `增强组件已暂停 :${comp.port}` : `Companion paused :${comp.port}`)
+                                                                : comp?.lastHealthStatus === 'offline'
+                                                                    ? (zh ? `增强组件离线 :${comp.port}` : `Companion offline :${comp.port}`)
+                                                                    : (zh ? `增强组件已就绪 v${comp?.version} :${comp?.port}` : `Companion v${comp?.version} :${comp?.port}`))
+                                                            : (zh ? '仅 SSH' : 'SSH only')}
+                                                    </Text>
+                                                </View>
+                                                <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontFamily: monoFont }}>
+                                                    {dev.username}@{dev.host}:{dev.port}
                                                 </Text>
-                                                <Text
-                                                    style={{
-                                                        fontSize: 11,
-                                                        fontWeight: '600',
-                                                        color: brandInk,
-                                                        paddingHorizontal: 6,
-                                                        paddingVertical: 1,
-                                                        borderRadius: 4,
-                                                        backgroundColor: `${brandInk}18`,
-                                                    }}
-                                                >
-                                                    {dev.os}
+                                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                                    {t('lmc.lanSsh.verifiedAt', { time: new Date(dev.verifiedAt).toLocaleString(locale) })}
                                                 </Text>
                                             </View>
-                                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontFamily: monoFont }}>
-                                                {dev.username}@{dev.host}:{dev.port}
-                                            </Text>
-                                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
-                                                {t('lmc.lanSsh.verifiedAt', { time: new Date(dev.verifiedAt).toLocaleString(locale) })}
-                                            </Text>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                                {!compInstalled ? (
+                                                    <Pressable
+                                                        testID={`lan-ssh-install-companion-${dev.alias}`}
+                                                        onPress={() => void handleInstallCompanion(dev)}
+                                                        disabled={testing || Boolean(companionBusy)}
+                                                        style={{
+                                                            flexDirection: 'row',
+                                                            alignItems: 'center',
+                                                            gap: 5,
+                                                            paddingHorizontal: 10,
+                                                            paddingVertical: 6,
+                                                            borderRadius: 7,
+                                                            borderWidth: 1,
+                                                            borderColor: brandInk,
+                                                            backgroundColor: `${brandInk}14`,
+                                                            opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
+                                                        }}
+                                                    >
+                                                        {isCompBusy && companionBusy?.action === 'install' ? (
+                                                            <ActivityIndicator size="small" color={brandInk} />
+                                                        ) : (
+                                                            <Ionicons name="sparkles-outline" size={13} color={brandInk} />
+                                                        )}
+                                                        <Text style={{ fontSize: 12, fontWeight: '600', color: brandInk }}>
+                                                            {isCompBusy && companionBusy?.action === 'install'
+                                                                ? (zh ? '安装中…' : 'Installing…')
+                                                                : (zh ? '一键安装增强组件' : 'Install Companion')}
+                                                        </Text>
+                                                    </Pressable>
+                                                ) : (
+                                                    <>
+                                                        <Pressable
+                                                            testID={`lan-ssh-check-companion-${dev.alias}`}
+                                                            onPress={() => void handleCheckCompanion(dev)}
+                                                            disabled={testing || Boolean(companionBusy)}
+                                                            style={{
+                                                                paddingHorizontal: 9,
+                                                                paddingVertical: 6,
+                                                                borderRadius: 7,
+                                                                borderWidth: 1,
+                                                                borderColor: theme.colors.divider,
+                                                                backgroundColor: theme.colors.surface,
+                                                                opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
+                                                            }}
+                                                        >
+                                                            <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>
+                                                                {isCompBusy && companionBusy?.action === 'check'
+                                                                    ? (zh ? '检测中…' : 'Checking…')
+                                                                    : (zh ? '检测组件' : 'Check')}
+                                                            </Text>
+                                                        </Pressable>
+                                                        <Pressable
+                                                            testID={`lan-ssh-reinstall-companion-${dev.alias}`}
+                                                            onPress={() => void handleInstallCompanion(dev)}
+                                                            disabled={testing || Boolean(companionBusy)}
+                                                            style={{
+                                                                paddingHorizontal: 9,
+                                                                paddingVertical: 6,
+                                                                borderRadius: 7,
+                                                                borderWidth: 1,
+                                                                borderColor: brandInk,
+                                                                backgroundColor: `${brandInk}10`,
+                                                                opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
+                                                            }}
+                                                        >
+                                                            <Text style={{ fontSize: 12, fontWeight: '600', color: brandInk }}>
+                                                                {isCompBusy && companionBusy?.action === 'install'
+                                                                    ? (zh ? '更新中…' : 'Updating…')
+                                                                    : (zh ? '更新/重装' : 'Update')}
+                                                            </Text>
+                                                        </Pressable>
+                                                        <Pressable
+                                                            testID={`lan-ssh-uninstall-companion-${dev.alias}`}
+                                                            onPress={() => void handleUninstallCompanion(dev)}
+                                                            disabled={testing || Boolean(companionBusy)}
+                                                            style={{
+                                                                paddingHorizontal: 9,
+                                                                paddingVertical: 6,
+                                                                borderRadius: 7,
+                                                                borderWidth: 1,
+                                                                borderColor: 'rgba(245,158,11,0.4)',
+                                                                backgroundColor: 'rgba(245,158,11,0.08)',
+                                                                opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
+                                                            }}
+                                                        >
+                                                            <Text style={{ fontSize: 12, fontWeight: '600', color: '#B45309' }}>
+                                                                {isCompBusy && companionBusy?.action === 'uninstall'
+                                                                    ? (zh ? '卸载中…' : 'Removing…')
+                                                                    : (zh ? '卸载组件' : 'Uninstall')}
+                                                            </Text>
+                                                        </Pressable>
+                                                    </>
+                                                )}
+                                                <Pressable
+                                                    onPress={() => void runTestAndSave(dev)}
+                                                    disabled={testing || Boolean(companionBusy)}
+                                                    style={{
+                                                        paddingHorizontal: 10,
+                                                        paddingVertical: 6,
+                                                        borderRadius: 7,
+                                                        borderWidth: 1,
+                                                        borderColor: theme.colors.divider,
+                                                        backgroundColor: theme.colors.surface,
+                                                    }}
+                                                >
+                                                    <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>
+                                                        {t('lmc.lanSsh.retest')}
+                                                    </Text>
+                                                </Pressable>
+                                                <Pressable
+                                                    onPress={() => void handleRemove(dev)}
+                                                    disabled={removingAlias === dev.alias || Boolean(companionBusy)}
+                                                    style={{
+                                                        paddingHorizontal: 10,
+                                                        paddingVertical: 6,
+                                                        borderRadius: 7,
+                                                        borderWidth: 1,
+                                                        borderColor: 'rgba(239,68,68,0.35)',
+                                                        backgroundColor: 'rgba(239,68,68,0.08)',
+                                                    }}
+                                                >
+                                                    <Text style={{ fontSize: 12, fontWeight: '600', color: '#DC2626' }}>
+                                                        {t('lmc.lanSsh.remove')}
+                                                    </Text>
+                                                </Pressable>
+                                            </View>
                                         </View>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                            <Pressable
-                                                onPress={() => void runTestAndSave(dev)}
-                                                disabled={testing}
+                                        {devCompFeedback && (
+                                            <View
                                                 style={{
-                                                    paddingHorizontal: 10,
-                                                    paddingVertical: 6,
+                                                    padding: 8,
                                                     borderRadius: 7,
                                                     borderWidth: 1,
-                                                    borderColor: theme.colors.divider,
-                                                    backgroundColor: theme.colors.surface,
+                                                    borderColor: devCompFeedback.ok ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)',
+                                                    backgroundColor: devCompFeedback.ok ? 'rgba(34,197,94,0.09)' : 'rgba(239,68,68,0.09)',
+                                                    gap: 2,
                                                 }}
                                             >
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>
-                                                    {t('lmc.lanSsh.retest')}
+                                                <Text style={{ fontSize: 12, fontWeight: '600', color: devCompFeedback.ok ? '#15803D' : '#DC2626' }}>
+                                                    {devCompFeedback.message}
                                                 </Text>
-                                            </Pressable>
-                                            <Pressable
-                                                onPress={() => void handleRemove(dev)}
-                                                disabled={removingAlias === dev.alias}
-                                                style={{
-                                                    paddingHorizontal: 10,
-                                                    paddingVertical: 6,
-                                                    borderRadius: 7,
-                                                    borderWidth: 1,
-                                                    borderColor: 'rgba(239,68,68,0.35)',
-                                                    backgroundColor: 'rgba(239,68,68,0.08)',
-                                                }}
-                                            >
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: '#DC2626' }}>
-                                                    {t('lmc.lanSsh.remove')}
-                                                </Text>
-                                            </Pressable>
-                                        </View>
+                                                {devCompFeedback.detail ? (
+                                                    <Text selectable style={{ fontSize: 11, fontFamily: monoFont, color: theme.colors.textSecondary }}>
+                                                        {devCompFeedback.detail}
+                                                    </Text>
+                                                ) : null}
+                                            </View>
+                                        )}
                                     </View>
-                                ))}
+                                    );
+                                })}
                             </View>
                         )}
                     </View>

@@ -1,22 +1,22 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const { rpc, req, resume, resolveMode, sendMessage, refreshSessions, setModes, metadata, session, sessionMessages } = vi.hoisted(() => {
+const { rpc, machineRpc, req, resume, resolveMode, sendMessage, refreshSessions, setModes, getSessionReconnectKey, metadata, session, sessionMessages } = vi.hoisted(() => {
     const metadata: Record<string, any> = {flavor:'codex', sessionCapabilities: undefined as undefined | {refresh:boolean;authentication:boolean;runtimeConfiguration:boolean}, sessionConfiguration:true, sessionConfigState:'applied', sessionConfigUpdatedAt:Date.now(), machineId:'m'};
     return {
-        rpc: vi.fn(), req: vi.fn(), resume: vi.fn(), resolveMode: vi.fn(), sendMessage: vi.fn(), refreshSessions: vi.fn(() => Promise.resolve()), setModes: vi.fn(), metadata,
+        rpc: vi.fn(), machineRpc: vi.fn(), req: vi.fn(), resume: vi.fn(), resolveMode: vi.fn(), sendMessage: vi.fn(), refreshSessions: vi.fn(() => Promise.resolve()), setModes: vi.fn(), getSessionReconnectKey: vi.fn(() => null as any), metadata,
         sessionMessages: {s:{messages:[] as any[]}},
         session: {id:'s', active:true, thinking:false, metadata},
     };
 });
 // Mocked because the real module pulls in react-native, which vitest cannot parse.
-vi.mock('./sync', () => ({sync:{sendMessage,refreshSessions}}));
+vi.mock('./sync', () => ({sync:{sendMessage,refreshSessions,encryption:{getSessionReconnectKey}}}));
 vi.mock('./storage', () => ({storage:{getState:()=>({sessions:{s:session},machines:{},settings:{},sessionMessages})}}));
-vi.mock('./apiSocket', () => ({apiSocket:{sessionRPC:rpc,request:req}}));
+vi.mock('./apiSocket', () => ({apiSocket:{sessionRPC:rpc,machineRPC:machineRpc,request:req}}));
 vi.mock('./ops', () => ({machineResumeSession:resume,sessionSetAgentModes:setModes}));
 vi.mock('./messageMeta', () => ({resolveMessageModeMeta:resolveMode}));
 vi.mock('@/text', () => ({t:(key:string)=>key,getCurrentLanguage:()=>'zh-Hans',isChineseLanguage:()=>true}));
 import { applyPendingEngineModel, refreshSessionCli, retrySessionRefresh, switchSessionEngine } from './sessionConfiguration';
 beforeEach(()=>{
-    rpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();refreshSessions.mockClear();setModes.mockReset();
+    rpc.mockReset();machineRpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();refreshSessions.mockClear();setModes.mockReset();getSessionReconnectKey.mockReset();getSessionReconnectKey.mockReturnValue(null);
     session.active=true;session.thinking=false;
     metadata.flavor='codex';metadata.sessionCapabilities=undefined;delete metadata.sharedDevice;
     metadata.sessionConfigState='applied';metadata.sessionConfigUpdatedAt=Date.now();
@@ -233,4 +233,19 @@ it('surfaces RPC error text and accepts refreshing status on direct sessions', a
 
     rpc.mockResolvedValueOnce({status:'refreshing'});
     await expect(refreshSessionCli('s')).resolves.toEqual({status:'refreshing'});
+});
+
+it('best-effort rehydrates owner session identity on daemon before sending configure-session', async()=>{
+    metadata.sessionCapabilities={refresh:true,authentication:true,runtimeConfiguration:true};
+    getSessionReconnectKey.mockReturnValue({encryptionKey:'a2V5',encryptionVariant:'dataKey'});
+    machineRpc.mockResolvedValueOnce({ok:true,hostPid:9276});
+    rpc.mockResolvedValueOnce({status:'queued'});
+
+    await expect(refreshSessionCli('s')).resolves.toEqual({status:'queued'});
+    expect(machineRpc).toHaveBeenCalledWith('m', 'rehydrate-session-identity', expect.objectContaining({
+        sessionId: 's',
+        encryptionKey: 'a2V5',
+        encryptionVariant: 'dataKey',
+    }));
+    expect(machineRpc.mock.invocationCallOrder[0]).toBeLessThan(rpc.mock.invocationCallOrder[0]);
 });

@@ -1,0 +1,326 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import os from 'node:os';
+import { join } from 'node:path';
+import {
+    buildYulorCompanionScript,
+    invokeLanCompanionAction,
+    YULOR_COMPANION_VERSION,
+} from './lanCompanion';
+import { sanitizeLanDevicesForClient, writeSharedLanDevices } from './sharedUserEnv';
+
+function getFreePort(): Promise<number> {
+    return new Promise((resolve, reject) => {
+        const srv = createNetServer();
+        srv.unref();
+        srv.on('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+            srv.close(() => resolve(port));
+        });
+    });
+}
+
+describe('Yulor Companion zero-credential daemon & RPC client', () => {
+    const tempDirs: string[] = [];
+    const procs: ChildProcess[] = [];
+    const servers: http.Server[] = [];
+
+    afterEach(async () => {
+        while (procs.length > 0) {
+            const p = procs.pop()!;
+            try { p.kill('SIGTERM'); } catch {}
+        }
+        while (servers.length > 0) {
+            const s = servers.pop()!;
+            await new Promise<void>((resolve) => s.close(() => resolve()));
+        }
+        while (tempDirs.length > 0) {
+            rmSync(tempDirs.pop()!, { recursive: true, force: true });
+        }
+    });
+
+    it('runs the generated companion live, enforces auth & no-proxy guardrails, executes fs/edit/search/exec/preview/sync, and honors pause kill-switch', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-test-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const userSshDir = join(root, 'user-ssh');
+        const workspaceDir = join(root, 'host-workspace');
+        const pcWorkDir = join(root, 'pc-project');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(userSshDir, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+        mkdirSync(pcWorkDir, { recursive: true });
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                alias: 'test-pc',
+                port,
+                bindHost: '127.0.0.1',
+                authToken,
+                allowedHosts: ['127.0.0.1', '::1'],
+                allowDesktop: false,
+                allowBrowser: false,
+            }),
+            'utf8',
+        );
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start in time')), 8000);
+            let stderrBuf = '';
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+            proc.stderr?.on('data', (chunk) => { stderrBuf += String(chunk); });
+            proc.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion exited early (${code}): ${stderrBuf}`));
+            });
+        });
+
+        // 1. Unauthorized requests must be rejected with 401.
+        const unauthRes = await fetch(`http://127.0.0.1:${port}/health`);
+        expect(unauthRes.status).toBe(401);
+        const wrongTokRes = await fetch(`http://127.0.0.1:${port}/health`, {
+            headers: { Authorization: 'Bearer ' + '0'.repeat(64) },
+        });
+        expect(wrongTokRes.status).toBe(401);
+
+        // 2. Store companion metadata in isolated lan-devices.json and confirm client sanitization redacts authToken.
+        const storedDevices = [
+            {
+                alias: 'test-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'tester',
+                os: 'macos' as const,
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok' as const,
+                companion: {
+                    installed: true,
+                    version: YULOR_COMPANION_VERSION,
+                    port,
+                    authToken,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ];
+        writeSharedLanDevices(join(userSshDir, 'lan-devices.json'), storedDevices);
+        const sanitized = sanitizeLanDevicesForClient(storedDevices);
+        expect(sanitized[0].companion?.installed).toBe(true);
+        expect((sanitized[0].companion as any).authToken).toBeUndefined();
+
+        // 3. Health check via invokeLanCompanionAction.
+        const health = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'health',
+        });
+        expect(health.ok).toBe(true);
+        expect(health.data?.version).toBe(YULOR_COMPANION_VERSION);
+        expect(health.data?.paused).toBe(false);
+
+        // 4. Native fs_write -> fs_list -> fs_read -> fs_edit -> fs_search -> exec.
+        const sampleFile = join(pcWorkDir, 'hello.txt');
+        const wrote = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'fs_write',
+            params: { path: sampleFile, content: 'alpha\nbeta\ngamma\n' },
+        });
+        expect(wrote.ok).toBe(true);
+
+        const listed = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'fs_list',
+            params: { path: pcWorkDir },
+        });
+        expect(listed.ok).toBe(true);
+        expect((listed.data?.items as any[])?.some((i) => i.name === 'hello.txt')).toBe(true);
+
+        const edited = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'fs_edit',
+            params: { path: sampleFile, target: 'beta', replacement: 'BETA_UPDATED' },
+        });
+        expect(edited.ok).toBe(true);
+
+        const read = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'fs_read',
+            params: { path: sampleFile },
+        });
+        expect(read.ok).toBe(true);
+        expect(read.data?.content).toContain('BETA_UPDATED');
+
+        const searched = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'fs_search',
+            params: { root: pcWorkDir, query: 'BETA_UPDATED' },
+        });
+        expect(searched.ok).toBe(true);
+        expect((searched.data?.matches as any[])?.length).toBe(1);
+
+        const execRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'exec',
+            params: { command: 'echo COMPANION_EXEC_OK', cwd: pcWorkDir },
+        });
+        expect(execRes.ok).toBe(true);
+        expect(String(execRes.data?.stdout)).toContain('COMPANION_EXEC_OK');
+
+        // 5. sync_to_workspace copies file inside host workspace and blocks path escape.
+        const synced = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'sync_to_workspace',
+            params: { remotePath: sampleFile, workspacePath: 'deliverables/hello-synced.txt' },
+        });
+        expect(synced.ok).toBe(true);
+        expect(readFileSync(join(workspaceDir, 'deliverables/hello-synced.txt'), 'utf8')).toContain('BETA_UPDATED');
+
+        const escaped = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'sync_to_workspace',
+            params: { remotePath: sampleFile, workspacePath: '../escape.txt' },
+        });
+        expect(escaped.ok).toBe(false);
+        expect(existsSync(join(root, 'escape.txt'))).toBe(false);
+
+        // Symlink-escape inside workspace must also be strictly refused!
+        const outsideDir = join(root, 'outside-target');
+        mkdirSync(outsideDir, { recursive: true });
+        symlinkSync(outsideDir, join(workspaceDir, 'evil-link'));
+        const symlinkEscaped = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'sync_to_workspace',
+            params: { remotePath: sampleFile, workspacePath: 'evil-link/pwn.txt' },
+        });
+        expect(symlinkEscaped.ok).toBe(false);
+        expect(symlinkEscaped.error).toContain('symlink');
+        expect(existsSync(join(outsideDir, 'pwn.txt'))).toBe(false);
+
+        // Companion blocks reading sensitive credential files (e.g. its own config.json containing authToken).
+        const secretRead = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'fs_read',
+            params: { path: join(compHome, 'config.json') },
+        });
+        // Also test explicit ~/.yulor-companion/config.json pattern
+        const fakeSshDir = join(pcWorkDir, '.ssh');
+        mkdirSync(fakeSshDir, { recursive: true });
+        writeFileSync(join(fakeSshDir, 'id_ed25519'), 'PRIVATE_KEY_DATA', 'utf8');
+        const sshKeyRead = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'fs_read',
+            params: { path: join(fakeSshDir, 'id_ed25519') },
+        });
+        expect(sshKeyRead.ok).toBe(false);
+        expect(sshKeyRead.error).toContain('sensitive credential');
+        expect(secretRead.ok).toBe(false);
+        expect(secretRead.error).toContain('sensitive credential');
+
+        // 6. preview_inspect works for member's own 127.0.0.1 dev server and strictly blocks external URLs (zero proxy).
+        const devPort = await getFreePort();
+        const devServer = http.createServer((_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<html><head><title>Member Local App</title></head><body><h1>Hello</h1></body></html>');
+        });
+        servers.push(devServer);
+        await new Promise<void>((resolve) => devServer.listen(devPort, '127.0.0.1', () => resolve()));
+
+        const localPreview = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'preview_inspect',
+            params: { port: devPort, includeScreenshot: false },
+        });
+        expect(localPreview.ok).toBe(true);
+        expect(localPreview.data?.httpStatus).toBe(200);
+        expect(localPreview.data?.pageTitle).toBe('Member Local App');
+
+        const externalPreview = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'preview_inspect',
+            params: { url: 'https://example.com/', includeScreenshot: false },
+        });
+        expect(externalPreview.ok).toBe(false);
+        expect(externalPreview.error).toContain('127.0.0.1');
+
+        // 7. Member local pause kill-switch immediately locks all RPCs with 423 while /health stays visible.
+        const pauseFile = join(compHome, 'paused');
+        writeFileSync(pauseFile, 'paused\n', 'utf8');
+        const pausedHealth = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'health',
+        });
+        expect(pausedHealth.ok).toBe(true);
+        expect(pausedHealth.data?.paused).toBe(true);
+
+        const blockedExec = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'exec',
+            params: { command: 'echo should-not-run' },
+        });
+        expect(blockedExec.ok).toBe(false);
+        expect(blockedExec.error).toContain('paused');
+
+        unlinkSync(pauseFile);
+        const resumedExec = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'exec',
+            params: { command: 'echo RESUMED_OK' },
+        });
+        expect(resumedExec.ok).toBe(true);
+        expect(String(resumedExec.data?.stdout)).toContain('RESUMED_OK');
+    }, 20_000);
+});

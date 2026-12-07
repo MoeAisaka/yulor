@@ -1,5 +1,7 @@
 import axios from 'axios';
 import os from 'node:os';
+import { dirname } from 'node:path';
+import { invokeLanCompanionAction, type LanCompanionAction } from '@/daemon/lanCompanion';
 import {
     mergeMachineQuotaSnapshots,
     type AccountQuotaProvider,
@@ -255,6 +257,13 @@ export function createHttpYulorPort(opts: {
         },
         async lanSshRequest(method, machineId, suffix = '', body) {
             const pathSuffix = suffix ? (suffix.startsWith('/') ? suffix : `/${suffix}`) : '';
+            const timeout = pathSuffix.includes('/companion/install')
+                ? 125_000
+                : pathSuffix.includes('/companion') && method === 'DELETE'
+                    ? 45_000
+                    : method === 'POST'
+                        ? 28_000
+                        : 15_000;
             const res = await axios.request({
                 method,
                 url: `${base}/v1/lmc/machines/${encodeURIComponent(machineId)}/ssh${pathSuffix}`,
@@ -263,7 +272,7 @@ export function createHttpYulorPort(opts: {
                     ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
                 },
                 data: body,
-                timeout: method === 'POST' ? 28_000 : 15_000,
+                timeout,
             });
             return res.data;
         },
@@ -1423,13 +1432,15 @@ function suggestNextLanSshAlias(devices: Array<{ alias?: string }> | undefined):
 export async function runManageLanSsh(
     port: YulorToolPort,
     args: {
-        action: 'status' | 'get_setup_command' | 'test_and_save' | 'remove';
+        action: 'status' | 'get_setup_command' | 'test_and_save' | 'remove' | 'install_companion' | 'companion_status' | 'uninstall_companion';
         machine_id?: string;
         os?: 'windows' | 'macos' | 'linux';
         alias?: string;
         host?: string;
         port?: number;
         username?: string;
+        allow_desktop?: boolean;
+        allow_browser?: boolean;
     },
 ): Promise<YulorToolResponse> {
     if (!port.lanSshRequest) {
@@ -1455,6 +1466,7 @@ export async function runManageLanSsh(
                         devices,
                         suggestedNextAlias: suggestNextLanSshAlias(devices),
                         multiMachineSupported: true,
+                        companionInstallSupported: true,
                     }),
                 };
             }
@@ -1468,10 +1480,10 @@ export async function runManageLanSsh(
                 }
                 const devices = Array.isArray(status?.devices) ? status.devices : [];
                 const instructions = targetOs === 'windows'
-                    ? 'Ask the user to open PowerShell as Administrator on their Windows computer, paste and run this command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save").'
+                    ? 'Ask the user to open PowerShell as Administrator on their Windows computer, paste and run this command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion") for native file/preview/desktop control.'
                     : targetOs === 'macos'
-                        ? 'Ask the user to enable System Settings -> General -> Sharing -> Remote Login on their Mac, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save").'
-                        : 'Ask the user to ensure openssh-server is running on their Linux computer, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save").';
+                        ? 'Ask the user to enable System Settings -> General -> Sharing -> Remote Login on their Mac, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").'
+                        : 'Ask the user to ensure openssh-server is running on their Linux computer, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").';
                 return {
                     isError: false,
                     text: compactJson({
@@ -1497,9 +1509,9 @@ export async function runManageLanSsh(
                     ...(args.os ? { os: args.os } : {}),
                 }) as Record<string, any>;
                 const sshHint = port.isSharedRuntime
-                    ? `Passwordless SSH verified and saved. You can now run commands via \`ssh ${args.alias}\`.`
+                    ? `Passwordless SSH verified and saved. You can now run commands via \`ssh ${args.alias}\`, or ask the user if they want you to one-click install the optional zero-credential Yulor Companion via \`manage_lan_ssh(action="install_companion", alias="${args.alias}")\` for native file/edit/preview/desktop control.`
                     : (typeof result?.sshConfigPath === 'string' && result.sshConfigPath
-                        ? `Passwordless SSH verified and saved to your isolated Yulor SSH profile. Connect via \`ssh -F "${result.sshConfigPath}" ${args.alias}\`.`
+                        ? `Passwordless SSH verified and saved to your isolated Yulor SSH profile. Connect via \`ssh -F "${result.sshConfigPath}" ${args.alias}\`, or optionally install Yulor Companion via \`manage_lan_ssh(action="install_companion", alias="${args.alias}")\`.`
                         : `Passwordless SSH verified and saved to your isolated Yulor SSH profile (alias \`${args.alias}\`).`);
                 return {
                     isError: result?.ok !== true,
@@ -1521,12 +1533,110 @@ export async function runManageLanSsh(
                     text: compactJson({ machineId, alias: args.alias, ...result }),
                 };
             }
+            case 'install_companion': {
+                if (!args.alias) {
+                    return { isError: true, text: 'install_companion requires alias.' };
+                }
+                const body: Record<string, unknown> = {
+                    ...(typeof args.port === 'number' ? { port: args.port } : {}),
+                    ...(typeof args.allow_desktop === 'boolean' ? { allowDesktop: args.allow_desktop } : {}),
+                    ...(typeof args.allow_browser === 'boolean' ? { allowBrowser: args.allow_browser } : {}),
+                };
+                const result = await port.lanSshRequest(
+                    'POST',
+                    machineId,
+                    `/${encodeURIComponent(args.alias)}/companion/install`,
+                    body,
+                ) as Record<string, any>;
+                return {
+                    isError: result?.ok !== true,
+                    text: compactJson({
+                        machineId,
+                        ...result,
+                        ...(result?.ok === true ? {
+                            nextStep: `Yulor Companion is now installed and online on "${args.alias}". Use the \`lan_companion\` tool for fast native file/edit/search/git/exec/preview/desktop operations while keeping the session strictly on the host.`,
+                        } : {}),
+                    }),
+                };
+            }
+            case 'companion_status': {
+                if (!args.alias) {
+                    return { isError: true, text: 'companion_status requires alias.' };
+                }
+                const result = await port.lanSshRequest(
+                    'GET',
+                    machineId,
+                    `/${encodeURIComponent(args.alias)}/companion/status`,
+                ) as Record<string, any>;
+                return {
+                    isError: result?.ok !== true,
+                    text: compactJson({ machineId, ...result }),
+                };
+            }
+            case 'uninstall_companion': {
+                if (!args.alias) {
+                    return { isError: true, text: 'uninstall_companion requires alias.' };
+                }
+                const result = await port.lanSshRequest(
+                    'DELETE',
+                    machineId,
+                    `/${encodeURIComponent(args.alias)}/companion`,
+                ) as Record<string, any>;
+                return {
+                    isError: result?.ok !== true,
+                    text: compactJson({ machineId, ...result }),
+                };
+            }
             default:
                 return { isError: true, text: `Unsupported manage_lan_ssh action: ${String(args.action)}` };
         }
     } catch (error) {
         return { isError: true, text: `manage_lan_ssh failed: ${extractHttpError(error, 'Unknown error')}` };
     }
+}
+
+export async function runLanCompanion(
+    port: YulorToolPort,
+    args: {
+        alias: string;
+        action: LanCompanionAction;
+        params?: Record<string, unknown>;
+        timeout_ms?: number;
+    },
+): Promise<YulorToolResponse> {
+    if (!args.alias?.trim()) {
+        return { isError: true, text: 'lan_companion requires alias.' };
+    }
+    let userSshDir = process.env.LMC_USER_SSH_DIR?.trim() || '';
+    if (!userSshDir && port.lanSshRequest && port.machineId()) {
+        try {
+            const status = await port.lanSshRequest('GET', port.machineId()!) as Record<string, any>;
+            if (typeof status?.sshConfigPath === 'string' && status.sshConfigPath.trim()) {
+                userSshDir = dirname(status.sshConfigPath.trim());
+            }
+        } catch {
+            // Fall through to missing SSH dir error below.
+        }
+    }
+    if (!userSshDir) {
+        return {
+            isError: true,
+            text: 'No isolated LAN SSH profile found in this session. Configure a personal LAN device via manage_lan_ssh first.',
+        };
+    }
+    const workspaceRoot = process.env.LMC_SHARED_WORKSPACE_ROOT?.trim() || process.cwd();
+    const res = await invokeLanCompanionAction({
+        userSshDir,
+        workspaceRoot,
+        alias: args.alias.trim(),
+        action: args.action,
+        params: args.params,
+        timeoutMs: args.timeout_ms,
+    });
+    return {
+        isError: !res.ok,
+        text: compactJson(res.ok ? (res.data ?? { ok: true }) : { ok: false, error: res.error, ...(res.data ? { data: res.data } : {}) }),
+    };
 }
 
 export async function runAdminManageMarketplace(
