@@ -9,6 +9,7 @@ import { ItemGroup } from '@/components/ItemGroup';
 import { Switch } from '@/components/Switch';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { SettingsSelect, type SelectOption } from '../SettingsSelect';
+import { YulorLogo } from '../YulorLogo';
 import { useSetting, useSettingMutable } from '@/sync/storage';
 import { PERSONALIZATION_PRESETS, matchingPersonalizationPreset, accentColors, type Personalization, type PersonalizationPreset } from '@/sync/personalization';
 import { resolveUserMessageBubbleColor } from '@/utils/userMessageBubbleColor';
@@ -65,7 +66,10 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
             {row('readingStyle', (['standard', 'editorial', 'academic'] as const).map(key => ({ value: key, label: t(`personalization.reading${key === 'standard' ? 'Standard' : key === 'editorial' ? 'Editorial' : 'Academic'}`), description: t(`personalization.reading${key === 'standard' ? 'Standard' : key === 'editorial' ? 'Editorial' : 'Academic'}Hint`) })), t('personalization.readingStyleHint'))}
             <View style={{ marginHorizontal: 12, paddingVertical: 16, gap: 8, borderTopWidth: 1, borderTopColor: theme.colors.divider }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{t('personalization.preview')}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <YulorLogo size={20} borderRadius={6} />
+                        <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{t('personalization.preview')}</Text>
+                    </View>
                     <Pressable hitSlop={6} accessibilityRole="button" onPress={() => setReplay(n => n + 1)} style={({ pressed }) => [replayButton, pressed && { opacity: 0.72 }]}>
                         <Text style={{ color: theme.colors.textLink, fontSize: 13 }}>{t('personalization.replay')}</Text>
                     </Pressable>

@@ -33,6 +33,7 @@ export function matchingPersonalizationPreset(value: Personalization): Personali
 }
 export function personalizationMetrics(value: Personalization) {
     return {
+        accent: value.accent,
         textScale: { small: 0.875, normal: 1, large: 1.125 }[value.textSize],
         lineScale: { compact: 0.9, normal: 1, relaxed: 1.2 }[value.lineHeight],
         rowPadding: value.density === 'compact' ? 4 : 8,
@@ -48,6 +49,13 @@ export const accentColors = {
     rose: { light: '#B33566', dark: '#FF9ABD' },
     amber: { light: '#946200', dark: '#EFC36C' },
 } as const;
+export const brandLogoPalettes = {
+    blue: { start: '#4C55ED', end: '#147DE2', dot: '#8DF3DC' },
+    green: { start: '#1F9D68', end: '#0F6B43', dot: '#A7F3D0' },
+    purple: { start: '#8356E8', end: '#5A32B8', dot: '#F0ABFC' },
+    rose: { start: '#DC3B76', end: '#9E2154', dot: '#FBCFE8' },
+    amber: { start: '#CC7406', end: '#944F00', dot: '#FDE68A' },
+} as const satisfies Record<Personalization['accent'], { start: string; end: string; dot: string }>;
 export function effectiveMotion(motion: Personalization['motion'], reduced: boolean): Personalization['motion'] {
     return reduced ? 'off' : motion;
 }

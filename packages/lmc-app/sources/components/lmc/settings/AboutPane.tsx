@@ -1,9 +1,9 @@
-import { APP_LOGO, APP_NAME, APP_PREVIOUS_NAME, APP_REPOSITORY } from '@/brand';
+import { APP_NAME, APP_PREVIOUS_NAME, APP_REPOSITORY } from '@/brand';
 import { openChangelog } from '@/components/lmc/ChangelogDialog';
 import { SponsorOverlay } from '@/components/lmc/SponsorDialog';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { Image } from 'expo-image';
+import { YulorLogo } from '@/components/lmc/YulorLogo';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -144,10 +144,11 @@ export function AboutPane({ onNavigate }: { onNavigate?: () => void }) {
     return (
         <View>
             <View style={styles.heroCard} testID="about-brand-hero">
-                <Image
-                    source={APP_LOGO}
+                <YulorLogo
+                    size={42}
+                    borderRadius={11}
                     accessibilityLabel={APP_NAME}
-                    style={{ width: 42, height: 42, borderRadius: 11, flexShrink: 0 }}
+                    style={{ flexShrink: 0 }}
                 />
                 <View style={styles.heroBody}>
                     <View style={styles.heroTitleRow}>

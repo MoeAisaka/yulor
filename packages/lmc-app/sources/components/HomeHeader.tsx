@@ -1,4 +1,3 @@
-import { APP_LOGO } from '@/brand';
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { Header } from './navigation/Header';
@@ -10,7 +9,7 @@ import { StatusDot } from './StatusDot';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useSegments } from 'expo-router';
 import { getServerInfo } from '@/sync/serverConfig';
-import { Image } from 'expo-image';
+import { YulorLogo } from '@/components/lmc/YulorLogo';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { ShortcutHintBadge, useShortcutHints } from './ShortcutHints';
@@ -181,11 +180,7 @@ function HeaderLeft() {
     const styles = stylesheet;
     return (
         <View style={styles.logoContainer}>
-            <Image
-                source={APP_LOGO}
-                contentFit="contain"
-                style={{ width: HEADER_LOGO_SIZE, height: HEADER_LOGO_SIZE, borderRadius: 7 }}
-            />
+            <YulorLogo size={HEADER_LOGO_SIZE} borderRadius={7} />
         </View>
     );
 }

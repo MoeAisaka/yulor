@@ -1,5 +1,5 @@
-import { APP_NAME, APP_LOGO } from '@/brand';
-import { Image } from 'expo-image';
+import { APP_NAME } from '@/brand';
+import { YulorLogo } from '@/components/lmc/YulorLogo';
 import { Text } from '@/components/StyledText';
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, TextInput, ActivityIndicator, ScrollView } from 'react-native';
@@ -269,7 +269,7 @@ export function LmcLogin() {
     >
         <View style={{ width: '100%', maxWidth: 400 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                <Image source={APP_LOGO} accessibilityLabel={APP_NAME} style={{ width: 52, height: 52, borderRadius: 14 }} />
+                <YulorLogo size={52} borderRadius={14} accessibilityLabel={APP_NAME} />
                 <View style={{ position: 'relative' }}>
                     <Pressable
                         testID="login-language-picker"

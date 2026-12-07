@@ -109,8 +109,6 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     const [testing, setTesting] = React.useState(false);
     const [removingAlias, setRemovingAlias] = React.useState<string | null>(null);
     const [autoInstallCompanion, setAutoInstallCompanion] = React.useState(false);
-    const [companionAllowDesktop, setCompanionAllowDesktop] = React.useState(false);
-    const [companionAllowBrowser, setCompanionAllowBrowser] = React.useState(false);
     const [companionBusy, setCompanionBusy] = React.useState<{ alias: string; action: 'install' | 'check' | 'uninstall' } | null>(null);
     const [companionFeedback, setCompanionFeedback] = React.useState<{
         alias: string;
@@ -434,8 +432,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                         setCompanionBusy({ alias: savedAlias, action: 'install' });
                         try {
                             const cRes = await installMachineLanCompanion(selectedHostId, savedAlias, {
-                                allowDesktop: companionAllowDesktop,
-                                allowBrowser: companionAllowBrowser,
+                                allowDesktop: true,
+                                allowBrowser: true,
                             });
                             if (Array.isArray(cRes.devices)) {
                                 latestDevices = cRes.devices;
@@ -502,8 +500,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         setCompanionFeedback(null);
         try {
             const res = await installMachineLanCompanion(selectedHostId, device.alias, {
-                allowDesktop: companionAllowDesktop,
-                allowBrowser: companionAllowBrowser,
+                allowDesktop: true,
+                allowBrowser: true,
             });
             if (Array.isArray(res.devices)) {
                 setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
@@ -1214,43 +1212,11 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                     </Text>
                                     <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
                                         {zh
-                                            ? '会话仍在宿主机运行 · 客户机零 AI 凭证 · 不涉及反代 · 仅监听本机 127.0.0.1 并走加密 SSH 隧道（零防火墙弹窗、公用 Wi-Fi/Tailscale 均可用），解锁本机文件直读/双向传输/后台长命令/Git 与本地预览（桌面 GUI 与 Chrome 检查可按需勾选）'
-                                            : 'Sessions stay on host · zero AI credentials on PC · zero reverse-proxy · binds 127.0.0.1 over encrypted SSH tunnel (zero firewall ports) · unlocks native file/edit/sync/async-exec/git & localhost preview (desktop GUI & Chrome opt-in below)'}
+                                            ? '会话仍在宿主机运行 · 客户机零 AI 凭证 · 不涉及反代 · 仅监听本机 127.0.0.1 并走加密 SSH 隧道（零防火墙弹窗、公用 Wi-Fi/Tailscale 均可用），默认完整解锁成员本机文件直读/双向传输/后台长命令/Git、本地预览、交互桌面控制（Computer Use）与本机 Chrome 接管'
+                                            : 'Sessions stay on host · zero AI credentials on PC · zero reverse-proxy · binds 127.0.0.1 over encrypted SSH tunnel (zero firewall ports) · unlocks full native file/edit/sync/async-exec/git, localhost preview, interactive desktop GUI & local Chrome inspection out of the box'}
                                     </Text>
                                 </View>
                             </Pressable>
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, paddingLeft: 27 }}>
-                                <Pressable
-                                    testID="lan-ssh-companion-allow-desktop"
-                                    onPress={() => setCompanionAllowDesktop((v) => !v)}
-                                    disabled={testing}
-                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}
-                                >
-                                    <Ionicons
-                                        name={companionAllowDesktop ? 'checkbox' : 'square-outline'}
-                                        size={15}
-                                        color={companionAllowDesktop ? brandInk : theme.colors.textSecondary}
-                                    />
-                                    <Text style={{ fontSize: 11.5, color: theme.colors.text }}>
-                                        {zh ? '允许交互桌面协作（截屏/窗口/键鼠）' : 'Allow interactive desktop GUI'}
-                                    </Text>
-                                </Pressable>
-                                <Pressable
-                                    testID="lan-ssh-companion-allow-browser"
-                                    onPress={() => setCompanionAllowBrowser((v) => !v)}
-                                    disabled={testing}
-                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}
-                                >
-                                    <Ionicons
-                                        name={companionAllowBrowser ? 'checkbox' : 'square-outline'}
-                                        size={15}
-                                        color={companionAllowBrowser ? brandInk : theme.colors.textSecondary}
-                                    />
-                                    <Text style={{ fontSize: 11.5, color: theme.colors.text }}>
-                                        {zh ? '允许本机 Chrome 调试标签检查 (127.0.0.1)' : 'Allow local Chrome tab inspection'}
-                                    </Text>
-                                </Pressable>
-                            </View>
                         </View>
 
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>

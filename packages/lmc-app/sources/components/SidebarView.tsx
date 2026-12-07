@@ -1,9 +1,9 @@
-import { APP_NAME, APP_LOGO } from '@/brand';
+import { APP_NAME } from '@/brand';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from './InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
+import { YulorLogo } from './lmc/YulorLogo';
 import { t } from '@/text';
 import { openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
 import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
@@ -100,7 +100,7 @@ export const SidebarView = React.memo(() => {
                 style={[styles.card, styles.headerCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
             >
                 <View style={styles.brandRow}>
-                    <Image source={APP_LOGO} style={{ width: 26, height: 26, borderRadius: 8 }} />
+                    <YulorLogo size={26} borderRadius={8} />
                     <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
                     <Pressable
                         testID="sidebar-review-queue-button"

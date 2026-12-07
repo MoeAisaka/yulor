@@ -1,7 +1,6 @@
-import { APP_LOGO } from '@/brand';
 import * as React from 'react';
 import { View } from 'react-native';
-import { Image } from 'expo-image';
+import { YulorLogo } from '@/components/lmc/YulorLogo';
 
 const HEADER_LOGO_SIZE = 28;
 
@@ -18,11 +17,7 @@ export const HeaderLogo = React.memo(() => {
             alignItems: 'center',
             justifyContent: 'center',
         }}>
-            <Image
-                source={APP_LOGO}
-                contentFit="contain"
-                style={{ width: HEADER_LOGO_SIZE, height: HEADER_LOGO_SIZE, borderRadius: 7 }}
-            />
+            <YulorLogo size={HEADER_LOGO_SIZE} borderRadius={7} />
         </View>
     );
 });

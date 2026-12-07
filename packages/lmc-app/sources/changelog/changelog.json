@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.15 — Yulor Companion v1.1.0 升级（127.0.0.1 加密 SSH 隧道零防火墙、双向大文件直推、后台长命令与 DPI 截屏）及全局规则自动引导",
+  "latestTitle": "Yulor 2.2.16 — 品牌图标随个性化主题色联动变色、成员本机增强组件默认免限制与文件双交付卡片规范",
   "entries": [
+    {
+      "title": "Yulor 2.2.16 — 品牌图标随个性化主题色联动变色、成员本机增强组件默认免限制与文件双交付卡片规范",
+      "summary": "2026-12-07 · Yulor 品牌图标升级为纯矢量动态组件 `YulorLogo`，全站 7 处界面位点与浏览器 Favicon 随个性化强调色实时联动变色；成员自有电脑的 `Yulor Companion`（v1.1.1）取消多余的桌面/浏览器限制开关默认完整放开（共享宿主机仍保持浏览器默认开启、宿主机 Computer Use 需管理员授权）；成员全局规则同步新增文件双交付卡片约定（Agent 1.2.214）。",
+      "markdown": "- **Yulor 品牌图标随个性化强调色实时联动变色**：新增纯矢量 `YulorLogo` 组件并为全部 5 套个性化强调色（经典蓝 / 祖母绿 / 优雅紫 / 玫瑰红 / 暖琥珀，兼容「终端 TUI」预设）设计专属渐变底色与终端光点，统一替换侧边栏、悬浮抽屉、顶部栏、登录页与「关于」页共 7 处静态蓝色 PNG，并在「设置 → 个性化」效果预览区与浏览器标签页 Favicon（含待审批红点态）同步实时换色。\n- **成员自有电脑免除多余桌面/浏览器限制，明确宿主机分级边界（Companion `v1.1.1` / Agent `1.2.214`）**：成员在自己电脑上安装 `Yulor Companion` 后默认直接启用本机桌面控制（Computer Use）、剪贴板与本机 Chrome 接管，移除配置弹窗中多余的二级限制勾选框（仍保留零 AI 凭证、`127.0.0.1` 加密 SSH 隧道、零反代与本地暂停/卸载）；共享宿主机侧继续保持隔离浏览器（`yulor-browser`）默认对全员开启、宿主机桌面控制（`yulor-desktop`）需管理员授权。\n- **共享成员全局规则新增文件双交付卡片约定**：在 `ALL_MEMBER_GLOBAL_RULES_MD` 与 `YULOR-LAN-DEVICES` 中明确要求 Agent 在将交付文件写入或同步至成员个人电脑（`lan_companion` / `scp`）的同时，也顺手对工作区副本调用 `publish_file` 在聊天流输出可点开预览、一键下载与分享的 Yulor 文件卡片，不再只留本地路径或代码片段。"
+    },
     {
       "title": "Yulor 2.2.15 — Yulor Companion v1.1.0 升级（127.0.0.1 加密 SSH 隧道零防火墙、双向大文件直推、后台长命令与 DPI 截屏）及全局规则自动引导",
       "summary": "2026-12-07 · 对标 VS Code Remote-SSH / JetBrains Gateway / Anthropic Computer Use 成熟实践，将「客户机增强组件（Yulor Companion）」升级至 v1.1.0：默认仅监听客户机 127.0.0.1 并经宿主机托管的加密 SSH `-L` 本地隧道通信（零外露局域网端口、零 Windows 防火墙弹窗、公用 Wi-Fi/Tailscale 均可用），新增宿主机到客户机双向大文件直推（`sync_from_workspace`）、后台长命令管理（`exec_start`/`exec_poll`/`exec_kill`）、Windows `PerMonitorV2` DPI 缩放 JPEG 截屏与锁屏检测、剪贴板读写，并在共享成员三引擎全局规则中加入主动引导开启增强组件规范（Agent 1.2.213）。",

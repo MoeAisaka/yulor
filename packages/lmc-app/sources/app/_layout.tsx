@@ -27,7 +27,6 @@ import { StatusBarProvider } from '@/components/StatusBarProvider';
 // import * as SystemUI from 'expo-system-ui';
 import { initConsoleLogging, setConsoleOutputEnabled } from '@/utils/consoleLogging';
 import { storage, useLocalSetting, useSetting } from '@/sync/storage';
-import { APP_LOGO } from '@/brand';
 import { codeAssetFont } from '@/sync/personalizationFonts';
 import { loadUIFont } from '@/utils/personalizationFontAssets';
 import { ensureKatexStylesheet } from '@/components/markdown/MathRenderer';
@@ -129,7 +128,6 @@ function preloadWebChromeImages(): Promise<unknown> {
         return Promise.resolve();
     }
     const assets = [
-        APP_LOGO,
         require('@/assets/images/icon-agy.png'),
         require('@/assets/images/icon-claude.png'),
         require('@/assets/images/icon-gpt.png'),

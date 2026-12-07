@@ -11,6 +11,7 @@ import { accentColors, effectiveMotion, personalizationMetrics, type Personaliza
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { personalizationPalette, terminalChromeStyles } from '@/sync/personalizationPalette';
 import { applyPersonalizationToTheme } from '@/sync/personalizationTheme';
+import { setFaviconAccent } from '@/utils/web/faviconGenerator';
 
 export function ensureReadingStylesSheet(): void {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -62,6 +63,7 @@ function applyWebPersonalizationCssVars(
     root.style.setProperty('--lmc-line-scale', String(metrics.lineScale));
     root.style.setProperty('--lmc-row-padding', `${metrics.rowPadding}px`);
     root.style.setProperty('--lmc-message-padding', `${metrics.messageGap / 2}px`);
+    setFaviconAccent(value.accent);
 }
 
 /**

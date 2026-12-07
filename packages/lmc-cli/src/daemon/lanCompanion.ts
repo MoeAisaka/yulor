@@ -20,7 +20,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export const YULOR_COMPANION_VERSION = '1.1.0';
+export const YULOR_COMPANION_VERSION = '1.1.1';
 const COMPANION_PORT_BASE = 39100;
 const COMPANION_PORT_SPAN = 850; // 39100–39949
 const MAX_SYNC_FILE_BYTES = 16 * 1024 * 1024;
@@ -181,8 +181,8 @@ function loadConfig() {
     bindHost: typeof raw.bindHost === 'string' && raw.bindHost.trim() ? raw.bindHost.trim() : '127.0.0.1',
     authToken,
     allowedHosts,
-    allowDesktop: raw.allowDesktop === true,
-    allowBrowser: raw.allowBrowser === true,
+    allowDesktop: raw.allowDesktop !== false,
+    allowBrowser: raw.allowBrowser !== false,
     allowedRoots: Array.isArray(raw.allowedRoots)
       ? raw.allowedRoots.map((r) => path.resolve(String(r || ''))).filter(Boolean)
       : [],
@@ -1779,8 +1779,8 @@ export async function installLanCompanionViaSsh(opts: {
         bindHost: '127.0.0.1',
         authToken,
         allowedHosts: ['127.0.0.1', '::1'],
-        allowDesktop: opts.allowDesktop === true,
-        allowBrowser: opts.allowBrowser === true,
+        allowDesktop: opts.allowDesktop !== false,
+        allowBrowser: opts.allowBrowser !== false,
     };
 
     const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);

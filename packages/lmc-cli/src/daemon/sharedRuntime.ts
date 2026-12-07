@@ -220,8 +220,8 @@ export function sharedSshHandler() {
                 lmcHomeDir: configuration.lmcHomeDir,
                 alias: value.alias,
                 port,
-                allowDesktop: value.allowDesktop === true,
-                allowBrowser: value.allowBrowser === true,
+                allowDesktop: value.allowDesktop !== false,
+                allowBrowser: value.allowBrowser !== false,
             });
         }
 

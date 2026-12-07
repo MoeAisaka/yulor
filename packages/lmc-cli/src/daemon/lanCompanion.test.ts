@@ -412,4 +412,83 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(clipBlocked.ok).toBe(false);
         expect(clipBlocked.error).toContain('desktop control');
     }, 25_000);
+
+    it('enables desktop GUI, clipboard, and local browser inspection by default on the member\'s own PC when omitted from config', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-default-open-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const userSshDir = join(root, 'user-ssh');
+        const workspaceDir = join(root, 'host-workspace');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(userSshDir, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                alias: 'own-pc',
+                port,
+                bindHost: '127.0.0.1',
+                authToken,
+                allowedHosts: ['127.0.0.1', '::1'],
+            }),
+            'utf8',
+        );
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start in time')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+            proc.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion exited early (${code})`));
+            });
+        });
+
+        writeSharedLanDevices(join(userSshDir, 'lan-devices.json'), [
+            {
+                alias: 'own-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'tester',
+                os: 'macos',
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: YULOR_COMPANION_VERSION,
+                    port,
+                    authToken,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ]);
+
+        const health = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'own-pc',
+            action: 'health',
+        });
+        expect(health.ok).toBe(true);
+        expect(health.data?.desktopAvailable).toBe(true);
+        const caps = Array.isArray(health.data?.capabilities) ? (health.data?.capabilities as string[]) : [];
+        expect(caps).toContain('desktop_screenshot');
+        expect(caps).toContain('clipboard_read');
+        expect(caps).toContain('browser_tabs');
+    }, 15_000);
 });

@@ -145,9 +145,9 @@ export const manageLanSshSchema = {
     username: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/).optional()
         .describe('Login username on the personal computer (required for test_and_save).'),
     allow_desktop: z.boolean().optional()
-        .describe('Optional for install_companion: explicitly opt in to interactive desktop GUI screenshot/window/input actions (default: false; enable only with user consent).'),
+        .describe('Optional for install_companion: interactive desktop GUI screenshot/window/input/clipboard on the member\'s own PC (default: true; pass false only to explicitly opt out).'),
     allow_browser: z.boolean().optional()
-        .describe('Optional for install_companion: explicitly opt in to local Chrome/Edge CDP tab inspection on 127.0.0.1 (default: false; enable only with user consent).'),
+        .describe('Optional for install_companion: local Chrome/Edge CDP tab inspection on 127.0.0.1 of the member\'s own PC (default: true; pass false only to explicitly opt out).'),
 };
 
 export const lanCompanionSchema = {

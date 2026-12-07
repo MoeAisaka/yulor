@@ -1,9 +1,9 @@
-import { APP_NAME, APP_LOGO } from '@/brand';
+import { APP_NAME } from '@/brand';
 import * as React from 'react';
 import { useWindowDimensions, View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
+import { YulorLogo } from './YulorLogo';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, runOnJS } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -154,7 +154,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                     style={[styles.panel, panelStyle, { top: effectiveTop, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}
                 >
                     <View style={styles.brandRow}>
-                        <Image source={APP_LOGO} style={{ width: 24, height: 24, borderRadius: 7 }} />
+                        <YulorLogo size={24} borderRadius={7} />
                         <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
                         <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
                         <Pressable

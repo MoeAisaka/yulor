@@ -1,4 +1,4 @@
-import { APP_NAME, APP_LOGO } from '@/brand';
+import { APP_NAME } from '@/brand';
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
 import { installSidebarMotion, runSidebarTransition } from '@/utils/sidebarMotion';
 import { useAuth } from '@/auth/AuthContext';
@@ -11,7 +11,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { useSetting, useSettingMutable } from '@/sync/storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Image } from 'expo-image';
+import { YulorLogo } from './lmc/YulorLogo';
 import { Text } from './StyledText';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -192,7 +192,7 @@ const PersistentHeader = React.memo(() => {
                 {...(inTauri ? { dataSet: { tauriDragRegion: 'false' } } : {})}
             >
                 {Platform.OS === 'web' && !leftSidebarCollapsed && !zenMode && <View style={{flex:1,flexDirection:'row',alignItems:'center',gap:8}}>
-                    <Image source={APP_LOGO} style={{width:26,height:26,borderRadius:8}} />
+                    <YulorLogo size={26} borderRadius={8} />
                     <Text style={{fontSize:15,color:theme.colors.text}}>{APP_NAME}</Text>
                 </View>}
                 <Pressable
