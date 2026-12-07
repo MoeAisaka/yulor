@@ -15,7 +15,7 @@ import {
     type SharedMachineCliAvailability,
     type SharedMachineEngine,
 } from './policy';
-import { sharedMachineTarget } from './execution';
+import { sharedActionTarget, sharedMachineTarget } from './execution';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
 import { sessionResponse, readableSession } from './sessions';
 import { multiAccountEnabled } from './features';
@@ -107,12 +107,20 @@ function extractConcurrencyLimitError(raw: unknown): ExtractedConcurrencyLimit |
     return null;
 }
 
-export async function dispatchSharedDeviceRun(sessionId: string): Promise<void> {
+export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean }): Promise<void> {
     const run = await db.lmcDeviceRun.findUniqueOrThrow({ where: { sessionId } });
     const machine = await db.machine.findUniqueOrThrow({ where: { id: run.machineId } });
     try {
         const target = await sharedMachineTarget(run.hostOwnerId, run.machineId);
-        const params = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: run.hostOwnerId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => encryptResourceJson(key, { sessionId, launchId: run.launchId })));
+        const params = await db.$transaction(tx => lmcAuth.withResourceKey(
+            tx,
+            { accountId: run.hostOwnerId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+            key => encryptResourceJson(key, {
+                sessionId,
+                launchId: run.launchId,
+                ...(opts?.refresh ? { refresh: true } : {}),
+            }),
+        ));
         let result: unknown;
         try {
             result = await target.timeout(100_000).emitWithAck('rpc-request', { method: `${run.machineId}:shared-runtime`, params });
@@ -741,6 +749,69 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             });
             if (fresh) await dispatchSharedDeviceRun(sessionId);
             return { type: 'success', sessionId };
+        });
+        // Safe in-place refresh for shared-device member sessions:
+        // gracefully stops the running shared CLI runner, waits for disconnect/exit,
+        // and re-dispatches the same session & native conversation with fresh permissions
+        // and the latest Marketplace MCP/Skill/Workflow/Context bundle.
+        scope.post('/v1/lmc/runtime/:id/refresh', async req => {
+            const actor = await identity(req.headers.authorization, 'web');
+            const { id: sessionId } = idSchema.parse(req.params);
+            const prepared = await accessTransaction(async tx => {
+                const { session } = await requireSessionAction(tx, actor.userId, sessionId, 'configure');
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+                if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+                if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
+                if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) {
+                    throw new AccessError(409, 'start_in_progress', '会话正在刷新启动中，请稍候再试');
+                }
+                await tx.lmcDeviceRun.update({
+                    where: { sessionId },
+                    data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version },
+                });
+                await tx.lmcAccessAudit.create({
+                    data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.refresh' },
+                });
+                return {
+                    runAccountId: run.accountId,
+                    dataEncryptionKey: session.dataEncryptionKey,
+                };
+            });
+
+            // Gracefully stop the active shared runner if it is currently connected.
+            let stoppedOldRunner = false;
+            try {
+                const oldTarget = await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
+                if (prepared.dataEncryptionKey) {
+                    const killParams = await db.$transaction(tx => lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: prepared.runAccountId, ownerKey: prepared.dataEncryptionKey!, keyMode: 'sealed' },
+                        key => encryptResourceJson(key, {}),
+                    ));
+                    await oldTarget.timeout(4_000).emitWithAck('rpc-request', { method: `${sessionId}:killSession`, params: killParams }).catch(() => {});
+                    stoppedOldRunner = true;
+                }
+            } catch {
+                // Runner was already offline or stopped.
+            }
+
+            if (stoppedOldRunner) {
+                const disconnectDeadline = Date.now() + 8_000;
+                while (Date.now() < disconnectDeadline) {
+                    try {
+                        await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
+                        await new Promise((r) => setTimeout(r, 250));
+                    } catch {
+                        break;
+                    }
+                }
+                // Brief settle window for the daemon to reap the exited child process and release conversation DB locks.
+                await new Promise((r) => setTimeout(r, 600));
+            }
+
+            await dispatchSharedDeviceRun(sessionId, { refresh: true });
+            return { status: 'queued', type: 'success', sessionId };
         });
         scope.post('/v1/lmc/runtime/:id/start', { bodyLimit: 2 * 1024 * 1024 }, async req => {
             const runtime = await identity(req.headers.authorization, 'session');

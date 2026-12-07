@@ -4,8 +4,10 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import { UsageRecordSchema, type UsageRecord } from 'lmc-wire';
 const mocks = vi.hoisted(() => ({
     account: { findUnique: vi.fn(), findMany: vi.fn() },
-    session: { findFirst: vi.fn(), groupBy: vi.fn() },
+    session: { findFirst: vi.fn(), findMany: vi.fn(), groupBy: vi.fn() },
     machine: { findFirst: vi.fn() },
+    lmcDeviceRun: { findFirst: vi.fn(), findMany: vi.fn() },
+    lmcResourcePolicy: { findUnique: vi.fn() },
     fileAsset: { findMany: vi.fn() },
     usageReport: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     listAdminNotes: vi.fn(),
@@ -13,9 +15,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/storage/db', () => ({ db: mocks }));
 vi.mock('@/storage/inTx', () => ({ inTx: (fn: any) => fn(mocks) }));
 vi.mock('@/lmc/access/memberPolicies', () => ({ memberPolicyStore: { listAdminNotes: mocks.listAdminNotes } }));
+import { resetUserTelemetryForTests } from '@/lmc/access/userTelemetry';
 import { mergeUsage, usageAnalyticsHandler, usageAnalyticsRoutes } from './usageAnalytics';
 const record: UsageRecord = { key: 'u2:claude:one', sessionId: 's1', machineId: 'm1', engine: 'claude', model: 'claude', occurredAt: 1791158400000, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 } };
-beforeEach(() => { vi.resetAllMocks(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); });
+beforeEach(() => { vi.resetAllMocks(); resetUserTelemetryForTests(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); });
 describe('usage storage contract', () => {
     it('merges Claude fragments monotonically, keeps original time and never mutates Codex deltas', () => {
         const newer = { ...record, occurredAt: record.occurredAt + 1000, tokens: { ...record.tokens, output: 80, input: 0 } };
@@ -97,6 +100,115 @@ describe('usage storage contract', () => {
             expect.objectContaining({ accountId: 'u-1', username: 'zhouzhenjie', adminNote: '镇杰' }),
             expect.objectContaining({ accountId: 'u-2', username: 'disabled_user', adminNote: '测试号', enabled: false }),
         ]);
+        await app.close();
+    });
+
+    it('ingests authorized per-session AI outbound traffic, separates attachments from network traffic, and merges measured + historical estimated hours cleanly', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'admin-1'; });
+        usageAnalyticsRoutes(app as any);
+
+        const hourMs = 3600_000;
+        const now = Math.floor(Date.now() / hourMs) * hourMs + 5000;
+        const prevHour = now - hourMs;
+
+        // Machine uploads measured traffic for owner session (s-owner), authorized shared member session (s-member),
+        // and an unauthorized foreign session (s-unauth) which must be silently dropped.
+        mocks.machine.findFirst.mockResolvedValueOnce({ id: 'm-1' });
+        mocks.session.findMany.mockResolvedValueOnce([
+            { id: 's-owner', accountId: 'admin-1' },
+            { id: 's-member', accountId: 'member-1' },
+            { id: 's-unauth', accountId: 'stranger-1' },
+        ]);
+        mocks.lmcDeviceRun.findMany.mockResolvedValueOnce([{ sessionId: 's-member', accountId: 'member-1' }]);
+        mocks.lmcResourcePolicy.findUnique.mockResolvedValueOnce(null);
+
+        const ingestRes = await app.inject({
+            method: 'POST',
+            url: '/v2/usage/ai-traffic',
+            payload: {
+                machineId: 'm-1',
+                entries: [
+                    { sessionId: 's-owner', provider: 'antigravity', upBytes: 15_000_000, downBytes: 500_000, occurredAt: now },
+                    { sessionId: 's-member', provider: 'antigravity', upBytes: 4_000_000, downBytes: 100_000, occurredAt: now },
+                    { sessionId: 's-unauth', provider: 'claude', upBytes: 9_000_000, downBytes: 100_000, occurredAt: now },
+                ],
+            },
+        });
+        expect(ingestRes.statusCode).toBe(200);
+        expect(ingestRes.json()).toEqual({ ok: true, accepted: 2 });
+
+        // Query team-breakdown: member-2 has a 170MB file asset and zero AI traffic -> AI traffic must remain 0 B (attachments kept separate!)
+        // admin-1 has measured traffic in `now` hour AND unmeasured historical tokens in `prevHour` -> hybrid!
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.account.findMany.mockResolvedValueOnce([
+            { id: 'admin-1', username: 'Yukina', role: 'admin', enabled: true },
+            { id: 'member-1', username: 'zhouzhenjie', role: 'member', enabled: true },
+            { id: 'member-2', username: 'yuqingzhi', role: 'member', enabled: true },
+        ]);
+        mocks.fileAsset.findMany.mockResolvedValueOnce([
+            { accountId: 'member-2', size: BigInt(170_000_000) },
+        ]);
+        mocks.session.groupBy.mockResolvedValueOnce([]);
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            {
+                id: 'r1',
+                accountId: 'admin-1',
+                sessionId: 's-owner',
+                createdAt: new Date(prevHour),
+                data: {
+                    detail: {
+                        key: 'u2:agy:hist',
+                        sessionId: 's-owner',
+                        machineId: 'm-1',
+                        engine: 'agy',
+                        model: 'gemini-4-neon',
+                        occurredAt: prevHour,
+                        tokens: { input: 100_000, output: 10_000, cacheRead: 900_000, cacheWrite: 0 },
+                    },
+                },
+            },
+        ]);
+        mocks.listAdminNotes.mockReturnValueOnce({});
+
+        const res = await app.inject({
+            method: 'POST',
+            url: '/v2/usage/team-breakdown',
+            payload: { start: prevHour - hourMs, end: now + hourMs },
+        });
+        expect(res.statusCode).toBe(200);
+        const byId = new Map<string, any>(res.json().users.map((u: any) => [u.accountId, u]));
+
+        expect(byId.get('admin-1').traffic).toMatchObject({
+            aiUpBytes: 15_000_000,
+            aiDownBytes: 500_000,
+            aiTotalBytes: 15_500_000,
+            aiSource: 'hybrid',
+            attachmentBytes: 0,
+        });
+        expect(byId.get('admin-1').traffic.estimatedAiBytes).toBeGreaterThan(3_500_000);
+        expect(byId.get('admin-1').traffic.effectiveAiBytes).toBe(
+            byId.get('admin-1').traffic.aiTotalBytes + byId.get('admin-1').traffic.estimatedAiBytes,
+        );
+
+        expect(byId.get('member-1').traffic).toMatchObject({
+            aiUpBytes: 4_000_000,
+            aiDownBytes: 100_000,
+            aiTotalBytes: 4_100_000,
+            effectiveAiBytes: 4_100_000,
+            totalBytes: 4_100_000,
+            aiSource: 'measured',
+            attachmentBytes: 0,
+        });
+
+        // Attachments NEVER inflate network traffic totalBytes!
+        expect(byId.get('member-2').traffic).toMatchObject({
+            aiTotalBytes: 0,
+            effectiveAiBytes: 0,
+            totalBytes: 0,
+            aiSource: 'none',
+            attachmentBytes: 170_000_000,
+        });
         await app.close();
     });
 });

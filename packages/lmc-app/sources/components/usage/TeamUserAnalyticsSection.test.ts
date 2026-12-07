@@ -55,6 +55,8 @@ vi.mock('@/sync/adminSharingOverview', () => ({
 }));
 vi.mock('@/text', () => ({
     t: (key: string) => key,
+    getCurrentLanguage: () => 'zh-Hans',
+    isChineseLanguage: () => true,
 }));
 
 import { TeamUserAnalyticsSection } from './TeamUserAnalyticsSection';
@@ -117,6 +119,78 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         expect(texts).toContain('candidate-web-check（测试号）');
         // Unannotated user remains plain username
         expect(texts).toContain('lyjly888');
+
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('renders measured/estimated AI outbound traffic clearly and keeps attachments separate from AI network traffic', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        fetchTeamUsageBreakdownMock.mockResolvedValueOnce({
+            users: [
+                makeUserRow({
+                    accountId: 'u-measured',
+                    username: 'Yukina',
+                    traffic: {
+                        aiUpBytes: 15 * 1024 * 1024,
+                        aiDownBytes: 512 * 1024,
+                        aiTotalBytes: 15.5 * 1024 * 1024,
+                        estimatedAiBytes: 0,
+                        effectiveAiUpBytes: 15 * 1024 * 1024,
+                        effectiveAiDownBytes: 512 * 1024,
+                        effectiveAiBytes: 15.5 * 1024 * 1024,
+                        aiSource: 'measured',
+                        syncRxBytes: 4096,
+                        syncTxBytes: 8192,
+                        attachmentBytes: 170 * 1024 * 1024,
+                        rxBytes: 15 * 1024 * 1024,
+                        txBytes: 512 * 1024,
+                        totalBytes: 15.5 * 1024 * 1024,
+                    },
+                }),
+                makeUserRow({
+                    accountId: 'u-est',
+                    username: 'zhouzhenjie',
+                    traffic: {
+                        aiUpBytes: 0,
+                        aiDownBytes: 0,
+                        aiTotalBytes: 0,
+                        estimatedAiUpBytes: 300 * 1024 * 1024,
+                        estimatedAiDownBytes: 4 * 1024 * 1024,
+                        estimatedAiBytes: 304 * 1024 * 1024,
+                        effectiveAiUpBytes: 300 * 1024 * 1024,
+                        effectiveAiDownBytes: 4 * 1024 * 1024,
+                        effectiveAiBytes: 304 * 1024 * 1024,
+                        aiSource: 'estimated',
+                        attachmentBytes: 8 * 1024 * 1024,
+                        rxBytes: 300 * 1024 * 1024,
+                        txBytes: 4 * 1024 * 1024,
+                        totalBytes: 304 * 1024 * 1024,
+                    },
+                }),
+            ],
+            range: { start: 1, end: 2 },
+            generatedAt: 2,
+        });
+
+        let tree: any;
+        await act(async () => {
+            tree = create(
+                React.createElement(TeamUserAnalyticsSection, {
+                    range: { start: 1, end: 2 } as any,
+                    refreshTick: 1,
+                }),
+            );
+            await Promise.resolve();
+        });
+
+        const joined = tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' | ');
+        // First user is auto-expanded: shows 15.5 MB measured AI traffic (NOT 185.5 MB!) and separates 170.0 MB attachment
+        expect(joined).toContain('15.5 MB');
+        expect(joined).toContain('实测 · 上行 15.0 MB · 下行 512.0 KB');
+        expect(joined).toContain('附件 170.0 MB（独立）');
+        // Second user (historical unmeasured) shows ~304.0 MB prefix cleanly
+        expect(joined).toContain('~304.0 MB');
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();

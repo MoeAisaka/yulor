@@ -456,7 +456,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             : item.kind === 'context' && contextTokens > 0
                 ? formatCompactTokens(contextTokens)
                 : null;
-        const canInlinePolicy = isAdmin && adminMode && item.scope !== 'personal' && item.scope !== 'local' && !item.coreLocked;
+        const showAdminFooter = isAdmin && adminMode;
+        const canInlinePolicy = showAdminFooter && item.scope !== 'personal' && item.scope !== 'local' && !item.coreLocked;
+        const adminReadonlyLabel = item.coreLocked
+            ? (zh ? '核心内置 · 不可更改' : 'Core built-in · Locked')
+            : item.scope === 'local'
+                ? (zh ? '仅本机发现 · 不参与全员策略' : 'Host local · Not team-scoped')
+                : (zh ? '个人自定义 · 仅本人可见' : 'Personal custom · Private');
         const busy = busyItemId === item.id;
 
         return (
@@ -465,6 +471,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 testID={`marketplace-card-${item.id}`}
                 style={{
                     opacity: item.policy === 'disabled' ? 0.5 : 1,
+                    justifyContent: 'flex-start',
                 }}
             >
                 <Pressable
@@ -533,54 +540,88 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     {renderActionButton(item)}
                 </Pressable>
 
-                {canInlinePolicy ? (
+                {showAdminFooter ? (
                     <View
+                        testID={canInlinePolicy ? `marketplace-policy-bar-${item.id}` : `marketplace-policy-readonly-${item.id}`}
                         style={{
                             flexDirection: 'row',
                             alignItems: 'center',
-                            gap: 6,
-                            paddingLeft: isCompact ? 59 : 65,
-                            paddingRight: 8,
-                            paddingBottom: 8,
-                            flexWrap: 'wrap',
+                            gap: 4,
+                            height: 28,
+                            paddingLeft: isCompact ? 54 : 56,
+                            paddingRight: 4,
+                            paddingBottom: 4,
+                            flexWrap: isCompact ? 'wrap' : 'nowrap',
                         }}
                     >
-                        {(['required', 'default_on', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
-                            const active = item.policy === p;
-                            return (
-                                <Pressable
-                                    key={p}
-                                    testID={`marketplace-policy-${item.id}-${p}`}
-                                    interaction="none"
-                                    disabled={busy}
-                                    onPress={() => void handlePolicyChange(item, p)}
-                                    style={{
-                                        paddingHorizontal: 8,
-                                        paddingVertical: 3,
-                                        borderRadius: 7,
-                                        backgroundColor: active
-                                            ? (theme.dark ? 'rgba(255,255,255,0.14)' : '#111827')
-                                            : subtlePillBg,
-                                    }}
-                                >
-                                    <Text
+                        {canInlinePolicy ? (
+                            (['required', 'default_on', 'optional', 'disabled'] as MarketplacePolicy[]).map((p) => {
+                                const active = item.policy === p;
+                                return (
+                                    <Pressable
+                                        key={p}
+                                        testID={`marketplace-policy-${item.id}-${p}`}
+                                        interaction="none"
+                                        disabled={busy}
+                                        onPress={() => void handlePolicyChange(item, p)}
                                         style={{
-                                            fontSize: 11,
-                                            color: active ? primaryInkFg : theme.colors.textSecondary,
-                                            ...Typography.default('semiBold'),
+                                            height: 22,
+                                            paddingHorizontal: 6,
+                                            borderRadius: 6,
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            flexShrink: 0,
+                                            backgroundColor: active
+                                                ? (theme.dark ? 'rgba(255,255,255,0.14)' : '#111827')
+                                                : subtlePillBg,
                                         }}
                                     >
-                                        {p === 'required'
-                                            ? (zh ? '全员强制' : 'Required')
-                                            : p === 'default_on'
-                                                ? (zh ? '默认开启' : 'Default On')
-                                                : p === 'optional'
-                                                    ? (zh ? '成员可选' : 'Optional')
-                                                    : (zh ? '隐藏停用' : 'Disabled')}
-                                    </Text>
-                                </Pressable>
-                            );
-                        })}
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{
+                                                fontSize: 10.5,
+                                                lineHeight: 14,
+                                                color: active ? primaryInkFg : theme.colors.textSecondary,
+                                                ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : null),
+                                                ...Typography.default('semiBold'),
+                                            }}
+                                        >
+                                            {p === 'required'
+                                                ? (zh ? '全员强制' : 'Required')
+                                                : p === 'default_on'
+                                                    ? (zh ? '默认开启' : 'Default On')
+                                                    : p === 'optional'
+                                                        ? (zh ? '成员可选' : 'Optional')
+                                                        : (zh ? '隐藏停用' : 'Disabled')}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })
+                        ) : (
+                            <View
+                                style={{
+                                    height: 22,
+                                    paddingHorizontal: 7,
+                                    borderRadius: 6,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    backgroundColor: subtlePillBg,
+                                }}
+                            >
+                                <Text
+                                    numberOfLines={1}
+                                    style={{
+                                        fontSize: 10.5,
+                                        lineHeight: 14,
+                                        color: colors.tertiary,
+                                        ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : null),
+                                        ...Typography.default(),
+                                    }}
+                                >
+                                    {adminReadonlyLabel}
+                                </Text>
+                            </View>
+                        )}
                     </View>
                 ) : null}
 
@@ -604,8 +645,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     style={{
                         display: 'grid',
                         gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                        columnGap: 24,
-                        rowGap: 4,
+                        alignItems: 'stretch',
+                        columnGap: 20,
+                        rowGap: 6,
                     } as any}
                 >
                     {list.map((it, i) => renderItemRow(it, i, list.length))}

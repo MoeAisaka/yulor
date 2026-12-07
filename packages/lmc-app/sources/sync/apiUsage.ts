@@ -161,6 +161,19 @@ export interface TeamUserUsageRow {
         peakMemoryBytes: number;
     };
     traffic: {
+        aiUpBytes?: number;
+        aiDownBytes?: number;
+        aiTotalBytes?: number;
+        aiByProvider?: Record<string, { up: number; down: number }>;
+        estimatedAiUpBytes?: number;
+        estimatedAiDownBytes?: number;
+        estimatedAiBytes?: number;
+        effectiveAiUpBytes?: number;
+        effectiveAiDownBytes?: number;
+        effectiveAiBytes?: number;
+        aiSource?: 'measured' | 'hybrid' | 'estimated' | 'none';
+        syncRxBytes?: number;
+        syncTxBytes?: number;
         rxBytes: number;
         txBytes: number;
         attachmentBytes: number;

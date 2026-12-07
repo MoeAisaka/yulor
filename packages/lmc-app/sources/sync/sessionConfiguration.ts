@@ -4,7 +4,8 @@ import { resolveAgyCatalogDefaultEffort } from '@/components/modelModeOptions';
 import { sessionCapabilities } from './sessionCapabilities';
 import { storage } from './storage';
 import { apiSocket } from './apiSocket';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 import { refreshProgress } from './sessionRefreshProgress';
 import { machineResumeSession, sessionSetAgentModes } from './ops';
 import { resolveMessageModeMeta } from './messageMeta';
@@ -46,14 +47,38 @@ export type BackgroundWorkChoice = 'stop' | 'wait';
 
 export async function refreshSessionCli(sessionId: string, backgroundWork?: BackgroundWorkChoice) {
     const session = storage.getState().sessions[sessionId];
-    if (!session?.metadata || !sessionCapabilities(session.metadata).refresh) throw new Error(t('localFeatures.legacySessionConfig'));
+    if (!session?.metadata) throw new Error(t('localFeatures.legacySessionConfig'));
+    if (session.metadata.sharedDevice) {
+        if (session.thinking) {
+            const zh = isChineseLanguage(getCurrentLanguage());
+            throw new Error(zh ? '当前回合仍在执行中，请等回复结束后再刷新会话配置' : 'Wait for the current turn to finish before refreshing this session.');
+        }
+        if (submitting.has(sessionId)) return { status: 'queued' };
+        submitting.add(sessionId);
+        try {
+            const response = await apiSocket.request(`/v1/lmc/runtime/${encodeURIComponent(sessionId)}/refresh`, {
+                method: 'POST',
+                signal: AbortSignal.timeout(120_000),
+            });
+            const data = await response.json().catch(() => ({})) as { status?: string; error?: string; code?: string };
+            if (!response.ok) {
+                throw new Error(translateLmcServerMessage(data.error, data.code) || t('localFeatures.configFailed'));
+            }
+            void sync.refreshSessions().catch(() => {});
+            return { status: data.status || 'queued' };
+        } finally {
+            submitting.delete(sessionId);
+        }
+    }
+    if (!sessionCapabilities(session.metadata).refresh) throw new Error(t('localFeatures.legacySessionConfig'));
     // A choice about the work holding a queued refresh is a new ask, not a duplicate.
     if (submitting.has(sessionId) || (!backgroundWork && refreshProgress(session.metadata, Date.now()).pending)) return { status: 'queued' };
     submitting.add(sessionId);
     try {
-        const result = await apiSocket.sessionRPC<{ status: string }, unknown>(sessionId, 'configure-session', { refreshCli: true, ...(backgroundWork ? { backgroundWork } : {}) });
-        if (result.status !== 'queued') throw new Error(t('localFeatures.configRefreshing'));
-        return result;
+        const result = await apiSocket.sessionRPC<{ status?: string; error?: string }, unknown>(sessionId, 'configure-session', { refreshCli: true, ...(backgroundWork ? { backgroundWork } : {}) });
+        if (typeof result?.error === 'string' && result.error.trim()) throw new Error(result.error.trim());
+        if (result?.status === 'queued' || result?.status === 'refreshing') return result;
+        throw new Error(t('localFeatures.configFailed'));
     } finally { submitting.delete(sessionId); }
 }
 
@@ -107,7 +132,7 @@ export async function switchSessionEngine(sessionId: string, engine: SwitchableE
         const model = engine === 'agy' ? findCatalogModel(catalog, modelKey) : undefined;
         const defaultEffort = resolveAgyCatalogDefaultEffort(model);
         const nativeModel = model?.effortModels && defaultEffort ? model.effortModels[defaultEffort] : modelKey;
-        const result = await apiSocket.sessionRPC<{ status: string }, unknown>(sessionId, 'configure-session', {
+        const result = await apiSocket.sessionRPC<{ status?: string; error?: string }, unknown>(sessionId, 'configure-session', {
             engine,
             // The mode the composer shows is the one the person believes is in
             // force; metadata alone holds it only once it has been picked here.
@@ -115,7 +140,8 @@ export async function switchSessionEngine(sessionId: string, engine: SwitchableE
             ...(nativeModel ? { model: nativeModel } : {}),
             fallbackBriefing,
         });
-        if (result.status !== 'queued') throw new Error(t('localFeatures.configRefreshing'));
+        if (typeof result?.error === 'string' && result.error.trim()) throw new Error(result.error.trim());
+        if (result?.status !== 'queued' && result?.status !== 'refreshing') throw new Error(t('localFeatures.configFailed'));
 
         // Held, not applied. The relaunch waits for an idle boundary, so the
         // session keeps running on the engine being left for as long as the

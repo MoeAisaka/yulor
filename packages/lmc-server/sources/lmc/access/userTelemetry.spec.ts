@@ -1,9 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
+    flushUserTrafficLedger,
     getUserTelemetrySnapshot,
+    queryAccountTrafficRange,
+    recordAccountAiTraffic,
     recordAccountTraffic,
     recordSessionMemorySample,
+    resetUserTelemetryForTests,
 } from './userTelemetry';
+
+afterEach(() => {
+    delete process.env.DATA_DIR;
+    resetUserTelemetryForTests();
+});
 
 describe('userTelemetry', () => {
     it('tracks live & peak RSS memory and rx/tx request frequency per account', () => {
@@ -30,5 +42,45 @@ describe('userTelemetry', () => {
         expect(expiredSnap.activeSessionCount).toBe(0);
         expect(expiredSnap.liveMemoryBytes).toBe(0);
         expect(expiredSnap.peakMemoryBytes).toBe(200 * 1024 * 1024);
+    });
+
+    it('persists hourly AI outbound & sync traffic to disk across restarts and filters strictly by time range', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-traffic-ledger-'));
+        try {
+            process.env.DATA_DIR = dir;
+            resetUserTelemetryForTests();
+            const hourMs = 3600_000;
+            const now = Math.floor(Date.now() / hourMs) * hourMs + 1000;
+            const threeDaysAgo = now - 3 * 24 * hourMs;
+
+            recordAccountAiTraffic({ accountId: 'acct_a', provider: 'antigravity', upBytes: 12_000_000, downBytes: 400_000, occurredAt: now });
+            recordAccountAiTraffic({ accountId: 'acct_a', provider: 'claude', upBytes: 5_000_000, downBytes: 200_000, occurredAt: threeDaysAgo });
+            recordAccountTraffic({ accountId: 'acct_a', rxBytes: 8192, txBytes: 16384, countRequest: true, now });
+            flushUserTrafficLedger(now);
+
+            // Simulate server restart by resetting in-memory caches while keeping DATA_DIR
+            resetUserTelemetryForTests();
+
+            const last24h = queryAccountTrafficRange('acct_a', now - 24 * hourMs, now + hourMs);
+            expect(last24h.aiUpBytes).toBe(12_000_000);
+            expect(last24h.aiDownBytes).toBe(400_000);
+            expect(last24h.aiTotalBytes).toBe(12_400_000);
+            expect(last24h.aiByProvider).toEqual({ antigravity: { up: 12_000_000, down: 400_000 } });
+            expect(last24h.syncRxBytes).toBe(8192);
+            expect(last24h.syncTxBytes).toBe(16384);
+            expect(last24h.measuredAiHours.size).toBe(1);
+
+            const last7d = queryAccountTrafficRange('acct_a', now - 7 * 24 * hourMs, now + hourMs);
+            expect(last7d.aiUpBytes).toBe(17_000_000);
+            expect(last7d.aiDownBytes).toBe(600_000);
+            expect(last7d.aiTotalBytes).toBe(17_600_000);
+            expect(last7d.aiByProvider).toEqual({
+                antigravity: { up: 12_000_000, down: 400_000 },
+                claude: { up: 5_000_000, down: 200_000 },
+            });
+            expect(last7d.measuredAiHours.size).toBe(2);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });

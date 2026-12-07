@@ -429,11 +429,17 @@ describe('MarketplacePane', () => {
         });
         expect(updateSubscriptionMock).toHaveBeenCalledWith('fetch', { enabled: true });
 
-        // Admin inline policy selector exposes default_on and dispatches setAdminMarketplacePolicy
+        // Admin inline policy selector exposes default_on and dispatches setAdminMarketplacePolicy,
+        // while local-only cards render a matching uniform-height read-only footer slot so 2-col rows stay aligned
         const adminToggle = tree.root.findByProps({ testID: 'marketplace-admin-mode-toggle' });
         await act(async () => {
             adminToggle.props.onPress();
         });
+        const fetchPolicyBar = tree.root.findByProps({ testID: 'marketplace-policy-bar-fetch' });
+        expect(fetchPolicyBar.props.style.flexWrap).toBe('nowrap');
+        expect(fetchPolicyBar.props.style.height).toBe(28);
+        const localReadonlyBar = tree.root.findByProps({ testID: 'marketplace-policy-readonly-local-mcp-chrome-bridge' });
+        expect(localReadonlyBar.props.style.height).toBe(28);
         const fetchDefaultOnPill = tree.root.findByProps({ testID: 'marketplace-policy-fetch-default_on' });
         await act(async () => {
             await fetchDefaultOnPill.props.onPress();

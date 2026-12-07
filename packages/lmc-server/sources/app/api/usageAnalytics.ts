@@ -5,7 +5,12 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import type { Fastify } from './types';
 import type { ClientConnection } from '@/app/events/eventRouter';
-import { getUserTelemetrySnapshot } from '@/lmc/access/userTelemetry';
+import {
+    AI_TRAFFIC_PROVIDERS,
+    getUserTelemetrySnapshot,
+    queryAccountTrafficRange,
+    recordAccountAiTraffic,
+} from '@/lmc/access/userTelemetry';
 import { memberPolicyStore } from '@/lmc/access/memberPolicies';
 
 export function mergeUsage(previous: UsageRecord, incoming: UsageRecord): UsageRecord {
@@ -99,11 +104,49 @@ export interface TeamUserUsageRow {
         peakMemoryBytes: number;
     };
     traffic: {
+        /** Real measured outbound AI provider traffic in [start, end). */
+        aiUpBytes: number;
+        aiDownBytes: number;
+        aiTotalBytes: number;
+        aiByProvider: Record<string, { up: number; down: number }>;
+        /** Token-calibrated outbound estimate for unmeasured historical hours in [start, end). */
+        estimatedAiUpBytes: number;
+        estimatedAiDownBytes: number;
+        estimatedAiBytes: number;
+        /** Effective AI outbound bytes = measured hours + unmeasured historical hour estimates (zero attachment mixing). */
+        effectiveAiUpBytes: number;
+        effectiveAiDownBytes: number;
+        effectiveAiBytes: number;
+        aiSource: 'measured' | 'hybrid' | 'estimated' | 'none';
+        /** Persistent Yulor center message sync traffic in [start, end). */
+        syncRxBytes: number;
+        syncTxBytes: number;
+        /** Static uploaded/published file asset bytes in [start, end) — kept separate from network traffic. */
+        attachmentBytes: number;
+        /** Backward-compatible summary aliases (network traffic only; attachments excluded). */
         rxBytes: number;
         txBytes: number;
-        attachmentBytes: number;
         totalBytes: number;
     };
+}
+
+const TEAM_USAGE_PAGE_SIZE = 5000;
+const TEAM_USAGE_MAX_ROWS = 200_000;
+
+/**
+ * Empirically calibrated fallback estimate of outbound AI provider bytes, applied
+ * ONLY to historical hours that have no real proxy/nettop measurement yet.
+ * - Claude & Antigravity re-transmit full conversation context on each turn (~3.8 B/tok after wire compression).
+ * - Codex Responses API reuses server-side state more frequently (~0.5x cacheRead factor).
+ */
+export function estimateUsageRecordAiBytes(rec: UsageRecord): { up: number; down: number } {
+    const t = rec.tokens;
+    const upTokens = rec.engine === 'codex'
+        ? (t.input + t.cacheWrite + t.cacheRead * 0.5)
+        : (t.input + t.cacheWrite + t.cacheRead);
+    const up = Math.round(upTokens * 3.8 + 2048);
+    const down = Math.round(t.output * 6 + 1024);
+    return { up, down };
 }
 
 const USAGE_PAGE_SIZE = 5000;
@@ -224,8 +267,107 @@ export function usageAnalyticsRoutes(app: Fastify) {
         return { records, nextCursor, snapshotAt, collectedSince };
     });
 
+    // Authenticated machine daemon ingestion of real measured per-session AI outbound traffic.
+    app.post('/v2/usage/ai-traffic', {
+        preHandler: app.authenticate,
+        schema: {
+            body: z.object({
+                machineId: z.string().min(1).max(191),
+                entries: z.array(z.object({
+                    sessionId: z.string().min(1).max(191),
+                    provider: z.enum(AI_TRAFFIC_PROVIDERS as [string, ...string[]] as ['claude', 'openai', 'antigravity']),
+                    upBytes: z.number().nonnegative().max(100 * 1024 * 1024 * 1024),
+                    downBytes: z.number().nonnegative().max(100 * 1024 * 1024 * 1024),
+                    occurredAt: z.number().int().positive().optional(),
+                })).min(1).max(200),
+            }),
+        },
+    }, async (request, reply) => {
+        const { machineId, entries } = request.body;
+        const ownedMachine = await db.machine.findFirst({
+            where: { id: machineId, accountId: request.userId },
+            select: { id: true },
+        });
+        if (!ownedMachine) {
+            return reply.code(403).send({ error: 'Machine not owned by authenticated account' });
+        }
+
+        const uniqueSessionIds = Array.from(new Set(entries.map((e) => e.sessionId)));
+        const sessions = await db.session.findMany({
+            where: { id: { in: uniqueSessionIds } },
+            select: { id: true, accountId: true },
+        });
+        const sessionAccountMap = new Map<string, string>();
+        for (const s of sessions) {
+            sessionAccountMap.set(s.id, s.accountId);
+        }
+
+        // For sessions belonging to other accounts (shared-device members), fail closed unless
+        // an authorized lmcDeviceRun or machine execute grant exists.
+        const foreignSessionIds = sessions
+            .filter((s) => s.accountId !== request.userId)
+            .map((s) => s.id);
+        const authorizedForeignSessions = new Set<string>();
+        const authorizedForeignAccounts = new Set<string>();
+        if (foreignSessionIds.length > 0) {
+            const [runs, policy] = await Promise.all([
+                db.lmcDeviceRun.findMany({
+                    where: { machineId, sessionId: { in: foreignSessionIds } },
+                    select: { sessionId: true, accountId: true },
+                }),
+                db.lmcResourcePolicy.findUnique({
+                    where: { kind_resourceId: { kind: 'machine', resourceId: machineId } },
+                    include: { grants: true },
+                }),
+            ]);
+            for (const run of runs) {
+                if (sessionAccountMap.get(run.sessionId) === run.accountId) {
+                    authorizedForeignSessions.add(run.sessionId);
+                }
+            }
+            for (const grant of policy?.grants ?? []) {
+                const actions = Array.isArray(grant.actions)
+                    ? (grant.actions as unknown[]).filter((a): a is string => typeof a === 'string')
+                    : [];
+                if (actions.some((a) => a === 'execute' || a.startsWith('execute:'))) {
+                    authorizedForeignAccounts.add(grant.accountId);
+                }
+            }
+        }
+
+        const now = Date.now();
+        const minOccurredAt = now - 7 * 86400_000;
+        const maxOccurredAt = now + 300_000;
+        let accepted = 0;
+
+        for (const entry of entries) {
+            const ownerAccountId = sessionAccountMap.get(entry.sessionId);
+            if (!ownerAccountId) continue;
+            if (
+                ownerAccountId !== request.userId
+                && !authorizedForeignSessions.has(entry.sessionId)
+                && !authorizedForeignAccounts.has(ownerAccountId)
+            ) {
+                continue;
+            }
+            const rawTs = entry.occurredAt ?? now;
+            const occurredAt = rawTs >= minOccurredAt && rawTs <= maxOccurredAt ? rawTs : now;
+            if (entry.upBytes <= 0 && entry.downBytes <= 0) continue;
+            recordAccountAiTraffic({
+                accountId: ownerAccountId,
+                provider: entry.provider,
+                upBytes: entry.upBytes,
+                downBytes: entry.downBytes,
+                occurredAt,
+            });
+            accepted += 1;
+        }
+
+        return { ok: true, accepted };
+    });
+
     // Admin-only per-user analytics breakdown across CLI, models, active hours,
-    // request frequency, live/peak memory RSS, and network/attachment traffic.
+    // request frequency, live/peak memory RSS, and real AI outbound / sync / attachment traffic.
     app.post('/v2/usage/team-breakdown', {
         preHandler: app.authenticate,
         schema: {
@@ -248,27 +390,17 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         const startDate = new Date(start);
         const endDate = new Date(end);
-        const [accounts, reports, fileAssets, activeSessions] = await Promise.all([
+        const [accounts, fileAssets, activeSessions] = await Promise.all([
             db.account.findMany({
                 select: { id: true, username: true, role: true, enabled: true },
                 orderBy: { createdAt: 'asc' },
                 take: 500,
             }),
-            db.usageReport.findMany({
-                where: {
-                    key: { startsWith: 'u2:' },
-                    sessionId: { not: null },
-                    createdAt: { gte: startDate, lt: endDate },
-                },
-                select: { accountId: true, sessionId: true, data: true, createdAt: true },
-                orderBy: { createdAt: 'desc' },
-                take: 20000,
-            }),
             db.fileAsset.findMany({
                 where: { createdAt: { gte: startDate, lt: endDate }, state: 'ready' },
                 select: { accountId: true, size: true },
                 orderBy: { createdAt: 'desc' },
-                take: 10000,
+                take: 20000,
             }),
             db.session.groupBy({
                 by: ['accountId'],
@@ -276,7 +408,12 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 _count: { _all: true },
             }),
         ]);
-        const truncated = accounts.length >= 500 || reports.length >= 20000 || fileAssets.length >= 10000;
+
+        // Keyset-paginated scan eliminates the old 20,000-row truncation on 30d team views.
+        let reportsTruncated = false;
+        let totalReportsScanned = 0;
+        let cursorCreatedAt: Date | null = null;
+        let cursorId: string | null = null;
 
         const activeCountByAccount = new Map<string, number>();
         for (const row of activeSessions) {
@@ -304,6 +441,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             models: Map<string, { model: string; engine: string; tokens: number; requests: number }>;
             hourly: Array<{ hour: number; requests: number; tokens: number }>;
             hourBucketCounts: Map<number, number>;
+            estAiByHour: Map<number, { up: number; down: number }>;
         };
 
         const makeEmpty = (): AccState => ({
@@ -318,6 +456,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             models: new Map(),
             hourly: Array.from({ length: 24 }, (_, hour) => ({ hour, requests: 0, tokens: 0 })),
             hourBucketCounts: new Map(),
+            estAiByHour: new Map(),
         });
 
         const byAccount = new Map<string, AccState>();
@@ -325,55 +464,127 @@ export function usageAnalyticsRoutes(app: Fastify) {
             byAccount.set(acc.id, makeEmpty());
         }
 
-        for (const row of reports) {
-            const parsed = UsageRecordSchema.safeParse((row.data as any)?.detail);
-            if (!parsed.success) continue;
-            const rec = parsed.data;
-            let st = byAccount.get(row.accountId);
-            if (!st) {
-                st = makeEmpty();
-                byAccount.set(row.accountId, st);
+        while (totalReportsScanned < TEAM_USAGE_MAX_ROWS) {
+            const remaining = TEAM_USAGE_MAX_ROWS - totalReportsScanned;
+            const take = Math.min(TEAM_USAGE_PAGE_SIZE, remaining) + 1;
+            const where: Record<string, unknown> = cursorCreatedAt && cursorId
+                ? {
+                    key: { startsWith: 'u2:' },
+                    sessionId: { not: null },
+                    AND: [
+                        { createdAt: { gte: startDate, lt: endDate } },
+                        {
+                            OR: [
+                                { createdAt: { gt: cursorCreatedAt } },
+                                { createdAt: cursorCreatedAt, id: { gt: cursorId } },
+                            ],
+                        },
+                    ],
+                }
+                : {
+                    key: { startsWith: 'u2:' },
+                    sessionId: { not: null },
+                    createdAt: { gte: startDate, lt: endDate },
+                };
+
+            const batch = await db.usageReport.findMany({
+                where: where as any,
+                select: { id: true, accountId: true, sessionId: true, data: true, createdAt: true },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                take,
+            });
+            const hasMore = batch.length >= take;
+            const page = hasMore ? batch.slice(0, take - 1) : batch;
+
+            for (const row of page) {
+                const rec = fastReadUsageRecord((row.data as any)?.detail);
+                if (!rec) continue;
+                let st = byAccount.get(row.accountId);
+                if (!st) {
+                    st = makeEmpty();
+                    byAccount.set(row.accountId, st);
+                }
+                const tot = usageTotal(rec.tokens);
+                st.input += rec.tokens.input;
+                st.output += rec.tokens.output;
+                st.cacheRead += rec.tokens.cacheRead;
+                st.cacheWrite += rec.tokens.cacheWrite;
+                st.totalTokens += tot;
+                st.requests += 1;
+                if (row.sessionId) st.sessionIds.add(row.sessionId);
+
+                const eng = rec.engine || 'unknown';
+                if (!st.engines[eng]) st.engines[eng] = { tokens: 0, requests: 0 };
+                st.engines[eng].tokens += tot;
+                st.engines[eng].requests += 1;
+
+                const modelKey = `${eng}:${rec.model || 'unknown'}`;
+                const mEntry = st.models.get(modelKey) ?? { model: rec.model || 'unknown', engine: eng, tokens: 0, requests: 0 };
+                mEntry.tokens += tot;
+                mEntry.requests += 1;
+                st.models.set(modelKey, mEntry);
+
+                const shiftedMs = rec.occurredAt - tzOffsetMinutes * 60_000;
+                const hourOfDay = ((Math.floor(shiftedMs / 3600_000) % 24) + 24) % 24;
+                st.hourly[hourOfDay].requests += 1;
+                st.hourly[hourOfDay].tokens += tot;
+
+                const absHour = Math.floor(rec.occurredAt / 3600_000);
+                st.hourBucketCounts.set(absHour, (st.hourBucketCounts.get(absHour) ?? 0) + 1);
+
+                const est = estimateUsageRecordAiBytes(rec);
+                const hourEst = st.estAiByHour.get(absHour);
+                if (hourEst) {
+                    hourEst.up += est.up;
+                    hourEst.down += est.down;
+                } else {
+                    st.estAiByHour.set(absHour, est);
+                }
             }
-            const tot = usageTotal(rec.tokens);
-            st.input += rec.tokens.input;
-            st.output += rec.tokens.output;
-            st.cacheRead += rec.tokens.cacheRead;
-            st.cacheWrite += rec.tokens.cacheWrite;
-            st.totalTokens += tot;
-            st.requests += 1;
-            if (row.sessionId) st.sessionIds.add(row.sessionId);
 
-            const eng = rec.engine || 'unknown';
-            if (!st.engines[eng]) st.engines[eng] = { tokens: 0, requests: 0 };
-            st.engines[eng].tokens += tot;
-            st.engines[eng].requests += 1;
-
-            const modelKey = `${eng}:${rec.model || 'unknown'}`;
-            const mEntry = st.models.get(modelKey) ?? { model: rec.model || 'unknown', engine: eng, tokens: 0, requests: 0 };
-            mEntry.tokens += tot;
-            mEntry.requests += 1;
-            st.models.set(modelKey, mEntry);
-
-            const shiftedMs = rec.occurredAt - tzOffsetMinutes * 60_000;
-            const hourOfDay = ((Math.floor(shiftedMs / 3600_000) % 24) + 24) % 24;
-            st.hourly[hourOfDay].requests += 1;
-            st.hourly[hourOfDay].tokens += tot;
-
-            const absHour = Math.floor(rec.occurredAt / 3600_000);
-            st.hourBucketCounts.set(absHour, (st.hourBucketCounts.get(absHour) ?? 0) + 1);
+            totalReportsScanned += page.length;
+            if (!hasMore || page.length === 0) break;
+            if (totalReportsScanned >= TEAM_USAGE_MAX_ROWS) {
+                reportsTruncated = true;
+                break;
+            }
+            const last = page[page.length - 1];
+            if (!last?.createdAt || !last?.id) break;
+            cursorCreatedAt = last.createdAt;
+            cursorId = last.id;
         }
+        const truncated = accounts.length >= 500 || reportsTruncated || fileAssets.length >= 20000;
 
         const now = Date.now();
         const adminNotesByAccount = memberPolicyStore.listAdminNotes(accounts.map((acc) => acc.id));
         const users: TeamUserUsageRow[] = accounts.map((acc) => {
             const st = byAccount.get(acc.id) ?? makeEmpty();
             const telemetry = getUserTelemetrySnapshot(acc.id, now);
+            const rangeTraffic = queryAccountTrafficRange(acc.id, start, end);
             let peakReportRph = 0;
             for (const c of st.hourBucketCounts.values()) {
                 if (c > peakReportRph) peakReportRph = c;
             }
+
+            // Combine real measured hourly AI traffic with token-calibrated estimates ONLY for
+            // historical hours where real proxy/nettop measurement was not yet available.
+            let estimatedAiUpBytes = 0;
+            let estimatedAiDownBytes = 0;
+            for (const [absHour, est] of st.estAiByHour) {
+                if (rangeTraffic.measuredAiHours.has(absHour)) continue;
+                estimatedAiUpBytes += est.up;
+                estimatedAiDownBytes += est.down;
+            }
+            const estimatedAiBytes = estimatedAiUpBytes + estimatedAiDownBytes;
+            const effectiveAiUpBytes = rangeTraffic.aiUpBytes + estimatedAiUpBytes;
+            const effectiveAiDownBytes = rangeTraffic.aiDownBytes + estimatedAiDownBytes;
+            const effectiveAiBytes = effectiveAiUpBytes + effectiveAiDownBytes;
+            const aiSource: TeamUserUsageRow['traffic']['aiSource'] = rangeTraffic.aiTotalBytes > 0
+                ? (estimatedAiBytes > 0 ? 'hybrid' : 'measured')
+                : (estimatedAiBytes > 0 ? 'estimated' : 'none');
+
             const attachmentBytes = attachBytesByAccount.get(acc.id) ?? 0;
-            const totalRequests = Math.max(st.requests, telemetry.liveRequestCount);
+            const totalRequests = Math.max(st.requests, rangeTraffic.requests);
             const adminNote = adminNotesByAccount[acc.id];
             return {
                 accountId: acc.id,
@@ -397,7 +608,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 hourlyActivity: st.hourly,
                 frequency: {
                     requestsPerHour: Number((totalRequests / rangeHours).toFixed(2)),
-                    peakRequestsPerHour: Math.max(peakReportRph, telemetry.peakRequestsPerHour),
+                    peakRequestsPerHour: Math.max(peakReportRph, rangeTraffic.peakRequestsPerHour, telemetry.peakRequestsPerHour),
                     requestsLastHour: telemetry.requestsLastHour,
                 },
                 memory: {
@@ -406,10 +617,23 @@ export function usageAnalyticsRoutes(app: Fastify) {
                     peakMemoryBytes: telemetry.peakMemoryBytes,
                 },
                 traffic: {
-                    rxBytes: telemetry.rxBytes,
-                    txBytes: telemetry.txBytes,
+                    aiUpBytes: rangeTraffic.aiUpBytes,
+                    aiDownBytes: rangeTraffic.aiDownBytes,
+                    aiTotalBytes: rangeTraffic.aiTotalBytes,
+                    aiByProvider: rangeTraffic.aiByProvider,
+                    estimatedAiUpBytes,
+                    estimatedAiDownBytes,
+                    estimatedAiBytes,
+                    effectiveAiUpBytes,
+                    effectiveAiDownBytes,
+                    effectiveAiBytes,
+                    aiSource,
+                    syncRxBytes: rangeTraffic.syncRxBytes,
+                    syncTxBytes: rangeTraffic.syncTxBytes,
                     attachmentBytes,
-                    totalBytes: telemetry.rxBytes + telemetry.txBytes + attachmentBytes,
+                    rxBytes: effectiveAiUpBytes,
+                    txBytes: effectiveAiDownBytes,
+                    totalBytes: effectiveAiBytes,
                 },
             };
         });

@@ -3,7 +3,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AiTraffic } from '@/api/types';
-import { AI_TRAFFIC_KEEP_DAYS, createConnectionTracker, createNettopParser, createProviderAddresses, createTrafficLedger, localDay, parseProxyCoreCommand, providerOfHost, remoteAddressOfFlow, startAiTraffic, type TrafficDelta, isEngineConnection } from './aiTraffic';
+import {
+    AI_TRAFFIC_KEEP_DAYS,
+    createConnectionTracker,
+    createNettopParser,
+    createProviderAddresses,
+    createTrafficLedger,
+    isEngineConnection,
+    localDay,
+    parseLsofEstablishedPorts,
+    parseProxyCoreCommand,
+    parseWindowsNetstatPorts,
+    providerOfHost,
+    remoteAddressOfFlow,
+    resolveSessionIdForPid,
+    startAiTraffic,
+    type SessionTrafficDelta,
+    type TrafficDelta,
+} from './aiTraffic';
 
 afterEach(() => vi.useRealTimers());
 const MB = 1024 * 1024;
@@ -111,6 +128,15 @@ describe('AI traffic', () => {
         expect(parseProxyCoreCommand(command, () => 'mixed-port: 7897\nsecret: "s3cret"\n')).toEqual({ pipe: '\\\\\\\\.\\\\pipe\\\\verge-mihomo-production-abc', secret: 's3cret' });
         expect(parseProxyCoreCommand(command, () => { throw new Error('unreadable'); })?.secret).toBe('');
         expect(parseProxyCoreCommand('verge-mihomo.exe -f config.yaml', () => '')).toBeNull();
+        // Falls back to YAML external-controller-unix / external-controller when CLI flag is absent (e.g. yulor-ai-egress)
+        expect(parseProxyCoreCommand(
+            '/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo -d /Users/u/.config/yulor-ai-egress -f /Users/u/.config/yulor-ai-egress/claude-proxy.yaml',
+            () => 'mixed-port: 47336\nexternal-controller-unix: /Users/u/.config/yulor-ai-egress/ai-cli-proxy.sock\n',
+        )).toEqual({ pipe: '/Users/u/.config/yulor-ai-egress/ai-cli-proxy.sock', secret: '' });
+        expect(parseProxyCoreCommand(
+            'mihomo -f /etc/mihomo/config.yaml',
+            () => 'external-controller: 0.0.0.0:9097\nsecret: tok123\n',
+        )).toEqual({ host: '127.0.0.1', port: 9097, secret: 'tok123' });
     });
     it('finds the macOS proxy core socket, and tells engine connections from the rest', () => {
         const command = '/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo -d /Users/u/Library/Application Support/x -f /Users/u/Library/Application Support/x/clash-verge.yaml -ext-ctl-unix /tmp/verge/verge-mihomo.sock';
@@ -219,5 +245,69 @@ describe('AI traffic', () => {
             expect(JSON.parse(readFileSync(file, 'utf8')).days[day].openai).toEqual({ up: 3 * MB + 1, down: MB + 1 });
             await vi.advanceTimersByTimeAsync(5000); expect(publish).toHaveBeenCalledTimes(4);
         } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('attributes proxy connections to individual sessions via port -> PID -> process tree on macOS & Windows', async () => {
+        const macPorts = parseLsofEstablishedPorts(
+            'p92267\nf31\nn127.0.0.1:59787->127.0.0.1:47336\np13651\nf22\nn[::1]:57886->[::1]:47336\n',
+        );
+        expect(macPorts.get('127.0.0.1:59787')).toBe(92267);
+        expect(macPorts.get('::1:57886')).toBe(13651);
+
+        const winPorts = parseWindowsNetstatPorts(
+            '  TCP    127.0.0.1:50928        127.0.0.1:7897         ESTABLISHED     64120\r\n'
+            + '  TCP    [::1]:51439            [::1]:7897             ESTABLISHED     16712\r\n',
+        );
+        expect(winPorts.get('127.0.0.1:50928')).toBe(64120);
+        expect(winPorts.get('::1:51439')).toBe(16712);
+
+        const parents = new Map<number, number>([[92267, 26160], [13651, 14290]]);
+        const roots = new Map<number, string>([[26160, 'sess-owner'], [14290, 'sess-member']]);
+        expect(resolveSessionIdForPid(92267, parents, roots)).toBe('sess-owner');
+        expect(resolveSessionIdForPid(13651, parents, roots)).toBe('sess-member');
+        expect(resolveSessionIdForPid(99999, parents, roots)).toBeNull();
+
+        vi.useFakeTimers();
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-ai-session-traffic-')), file = join(dir, 'ai-traffic.json');
+        try {
+            const uploaded: SessionTrafficDelta[][] = [];
+            let snapshot = [
+                { id: 'c1', upload: 100, download: 50, metadata: { host: 'daily-cloudcode-pa.googleapis.com', sourceIP: '127.0.0.1', sourcePort: '59787' } },
+                { id: 'c2', upload: 100, download: 50, metadata: { host: 'daily-cloudcode-pa.googleapis.com', sourceIP: '::1', sourcePort: '57886' } },
+            ];
+            const stop = startAiTraffic({
+                file,
+                publish: async () => {},
+                platform: 'darwin',
+                flushMs: 60_000,
+                pollMs: 500,
+                sessionFlushMs: 1000,
+                startProcessSampler: () => () => {},
+                pollConnections: async () => snapshot,
+                proxyCapturesAll: async () => true,
+                roots: () => [
+                    { sessionId: 'sess-owner', pid: 26160, flavor: 'agy' },
+                    { sessionId: 'sess-member', pid: 14290, flavor: 'agy' },
+                ],
+                samplePortOwners: async () => macPorts,
+                sampleProcessParents: async () => parents,
+                onSessionTraffic: async (batch) => { uploaded.push(batch); },
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            snapshot = [
+                { id: 'c1', upload: 100 + 8 * MB, download: 50 + 200_000, metadata: { host: 'daily-cloudcode-pa.googleapis.com', sourceIP: '127.0.0.1', sourcePort: '59787' } },
+                { id: 'c2', upload: 100 + 1 * MB, download: 50 + 50_000, metadata: { host: 'daily-cloudcode-pa.googleapis.com', sourceIP: '::1', sourcePort: '57886' } },
+            ];
+            await vi.advanceTimersByTimeAsync(1100);
+            expect(uploaded).toHaveLength(1);
+            expect(uploaded[0]).toEqual(expect.arrayContaining([
+                expect.objectContaining({ sessionId: 'sess-owner', provider: 'antigravity', up: 8 * MB, down: 200_000 }),
+                expect.objectContaining({ sessionId: 'sess-member', provider: 'antigravity', up: 1 * MB, down: 50_000 }),
+            ]));
+            stop();
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+            vi.useRealTimers();
+        }
     });
 });

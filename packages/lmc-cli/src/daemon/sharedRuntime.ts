@@ -265,12 +265,21 @@ export function sharedRuntimeHandler(
     };
 
     return async (input: unknown) => {
-        const value = input as { sessionId?: unknown; launchId?: unknown } | null;
+        const value = input as { sessionId?: unknown; launchId?: unknown; refresh?: unknown } | null;
         if (!value || typeof value.sessionId !== 'string' || !/^[\w-]{1,191}$/.test(value.sessionId) || typeof value.launchId !== 'string' || !/^[\w-]{36}$/.test(value.launchId)) throw new Error('Invalid shared launch');
         const { sessionId, launchId } = value as { sessionId: string; launchId: string };
+        const isRefreshRelaunch = value.refresh === true;
         if (pending.has(launchId)) return pending.get(launchId)!;
         if (pendingBySession.has(sessionId)) return pendingBySession.get(sessionId)!;
         const work = (async () => {
+            if (isRefreshRelaunch && isRunning) {
+                // During an in-place shared-session refresh, the previous runner may still
+                // be releasing OS process handles for a second or two after disconnect.
+                const exitDeadline = Date.now() + 8_000;
+                while (await isRunning(sessionId) && Date.now() < exitDeadline) {
+                    await new Promise((r) => setTimeout(r, 250));
+                }
+            }
             if (await isRunning?.(sessionId)) return { type: 'success' as const, sessionId };
             let response;
             try { response = await axios.post(`${configuration.serverUrl}/v1/lmc/runtime/${sessionId}/claim`, { launchId }, { headers: { Authorization: `Bearer ${token}` }, timeout: 15_000 }); }

@@ -11,7 +11,7 @@ import { compactTokens, type UsageTimeRange } from '@/sync/usageAnalytics';
 import { fetchTeamUsageBreakdown, type TeamUserUsageRow } from '@/sync/apiUsage';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 
 const ENGINE_COLORS: Record<string, string> = {
     claude: '#DE7358',
@@ -53,6 +53,58 @@ function peakActiveHourLabel(hourly: TeamUserUsageRow['hourlyActivity']): string
     return `${String(bestHour).padStart(2, '0')}:00–${String((bestHour + 1) % 24).padStart(2, '0')}:00`;
 }
 
+function formatTeamTrafficSummary(traffic: TeamUserUsageRow['traffic'], zh: boolean): {
+    inlineValue: string;
+    cardTitle: string;
+    cardPrimary: string;
+    cardSecondary: string;
+} {
+    const measuredTotal = traffic.aiTotalBytes ?? 0;
+    const estTotal = traffic.estimatedAiBytes ?? 0;
+    const effectiveTotal = traffic.effectiveAiBytes ?? traffic.totalBytes ?? 0;
+    const effectiveUp = traffic.effectiveAiUpBytes ?? traffic.rxBytes ?? 0;
+    const effectiveDown = traffic.effectiveAiDownBytes ?? traffic.txBytes ?? 0;
+    const syncTotal = (traffic.syncRxBytes ?? 0) + (traffic.syncTxBytes ?? 0);
+    const attBytes = traffic.attachmentBytes ?? 0;
+    const source = traffic.aiSource ?? (measuredTotal > 0 ? 'measured' : effectiveTotal > 0 ? 'measured' : 'none');
+
+    const cardTitle = zh ? 'AI 出网流量' : 'AI Outbound Traffic';
+    const inlineValue = source === 'estimated'
+        ? `~${formatBytes(effectiveTotal)}`
+        : formatBytes(effectiveTotal);
+    const cardPrimary = inlineValue;
+
+    const parts: string[] = [];
+    if (source === 'measured') {
+        parts.push(zh
+            ? `实测 · 上行 ${formatBytes(effectiveUp)} · 下行 ${formatBytes(effectiveDown)}`
+            : `Measured · Up ${formatBytes(effectiveUp)} · Down ${formatBytes(effectiveDown)}`);
+    } else if (source === 'hybrid') {
+        parts.push(zh
+            ? `实测 ${formatBytes(measuredTotal)} + 历史估算 ~${formatBytes(estTotal)}`
+            : `Measured ${formatBytes(measuredTotal)} + Est. ~${formatBytes(estTotal)}`);
+    } else if (source === 'estimated') {
+        parts.push(zh
+            ? `历史估算 · 上行 ~${formatBytes(effectiveUp)} · 下行 ~${formatBytes(effectiveDown)}`
+            : `Est. · Up ~${formatBytes(effectiveUp)} · Down ~${formatBytes(effectiveDown)}`);
+    } else {
+        parts.push(zh ? '上行 0 B · 下行 0 B' : 'Up 0 B · Down 0 B');
+    }
+    if (syncTotal > 0) {
+        parts.push(zh ? `同步 ${formatBytes(syncTotal)}` : `Sync ${formatBytes(syncTotal)}`);
+    }
+    if (attBytes > 0) {
+        parts.push(zh ? `附件 ${formatBytes(attBytes)}（独立）` : `Files ${formatBytes(attBytes)} (separate)`);
+    }
+
+    return {
+        inlineValue,
+        cardTitle,
+        cardPrimary,
+        cardSecondary: parts.join(' · '),
+    };
+}
+
 export function TeamUserAnalyticsSection({
     range,
     refreshTick,
@@ -62,6 +114,7 @@ export function TeamUserAnalyticsSection({
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const zh = isChineseLanguage(getCurrentLanguage());
     const sharingOverview = useAdminSharingOverview(0);
     const [users, setUsers] = React.useState<TeamUserUsageRow[]>([]);
     const [loading, setLoading] = React.useState<boolean>(true);
@@ -126,6 +179,7 @@ export function TeamUserAnalyticsSection({
                 const tokenSharePct = Math.min(100, (user.totals.totalTokens / maxTeamTokens) * 100);
                 const liveMemberLabel = sharingOverview.loaded ? sharingOverview.memberNameById[user.accountId] : undefined;
                 const displayUsername = liveMemberLabel || formatMemberUsernameWithNote(user.username, user.adminNote);
+                const trafficView = formatTeamTrafficSummary(user.traffic, zh);
 
                 return (
                     <View
@@ -190,8 +244,8 @@ export function TeamUserAnalyticsSection({
                                         value={formatMemMb(user.memory.liveMemoryBytes || user.memory.peakMemoryBytes)}
                                     />
                                     <MetricInline
-                                        label={t('lmc.usage.teamColTraffic')}
-                                        value={formatBytes(user.traffic.totalBytes)}
+                                        label={zh ? 'AI 流量' : 'AI Traffic'}
+                                        value={trafficView.inlineValue}
                                     />
                                     <MetricInline
                                         label={t('lmc.usage.teamColPeakHour')}
@@ -228,13 +282,9 @@ export function TeamUserAnalyticsSection({
                                         })}
                                     />
                                     <DetailMetricCard
-                                        title={t('lmc.usage.teamTrafficCardTitle')}
-                                        primary={formatBytes(user.traffic.totalBytes)}
-                                        secondary={t('lmc.usage.teamTrafficDetail', {
-                                            rx: formatBytes(user.traffic.rxBytes),
-                                            tx: formatBytes(user.traffic.txBytes),
-                                            att: formatBytes(user.traffic.attachmentBytes),
-                                        })}
+                                        title={trafficView.cardTitle}
+                                        primary={trafficView.cardPrimary}
+                                        secondary={trafficView.cardSecondary}
                                     />
                                     <DetailMetricCard
                                         title={t('lmc.usage.teamFreqCardTitle')}

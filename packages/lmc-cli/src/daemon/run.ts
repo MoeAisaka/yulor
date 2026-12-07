@@ -1743,6 +1743,37 @@ export async function startDaemon(): Promise<void> {
     const stopAiTraffic = startAiTraffic({
       file: join(configuration.lmcHomeDir, 'ai-traffic.json'),
       publish: aiTraffic => apiMachine.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), aiTraffic })),
+      roots: () => getCurrentChildren()
+        .filter(s => s.happySessionId && s.pid > 0)
+        .map(s => ({
+          sessionId: s.happySessionId!,
+          pid: s.pid,
+          flavor: s.happySessionMetadataFromLocalWebhook?.flavor ?? null,
+        })),
+      onSessionTraffic: async (batch) => {
+        if (!batch.length) return;
+        const res = await fetch(`${configuration.serverUrl}/v2/usage/ai-traffic`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${credentials.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            machineId,
+            entries: batch.map(item => ({
+              sessionId: item.sessionId,
+              provider: item.provider,
+              upBytes: item.up,
+              downBytes: item.down,
+              occurredAt: item.occurredAt,
+            })),
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) {
+          throw new Error(`ai-traffic upload failed: HTTP ${res.status}`);
+        }
+      },
     });
     const stopRoutineRunner = startDaemonRoutineRunner({
       token: credentials.token,

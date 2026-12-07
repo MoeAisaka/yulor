@@ -9,7 +9,7 @@ import type { AiTraffic, AiTrafficDay } from '@/api/types';
 const execFileAsync = promisify(execFile);
 
 /**
- * How much network data the three AI providers cost, per day.
+ * How much network data the three AI providers cost, per day and per session.
  *
  * Measured where the traffic leaves this machine, because that is what a
  * metered uplink is billed for. Only traffic to the providers themselves
@@ -20,6 +20,24 @@ const execFileAsync = promisify(execFile);
 export const AI_PROVIDERS = ['claude', 'openai', 'antigravity'] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 export type TrafficDelta = { provider: AiProvider; up: number; down: number };
+export type AttributedTrafficDelta = TrafficDelta & {
+    connectionId?: string;
+    sourceIP?: string;
+    sourcePort?: string;
+    pid?: number;
+};
+export type SessionTrafficDelta = {
+    sessionId: string;
+    provider: AiProvider;
+    up: number;
+    down: number;
+    occurredAt: number;
+};
+export type TrafficSessionRoot = {
+    sessionId: string;
+    pid: number;
+    flavor?: string | null;
+};
 
 const emptyDay = (): AiTrafficDay => ({ claude: { up: 0, down: 0 }, openai: { up: 0, down: 0 }, antigravity: { up: 0, down: 0 } });
 
@@ -105,27 +123,42 @@ export function remoteAddressOfFlow(flow: string): string | null {
 
 /**
  * `nettop -d -x -n -J bytes_in,bytes_out` prints, for every sample, a header
- * line, then each process followed by its open flows. The first sample is the
- * totals of flows already open, not a delta, and is dropped.
+ * line, then each process (`agy.92267,...`) followed by its open flows. The
+ * first sample is the totals of flows already open, not a delta, and is dropped.
  */
-export function createNettopParser(classify: AddressClassifier, onDelta: (delta: TrafficDelta) => void) {
+export function createAttributedNettopParser(classify: AddressClassifier, onDelta: (delta: AttributedTrafficDelta) => void) {
     let blocks = 0, pending = '';
+    let currentPid: number | undefined;
     return (chunk: string) => {
         pending += chunk;
         const lines = pending.split('\n');
         pending = lines.pop() ?? '';
         for (const line of lines) {
-            if (line.startsWith(',bytes_in')) { blocks++; continue; }
-            if (blocks < 2) continue;
+            if (line.startsWith(',bytes_in')) { blocks++; currentPid = undefined; continue; }
             const parts = line.split(',');
             if (parts.length < 3) continue;
+            const procMatch = /^[^\s,]+\.(\d+)$/.exec(parts[0]);
+            if (procMatch) {
+                currentPid = Number(procMatch[1]);
+                continue;
+            }
+            if (blocks < 2) continue;
             const address = remoteAddressOfFlow(parts[0]);
             const provider = address && classify(address);
             const down = Number(parts[1]), up = Number(parts[2]);
             if (!provider || !Number.isFinite(up) || !Number.isFinite(down) || (up <= 0 && down <= 0)) continue;
-            onDelta({ provider, up: Math.max(0, up), down: Math.max(0, down) });
+            onDelta({
+                provider,
+                up: Math.max(0, up),
+                down: Math.max(0, down),
+                ...(currentPid ? { pid: currentPid } : {}),
+            });
         }
     };
+}
+
+export function createNettopParser(classify: AddressClassifier, onDelta: (delta: TrafficDelta) => void) {
+    return createAttributedNettopParser(classify, ({ provider, up, down }) => onDelta({ provider, up, down }));
 }
 
 // ---- a local proxy core's connection list (Windows; macOS when one is running) ----
@@ -145,7 +178,19 @@ export function providerOfHost(host: string): AiProvider | null {
     return null;
 }
 
-export type ProxyConnection = { id: string; upload: number; download: number; metadata?: { host?: string; sniffHost?: string; process?: string; processPath?: string } };
+export type ProxyConnection = {
+    id: string;
+    upload: number;
+    download: number;
+    metadata?: {
+        host?: string;
+        sniffHost?: string;
+        sourceIP?: string;
+        sourcePort?: string | number;
+        process?: string;
+        processPath?: string;
+    };
+};
 
 /**
  * Whether a connection the proxy core lists may be an engine's. The core names
@@ -162,15 +207,17 @@ export function isEngineConnection(connection: ProxyConnection): boolean {
 }
 
 /**
- * Turns successive snapshots of the connection list into deltas. A connection
- * already open at the first snapshot only counts from then on; one that appears
- * later counts in full, since it began after the previous look.
+ * Turns successive snapshots of the connection list into attributed deltas. A
+ * connection already open at the first snapshot only counts from then on; one
+ * that appears later counts in full, since it began after the previous look.
  */
-export function createConnectionTracker(accept: (connection: ProxyConnection) => boolean = () => true) {
+export function createAttributedConnectionTracker(accept: (connection: ProxyConnection) => boolean = () => true) {
     const seen = new Map<string, { up: number; down: number }>();
     let primed = false;
-    return (connections: ProxyConnection[]): TrafficDelta[] => {
-        const deltas: TrafficDelta[] = [], live = new Set<string>();
+    return (connections: ProxyConnection[]): { deltas: AttributedTrafficDelta[]; closedIds: string[] } => {
+        const deltas: AttributedTrafficDelta[] = [];
+        const live = new Set<string>();
+        const closedIds: string[] = [];
         for (const connection of connections) {
             const provider = providerOfHost(connection.metadata?.host || connection.metadata?.sniffHost || '');
             if (!provider || typeof connection.id !== 'string' || !accept(connection)) continue;
@@ -178,42 +225,110 @@ export function createConnectionTracker(accept: (connection: ProxyConnection) =>
             const up = Number(connection.upload) || 0, down = Number(connection.download) || 0;
             const before = seen.get(connection.id) ?? (primed ? { up: 0, down: 0 } : { up, down });
             seen.set(connection.id, { up, down });
-            const delta = { provider, up: Math.max(0, up - before.up), down: Math.max(0, down - before.down) };
-            if (delta.up > 0 || delta.down > 0) deltas.push(delta);
+            const deltaUp = Math.max(0, up - before.up);
+            const deltaDown = Math.max(0, down - before.down);
+            if (deltaUp > 0 || deltaDown > 0) {
+                const sourceIP = typeof connection.metadata?.sourceIP === 'string' && connection.metadata.sourceIP.trim()
+                    ? connection.metadata.sourceIP.trim()
+                    : undefined;
+                const sourcePort = connection.metadata?.sourcePort !== undefined && connection.metadata?.sourcePort !== null
+                    ? String(connection.metadata.sourcePort).trim() || undefined
+                    : undefined;
+                deltas.push({
+                    provider,
+                    up: deltaUp,
+                    down: deltaDown,
+                    connectionId: connection.id,
+                    ...(sourceIP ? { sourceIP } : {}),
+                    ...(sourcePort ? { sourcePort } : {}),
+                });
+            }
         }
-        for (const id of seen.keys()) if (!live.has(id)) seen.delete(id);
+        for (const id of seen.keys()) {
+            if (!live.has(id)) {
+                seen.delete(id);
+                closedIds.push(id);
+            }
+        }
         primed = true;
-        return deltas;
+        return { deltas, closedIds };
     };
 }
 
-type ProxyEndpoint = { pipe: string; secret: string };
-
-/** Clash Verge starts its core with `-ext-ctl-pipe <pipe>` (Windows) or `-ext-ctl-unix <socket>` (macOS) and `-f <config>`; the secret is in that config. */
-export function parseProxyCoreCommand(commandLine: string, readConfig: (path: string) => string): ProxyEndpoint | null {
-    const pipe = /-ext-ctl-(?:pipe|unix)\s+"?([^"\s]+)"?/.exec(commandLine)?.[1];
-    const config = /-f\s+"?([^"]+?\.ya?ml)"?(?:\s|$)/.exec(commandLine)?.[1];
-    if (!pipe) return null;
-    let secret = '';
-    try { if (config) secret = /^secret:\s*['"]?([^'"\s#]*)/m.exec(readConfig(config))?.[1] ?? ''; } catch { /* no secret readable: try without */ }
-    return { pipe, secret };
+export function createConnectionTracker(accept: (connection: ProxyConnection) => boolean = () => true) {
+    const inner = createAttributedConnectionTracker(accept);
+    return (connections: ProxyConnection[]): TrafficDelta[] =>
+        inner(connections).deltas.map(({ provider, up, down }) => ({ provider, up, down }));
 }
 
-async function findProxyEndpoint(platform: NodeJS.Platform): Promise<ProxyEndpoint | null> {
-    const { stdout } = platform !== 'win32' ? await execFileAsync('/bin/ps', ['-axo', 'command='], { timeout: 15000, maxBuffer: 8 * 1024 * 1024 }) : await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-        "Get-CimInstance Win32_Process -Filter \"name='verge-mihomo.exe'\" | Select-Object -ExpandProperty CommandLine"],
-    { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true });
-    for (const line of stdout.split(/\r?\n/)) {
-        if (platform !== 'win32' && !/(^|\/)verge-mihomo\s/.test(line)) continue;
-        const endpoint = parseProxyCoreCommand(line, path => readFileSync(path, 'utf8'));
-        if (endpoint) return endpoint;
+export type ProxyEndpoint =
+    | { pipe: string; secret: string }
+    | { host: string; port: number; secret: string };
+
+function endpointKey(ep: ProxyEndpoint): string {
+    return 'pipe' in ep ? `pipe:${ep.pipe}` : `tcp:${ep.host}:${ep.port}`;
+}
+
+/**
+ * Clash Verge / standalone mihomo cores expose their controller either via CLI
+ * (`-ext-ctl-pipe <pipe>` / `-ext-ctl-unix <socket>`) OR inside `-f <config.yaml>`
+ * (`external-controller-unix:`, `external-controller-pipe:`, or `external-controller:`).
+ */
+export function parseProxyCoreCommand(commandLine: string, readConfig: (path: string) => string): ProxyEndpoint | null {
+    const cliPipe = /-ext-ctl-(?:pipe|unix)\s+"?([^"\s]+)"?/.exec(commandLine)?.[1];
+    const configPath = /-f\s+"?([^"]+?\.ya?ml)"?(?:\s|$)/.exec(commandLine)?.[1];
+    let yaml = '';
+    if (configPath) {
+        try { yaml = readConfig(configPath) ?? ''; } catch { /* unreadable config: fall back to CLI flags */ }
+    }
+    const secret = /^secret:\s*['"]?([^'"\s#]*)/m.exec(yaml)?.[1] ?? '';
+    if (cliPipe) return { pipe: cliPipe, secret };
+
+    const yamlPipe = /^external-controller-(?:unix|pipe):\s*['"]?([^'"#\r\n]+?)['"]?\s*(?:#.*)?$/m.exec(yaml)?.[1]?.trim();
+    if (yamlPipe) return { pipe: yamlPipe, secret };
+
+    const yamlTcp = /^external-controller:\s*['"]?([^'"#\r\n]+?)['"]?\s*(?:#.*)?$/m.exec(yaml)?.[1]?.trim();
+    if (yamlTcp) {
+        const m = /^(\[[^\]]+\]|[^:\s]*):(\d+)$/.exec(yamlTcp);
+        if (m) {
+            const rawHost = m[1].replace(/^\[|\]$/g, '');
+            const host = !rawHost || rawHost === '0.0.0.0' || rawHost === '::' ? '127.0.0.1' : rawHost;
+            const port = Number(m[2]);
+            if (Number.isInteger(port) && port > 0 && port <= 65535) {
+                return { host, port, secret };
+            }
+        }
     }
     return null;
 }
 
+async function findProxyEndpoints(platform: NodeJS.Platform): Promise<ProxyEndpoint[]> {
+    const { stdout } = platform !== 'win32'
+        ? await execFileAsync('/bin/ps', ['-axo', 'command='], { timeout: 15000, maxBuffer: 8 * 1024 * 1024 })
+        : await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+            "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(verge-)?mihomo\\.exe$' } | Select-Object -ExpandProperty CommandLine"],
+        { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true });
+    const found: ProxyEndpoint[] = [];
+    const seen = new Set<string>();
+    for (const line of stdout.split(/\r?\n/)) {
+        if (platform !== 'win32' && !/(^|\/)(?:verge-)?mihomo\s/.test(line)) continue;
+        const endpoint = parseProxyCoreCommand(line, path => readFileSync(path, 'utf8'));
+        if (!endpoint) continue;
+        const key = endpointKey(endpoint);
+        if (!seen.has(key)) {
+            seen.add(key);
+            found.push(endpoint);
+        }
+    }
+    return found;
+}
+
 function readProxyCore(endpoint: ProxyEndpoint, path: string): Promise<Record<string, any>> {
     return new Promise((resolve, reject) => {
-        const req = request({ socketPath: endpoint.pipe, path, timeout: 8000, headers: endpoint.secret ? { Authorization: `Bearer ${endpoint.secret}` } : {} }, res => {
+        const reqOpts = 'pipe' in endpoint
+            ? { socketPath: endpoint.pipe, path, timeout: 8000, headers: endpoint.secret ? { Authorization: `Bearer ${endpoint.secret}` } : {} }
+            : { host: endpoint.host, port: endpoint.port, path, timeout: 8000, headers: endpoint.secret ? { Authorization: `Bearer ${endpoint.secret}` } : {} };
+        const req = request(reqOpts, res => {
             let body = '';
             res.setEncoding('utf8');
             res.on('data', chunk => { body += chunk; if (body.length > 32 * 1024 * 1024) req.destroy(new Error('Connection list too large')); });
@@ -231,6 +346,133 @@ function readProxyCore(endpoint: ProxyEndpoint, path: string): Promise<Record<st
 const readConnections = async (endpoint: ProxyEndpoint) => ((await readProxyCore(endpoint, '/connections')).connections ?? []) as ProxyConnection[];
 /** With the core's virtual interface on, every flow leaves through the core and nettop only sees placeholder addresses. */
 const readCapturesAll = async (endpoint: ProxyEndpoint) => (await readProxyCore(endpoint, '/configs')).tun?.enable === true;
+
+// ---- Cross-platform socket port -> PID -> sessionId attribution -------------
+
+function normalizeEndpointAddr(raw: string): { ip: string; port: string } | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('[')) {
+        const m = /^\[([^\]]+)\]:(\d+)$/.exec(trimmed);
+        if (!m) return null;
+        return { ip: m[1].replace(/%.*$/, ''), port: m[2] };
+    }
+    const idx = trimmed.lastIndexOf(':');
+    if (idx <= 0) return null;
+    const ip = trimmed.slice(0, idx).replace(/%.*$/, '');
+    const port = trimmed.slice(idx + 1);
+    if (!/^\d+$/.test(port)) return null;
+    return { ip, port };
+}
+
+/**
+ * Parse `lsof -nP -iTCP -sTCP:ESTABLISHED -F pn` into a map of
+ * `"<localIP>:<localPort>"` and `"*:<localPort>"` -> owning PID.
+ */
+export function parseLsofEstablishedPorts(output: string): Map<string, number> {
+    const map = new Map<string, number>();
+    let currentPid = 0;
+    for (const rawLine of output.split(/\r?\n/)) {
+        if (!rawLine) continue;
+        if (rawLine.startsWith('p')) {
+            const parsed = Number(rawLine.slice(1));
+            currentPid = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+            continue;
+        }
+        if (currentPid > 0 && rawLine.startsWith('n')) {
+            const arrow = rawLine.indexOf('->');
+            if (arrow <= 1) continue;
+            const local = normalizeEndpointAddr(rawLine.slice(1, arrow));
+            if (!local) continue;
+            map.set(`${local.ip}:${local.port}`, currentPid);
+            if (!map.has(`*:${local.port}`)) map.set(`*:${local.port}`, currentPid);
+        }
+    }
+    return map;
+}
+
+/**
+ * Parse `netstat -ano -p tcp` (and `tcpv6`) into `"<localIP>:<localPort>"` and
+ * `"*:<localPort>"` -> owning PID.
+ */
+export function parseWindowsNetstatPorts(output: string): Map<string, number> {
+    const map = new Map<string, number>();
+    for (const rawLine of output.split(/\r?\n/)) {
+        const m = /^\s*TCP\s+(\S+)\s+(\S+)\s+ESTABLISHED\s+(\d+)\s*$/i.exec(rawLine);
+        if (!m) continue;
+        const pid = Number(m[3]);
+        if (!Number.isInteger(pid) || pid <= 0) continue;
+        const local = normalizeEndpointAddr(m[1]);
+        if (!local) continue;
+        map.set(`${local.ip}:${local.port}`, pid);
+        if (!map.has(`*:${local.port}`)) map.set(`*:${local.port}`, pid);
+    }
+    return map;
+}
+
+export async function sampleEstablishedPortOwners(platform: NodeJS.Platform = process.platform): Promise<Map<string, number>> {
+    if (platform === 'win32') {
+        const [v4, v6] = await Promise.all([
+            execFileAsync('netstat', ['-ano', '-p', 'tcp'], { timeout: 8000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }).then(r => r.stdout, () => ''),
+            execFileAsync('netstat', ['-ano', '-p', 'tcpv6'], { timeout: 8000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }).then(r => r.stdout, () => ''),
+        ]);
+        return parseWindowsNetstatPorts(`${v4}\n${v6}`);
+    }
+    const { stdout } = await execFileAsync('lsof', ['-nP', '-iTCP', '-sTCP:ESTABLISHED', '-F', 'pn'], {
+        timeout: 8000,
+        maxBuffer: 16 * 1024 * 1024,
+    });
+    return parseLsofEstablishedPorts(stdout);
+}
+
+export async function sampleProcessParentsMap(platform: NodeJS.Platform = process.platform): Promise<Map<number, number>> {
+    const parents = new Map<number, number>();
+    if (platform === 'win32') {
+        const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+            'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Csv -NoTypeInformation'],
+        { timeout: 15000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+        for (const line of stdout.split(/\r?\n/).slice(1)) {
+            const m = /^"?(\d+)"?,"?(\d+)"?\s*$/.exec(line.trim());
+            if (m) parents.set(Number(m[1]), Number(m[2]));
+        }
+        return parents;
+    }
+    const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid='], { timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
+    for (const line of stdout.split('\n')) {
+        const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+        if (m) parents.set(Number(m[1]), Number(m[2]));
+    }
+    return parents;
+}
+
+/** Walk `pid -> ppid` up to 64 hops until hitting a tracked session root PID. */
+export function resolveSessionIdForPid(
+    pid: number,
+    parentByPid: ReadonlyMap<number, number>,
+    rootSessionByPid: ReadonlyMap<number, string>,
+): string | null {
+    let cur = pid;
+    const visited = new Set<number>();
+    for (let depth = 0; depth < 64 && cur > 0; depth++) {
+        const hit = rootSessionByPid.get(cur);
+        if (hit) return hit;
+        if (visited.has(cur)) break;
+        visited.add(cur);
+        const parent = parentByPid.get(cur);
+        if (!parent || parent === cur) break;
+        cur = parent;
+    }
+    return null;
+}
+
+function flavorMatchesProvider(flavor: string | null | undefined, provider: AiProvider): boolean {
+    if (!flavor) return false;
+    const f = flavor.toLowerCase();
+    if (provider === 'claude') return f === 'claude';
+    if (provider === 'openai') return f === 'codex' || f === 'openai';
+    if (provider === 'antigravity') return f === 'agy' || f === 'antigravity';
+    return false;
+}
 
 // ---- the daily ledger -------------------------------------------------------
 
@@ -287,14 +529,21 @@ function writeLedgerFile(path: string, days: Record<string, AiTrafficDay>) {
 export interface AiTrafficOptions {
     file: string;
     publish: (traffic: AiTraffic) => Promise<unknown>;
+    /** Active daemon session roots for attributing real outbound flows to sessions/members. */
+    roots?: () => TrafficSessionRoot[];
+    /** Callback invoked periodically with real per-session provider byte deltas. */
+    onSessionTraffic?: (batch: SessionTrafficDelta[]) => Promise<unknown>;
     platform?: NodeJS.Platform;
     now?: () => number;
-    /** Tests supply these in place of nettop and the proxy core. */
-    startProcessSampler?: (onDelta: (delta: TrafficDelta) => void) => () => void;
+    /** Tests supply these in place of nettop, proxy core, lsof/netstat, and ps. */
+    startProcessSampler?: (onDelta: (delta: AttributedTrafficDelta) => void) => () => void;
     pollConnections?: () => Promise<ProxyConnection[]>;
     /** Whether the proxy core carries all traffic; on macOS the process sampler is then ignored. */
     proxyCapturesAll?: () => Promise<boolean>;
+    samplePortOwners?: () => Promise<Map<string, number>>;
+    sampleProcessParents?: () => Promise<Map<number, number>>;
     flushMs?: number;
+    sessionFlushMs?: number;
     pollMs?: number;
 }
 
@@ -306,7 +555,7 @@ export interface AiTrafficOptions {
  * for 88% of the bytes, and the providers' own connections are long-lived.
  */
 export const NETTOP_SAMPLES_PER_RUN = 60;
-function startNettop(onDelta: (delta: TrafficDelta) => void): () => void {
+function startNettop(onDelta: (delta: AttributedTrafficDelta) => void): () => void {
     let child: ChildProcess | null = null, stopped = false, retry: ReturnType<typeof setTimeout> | null = null;
     const addresses = createProviderAddresses();
     const resolve = async () => {
@@ -320,7 +569,7 @@ function startNettop(onDelta: (delta: TrafficDelta) => void): () => void {
     resolver.unref?.();
     const launch = () => {
         if (stopped) return;
-        const parse = createNettopParser(addresses.classify, onDelta), startedAt = Date.now();
+        const parse = createAttributedNettopParser(addresses.classify, onDelta), startedAt = Date.now();
         let settled = false;
         child = spawn('/usr/bin/nettop', ['-d', '-x', '-n', '-t', 'external', '-L', String(NETTOP_SAMPLES_PER_RUN + 1), '-s', '1',
             ...ENGINE_PROCESS_NAMES.flatMap(name => ['-p', name]), '-J', 'bytes_in,bytes_out'],
@@ -346,51 +595,234 @@ function startNettop(onDelta: (delta: TrafficDelta) => void): () => void {
 }
 
 /**
- * Sample, add up by local day, keep the ledger on disk and publish the last
- * weeks into the daemon state. Nothing here may hold up or bring down the
- * daemon: a sampler that cannot run simply records nothing.
+ * Sample, add up by local day and per-session attribution, keep the daily ledger
+ * on disk and publish both machine totals and per-session deltas. Nothing here
+ * may hold up or bring down the daemon: a sampler that cannot run simply records nothing.
  */
 export function startAiTraffic(options: AiTrafficOptions) {
-    const { file, publish, platform = process.platform, now = Date.now, flushMs = 60_000, pollMs = 10_000 } = options;
+    const {
+        file,
+        publish,
+        roots,
+        onSessionTraffic,
+        platform = process.platform,
+        now = Date.now,
+        flushMs = 60_000,
+        sessionFlushMs = 30_000,
+        pollMs = onSessionTraffic ? 5_000 : 10_000,
+    } = options;
     const ledger = createTrafficLedger(readLedgerFile(file));
-    const record = (delta: TrafficDelta) => ledger.add(delta, now());
-    let stopped = false, publishedTotal = -1, publishing = false;
+    const samplePorts = options.samplePortOwners ?? (() => sampleEstablishedPortOwners(platform));
+    const sampleParents = options.sampleProcessParents ?? (() => sampleProcessParentsMap(platform));
+
+    let stopped = false, publishedTotal = -1, publishing = false, flushingSessions = false;
     const stops: Array<() => void> = [];
+
+    const connToSession = new Map<string, string>();
+    const pendingSessionDeltas = new Map<string, SessionTrafficDelta>();
+    let cachedParents: Map<number, number> = new Map();
+    let cachedParentsAt = 0;
+
+    const queueSessionDelta = (sessionId: string, provider: AiProvider, up: number, down: number, at: number) => {
+        if (!onSessionTraffic || (up <= 0 && down <= 0)) return;
+        const key = `${sessionId}|${provider}`;
+        const prev = pendingSessionDeltas.get(key);
+        if (prev) {
+            prev.up += up;
+            prev.down += down;
+            prev.occurredAt = at;
+        } else {
+            pendingSessionDeltas.set(key, { sessionId, provider, up, down, occurredAt: at });
+        }
+    };
+
+    const getParentMap = async (forceRefresh = false): Promise<Map<number, number>> => {
+        const at = now();
+        if (!forceRefresh && cachedParents.size > 0 && at - cachedParentsAt < 15_000) {
+            return cachedParents;
+        }
+        try {
+            cachedParents = await sampleParents();
+            cachedParentsAt = at;
+        } catch {
+            // Keep prior snapshot on transient failure.
+        }
+        return cachedParents;
+    };
+
+    const attributeDeltas = async (deltas: AttributedTrafficDelta[], endpointPrefix: string) => {
+        if (!onSessionTraffic || !roots || deltas.length === 0) return;
+        const activeRoots = roots().filter(r => r.sessionId && r.pid > 0);
+        if (activeRoots.length === 0) return;
+        const rootSessionByPid = new Map<number, string>();
+        for (const r of activeRoots) rootSessionByPid.set(r.pid, r.sessionId);
+
+        const needPortLookup = deltas.some(d => {
+            const cKey = d.connectionId ? `${endpointPrefix}:${d.connectionId}` : '';
+            return !(cKey && connToSession.has(cKey)) && !d.pid && Boolean(d.sourcePort);
+        });
+        let portOwners: Map<string, number> | null = null;
+        if (needPortLookup) {
+            try { portOwners = await samplePorts(); } catch { portOwners = null; }
+        }
+
+        let parentMap: Map<number, number> | null = null;
+        let refreshedParentsThisBatch = false;
+        const resolvePid = async (pid: number): Promise<string | null> => {
+            if (rootSessionByPid.has(pid)) return rootSessionByPid.get(pid)!;
+            parentMap ??= await getParentMap(false);
+            let sid = resolveSessionIdForPid(pid, parentMap, rootSessionByPid);
+            if (!sid && !refreshedParentsThisBatch && !parentMap.has(pid)) {
+                refreshedParentsThisBatch = true;
+                parentMap = await getParentMap(true);
+                sid = resolveSessionIdForPid(pid, parentMap, rootSessionByPid);
+            }
+            return sid;
+        };
+
+        const at = now();
+        for (const d of deltas) {
+            const cKey = d.connectionId ? `${endpointPrefix}:${d.connectionId}` : '';
+            let sessionId: string | null = cKey ? (connToSession.get(cKey) ?? null) : null;
+
+            if (!sessionId && d.pid) {
+                sessionId = await resolvePid(d.pid);
+            }
+            if (!sessionId && d.sourcePort && portOwners) {
+                const ownerPid = (d.sourceIP ? portOwners.get(`${d.sourceIP}:${d.sourcePort}`) : undefined)
+                    ?? portOwners.get(`*:${d.sourcePort}`);
+                if (ownerPid) {
+                    sessionId = await resolvePid(ownerPid);
+                }
+            }
+            if (!sessionId) {
+                // Safe unambiguous single-session fallback when a short-lived socket closed
+                // before port lookup, without ever guessing across multiple sessions.
+                const matchingFlavor = activeRoots.filter(r => flavorMatchesProvider(r.flavor, d.provider));
+                if (matchingFlavor.length === 1) {
+                    sessionId = matchingFlavor[0].sessionId;
+                } else if (activeRoots.length === 1 && !activeRoots[0].flavor) {
+                    sessionId = activeRoots[0].sessionId;
+                }
+            }
+            if (sessionId) {
+                if (cKey) connToSession.set(cKey, sessionId);
+                queueSessionDelta(sessionId, d.provider, d.up, d.down, at);
+            }
+        }
+    };
+
+    const flushSessions = async () => {
+        if (!onSessionTraffic || flushingSessions || pendingSessionDeltas.size === 0) return;
+        const batch = Array.from(pendingSessionDeltas.values());
+        pendingSessionDeltas.clear();
+        flushingSessions = true;
+        try {
+            await onSessionTraffic(batch);
+        } catch {
+            // Re-queue failed deltas so transient offline periods never drop bytes.
+            for (const item of batch) {
+                queueSessionDelta(item.sessionId, item.provider, item.up, item.down, item.occurredAt);
+            }
+        } finally {
+            flushingSessions = false;
+        }
+    };
+
+    const record = (delta: TrafficDelta) => ledger.add(delta, now());
 
     // macOS behind a proxy core in virtual-interface mode: nettop sees every flow going to a placeholder
     // address (a MacBook recorded next to nothing for a day, 2026-10-09), or, without fake addresses, the
     // same bytes the core reports. Either way the core is the one source then.
     let proxyCapturesAll = false;
-    const recordSampled = (delta: TrafficDelta) => { if (!proxyCapturesAll) record(delta); };
+    const recordSampled = (delta: AttributedTrafficDelta) => {
+        if (proxyCapturesAll) return;
+        record(delta);
+        if (onSessionTraffic && roots) {
+            void attributeDeltas([delta], 'nettop');
+        }
+    };
     if (options.startProcessSampler) stops.push(options.startProcessSampler(recordSampled));
     else if (platform === 'darwin') { try { stops.push(startNettop(recordSampled)); } catch { /* no sampler, no numbers */ } }
 
-    if (options.pollConnections || platform === 'win32' || platform === 'darwin') {
-        // Windows has no process sampler and counts every program's traffic to the two providers;
+    if (options.pollConnections || platform === 'win32' || platform === 'darwin' || platform === 'linux') {
+        // Windows has no process sampler and counts every program's traffic to the providers;
         // macOS keeps to the engines, as its sampler does.
-        const track = createConnectionTracker(platform === 'darwin' ? isEngineConnection : undefined);
-        let endpoint: ProxyEndpoint | null = null, lookedAt = 0, busy = false, modeAt = 0;
+        const acceptFn = platform === 'darwin' ? isEngineConnection : undefined;
+        const trackersByEndpoint = new Map<string, ReturnType<typeof createAttributedConnectionTracker>>();
+        const getTracker = (epKey: string) => {
+            let t = trackersByEndpoint.get(epKey);
+            if (!t) {
+                t = createAttributedConnectionTracker(acceptFn);
+                trackersByEndpoint.set(epKey, t);
+            }
+            return t;
+        };
+
+        let endpoints: ProxyEndpoint[] = [], lookedAt = -Infinity, busy = false, modeAt = 0;
         const poll = async () => {
             if (stopped || busy) return;
             busy = true;
             try {
                 if (options.pollConnections) {
                     if (options.proxyCapturesAll) proxyCapturesAll = await options.proxyCapturesAll();
-                    for (const delta of track(await options.pollConnections())) record(delta);
+                    const { deltas, closedIds } = getTracker('custom')(await options.pollConnections());
+                    for (const cid of closedIds) connToSession.delete(`custom:${cid}`);
+                    for (const delta of deltas) record(delta);
+                    if (deltas.length > 0) await attributeDeltas(deltas, 'custom');
                     return;
                 }
-                // Looking the core up starts a process; do it once, and again only after a failure, at most every five minutes.
-                if (!endpoint && now() - lookedAt >= 5 * 60_000) { lookedAt = now(); endpoint = await findProxyEndpoint(platform); }
-                if (!endpoint) { proxyCapturesAll = false; return; }
-                if (platform === 'darwin' && now() - modeAt >= 60_000) { modeAt = now(); proxyCapturesAll = await readCapturesAll(endpoint); }
-                for (const delta of track(await readConnections(endpoint))) record(delta);
-            } catch { endpoint = null; proxyCapturesAll = false; modeAt = 0; }
-            finally { busy = false; }
+                // Looking the cores up starts a process; do it once, and re-discover every 5 minutes or on error.
+                if (endpoints.length === 0 && now() - lookedAt >= 5 * 60_000) {
+                    lookedAt = now();
+                    endpoints = await findProxyEndpoints(platform);
+                }
+                if (endpoints.length === 0) { proxyCapturesAll = false; return; }
+                if (platform === 'darwin' && now() - modeAt >= 60_000) {
+                    modeAt = now();
+                    let anyTun = false;
+                    for (const ep of endpoints) {
+                        try { if (await readCapturesAll(ep)) anyTun = true; } catch { /* ignore individual endpoint */ }
+                    }
+                    proxyCapturesAll = anyTun;
+                }
+                const liveEndpoints: ProxyEndpoint[] = [];
+                for (const ep of endpoints) {
+                    const epKey = endpointKey(ep);
+                    try {
+                        const { deltas, closedIds } = getTracker(epKey)(await readConnections(ep));
+                        liveEndpoints.push(ep);
+                        for (const cid of closedIds) connToSession.delete(`${epKey}:${cid}`);
+                        for (const delta of deltas) record(delta);
+                        if (deltas.length > 0) await attributeDeltas(deltas, epKey);
+                    } catch {
+                        // Drop dead endpoint so next discovery window picks up restarted cores.
+                        trackersByEndpoint.delete(epKey);
+                    }
+                }
+                endpoints = liveEndpoints;
+                if (endpoints.length === 0) {
+                    proxyCapturesAll = false;
+                    modeAt = 0;
+                }
+            } catch {
+                endpoints = [];
+                proxyCapturesAll = false;
+                modeAt = 0;
+            } finally {
+                busy = false;
+            }
         };
         void poll();
         const timer = setInterval(() => { void poll(); }, pollMs);
         timer.unref?.();
         stops.push(() => clearInterval(timer));
+    }
+
+    if (onSessionTraffic) {
+        const sessionTimer = setInterval(() => { void flushSessions(); }, sessionFlushMs);
+        sessionTimer.unref?.();
+        stops.push(() => clearInterval(sessionTimer));
     }
 
     const flush = async () => {
@@ -413,5 +845,8 @@ export function startAiTraffic(options: AiTrafficOptions) {
         clearInterval(timer);
         for (const stop of stops) stop();
         if (ledger.takeDirty()) { try { writeLedgerFile(file, ledger.days()); } catch { /* best effort on the way out */ } }
+        if (onSessionTraffic && pendingSessionDeltas.size > 0) {
+            void flushSessions();
+        }
     };
 }

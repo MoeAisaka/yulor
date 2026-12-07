@@ -1,23 +1,24 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const { rpc, resume, resolveMode, sendMessage, setModes, metadata, session, sessionMessages } = vi.hoisted(() => {
-    const metadata = {flavor:'codex', sessionCapabilities: undefined as undefined | {refresh:boolean;authentication:boolean;runtimeConfiguration:boolean}, sessionConfiguration:true, sessionConfigState:'applied', sessionConfigUpdatedAt:Date.now(), machineId:'m'};
+const { rpc, req, resume, resolveMode, sendMessage, refreshSessions, setModes, metadata, session, sessionMessages } = vi.hoisted(() => {
+    const metadata: Record<string, any> = {flavor:'codex', sessionCapabilities: undefined as undefined | {refresh:boolean;authentication:boolean;runtimeConfiguration:boolean}, sessionConfiguration:true, sessionConfigState:'applied', sessionConfigUpdatedAt:Date.now(), machineId:'m'};
     return {
-        rpc: vi.fn(), resume: vi.fn(), resolveMode: vi.fn(), sendMessage: vi.fn(), setModes: vi.fn(), metadata,
+        rpc: vi.fn(), req: vi.fn(), resume: vi.fn(), resolveMode: vi.fn(), sendMessage: vi.fn(), refreshSessions: vi.fn(() => Promise.resolve()), setModes: vi.fn(), metadata,
         sessionMessages: {s:{messages:[] as any[]}},
-        session: {id:'s', active:true, metadata},
+        session: {id:'s', active:true, thinking:false, metadata},
     };
 });
 // Mocked because the real module pulls in react-native, which vitest cannot parse.
-vi.mock('./sync', () => ({sync:{sendMessage}}));
+vi.mock('./sync', () => ({sync:{sendMessage,refreshSessions}}));
 vi.mock('./storage', () => ({storage:{getState:()=>({sessions:{s:session},machines:{},settings:{},sessionMessages})}}));
-vi.mock('./apiSocket', () => ({apiSocket:{sessionRPC:rpc}}));
+vi.mock('./apiSocket', () => ({apiSocket:{sessionRPC:rpc,request:req}}));
 vi.mock('./ops', () => ({machineResumeSession:resume,sessionSetAgentModes:setModes}));
 vi.mock('./messageMeta', () => ({resolveMessageModeMeta:resolveMode}));
-vi.mock('@/text', () => ({t:(key:string)=>key}));
+vi.mock('@/text', () => ({t:(key:string)=>key,getCurrentLanguage:()=>'zh-Hans',isChineseLanguage:()=>true}));
 import { applyPendingEngineModel, refreshSessionCli, retrySessionRefresh, switchSessionEngine } from './sessionConfiguration';
 beforeEach(()=>{
-    rpc.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();setModes.mockReset();session.active=true;
-    metadata.flavor='codex';metadata.sessionCapabilities=undefined;
+    rpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();refreshSessions.mockClear();setModes.mockReset();
+    session.active=true;session.thinking=false;
+    metadata.flavor='codex';metadata.sessionCapabilities=undefined;delete metadata.sharedDevice;
     metadata.sessionConfigState='applied';metadata.sessionConfigUpdatedAt=Date.now();
     (metadata as any).permissionMode=undefined;delete (metadata as any).modelCatalogs;sessionMessages.s.messages=[];
     resolveMode.mockReturnValue({model:'gpt-test',permissionMode:'auto'});
@@ -209,4 +210,27 @@ it('switches to Antigravity Gemini 4 on its high native variant even when an old
     rpc.mockResolvedValue({status:'queued'});
     await switchSessionEngine('s','agy','gemini-4-argon');
     expect(rpc.mock.calls[0][2]).toMatchObject({engine:'agy',model:'gemini-4-argon-high'});
+});
+
+it('routes shared-device refresh to server runtime refresh and blocks while thinking', async()=>{
+    metadata.sharedDevice={deviceId:'d1',ownerAccountId:'owner1'};
+    session.thinking=true;
+    await expect(refreshSessionCli('s')).rejects.toThrow('当前回合仍在执行中');
+    expect(req).not.toHaveBeenCalled();
+
+    session.thinking=false;
+    req.mockResolvedValue({ok:true,json:async()=>({status:'refreshing'})});
+    await expect(refreshSessionCli('s')).resolves.toEqual({status:'refreshing'});
+    expect(req).toHaveBeenCalledWith('/v1/lmc/runtime/s/refresh',expect.objectContaining({method:'POST'}));
+    expect(rpc).not.toHaveBeenCalled();
+    expect(refreshSessions).toHaveBeenCalledTimes(1);
+});
+
+it('surfaces RPC error text and accepts refreshing status on direct sessions', async()=>{
+    metadata.sessionCapabilities={refresh:true,authentication:true,runtimeConfiguration:true};
+    rpc.mockResolvedValueOnce({status:'rejected',error:'session busy'});
+    await expect(refreshSessionCli('s')).rejects.toThrow('session busy');
+
+    rpc.mockResolvedValueOnce({status:'refreshing'});
+    await expect(refreshSessionCli('s')).resolves.toEqual({status:'refreshing'});
 });
