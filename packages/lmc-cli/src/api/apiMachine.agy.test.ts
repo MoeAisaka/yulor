@@ -65,6 +65,53 @@ describe('ApiMachineClient Antigravity fork & conversations RPCs', () => {
         });
     });
 
+    it('isolates agy-fork-session HOME to shared-profiles/<accountId>/agy-home when sharedAccountId is provided', async () => {
+        const { mkdirSync, rmSync } = await import('node:fs');
+        const { join } = await import('node:path');
+        const { configuration } = await import('@/configuration');
+        const acctId = 'test_shared_fork_acct';
+        const agyHomeDir = join(configuration.lmcHomeDir, 'shared-profiles', acctId, 'agy-home');
+        mkdirSync(agyHomeDir, { recursive: true });
+        try {
+            forkAgySessionMock.mockResolvedValue({
+                type: 'success',
+                newAgyConversationId: 'agy-conv-shared-forked',
+            });
+
+            const { ApiMachineClient } = await import('./apiMachine');
+            const client = new ApiMachineClient('token', machineClient());
+            client.setRPCHandlers({
+                spawnSession: vi.fn(),
+                stopSession: vi.fn(),
+                requestShutdown: vi.fn(),
+            });
+
+            const result = await handlersFrom(client).get('machine-1:agy-fork-session')?.({
+                directory: '/tmp/shared-project',
+                agyConversationId: 'agy-conv-shared-src',
+                sharedAccountId: acctId,
+            });
+
+            expect(result).toEqual({ type: 'success', newAgyConversationId: 'agy-conv-shared-forked' });
+            expect(forkAgySessionMock).toHaveBeenCalledWith(expect.objectContaining({
+                cwd: '/tmp/shared-project',
+                agyConversationId: 'agy-conv-shared-src',
+                env: expect.objectContaining({ HOME: agyHomeDir }),
+            }));
+
+            // Path traversal or invalid account IDs are strictly rejected
+            await expect(
+                handlersFrom(client).get('machine-1:agy-fork-session')?.({
+                    directory: '/tmp/shared-project',
+                    agyConversationId: 'agy-conv-shared-src',
+                    sharedAccountId: '../host',
+                }),
+            ).rejects.toThrow('Invalid sharedAccountId');
+        } finally {
+            rmSync(join(configuration.lmcHomeDir, 'shared-profiles', acctId), { recursive: true, force: true });
+        }
+    });
+
     it('forwards resumeAgyConversationId through the spawn RPC', async () => {
         const spawnSession = vi.fn().mockResolvedValue({ type: 'success', sessionId: 'happy-agy-forked' });
 

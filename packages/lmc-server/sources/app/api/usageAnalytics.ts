@@ -379,8 +379,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
-        if (!actor?.enabled || actor.role !== 'admin') {
-            return reply.code(403).send({ error: '需要管理员权限' });
+        if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+            return reply.code(403).send({ error: '需要管理员或协管员权限' });
         }
         const { start, end } = request.body;
         const tzOffsetMinutes = request.body.tzOffsetMinutes ?? 0;

@@ -66,7 +66,9 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     const onlineLabel = t('lmc.menu.devicesOnline', { count: onlineCount });
     const handleLabel = currentAccount.username && displayName !== currentAccount.username
         ? `@${currentAccount.username}`
-        : (!showQuota && currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null);
+        : (!showQuota && currentAccount.role === 'member'
+            ? t('lmc.sharing.roleMember')
+            : (!showQuota && currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : null));
     const subtitle = isDataReady
         ? (withRings
             ? [versions.size > 1 ? versionText : null, onlineLabel]

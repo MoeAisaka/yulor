@@ -67,7 +67,16 @@ const {
     ] as any[],
     mockLanguage: { current: 'zh-Hans' as string },
     mockCurrentAccount: {
-        current: { isAdmin: true, role: 'admin' as 'admin' | 'member' | null, showQuota: true, effectivePolicy: null as any },
+        current: {
+            isAdmin: true,
+            isCoAdmin: false,
+            role: 'admin' as 'admin' | 'co_admin' | 'member' | null,
+            canManageDevices: true,
+            canManageMarketplace: true,
+            canViewTeamUsage: true,
+            showQuota: true,
+            effectivePolicy: null as any,
+        },
     },
 }));
 
@@ -358,7 +367,16 @@ describe('LmcSettingsDialog single-window navigation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mockLanguage.current = 'zh-Hans';
-        mockCurrentAccount.current = { isAdmin: true, role: 'admin', showQuota: true, effectivePolicy: null };
+        mockCurrentAccount.current = {
+            isAdmin: true,
+            isCoAdmin: false,
+            role: 'admin',
+            canManageDevices: true,
+            canManageMarketplace: true,
+            canViewTeamUsage: true,
+            showQuota: true,
+            effectivePolicy: null,
+        };
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.stubGlobal(
             'fetch',
@@ -698,7 +716,16 @@ describe('LmcSettingsDialog single-window navigation', () => {
     });
 
     it('restricts the Devices settings pane to LAN SSH only for regular members without pairing or onboarding prompts', async () => {
-        mockCurrentAccount.current = { isAdmin: false, role: 'member', showQuota: false, effectivePolicy: null };
+        mockCurrentAccount.current = {
+            isAdmin: false,
+            isCoAdmin: false,
+            role: 'member',
+            canManageDevices: false,
+            canManageMarketplace: false,
+            canViewTeamUsage: false,
+            showQuota: false,
+            effectivePolicy: null,
+        };
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
@@ -757,6 +784,37 @@ describe('LmcSettingsDialog single-window navigation', () => {
         expect(upgradeSearchTexts).not.toContain('设备');
         expect(upgradeSearchTexts).not.toContain('设备与 Agent 升级');
 
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('keeps Devices pane restricted to LAN SSH for co_admin even though co_admin can see team quota cards', async () => {
+        mockCurrentAccount.current = {
+            isAdmin: false,
+            isCoAdmin: true,
+            role: 'co_admin',
+            canManageDevices: false,
+            canManageMarketplace: true,
+            canViewTeamUsage: true,
+            showQuota: true,
+            effectivePolicy: null,
+        };
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LmcSettingsDialog, { section: 'devices', onClose: vi.fn() }));
+        });
+        const headers = tree.root
+            .findAllByProps({ accessibilityRole: 'header' })
+            .map((n: any) => n.children.join(''));
+        expect(headers).toContain('设备');
+        expect(headers).not.toContain('设备与 Agent 升级');
+        expect(tree.root.findAllByProps({ testID: 'devices-management-header' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'devices-open-setup-guide' })).toHaveLength(0);
+        const itemTitles = tree.root
+            .findByProps({ testID: 'settings-root-pane' })
+            .findAllByType('Item')
+            .map((n: any) => n.props.title);
+        expect(itemTitles).toEqual(['个人局域网设备（SSH 免密）']);
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

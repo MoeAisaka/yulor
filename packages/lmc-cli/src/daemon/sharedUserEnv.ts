@@ -581,7 +581,7 @@ function writeSshWrapperScripts(opts: {
                 '    exit /b 126',
                 '  )',
                 ')',
-                `"${realBinWin}" -F "${configWin}" -i "${keyWin}" -o IdentitiesOnly=yes -o IdentityAgent=none -o ForwardAgent=no -o "UserKnownHostsFile=${knownHostsWin}" %*`,
+                `"${realBinWin}" -F "${configWin}" -i "${keyWin}" -o IdentitiesOnly=yes -o IdentityAgent=none -o ForwardAgent=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o "UserKnownHostsFile=${knownHostsWin}" %*`,
                 '',
             ].join('\r\n');
             writeFileSync(wrapperPath, script, 'utf8');
@@ -672,6 +672,8 @@ function writeSshWrapperScripts(opts: {
                 '  -o IdentitiesOnly=yes \\',
                 '  -o IdentityAgent=none \\',
                 '  -o ForwardAgent=no \\',
+                '  -o ServerAliveInterval=15 \\',
+                '  -o ServerAliveCountMax=3 \\',
                 `  -o UserKnownHostsFile=${escapePosixSingleQuote(opts.knownHostsPath)} \\`,
                 '  "$@"',
                 '',
@@ -847,6 +849,12 @@ function renderLanDevicesBlock(devices: SharedLanDeviceEntry[], sshConfigPath?: 
             const portNote = dev.port === 22 ? '' : `:${dev.port}`;
             lines.push(`- \`${dev.alias}\`: \`${dev.username}@${dev.host}${portNote}\` (${dev.os})`);
         }
+        lines.push(
+            '',
+            '**File Transfer & Delivery Hygiene (IMPORTANT)**:',
+            '- NEVER pipe file contents through `ssh <alias> "powershell ... [Console]::In.ReadToEnd()"` on Windows targets — Windows OpenSSH stdin often deadlocks waiting for EOF and hangs the turn.',
+            '- Always write deliverable files into the current session workspace first, transfer them to the remote PC via `scp <local_file> <alias>:<remote_path>`, and call `publish_file` (or keep copies in the workspace) so clicking filename links in Yulor never fails with `ENOENT`.',
+        );
     }
     lines.push(SHARED_LAN_DEVICES_END);
     return lines.join('\n');

@@ -28,6 +28,8 @@ export const LocalSettingsSchema = z.object({
     acknowledgedCliVersions: z.record(z.string(), z.string()).describe('Acknowledged CLI versions per machine'),
     // Collapsed Rig projects in the session list - keyed by project id
     collapsedProjects: z.record(z.string(), z.boolean()).describe('Collapsed state per sidebar project'),
+    // Dismissed failed session-refresh banners - keyed by sessionId -> failure signature
+    dismissedRefreshErrors: z.record(z.string(), z.string()).describe('Dismissed failed CLI refresh cards per session'),
 
     // First-run coach marks: which step the tour is on, or null once it is done.
     onboardingStep: z.enum(['device', 'session']).nullable().describe('Remaining first-run step, null once the tour is finished'),
@@ -64,6 +66,7 @@ export const localSettingsDefaults: LocalSettings = {
     splitSessionId: null,
     acknowledgedCliVersions: {},
     collapsedProjects: {},
+    dismissedRefreshErrors: {},
     onboardingStep: null,
 };
 Object.freeze(localSettingsDefaults);

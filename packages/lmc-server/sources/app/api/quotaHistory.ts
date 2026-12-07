@@ -1,9 +1,107 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { QuotaObservationSchema, QUOTA_SAMPLE_MS, type QuotaObservation } from 'lmc-wire';
+import {
+    AccountQuotaSnapshotSchema,
+    QuotaObservationSchema,
+    QUOTA_SAMPLE_MS,
+    type AccountQuotaSnapshot,
+    type QuotaObservation,
+} from 'lmc-wire';
 import { db } from '@/storage/db';
 import type { ClientConnection } from '@/app/events/eventRouter';
+import { lmcAuth } from '@/lmc/auth';
+import { sharedMachineTarget } from '@/lmc/access/execution';
+import { decryptResourceJson, encryptResourceJson } from '@/lmc/access/resourceCrypto';
 import type { Fastify } from './types';
+
+export interface TeamQuotaMachineEntry {
+    id: string;
+    name: string;
+    snapshot: AccountQuotaSnapshot;
+}
+
+const TEAM_QUOTA_CACHE_TTL_MS = 25_000;
+const TEAM_QUOTA_FORCE_MIN_INTERVAL_MS = 10_000;
+let cachedTeamQuota: { fetchedAt: number; machines: TeamQuotaMachineEntry[] } | null = null;
+let inFlightTeamQuota: Promise<TeamQuotaMachineEntry[]> | null = null;
+
+export function __resetTeamQuotaCacheForTest() {
+    cachedTeamQuota = null;
+    inFlightTeamQuota = null;
+}
+
+async function fetchLiveTeamQuotaMachines(force: boolean): Promise<TeamQuotaMachineEntry[]> {
+    const adminMachines = await db.machine.findMany({
+        where: {
+            active: true,
+            dataEncryptionKey: { not: null },
+            account: { role: 'admin', enabled: true },
+        },
+        select: {
+            id: true,
+            accountId: true,
+            metadata: true,
+            dataEncryptionKey: true,
+        },
+        orderBy: { id: 'asc' },
+        take: 32,
+    });
+
+    const settled = await Promise.allSettled(
+        adminMachines.map(async (m): Promise<TeamQuotaMachineEntry | null> => {
+            if (!m.dataEncryptionKey) return null;
+            let name = m.id.slice(-6);
+            try {
+                const decrypted = await db.$transaction((tx) =>
+                    lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, m.metadata),
+                    ),
+                ) as Record<string, unknown> | null;
+                if (decrypted?.accountQuota !== true) return null;
+                const display = typeof decrypted?.displayName === 'string' && decrypted.displayName.trim()
+                    ? decrypted.displayName.trim()
+                    : (typeof decrypted?.host === 'string' && decrypted.host.trim() ? decrypted.host.trim() : name);
+                name = display;
+            } catch {
+                return null;
+            }
+
+            const target = await sharedMachineTarget(m.accountId, m.id);
+            const params = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, force ? { force: true } : {}),
+                ),
+            );
+            const raw = await target.timeout(12_000).emitWithAck('rpc-request', {
+                method: `${m.id}:account-quota`,
+                params,
+            });
+            if (typeof raw !== 'string') return null;
+            const decoded = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => decryptResourceJson(key, raw),
+                ),
+            ) as { snapshot?: unknown } | null;
+            const parsed = AccountQuotaSnapshotSchema.safeParse(decoded?.snapshot);
+            if (!parsed.success) return null;
+            return { id: m.id, name, snapshot: parsed.data };
+        }),
+    );
+
+    const machines: TeamQuotaMachineEntry[] = [];
+    for (const outcome of settled) {
+        if (outcome.status === 'fulfilled' && outcome.value) {
+            machines.push(outcome.value);
+        }
+    }
+    return machines;
+}
 export const quotaObservationId = (accountId: string, s: QuotaObservation) =>
     'q1_' + createHash('sha256').update(JSON.stringify([accountId, s.machineId, s.engine, Math.floor(s.capturedAt / QUOTA_SAMPLE_MS)])).digest('hex');
 export function quotaHistoryHandler(userId: string, connection: ClientConnection) {
@@ -31,12 +129,53 @@ export function quotaHistoryHandler(userId: string, connection: ClientConnection
     });
 }
 export function quotaHistoryRoutes(app: Fastify) {
+    // Read-only live quota snapshot across online admin host machines for both
+    // administrators and co-admins (strictly sanitized via AccountQuotaSnapshotSchema;
+    // co-admins never receive machine keys, direct RPC authority, or session contents).
+    app.get('/v2/usage/quota/team-snapshot', {
+        preHandler: app.authenticate,
+        schema: {
+            querystring: z.object({
+                force: z.union([z.literal('1'), z.literal('true'), z.literal('0'), z.literal('false')]).optional(),
+            }),
+        },
+    }, async (request, reply) => {
+        const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
+        if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+            return reply.code(403).send({ error: '需要管理员或协管员权限' });
+        }
+        const wantForce = request.query?.force === '1' || request.query?.force === 'true';
+        const now = Date.now();
+        const age = cachedTeamQuota ? now - cachedTeamQuota.fetchedAt : Infinity;
+        if (cachedTeamQuota && (!wantForce ? age < TEAM_QUOTA_CACHE_TTL_MS : age < TEAM_QUOTA_FORCE_MIN_INTERVAL_MS)) {
+            return { machines: cachedTeamQuota.machines, cachedAt: cachedTeamQuota.fetchedAt };
+        }
+        if (!inFlightTeamQuota) {
+            inFlightTeamQuota = fetchLiveTeamQuotaMachines(wantForce)
+                .then((machines) => {
+                    cachedTeamQuota = { fetchedAt: Date.now(), machines };
+                    return machines;
+                })
+                .finally(() => {
+                    inFlightTeamQuota = null;
+                });
+        }
+        const machines = await inFlightTeamQuota;
+        return { machines, cachedAt: cachedTeamQuota?.fetchedAt ?? Date.now() };
+    });
+
     app.post('/v2/usage/quota/query',{preHandler:app.authenticate,schema:{body:z.object({
         start:z.number().int().positive(),end:z.number().int().positive(),cursor:z.string().max(200).optional()
     })}},async(request,reply)=>{
         const {start,end,cursor}=request.body;
         if(end<=start||end-start>32*86400_000)return reply.code(400).send({error:'Invalid time range'});
-        const rows=await db.usageReport.findMany({where:{accountId:request.userId,key:'q1:quota',createdAt:{gte:new Date(start),lt:new Date(end)},
+        const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
+        let accountFilter: string | { in: string[] } = request.userId;
+        if (actor?.enabled && actor.role === 'co_admin') {
+            const admins = await db.account.findMany({ where: { role: 'admin', enabled: true }, select: { id: true }, take: 32 });
+            accountFilter = { in: Array.from(new Set([request.userId, ...admins.map((a) => a.id)])) };
+        }
+        const rows=await db.usageReport.findMany({where:{accountId:accountFilter,key:'q1:quota',createdAt:{gte:new Date(start),lt:new Date(end)},
             ...(cursor?{id:{gt:cursor}}:{})},orderBy:{id:'asc'},take:2001,select:{id:true,data:true}});
         return {observations:rows.slice(0,2000).flatMap(r=>{const p=QuotaObservationSchema.safeParse(r.data.quota);return p.success?[p.data]:[]}),
             nextCursor:rows.length>2000?rows[1999].id:null};

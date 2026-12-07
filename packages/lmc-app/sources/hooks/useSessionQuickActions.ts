@@ -20,7 +20,7 @@ import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { Modal } from '@/modal';
 import { machineResumeSession, sessionArchive, sessionSetAgentModes, forkAndSpawn, type ForkSource } from '@/sync/ops';
 import { maybeCleanupWorktree } from '@/hooks/useWorktreeCleanup';
-import { storage, useLocalSetting, useMachine, useSetting } from '@/sync/storage';
+import { storage, useLocalSetting, useMachine, useSetting, useSharedMachines } from '@/sync/storage';
 import { Machine, Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
 import { resolveMessageModeMeta, UnsupportedPermissionModeError } from '@/sync/messageMeta';
@@ -156,6 +156,15 @@ export function useSessionQuickActions(
     const sessionStatus = useSessionStatus(session);
     const machineId = session.metadata?.machineId ?? '';
     const machine = useMachine(machineId);
+    const sharedMachines = useSharedMachines({ includeOffline: true });
+    const sharedMachine = React.useMemo(
+        () => (machineId ? sharedMachines.find((m) => m.id === machineId) : undefined),
+        [machineId, sharedMachines],
+    );
+    const isSharedDeviceSession = Boolean(session.metadata?.sharedDevice);
+    const isHostOnline = machine
+        ? isMachineOnline(machine)
+        : Boolean(isSharedDeviceSession && sharedMachine?.active && sharedMachine?.canExecute);
     const devModeEnabled = useLocalSetting('devModeEnabled');
     const splitSessionId = useLocalSetting('splitSessionId');
     const lockedSessionIds = useSetting('lockedSessionIds');
@@ -185,10 +194,9 @@ export function useSessionQuickActions(
         && !session.shared
         && !isRigMetadata(session.metadata)
         && forkSource
-        && machine
-        && isMachineOnline(machine)
+        && isHostOnline
     );
-    const canDuplicate = Boolean(canFork && supportsRewindDuplicate(forkSource));
+    const canDuplicate = Boolean(canFork && machine && supportsRewindDuplicate(forkSource));
 
     const openDetails = React.useCallback(() => {
         openSessionInfo(session.id);
@@ -358,8 +366,8 @@ export function useSessionQuickActions(
                 if (limitHit) {
                     openConcurrencyLimitDialog({
                         machineId: forkSource.machineId,
-                        machineName: machine?.metadata?.displayName || machine?.metadata?.host || undefined,
-                        isSharedMachine: false,
+                        machineName: machine?.metadata?.displayName || machine?.metadata?.host || sharedMachine?.displayName || sharedMachine?.host || undefined,
+                        isSharedMachine: !machine && isSharedDeviceSession,
                         limitError: limitHit,
                         actionKind: 'create',
                         onContinue: () => { performFork(); },

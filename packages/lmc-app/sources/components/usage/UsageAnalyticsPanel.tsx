@@ -33,7 +33,7 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         sessionRoles={roles}
         machineNames={Object.fromEntries(machines.map(m => [m.id, machineDisplayName(m, m.id.slice(-6))]))}
         aiTraffic={showQuota ? machines.map(m => ({ id: m.id, name: machineDisplayName(m, m.id.slice(-6)), traffic: aiTrafficOf(m) })) : []}
-        teamBreakdown={currentAccount.isAdmin ? <TeamUserAnalyticsSection range={teamRange} refreshTick={data.updatedAt ?? 0} /> : undefined}
+        teamBreakdown={currentAccount.canViewTeamUsage ? <TeamUserAnalyticsSection range={teamRange} refreshTick={data.updatedAt ?? 0} /> : undefined}
         onSession={id => { onClose?.(); router.push(`/session/${id}`); }}
         quota={showQuota ? (renderQuota ? renderQuota(quota) : <AccountQuotaCards {...quota} columns="auto" onRefresh={quota.refresh} />) : undefined} />;
 }

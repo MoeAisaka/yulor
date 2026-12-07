@@ -136,7 +136,7 @@ export interface TeamUserUsageRow {
     accountId: string;
     username: string;
     adminNote?: string;
-    role: 'admin' | 'member';
+    role: 'admin' | 'co_admin' | 'member';
     enabled: boolean;
     totals: {
         input: number;

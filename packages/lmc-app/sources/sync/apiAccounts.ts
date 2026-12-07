@@ -26,9 +26,10 @@ export type MemberGovernancePolicyPatch = {
     promptReviewLevel?: PromptReviewLevel;
     modelPolicy?: MemberModelPolicy;
 };
+export type AccountRole = 'admin' | 'co_admin' | 'member';
 export type MemberPolicyResponse = {
     accountId: string;
-    role: 'admin' | 'member';
+    role: AccountRole;
     policy: EffectiveMemberPolicy;
 };
 export type MemberMachineGrantsResponse = {
@@ -39,7 +40,7 @@ export type LmcAccount = {
     id: string;
     username: string | null;
     adminNote?: string | null;
-    role: 'admin' | 'member';
+    role: AccountRole;
     enabled: boolean;
     accessVersion: number;
     effectivePolicy?: EffectiveMemberPolicy;

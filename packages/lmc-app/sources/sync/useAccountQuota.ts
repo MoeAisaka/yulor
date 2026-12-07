@@ -67,6 +67,32 @@ const cache = createAccountQuotaCache(async (id, force) => {
     return AccountQuotaSnapshotSchema.parse(reply?.snapshot);
 }, Date.now, webQuotaSessionStorage);
 
+const TEAM_QUOTA_REFRESH_MS = 30_000;
+let cachedTeamQuotaEntries: { scope: string; entries: MachineQuotaSourceEntry[] } | null = null;
+
+async function fetchTeamQuotaSnapshot(force: boolean): Promise<MachineQuotaSourceEntry[]> {
+    const res = await apiSocket.request(`/v2/usage/quota/team-snapshot${force ? '?force=1' : ''}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) throw new Error(`team-snapshot ${res.status}`);
+    const body = await res.json().catch(() => ({})) as {
+        machines?: Array<{ id?: unknown; name?: unknown; snapshot?: unknown }>;
+    };
+    const entries: MachineQuotaSourceEntry[] = [];
+    for (const item of Array.isArray(body.machines) ? body.machines : []) {
+        if (typeof item?.id !== 'string' || !item.id) continue;
+        const parsed = AccountQuotaSnapshotSchema.safeParse(item.snapshot);
+        if (!parsed.success) continue;
+        entries.push({
+            machineId: item.id,
+            machineName: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id.slice(0, 8),
+            snapshot: parsed.data,
+        });
+    }
+    return entries;
+}
+
 export function useAccountQuota(options?: { enabled?: boolean }) {
     const enabled = options?.enabled !== false;
     const machines = useAllMachines({ includeOffline: true });
@@ -79,7 +105,8 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
             : []),
         [enabled, machines],
     );
-    const sourceKey = sources.map(m => m.id).join(',');
+    const useTeamFallback = enabled && sources.length === 0;
+    const sourceKey = useTeamFallback ? '__team__' : sources.map(m => m.id).join(',');
     const sourceMetaRef = React.useRef(sources);
     sourceMetaRef.current = sources;
 
@@ -94,12 +121,20 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
     const [state, setState] = React.useState<{
         key: string;
         byMachine: Record<string, AccountQuotaSnapshot | null>;
+        teamEntries: MachineQuotaSourceEntry[];
         failed: boolean;
-    }>(() => ({
-        key: sourceKey,
-        byMachine: readCachedMap(sources),
-        failed: sources.length === 0,
-    }));
+    }>(() => {
+        const scope = readQuotaAccountScope();
+        const cachedTeam = useTeamFallback && scope && cachedTeamQuotaEntries?.scope === scope
+            ? cachedTeamQuotaEntries.entries
+            : [];
+        return {
+            key: sourceKey,
+            byMachine: readCachedMap(sources),
+            teamEntries: cachedTeam,
+            failed: !useTeamFallback && sources.length === 0,
+        };
+    });
     const [loading, setLoading] = React.useState(false);
     const [now, setNow] = React.useState(Date.now());
     const refreshRef = React.useRef<() => void>(() => {});
@@ -108,14 +143,53 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
         let disposed = false, busy = false;
         let retry: ReturnType<typeof setTimeout> | undefined;
         const currentSources = sourceMetaRef.current;
-        setState({ key: sourceKey, byMachine: readCachedMap(currentSources), failed: currentSources.length === 0 });
+        const scope = readQuotaAccountScope();
+        const cachedTeam = useTeamFallback && scope && cachedTeamQuotaEntries?.scope === scope
+            ? cachedTeamQuotaEntries.entries
+            : [];
+        setState({
+            key: sourceKey,
+            byMachine: readCachedMap(currentSources),
+            teamEntries: cachedTeam,
+            failed: !useTeamFallback && currentSources.length === 0,
+        });
         setLoading(false);
 
         const refresh = async (force = false) => {
             const list = sourceMetaRef.current;
-            if (list.length === 0 || busy || (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden)) return;
+            if ((!useTeamFallback && list.length === 0) || busy || (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden)) return;
             busy = true;
             if (retry) clearTimeout(retry);
+            if (useTeamFallback) {
+                setLoading(force || !cachedTeamQuotaEntries || cachedTeamQuotaEntries.scope !== readQuotaAccountScope());
+                try {
+                    const entries = await fetchTeamQuotaSnapshot(force);
+                    if (!disposed) {
+                        const curScope = readQuotaAccountScope();
+                        if (curScope) cachedTeamQuotaEntries = { scope: curScope, entries };
+                        const byMachineMap: Record<string, AccountQuotaSnapshot | null> = {};
+                        let anyRefreshing = false;
+                        for (const entry of entries) {
+                            byMachineMap[entry.machineId] = entry.snapshot;
+                            if (entry.snapshot.refreshing) anyRefreshing = true;
+                        }
+                        setState({ key: sourceKey, byMachine: byMachineMap, teamEntries: entries, failed: entries.length === 0 });
+                        if (anyRefreshing) retry = setTimeout(() => { void refresh(); }, 2_000);
+                    }
+                } catch {
+                    if (!disposed) {
+                        setState((prev) => ({
+                            ...prev,
+                            key: sourceKey,
+                            failed: prev.teamEntries.length === 0,
+                        }));
+                    }
+                } finally {
+                    busy = false;
+                    if (!disposed) { setLoading(false); setNow(Date.now()); }
+                }
+                return;
+            }
             setLoading(force || list.some(m => !cache.peek(m.id)));
             try {
                 const settled = await Promise.allSettled(list.map(m => cache.read(m.id, force)));
@@ -133,7 +207,7 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
                             nextMap[machineId] = cache.peek(machineId);
                         }
                     });
-                    setState({ key: sourceKey, byMachine: nextMap, failed: !anyOk });
+                    setState({ key: sourceKey, byMachine: nextMap, teamEntries: [], failed: !anyOk });
                     if (anyRefreshing) retry = setTimeout(() => { void refresh(); }, 2_000);
                 }
             } finally {
@@ -144,7 +218,7 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
 
         refreshRef.current = () => { void refresh(true); };
         void refresh();
-        const timer = setInterval(() => { setNow(Date.now()); void refresh(); }, 30_000);
+        const timer = setInterval(() => { setNow(Date.now()); void refresh(); }, TEAM_QUOTA_REFRESH_MS);
         const subscription = AppState.addEventListener('change', next => { if (next === 'active') void refresh(); });
         const visible = () => { if (!document.hidden) void refresh(); };
         if (Platform.OS === 'web') document.addEventListener('visibilitychange', visible);
@@ -152,7 +226,7 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
             disposed = true; clearInterval(timer); if (retry) clearTimeout(retry); subscription.remove();
             if (Platform.OS === 'web') document.removeEventListener('visibilitychange', visible);
         };
-    }, [sourceKey, readCachedMap]);
+    }, [sourceKey, readCachedMap, useTeamFallback]);
 
     const byMachine = React.useMemo(
         () => (state.key === sourceKey ? state.byMachine : readCachedMap(sources)),
@@ -160,6 +234,10 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
     );
 
     const merged = React.useMemo(() => {
+        if (useTeamFallback) {
+            const entries = state.key === sourceKey ? state.teamEntries : [];
+            return entries.length > 0 ? mergeMachineQuotaSnapshots(entries) : null;
+        }
         const entries: MachineQuotaSourceEntry[] = [];
         for (const machine of sources) {
             const snap = byMachine[machine.id];
@@ -171,7 +249,7 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
             });
         }
         return entries.length > 0 ? mergeMachineQuotaSnapshots(entries) : null;
-    }, [sources, byMachine]);
+    }, [sources, byMachine, useTeamFallback, state, sourceKey]);
 
     const fresh = React.useMemo(() => (enabled ? overlaySessionUsage(merged, sessions) : null), [enabled, merged, sessions]);
     return {
@@ -179,7 +257,7 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
         byMachine: enabled ? byMachine : {},
         failed: enabled ? state.failed : false,
         loading: enabled ? loading : false,
-        available: enabled && sources.length > 0,
+        available: enabled && (sources.length > 0 || (useTeamFallback && (state.key === sourceKey ? state.teamEntries.length > 0 : false))),
         now,
         refresh: () => { if (enabled) refreshRef.current(); },
     };

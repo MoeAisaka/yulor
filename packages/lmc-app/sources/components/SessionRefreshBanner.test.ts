@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const mock = vi.hoisted(() => ({ session: {} as any, retry: vi.fn(), cancel: vi.fn() }));
+const mock = vi.hoisted(() => ({ session: {} as any, retry: vi.fn(), cancel: vi.fn(), dismissed: {} as Record<string, string>, setDismissed: vi.fn() }));
 vi.mock('react-native', () => ({
     Platform: { OS: 'web' },
     ActivityIndicator: () => null,
@@ -19,7 +19,11 @@ vi.mock('react-native-unistyles', () => ({
     StyleSheet: { create: (fn: any) => fn() },
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
-vi.mock('@/sync/storage', () => ({ useSession: () => mock.session, useSessionMessages: () => ({ messages: [] }) }));
+vi.mock('@/sync/storage', () => ({
+    useSession: () => mock.session,
+    useSessionMessages: () => ({ messages: [] }),
+    useLocalSettingMutable: () => [mock.dismissed, (next: Record<string, string>) => { mock.dismissed = next; mock.setDismissed(next); }],
+}));
 vi.mock('@/sync/engineSwitchProgress', () => ({ latestSwitchRequest: () => null }));
 vi.mock('@/sync/sessionConfiguration', () => ({ retrySessionRefresh: mock.retry, cancelSessionRefresh: mock.cancel }));
 vi.mock('@/components/lmc/elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
@@ -40,6 +44,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     mock.retry.mockResolvedValue(undefined);
     mock.cancel.mockResolvedValue('cancelled');
+    mock.dismissed = {};
     mock.session = { metadata: { flavor: 'claude', sessionConfigState: 'error', sessionConfigRequestedAt: 10_000, sessionConfigUpdatedAt: 170_000, sessionConfigError: 'Scheduled work was preserved.' } };
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
 });
@@ -82,4 +87,46 @@ it('shows live progress and then folds only when the attempt actually fails', as
     expect(container.querySelectorAll('[data-step]')).toHaveLength(0);
     expect(button('lmc.refresh.showDetails')).not.toBeNull();
     expect(mock.retry).not.toHaveBeenCalled();
+});
+
+it('offers a dismiss/abandon action on failed refresh cards and clears stale cancel-too-late notice', async () => {
+    mock.session.metadata = {
+        ...mock.session.metadata,
+        flavor: 'agy',
+        sessionConfigState: 'queued',
+        sessionCapabilities: { cancelRefresh: true },
+    };
+    mock.cancel.mockResolvedValueOnce('too-late');
+    await render();
+    await click([...container.querySelectorAll('button')].find(b => b.textContent === 'lmc.refresh.cancel')!);
+    expect(container.textContent).toContain('lmc.engineSwitch.cancelTooLate');
+
+    // Transition to failed: stale "too-late" notice must clear, and both abandon + retry must be available.
+    mock.session.metadata = {
+        ...mock.session.metadata,
+        sessionConfigState: 'error',
+        sessionConfigUpdatedAt: 175_000,
+        sessionConfigError: 'Session identity or resume data unavailable; no process was stopped',
+    };
+    await render();
+    await click(button('lmc.refresh.showDetails'));
+    expect(container.textContent).not.toContain('lmc.engineSwitch.cancelTooLate');
+    const abandonBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'lmc.refresh.cancel');
+    const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'lmc.refresh.retry');
+    expect(abandonBtn).toBeTruthy();
+    expect(retryBtn).toBeTruthy();
+
+    await click(abandonBtn!);
+    await render();
+    expect(container.querySelector('[data-testid="session-refresh-banner"]')).toBeNull();
+
+    // A newer refresh attempt resurfaces cleanly.
+    mock.session.metadata = {
+        ...mock.session.metadata,
+        sessionConfigState: 'error',
+        sessionConfigRequestedAt: 200_000,
+        sessionConfigUpdatedAt: 210_000,
+    };
+    await render();
+    expect(container.querySelector('[data-testid="session-refresh-banner"]')).not.toBeNull();
 });

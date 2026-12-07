@@ -160,7 +160,7 @@ export function EmptyMainScreen({
     const machines = useAllMachines({ includeOffline: true });
     const sharedMachines = useSharedMachines({ includeOffline: true });
     const currentAccount = useCurrentLmcAccount();
-    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
+    const canManageDevices = currentAccount.canManageDevices;
     const zh = isChineseLanguage(getCurrentLanguage());
     const machineChoices = React.useMemo(() => collectMachineChoices(machines), [machines]);
     const hasOnlineMachines = machineChoices.some((machine) => machine.online) || sharedMachines.some((machine) => machine.active);

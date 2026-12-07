@@ -74,6 +74,7 @@ model Account {
 enum LmcAccountRole {
   admin
   member
+  co_admin
 }
 
 model LmcAccessLock {

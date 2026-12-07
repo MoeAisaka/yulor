@@ -51,7 +51,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     const colors = lmcColors(theme);
     const settingsNav = useSettingsNavigation();
     const currentAccount = useCurrentLmcAccount();
-    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
+    const canManageDevices = currentAccount.canManageDevices;
     const canManageHostNetwork = canManageDevices;
     const zh = isChineseLanguage(getCurrentLanguage());
     const buttonTextNoWrap = Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : undefined;

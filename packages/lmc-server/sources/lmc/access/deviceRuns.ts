@@ -661,6 +661,11 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         : undefined;
                     const resolvedFastMode = launch.fastMode === true || decryptedMeta.fastMode === true;
                     const provenance = transferProvenanceStore.getForTarget(sessionId, run.accountId);
+                    const hasNativeResumeId = (
+                        (run.engine === 'agy' && typeof decryptedMeta.agyConversationId === 'string' && decryptedMeta.agyConversationId.trim().length > 0)
+                        || (run.engine === 'codex' && typeof decryptedMeta.codexThreadId === 'string' && decryptedMeta.codexThreadId.trim().length > 0)
+                        || (run.engine === 'claude' && typeof decryptedMeta.claudeSessionId === 'string' && decryptedMeta.claudeSessionId.trim().length > 0)
+                    );
                     return SharedRuntimeSchema.parse({
                         sessionId,
                         machineId: run.machineId,
@@ -675,7 +680,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         token,
                         key: Buffer.from(key).toString('base64'),
                         publicKey: await lmcAuth.resourcePublicKey(tx, run.accountId),
-                        resume: session.seq > 0,
+                        resume: session.seq > 0 || hasNativeResumeId,
                         seq: session.seq,
                         metadata: decryptedMeta,
                         ...(provenance ? {
@@ -812,6 +817,270 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
 
             await dispatchSharedDeviceRun(sessionId, { refresh: true });
             return { status: 'queued', type: 'success', sessionId };
+        });
+        // Server-mediated Fork (and Side Chat) for members' own sessions running on shared devices:
+        // verifies ownership & machine/engine authorization, invokes the host daemon's native
+        // fork RPC (agy-fork-session / codex-fork-thread / claude-fork-session), creates a new
+        // isolated shared-device session with lineage metadata, and dispatches it on the host.
+        scope.post('/v1/lmc/runtime/:id/fork', { bodyLimit: 4096 }, async req => {
+            const actor = await identity(req.headers.authorization, 'web');
+            const { id: sourceSessionId } = idSchema.parse(req.params);
+            const body = z.object({
+                forkedFromMessageId: z.string().min(1).max(191).optional(),
+                isSideChat: z.boolean().optional(),
+                cutAfterUuid: z.string().min(1).max(191).optional(),
+                cutAfterItemId: z.string().min(1).max(191).optional(),
+            }).strict().optional().parse(req.body ?? {});
+
+            const prep = await accessTransaction(async tx => {
+                const sourceSession = await tx.session.findUnique({
+                    where: { id: sourceSessionId },
+                    select: { id: true, accountId: true, metadata: true, dataEncryptionKey: true },
+                });
+                if (!sourceSession || sourceSession.accountId !== actor.userId) {
+                    throw new AccessError(404, 'not_found', '仅支持分叉您自己的会话');
+                }
+                if (!sourceSession.dataEncryptionKey) {
+                    throw new AccessError(409, 'legacy_key', '旧会话密钥版本暂不支持分叉');
+                }
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId: sourceSessionId } });
+                if (!run || run.accountId !== actor.userId) {
+                    throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                }
+                const access = await requireMachineExecution(tx, actor.userId, run.machineId, run.engine);
+                if (access.machine.accountId !== run.hostOwnerId) {
+                    throw new AccessError(409, 'device_changed', '设备归属已变化');
+                }
+                if (!access.machine.dataEncryptionKey) {
+                    throw new AccessError(409, 'legacy_key', '宿主机密钥版本不支持共享分叉');
+                }
+                const sourceMeta = await lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: actor.userId, ownerKey: sourceSession.dataEncryptionKey, keyMode: 'sealed' },
+                    key => decryptResourceJson(key, sourceSession.metadata),
+                ) as Record<string, unknown> | null;
+                const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
+                if (!directory) {
+                    throw new AccessError(409, 'fork_metadata_missing', '原会话缺少工作目录信息，无法分叉');
+                }
+                const sharedAccountIdField = actor.userId !== access.machine.accountId ? { sharedAccountId: actor.userId } : {};
+                let rpcMethod: string;
+                let rpcPayload: Record<string, unknown>;
+                if (run.engine === 'agy') {
+                    const agyConversationId = typeof sourceMeta?.agyConversationId === 'string' ? sourceMeta.agyConversationId.trim() : '';
+                    if (!agyConversationId) throw new AccessError(409, 'fork_metadata_missing', '原 Antigravity 会话尚未建立可分叉上下文，请先发送一条消息后再试');
+                    rpcMethod = `${run.machineId}:agy-fork-session`;
+                    rpcPayload = { directory, agyConversationId, ...sharedAccountIdField };
+                } else if (run.engine === 'codex') {
+                    const codexThreadId = typeof sourceMeta?.codexThreadId === 'string' ? sourceMeta.codexThreadId.trim() : '';
+                    if (!codexThreadId) throw new AccessError(409, 'fork_metadata_missing', '原 Codex 会话尚未建立可分叉线程，请先发送一条消息后再试');
+                    rpcMethod = body?.cutAfterItemId ? `${run.machineId}:codex-duplicate-thread` : `${run.machineId}:codex-fork-thread`;
+                    rpcPayload = body?.cutAfterItemId
+                        ? { directory, codexThreadId, cutAfterItemId: body.cutAfterItemId, ...sharedAccountIdField }
+                        : { directory, codexThreadId, ...sharedAccountIdField };
+                } else {
+                    const claudeSessionId = typeof sourceMeta?.claudeSessionId === 'string' ? sourceMeta.claudeSessionId.trim() : '';
+                    if (!claudeSessionId) throw new AccessError(409, 'fork_metadata_missing', '原 Claude 会话尚未建立可分叉上下文，请先发送一条消息后再试');
+                    rpcMethod = body?.cutAfterUuid ? `${run.machineId}:claude-duplicate-session` : `${run.machineId}:claude-fork-session`;
+                    rpcPayload = body?.cutAfterUuid
+                        ? { directory, claudeSessionId, cutAfterUuid: body.cutAfterUuid, ...sharedAccountIdField }
+                        : { directory, claudeSessionId, ...sharedAccountIdField };
+                }
+                const encryptedParams = await lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey, keyMode: 'sealed' },
+                    key => encryptResourceJson(key, rpcPayload),
+                );
+                return {
+                    run,
+                    machine: {
+                        id: access.machine.id,
+                        accountId: access.machine.accountId,
+                        dataEncryptionKey: access.machine.dataEncryptionKey,
+                    },
+                    policyVersion: access.version,
+                    sourceMeta: sourceMeta ?? {},
+                    rpcMethod,
+                    encryptedParams,
+                };
+            });
+
+            const hostSocket = await sharedMachineTarget(prep.machine.accountId, prep.machine.id);
+            let rawFork: unknown;
+            try {
+                rawFork = await hostSocket.timeout(60_000).emitWithAck('rpc-request', {
+                    method: prep.rpcMethod,
+                    params: prep.encryptedParams,
+                });
+            } catch {
+                throw new AccessError(504, 'fork_timeout', '宿主机分叉会话响应超时，请稍后重试');
+            }
+            if (typeof rawFork !== 'string') {
+                throw new AccessError(409, 'fork_unsupported', '宿主机 Agent 版本较旧或离线，暂不支持分叉会话');
+            }
+            const forkDecoded = await db.$transaction(tx => lmcAuth.withResourceKey(
+                tx,
+                { accountId: prep.machine.accountId, ownerKey: prep.machine.dataEncryptionKey, keyMode: 'sealed' },
+                key => decryptResourceJson(key, rawFork as string),
+            )) as Record<string, unknown> | null;
+            if (!forkDecoded || forkDecoded.type !== 'success') {
+                const rawErr = typeof (forkDecoded?.errorMessage ?? forkDecoded?.error) === 'string'
+                    ? String(forkDecoded?.errorMessage ?? forkDecoded?.error).trim().slice(0, 300)
+                    : '宿主机未能完成会话分叉，请确认原会话上下文仍存在';
+                throw new AccessError(409, 'fork_failed', rawErr);
+            }
+
+            const newAgyConversationId = typeof forkDecoded.newAgyConversationId === 'string' && forkDecoded.newAgyConversationId.trim()
+                ? forkDecoded.newAgyConversationId.trim()
+                : undefined;
+            const newCodexThreadId = typeof forkDecoded.newCodexThreadId === 'string' && forkDecoded.newCodexThreadId.trim()
+                ? forkDecoded.newCodexThreadId.trim()
+                : undefined;
+            const newClaudeSessionId = typeof forkDecoded.newClaudeSessionId === 'string' && forkDecoded.newClaudeSessionId.trim()
+                ? forkDecoded.newClaudeSessionId.trim()
+                : undefined;
+            if (
+                (prep.run.engine === 'agy' && !newAgyConversationId)
+                || (prep.run.engine === 'codex' && !newCodexThreadId)
+                || (prep.run.engine === 'claude' && !newClaudeSessionId)
+            ) {
+                throw new AccessError(502, 'fork_invalid_response', '宿主机返回了无效的分叉会话标识');
+            }
+
+            const created = await accessTransaction(async tx => {
+                const access = await requireMachineExecution(tx, actor.userId, prep.run.machineId, prep.run.engine);
+                const key = new Uint8Array(randomBytes(32));
+                try {
+                    const srcLaunch = (prep.sourceMeta.sharedLaunch && typeof prep.sourceMeta.sharedLaunch === 'object' && !Array.isArray(prep.sourceMeta.sharedLaunch))
+                        ? prep.sourceMeta.sharedLaunch as Record<string, unknown>
+                        : {};
+                    const sharedLaunch: Record<string, unknown> = {
+                        ...(typeof srcLaunch.project === 'string' && srcLaunch.project.trim() ? { project: srcLaunch.project.trim() } : {}),
+                        ...(typeof srcLaunch.worktreeSubdir === 'string' && srcLaunch.worktreeSubdir.trim() ? { worktreeSubdir: srcLaunch.worktreeSubdir.trim() } : {}),
+                        ...(typeof prep.sourceMeta.modelMode === 'string' && prep.sourceMeta.modelMode.trim()
+                            ? { modelMode: prep.sourceMeta.modelMode.trim() }
+                            : (typeof srcLaunch.modelMode === 'string' && srcLaunch.modelMode.trim() ? { modelMode: srcLaunch.modelMode.trim() } : {})),
+                        ...(typeof prep.sourceMeta.effortLevel === 'string' && prep.sourceMeta.effortLevel.trim()
+                            ? { effortLevel: prep.sourceMeta.effortLevel.trim() }
+                            : (typeof srcLaunch.effortLevel === 'string' && srcLaunch.effortLevel.trim() ? { effortLevel: srcLaunch.effortLevel.trim() } : {})),
+                        ...(typeof prep.sourceMeta.permissionMode === 'string' && SHARED_PERMISSION_MODE_SET.has(prep.sourceMeta.permissionMode)
+                            ? { permissionMode: prep.sourceMeta.permissionMode }
+                            : (typeof srcLaunch.permissionMode === 'string' && SHARED_PERMISSION_MODE_SET.has(srcLaunch.permissionMode) ? { permissionMode: srcLaunch.permissionMode } : {})),
+                        ...(prep.sourceMeta.fastMode === true || srcLaunch.fastMode === true ? { fastMode: true } : {}),
+                    };
+                    const metadata: Record<string, unknown> = {
+                        flavor: prep.run.engine,
+                        machineId: prep.run.machineId,
+                        sharedDevice: true,
+                        parentSessionId: sourceSessionId,
+                        ...(body?.forkedFromMessageId ? { forkedFromMessageId: body.forkedFromMessageId } : {}),
+                        ...(body?.isSideChat ? { isSideChat: true } : {}),
+                        ...(newAgyConversationId ? { agyConversationId: newAgyConversationId } : {}),
+                        ...(newCodexThreadId ? { codexThreadId: newCodexThreadId } : {}),
+                        ...(newClaudeSessionId ? { claudeSessionId: newClaudeSessionId } : {}),
+                        ...(Object.keys(sharedLaunch).length > 0 ? { sharedLaunch } : {}),
+                    };
+                    const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, actor.userId, key));
+                    const session = await tx.session.create({
+                        data: {
+                            accountId: actor.userId,
+                            tag: randomUUID(),
+                            metadata: encryptResourceJson(key, metadata),
+                            metadataVersion: 1,
+                            dataEncryptionKey: ownerWrappedKey,
+                            active: false,
+                        },
+                    });
+                    await tx.lmcDeviceRun.create({
+                        data: {
+                            sessionId: session.id,
+                            accountId: actor.userId,
+                            machineId: prep.run.machineId,
+                            hostOwnerId: access.machine.accountId,
+                            engine: prep.run.engine,
+                            requestId: randomUUID(),
+                            launchId: randomUUID(),
+                            policyVersion: access.version,
+                        },
+                    });
+                    await tx.lmcAccessAudit.create({
+                        data: {
+                            actorId: actor.userId,
+                            kind: 'session',
+                            targetId: session.id,
+                            action: 'device.session.fork',
+                            after: { sourceSessionId, machineId: prep.run.machineId, engine: prep.run.engine, isSideChat: Boolean(body?.isSideChat) },
+                        },
+                    });
+                    // Auto-grant collaboration strictly to full administrators & host owner (never co_admin).
+                    const autoCollabActions = ['read', 'send', 'stop', 'approve', 'configure'];
+                    const autoReadRecipients: string[] = [];
+                    if (access.machine.accountId !== actor.userId) {
+                        const candidates = await tx.account.findMany({
+                            where: {
+                                enabled: true,
+                                id: { not: actor.userId },
+                                OR: [{ role: 'admin' }, { id: access.machine.accountId }],
+                            },
+                            select: { id: true },
+                        });
+                        const envelopes: Array<{ accountId: string; keyEnvelope: Uint8Array<ArrayBuffer> }> = [];
+                        for (const recipient of candidates) {
+                            try {
+                                const wrapped = await lmcAuth.rewrapResourceKey(
+                                    tx,
+                                    { accountId: actor.userId, ownerKey: ownerWrappedKey, keyMode: 'sealed' },
+                                    recipient.id,
+                                );
+                                envelopes.push({ accountId: recipient.id, keyEnvelope: new Uint8Array(wrapped) });
+                            } catch {
+                                // Skip keyless recipients.
+                            }
+                        }
+                        if (envelopes.length > 0) {
+                            const policy = await tx.lmcResourcePolicy.create({
+                                data: {
+                                    kind: 'session',
+                                    resourceId: session.id,
+                                    ownerAccountId: actor.userId,
+                                    version: 1,
+                                    adminManaged: false,
+                                },
+                            });
+                            for (const item of envelopes) {
+                                await tx.lmcResourceGrant.create({
+                                    data: {
+                                        policyId: policy.id,
+                                        accountId: item.accountId,
+                                        actions: autoCollabActions,
+                                        keyEnvelope: item.keyEnvelope,
+                                    },
+                                });
+                                autoReadRecipients.push(item.accountId);
+                            }
+                        }
+                    }
+                    return { id: session.id, autoReadRecipients };
+                } finally { key.fill(0); }
+            });
+
+            try {
+                await dispatchSharedDeviceRun(created.id);
+            } catch (error) {
+                const cleaned = await cleanupFailedFreshSharedSession(created.id);
+                if (!cleaned && created.autoReadRecipients.length > 0) {
+                    const affected = Array.from(new Set([actor.userId, ...created.autoReadRecipients]));
+                    sharingChanges.emit('change', { kind: 'session', resourceId: created.id, accountIds: affected });
+                    notifySessionAccessChanged(created.id, created.autoReadRecipients);
+                }
+                throw error;
+            }
+            if (created.autoReadRecipients.length > 0) {
+                const affected = Array.from(new Set([actor.userId, ...created.autoReadRecipients]));
+                sharingChanges.emit('change', { kind: 'session', resourceId: created.id, accountIds: affected });
+                notifySessionAccessChanged(created.id, created.autoReadRecipients);
+            }
+            return { type: 'success', sessionId: created.id };
         });
         scope.post('/v1/lmc/runtime/:id/start', { bodyLimit: 2 * 1024 * 1024 }, async req => {
             const runtime = await identity(req.headers.authorization, 'session');

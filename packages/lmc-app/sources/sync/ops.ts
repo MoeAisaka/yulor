@@ -1631,6 +1631,54 @@ export async function forkAndSpawn(
     source: ForkSource,
     opts: ForkOptions = {},
 ): Promise<SpawnSessionResult> {
+    if (storage.getState().sessions[source.sessionId]?.metadata?.sharedDevice) {
+        try {
+            const payload: Record<string, unknown> = {
+                ...(opts.forkedFromMessageId ? { forkedFromMessageId: opts.forkedFromMessageId } : {}),
+                ...(opts.isSideChat ? { isSideChat: true } : {}),
+                ...(opts.cutAfterUuid ? { cutAfterUuid: opts.cutAfterUuid } : {}),
+                ...(opts.cutAfterItemId ? { cutAfterItemId: opts.cutAfterItemId } : {}),
+            };
+            const response = await apiSocket.request(
+                `/v1/lmc/runtime/${encodeURIComponent(source.sessionId)}/fork`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                    signal: AbortSignal.timeout(120_000),
+                },
+            );
+            const result = await response.json().catch(() => ({})) as Record<string, unknown>;
+            if (!response.ok || result?.type !== 'success' || typeof result?.sessionId !== 'string') {
+                const errorCode = typeof result?.code === 'string' ? result.code : undefined;
+                const rawErrorMessage = typeof result?.error === 'string'
+                    ? result.error
+                    : (typeof result?.errorMessage === 'string' ? result.errorMessage : undefined);
+                const concurrency = result?.concurrency && typeof result.concurrency === 'object'
+                    ? result.concurrency as { scope?: 'account' | 'owner' | 'machine'; current?: number; limit?: number }
+                    : undefined;
+                return {
+                    type: 'error',
+                    errorMessage: translateLmcServerMessage(rawErrorMessage, errorCode) || 'Failed to fork session',
+                    ...(errorCode ? { errorCode } : {}),
+                    ...(rawErrorMessage ? { rawErrorMessage } : {}),
+                    ...(concurrency ? { concurrency } : {}),
+                };
+            }
+            try {
+                await sync.refreshSessions();
+            } catch {
+                // Refresh is best-effort; broadcast sync will still hydrate.
+            }
+            return { type: 'success', sessionId: result.sessionId };
+        } catch (error) {
+            return {
+                type: 'error',
+                errorMessage: error instanceof Error ? error.message : 'Failed to fork session',
+            };
+        }
+    }
+
     if (source.kind === 'agy') {
         const forkResult = await agyForkSession({
             machineId: source.machineId,

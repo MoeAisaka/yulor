@@ -160,7 +160,7 @@ export function LmcSettingsDialog({
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const currentAccount = useCurrentLmcAccount();
-    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
+    const canManageDevices = currentAccount.canManageDevices;
     const preferredLanguage = useSetting('preferredLanguage');
     const activeLanguage = typeof preferredLanguage === 'string' && preferredLanguage in SUPPORTED_LANGUAGES
         ? preferredLanguage

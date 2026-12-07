@@ -4,7 +4,7 @@ import { ActivityIndicator, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
-import { useSession, useSessionMessages } from '@/sync/storage';
+import { useLocalSettingMutable, useSession, useSessionMessages } from '@/sync/storage';
 import { engineSwitchProgress, latestSwitchRequest } from '@/sync/engineSwitchProgress';
 import { cancelSessionRefresh, retrySessionRefresh } from '@/sync/sessionConfiguration';
 import { sessionRefreshSteps, type RefreshStep, type RefreshSteps } from '@/sync/sessionRefreshSteps';
@@ -34,6 +34,7 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
     const session = useSession(sessionId);
     const { theme } = useUnistyles();
     const [now, setNow] = React.useState(Date.now);
+    const [dismissedRefreshErrors, setDismissedRefreshErrors] = useLocalSettingMutable('dismissedRefreshErrors');
     const meta = session?.metadata;
     const state = meta?.sessionConfigState;
 
@@ -63,7 +64,26 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
         return () => clearInterval(timer);
     }, [ticking, meta?.sessionConfigState, meta?.sessionConfigUpdatedAt]);
 
-    if (!meta || switchOwnsRefresh || steps.phase === 'idle') return null;
+    const failureSignature = meta
+        ? `${meta.sessionConfigUpdatedAt ?? ''}:${meta.sessionConfigRequestedAt ?? ''}:${meta.sessionConfigError ?? ''}`
+        : '';
+    const isDismissedFailure = steps.phase === 'failed'
+        && Boolean(failureSignature)
+        && dismissedRefreshErrors?.[sessionId] === failureSignature;
+
+    const dismissFailure = React.useCallback(() => {
+        if (!failureSignature) return;
+        const next: Record<string, string> = { ...(dismissedRefreshErrors ?? {}), [sessionId]: failureSignature };
+        const keys = Object.keys(next);
+        if (keys.length > 200) {
+            for (const oldKey of keys.slice(0, keys.length - 200)) {
+                delete next[oldKey];
+            }
+        }
+        setDismissedRefreshErrors(next);
+    }, [dismissedRefreshErrors, failureSignature, sessionId, setDismissedRefreshErrors]);
+
+    if (!meta || switchOwnsRefresh || steps.phase === 'idle' || isDismissedFailure) return null;
     const frame = { width: '100%' as const, maxWidth: maxWidth as any, minHeight, justifyContent: minHeight ? 'center' as const : undefined, backgroundColor: theme.colors.surface, borderRadius: 16, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 1) };
     if (steps.phase === 'complete') {
         return (
@@ -75,15 +95,16 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
             </View>
         );
     }
-    return <RefreshCard key={`${sessionId}:${meta.sessionConfigRequestedAt ?? ''}`} sessionId={sessionId} steps={steps} frame={frame} engine={meta.flavor === 'claude' || meta.flavor === 'codex' ? ENGINE_NAMES[meta.flavor] : (meta.flavor ?? '')} host={meta.host ?? null} />;
+    return <RefreshCard key={`${sessionId}:${meta.sessionConfigRequestedAt ?? ''}`} sessionId={sessionId} steps={steps} frame={frame} engine={meta.flavor === 'claude' || meta.flavor === 'codex' ? ENGINE_NAMES[meta.flavor] : (meta.flavor ?? '')} host={meta.host ?? null} onDismiss={dismissFailure} />;
 }
 
-function RefreshCard({ sessionId, steps, frame, engine, host }: {
+function RefreshCard({ sessionId, steps, frame, engine, host, onDismiss }: {
     sessionId: string;
     steps: Extract<RefreshSteps, { phase: 'running' | 'failed' }>;
     frame: object;
     engine: string;
     host: string | null;
+    onDismiss: () => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -92,6 +113,11 @@ function RefreshCard({ sessionId, steps, frame, engine, host }: {
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const [confirmStop, setConfirmStop] = React.useState(false);
     const failed = steps.phase === 'failed';
+    // Clear any in-flight cancellation notice (e.g., "too late to cancel") when
+    // the refresh transitions to failed so stale copy never lingers in red.
+    React.useEffect(() => {
+        setNotice('');
+    }, [steps.phase]);
     // Claude's own background work is what stands in the way. The card then
     // offers the two ways through instead of a retry that would hit it again.
     const heldByWork = steps.backgroundWork !== null;
@@ -123,18 +149,28 @@ function RefreshCard({ sessionId, steps, frame, engine, host }: {
     if (failed && !detailsOpen) {
         return (
             <View testID="session-refresh-banner" accessibilityLiveRegion="polite" style={[styles.card, frame, styles.compactCard]}>
-                <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.refresh.showDetails')} accessibilityState={{ expanded: false }}
-                    onPress={() => setDetailsOpen(true)} style={[{ borderRadius: 8 }, styles.compactSummary]}>
-                    <Ionicons name="alert-circle-outline" size={18} color={theme.colors.status.error} />
-                    <View style={styles.summaryText}>
-                        <Text style={[styles.engine, { color: theme.colors.text }]} numberOfLines={1}>{engine} · {t('lmc.refresh.failedShort')}</Text>
-                        <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-                            {steps.stalled ? t('lmc.refresh.stalled') : steps.error || t('lmc.refresh.failedUnknown')}
-                        </Text>
-                    </View>
-                    <Text style={[styles.elapsed, { color: theme.colors.textSecondary }]}>{formatElapsed(steps.elapsedMs)}</Text>
-                    <Ionicons name="chevron-down" size={16} color={theme.colors.textSecondary} />
-                </Pressable>
+                <View style={styles.compactRow}>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.refresh.showDetails')} accessibilityState={{ expanded: false }}
+                        onPress={() => setDetailsOpen(true)} style={[{ borderRadius: 8, flex: 1 }, styles.compactSummary]}>
+                        <Ionicons name="alert-circle-outline" size={18} color={theme.colors.status.error} />
+                        <View style={styles.summaryText}>
+                            <Text style={[styles.engine, { color: theme.colors.text }]} numberOfLines={1}>{engine} · {t('lmc.refresh.failedShort')}</Text>
+                            <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                                {steps.stalled ? t('lmc.refresh.stalled') : steps.error || t('lmc.refresh.failedUnknown')}
+                            </Text>
+                        </View>
+                        <Text style={[styles.elapsed, { color: theme.colors.textSecondary }]}>{formatElapsed(steps.elapsedMs)}</Text>
+                        <Ionicons name="chevron-down" size={16} color={theme.colors.textSecondary} />
+                    </Pressable>
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('lmc.refresh.cancel')}
+                        onPress={onDismiss}
+                        style={({ pressed }) => [styles.compactDismiss, { opacity: pressed ? 0.65 : 1 }]}
+                    >
+                        <Ionicons name="close" size={16} color={theme.colors.textSecondary} />
+                    </Pressable>
+                </View>
             </View>
         );
     }
@@ -191,6 +227,11 @@ function RefreshCard({ sessionId, steps, frame, engine, host }: {
                             {busy === 'cancel' ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : <Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{t('lmc.refresh.cancel')}</Text>}
                         </Pressable>
                     )}
+                    {failed && (
+                        <Pressable accessibilityRole="button" disabled={busy !== null} onPress={onDismiss} style={({ pressed }) => [styles.secondary, { borderColor: colors.border, opacity: busy ? 0.6 : pressed ? 0.7 : 1 }]}>
+                            <Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{t('lmc.refresh.cancel')}</Text>
+                        </Pressable>
+                    )}
                     {failed && heldByWork && (
                         <Pressable accessibilityRole="button" disabled={busy !== null} onPress={() => retry('wait')} style={({ pressed }) => [styles.secondary, { borderColor: colors.border, opacity: busy ? 0.6 : pressed ? 0.7 : 1 }]}>
                             {busy === 'wait' ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : <Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{t('lmc.refresh.waitForWork')}</Text>}
@@ -242,7 +283,9 @@ function describeDetail(step: RefreshStep): string | null {
 const styles = StyleSheet.create(() => ({
     card: { padding: 16, gap: 4 },
     compactCard: { minHeight: 0, paddingVertical: 8, paddingHorizontal: 12 },
+    compactRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     compactSummary: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10 },
+    compactDismiss: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     summaryText: { flex: 1, minWidth: 0, gap: 2 },
     collapse: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
     completeCard: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12 },

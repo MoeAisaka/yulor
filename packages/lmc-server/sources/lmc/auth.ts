@@ -30,7 +30,7 @@ authRevocations.setMaxListeners(0); // One bounded subscription per live socket;
 export const PERMANENT_LOGIN_EXPIRES_AT = new Date('9999-12-31T23:59:59.000Z');
 
 /** Expensive password work happens before the short permission transaction. */
-export async function prepareLmcAccount(username: string, password: string, opts?: { role?: 'admin' | 'member' }) {
+export async function prepareLmcAccount(username: string, password: string, opts?: { role?: 'admin' | 'co_admin' | 'member' }) {
     if (!/^[\p{L}\p{N}_-]{3,64}$/u.test(username) || password.length < 12 || password.length > 256) throw new Error('Invalid username or password');
     const salt = randomBytes(16).toString('hex'), key = await derive(password, salt), secret = randomBytes(32);
     const publicKey = Buffer.from(nacl.sign.keyPair.fromSeed(secret).publicKey).toString('hex');
@@ -86,7 +86,7 @@ export const lmcAuth = {
         try { return rewrapFileKey(ownerSecret, recipientSecret, file.ownerKey, file.keyMode); }
         finally { ownerSecret.fill(0); recipientSecret.fill(0); }
     },
-    async createAccount(username: string, password: string, opts?: { role?: 'admin' | 'member' }) {
+    async createAccount(username: string, password: string, opts?: { role?: 'admin' | 'co_admin' | 'member' }) {
         return db.$transaction(await prepareLmcAccount(username, password, opts));
     },
     /**

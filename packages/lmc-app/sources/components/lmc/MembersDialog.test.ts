@@ -82,9 +82,11 @@ vi.mock('@/text', () => ({
             'lmc.sharing.meBadge': '当前账号',
             'lmc.sharing.disabledBadge': '已停用',
             'lmc.sharing.roleAdmin': '管理员',
+            'lmc.sharing.roleCoAdmin': '协管员',
             'lmc.sharing.roleMember': '成员',
             'lmc.sharing.sharedResources': '共享资源',
             'lmc.sharing.makeMember': '设为成员',
+            'lmc.sharing.makeCoAdmin': '设为协管员',
             'lmc.sharing.makeAdmin': '设为管理员',
             'lmc.sharing.disable': '停用',
             'lmc.sharing.enable': '恢复',
@@ -149,6 +151,7 @@ describe('accountRequest & MembersDialog', () => {
             token?: string;
         }> = [];
         let memberNote: string | null = null;
+        let memberRole: 'member' | 'co_admin' | 'admin' = 'member';
 
         const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
             const path = url.replace('https://yulor.example.com/', '');
@@ -170,8 +173,18 @@ describe('accountRequest & MembersDialog', () => {
                     json: async () => ({
                         accounts: [
                             { id: 'u-admin', username: 'Alice', adminNote: null, role: 'admin', enabled: true, accessVersion: 1 },
-                            { id: 'u-member', username: 'candidate-web-check', adminNote: memberNote, role: 'member', enabled: false, accessVersion: 2 },
+                            { id: 'u-member', username: 'candidate-web-check', adminNote: memberNote, role: memberRole, enabled: false, accessVersion: 2 },
                         ],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/accounts/u-member' && method === 'PATCH') {
+                const payload = JSON.parse(String(init?.body ?? '{}'));
+                memberRole = payload.role ?? memberRole;
+                return {
+                    ok: true,
+                    json: async () => ({
+                        account: { id: 'u-member', username: 'candidate-web-check', adminNote: memberNote, role: memberRole, enabled: payload.enabled ?? false, accessVersion: 3 },
                     }),
                 };
             }
@@ -227,16 +240,26 @@ describe('accountRequest & MembersDialog', () => {
             expect(textContent()).toContain('已停用');
             expect(textContent()).toContain('暂无邀请记录');
 
-            // Sole enabled admin's "设为成员" is disabled to prevent self-lockout, while member's "设为管理员" is enabled
+            // Sole enabled admin's role demotions are disabled to prevent self-lockout,
+            // while member's 3-way selector allows promoting to co_admin or admin.
             const buttons = () => tree.root.findAllByType('Pressable');
             const findButton = (label: string) =>
                 buttons().find((b: any) =>
                     b.findAllByType('Text').some((tNode: any) => tNode.children.join('') === label),
                 );
 
-            expect(findButton('设为成员')?.props.disabled).toBe(true);
-            expect(findButton('设为管理员')?.props.disabled).toBe(false);
+            expect(tree.root.findByProps({ testID: 'member-role-u-admin-member' }).props.disabled).toBe(true);
+            expect(tree.root.findByProps({ testID: 'member-role-u-admin-co_admin' }).props.disabled).toBe(true);
+            expect(tree.root.findByProps({ testID: 'member-role-u-member-co_admin' }).props.disabled).toBe(false);
+            expect(tree.root.findByProps({ testID: 'member-role-u-member-admin' }).props.disabled).toBe(false);
             expect(findButton('恢复')?.props.disabled).toBe(false);
+
+            // Promote member to co_admin via the 3-way inline selector
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-role-u-member-co_admin' }).props.onPress();
+            });
+            expect(memberRole).toBe('co_admin');
+            expect(textContent()).toContain('协管员');
 
             // Click "邀请成员"
             await act(async () => {

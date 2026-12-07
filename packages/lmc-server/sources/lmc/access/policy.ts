@@ -1,5 +1,20 @@
-export type AccountRole = 'admin' | 'member';
+export type AccountRole = 'admin' | 'co_admin' | 'member';
 export type Actor = { id: string; role: AccountRole; enabled: boolean };
+
+/** Full system administrator (account governance, device ownership, session sharing oversight). */
+export function isFullAdmin(role: AccountRole | string | null | undefined): boolean {
+    return role === 'admin';
+}
+
+/** Can manage team Marketplace capabilities (MCP, Skills, Workflows, Pinned Contexts) and configure members. */
+export function canManageTeamCapabilities(role: AccountRole | string | null | undefined): boolean {
+    return role === 'admin' || role === 'co_admin';
+}
+
+/** Can view aggregate team usage analytics and read-only quota cards (never other users' session contents). */
+export function canViewTeamAnalytics(role: AccountRole | string | null | undefined): boolean {
+    return role === 'admin' || role === 'co_admin';
+}
 export type ResourceKind = 'session' | 'machine' | 'project' | 'file' | 'provider' | 'tool' | 'memory';
 export const SHARED_MACHINE_ENGINES = ['agy', 'codex', 'claude'] as const;
 export type SharedMachineEngine = (typeof SHARED_MACHINE_ENGINES)[number];

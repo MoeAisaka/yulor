@@ -43,12 +43,43 @@ import {
     AgyForkUnsupportedError,
     forkAgySession,
 } from '@/agy/agySessionFork';
+import { existsSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 import {
     runAgyConversationsMaintenance,
     type AgyConversationsRequest,
 } from '@/agy/agyConversations';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_SHARED_ACCOUNT_ID_RE = /^[\w-]{1,191}$/;
+
+function resolveSharedAccountForkProfileDir(
+    rawSharedAccountId: unknown,
+    engineSubdir: 'agy-home' | 'codex-home' | 'claude-home',
+): string | undefined {
+    if (rawSharedAccountId === undefined || rawSharedAccountId === null || rawSharedAccountId === '') {
+        return undefined;
+    }
+    if (
+        typeof rawSharedAccountId !== 'string'
+        || !SAFE_SHARED_ACCOUNT_ID_RE.test(rawSharedAccountId)
+        || rawSharedAccountId === '__owner__'
+        || (rawSharedAccountId.startsWith('__') && rawSharedAccountId.endsWith('__'))
+    ) {
+        throw new Error('Invalid sharedAccountId');
+    }
+    const profilesRoot = resolve(join(configuration.lmcHomeDir, 'shared-profiles'));
+    const profileDir = resolve(join(profilesRoot, rawSharedAccountId, engineSubdir));
+    const rel = relative(profilesRoot, profileDir);
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new Error('Invalid shared profile path');
+    }
+    if (!existsSync(profileDir)) {
+        throw new Error('Shared account conversation profile not found on this machine');
+    }
+    return profileDir;
+}
 
 interface ServerToDaemonEvents {
     update: (data: Update) => void;
@@ -124,8 +155,11 @@ function requireNonEmptyString(value: unknown, name: string): string {
     return value;
 }
 
-async function withCodexAppServerClient<T>(handler: (client: CodexAppServerClient) => Promise<T>): Promise<T> {
-    const client = new CodexAppServerClient();
+async function withCodexAppServerClient<T>(
+    handler: (client: CodexAppServerClient) => Promise<T>,
+    isolationOptions?: { extraEnv?: Record<string, string> },
+): Promise<T> {
+    const client = new CodexAppServerClient(undefined, undefined, undefined, undefined, isolationOptions);
     await client.connect();
     try {
         return await handler(client);
@@ -253,15 +287,16 @@ export class ApiMachineClient {
         // `resumeClaudeSessionId` set so `claude --resume <newUuid>`
         // continues the conversation.
         this.rpcHandlerManager.registerHandler('claude-fork-session', async (params: any) => {
-            const { directory, claudeSessionId } = params || {};
+            const { directory, claudeSessionId, sharedAccountId } = params || {};
             if (typeof directory !== 'string' || directory.length === 0) {
                 throw new Error('directory is required');
             }
             if (typeof claudeSessionId !== 'string' || !UUID_RE.test(claudeSessionId)) {
                 throw new Error('claudeSessionId must be a valid UUID');
             }
+            const claudeHomeOverride = resolveSharedAccountForkProfileDir(sharedAccountId, 'claude-home');
             try {
-                const newClaudeSessionId = await claudeForkSession(getProjectPath(directory), claudeSessionId);
+                const newClaudeSessionId = await claudeForkSession(getProjectPath(directory, claudeHomeOverride), claudeSessionId);
                 return { type: 'success', newClaudeSessionId };
             } catch (error) {
                 if (error instanceof ForkSourceMissingError) {
@@ -295,7 +330,7 @@ export class ApiMachineClient {
         });
 
         this.rpcHandlerManager.registerHandler('claude-duplicate-session', async (params: any) => {
-            const { directory, claudeSessionId, cutAfterUuid } = params || {};
+            const { directory, claudeSessionId, cutAfterUuid, sharedAccountId } = params || {};
             if (typeof directory !== 'string' || directory.length === 0) {
                 throw new Error('directory is required');
             }
@@ -305,9 +340,10 @@ export class ApiMachineClient {
             if (typeof cutAfterUuid !== 'string' || !UUID_RE.test(cutAfterUuid)) {
                 throw new Error('cutAfterUuid must be a valid UUID');
             }
+            const claudeHomeOverride = resolveSharedAccountForkProfileDir(sharedAccountId, 'claude-home');
             try {
                 const newClaudeSessionId = await claudeForkAndTruncateSession(
-                    getProjectPath(directory),
+                    getProjectPath(directory, claudeHomeOverride),
                     claudeSessionId,
                     cutAfterUuid,
                 );
@@ -328,11 +364,15 @@ export class ApiMachineClient {
         this.rpcHandlerManager.registerHandler('codex-fork-thread', async (params: any) => {
             const directory = requireNonEmptyString(params?.directory, 'directory');
             const codexThreadId = requireNonEmptyString(params?.codexThreadId, 'codexThreadId');
+            const codexHomeOverride = resolveSharedAccountForkProfileDir(params?.sharedAccountId, 'codex-home');
 
-            const result = await withCodexAppServerClient((client) => forkCodexThread(client, {
-                threadId: codexThreadId,
-                cwd: directory,
-            }));
+            const result = await withCodexAppServerClient(
+                (client) => forkCodexThread(client, {
+                    threadId: codexThreadId,
+                    cwd: directory,
+                }),
+                codexHomeOverride ? { extraEnv: { CODEX_HOME: codexHomeOverride } } : undefined,
+            );
             return result;
         });
 
@@ -355,13 +395,17 @@ export class ApiMachineClient {
             const directory = requireNonEmptyString(params?.directory, 'directory');
             const codexThreadId = requireNonEmptyString(params?.codexThreadId, 'codexThreadId');
             const cutAfterItemId = requireNonEmptyString(params?.cutAfterItemId, 'cutAfterItemId');
+            const codexHomeOverride = resolveSharedAccountForkProfileDir(params?.sharedAccountId, 'codex-home');
 
             try {
-                return await withCodexAppServerClient((client) => forkCodexThread(client, {
-                    threadId: codexThreadId,
-                    cwd: directory,
-                    cutAfterItemId,
-                }));
+                return await withCodexAppServerClient(
+                    (client) => forkCodexThread(client, {
+                        threadId: codexThreadId,
+                        cwd: directory,
+                        cutAfterItemId,
+                    }),
+                    codexHomeOverride ? { extraEnv: { CODEX_HOME: codexHomeOverride } } : undefined,
+                );
             } catch (error) {
                 if (error instanceof CodexForkRewindPointNotFoundError) {
                     throw new Error(
@@ -375,11 +419,20 @@ export class ApiMachineClient {
         this.rpcHandlerManager.registerHandler('agy-fork-session', async (params: any) => {
             const directory = requireNonEmptyString(params?.directory, 'directory');
             const agyConversationId = requireNonEmptyString(params?.agyConversationId, 'agyConversationId');
+            const agyHomeOverride = resolveSharedAccountForkProfileDir(params?.sharedAccountId, 'agy-home');
+            const env = agyHomeOverride
+                ? {
+                    ...sanitizeSessionEnvironment(process.env),
+                    HOME: agyHomeOverride,
+                    ...(process.platform === 'win32' ? { USERPROFILE: agyHomeOverride } : {}),
+                }
+                : undefined;
 
             try {
                 return await forkAgySession({
                     cwd: directory,
                     agyConversationId,
+                    ...(env ? { env } : {}),
                 });
             } catch (error) {
                 if (error instanceof AgyForkSourceMissingError || error instanceof AgyForkUnsupportedError) {

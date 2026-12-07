@@ -47,7 +47,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
     const profile = useProfile();
     const machines = useAllMachines({ includeOffline: true });
     const currentAccount = useCurrentLmcAccount();
-    const canManageDevices = currentAccount.isAdmin || currentAccount.showQuota;
+    const canManageDevices = currentAccount.canManageDevices;
 
     const subtitles: Record<LmcSettingsSection, string | undefined> = {
         general: t('lmc.settings.generalSubtitle'),

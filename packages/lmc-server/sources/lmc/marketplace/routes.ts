@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { AccessError, type AccountRole } from '../access/policy';
+import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { marketplaceStore } from './store';
 import {
     buildPromptSuggestions,
@@ -114,16 +114,36 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         };
 
         /**
-         * Admin governance accepts browser ('web') and host-owner Agent ('device')
-         * credentials — strictly rejects shared-device 'session' tokens and any
-         * non-admin account.
+         * Marketplace governance accepts browser ('web') and host-owner Agent ('device')
+         * credentials for both full administrators ('admin') and co-admins ('co_admin') —
+         * strictly rejects shared-device 'session' tokens and regular 'member' accounts.
          */
-        const requireAdminActor = async (req: FastifyRequest) => {
+        const requireMarketplaceManager = async (req: FastifyRequest) => {
             const actor = await requireAuth(req, ['web', 'device']);
-            if (actor.role !== 'admin') {
-                throw new AccessError(403, 'admin_required', '需要管理员权限');
+            if (!canManageTeamCapabilities(actor.role)) {
+                throw new AccessError(403, 'admin_required', '需要管理员或协管员权限');
             }
             return actor;
+        };
+
+        /**
+         * Co-admins may configure regular members and other co-admins, but may never
+         * modify full administrator accounts or grant host-level admin-grant capabilities
+         * (such as host desktop control) to prevent indirect session/host escalation.
+         */
+        const assertCanManageTargetMember = (
+            actor: { role: AccountRole },
+            target: { role: AccountRole },
+            itemId?: string,
+        ) => {
+            if (actor.role !== 'admin') {
+                if (target.role === 'admin') {
+                    throw new AccessError(403, 'admin_required', '协管员不可修改管理员账号的托管能力或凭据');
+                }
+                if (itemId && marketplaceStore.requiresFullAdminGrant(itemId)) {
+                    throw new AccessError(403, 'admin_required', '宿主机桌面控制仅限管理员授权');
+                }
+            }
         };
 
         // ── Member & Admin Sanitized Marketplace APIs (Zero plaintext secrets) ──
@@ -200,17 +220,23 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return optimizePrompt(input);
         });
 
-        // ── Admin Team Catalog & Policy APIs ──────────────────────────────────
+        // ── Admin & Co-Admin Team Catalog & Policy APIs ──────────────────────
 
         scope.get('/v1/lmc/marketplace/admin/members', async (req) => {
-            await requireAdminActor(req);
-            const members = deps.listTeamAccounts ? await deps.listTeamAccounts() : [];
+            const actor = await requireMarketplaceManager(req);
+            const allMembers = deps.listTeamAccounts ? await deps.listTeamAccounts() : [];
+            const members = actor.role === 'admin'
+                ? allMembers
+                : allMembers.filter((m) => m.role !== 'admin');
             return { members };
         });
 
         scope.put('/v1/lmc/marketplace/admin/items/:id/policy', { bodyLimit: 4096 }, async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
+            if (actor.role !== 'admin' && marketplaceStore.requiresFullAdminGrant(id)) {
+                throw new AccessError(403, 'admin_required', '宿主机桌面控制策略仅限管理员修改');
+            }
             const { policy } = parse(AdminPolicyPatchSchema, req.body);
             const result = marketplaceStore.setAdminItemPolicy(id, policy);
             await deps.onAdminMutation?.({
@@ -222,7 +248,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.post('/v1/lmc/marketplace/admin/items', { bodyLimit: 128 * 1024 }, async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const input = parse(CustomItemInputSchema, req.body);
             const created = marketplaceStore.createAdminCatalogItem(actor.id, input);
             await deps.onAdminMutation?.({
@@ -234,7 +260,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.patch('/v1/lmc/marketplace/admin/items/:id', { bodyLimit: 128 * 1024 }, async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
             marketplaceStore.updateAdminCatalogItem(id, patch);
@@ -247,7 +273,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.delete('/v1/lmc/marketplace/admin/items/:id', async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             marketplaceStore.deleteAdminCatalogItem(id);
             await deps.onAdminMutation?.({
@@ -258,21 +284,23 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return { success: true };
         });
 
-        // ── Admin Per-Member Managed Secrets & Managed Capabilities ──────────
+        // ── Admin & Co-Admin Per-Member Managed Secrets & Managed Capabilities ──
 
         scope.get('/v1/lmc/accounts/:id/marketplace-managed', async (req) => {
-            await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id: targetId } = parse(memberParamsSchema, req.params);
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            assertCanManageTargetMember(actor, target);
             return marketplaceStore.getMemberManagedState(target.id);
         });
 
         scope.put('/v1/lmc/accounts/:id/marketplace-managed/items/:itemId', { bodyLimit: 64 * 1024 }, async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id: targetId, itemId } = parse(memberItemParamsSchema, req.params);
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            assertCanManageTargetMember(actor, target, itemId);
             const patch = parse(ManagedItemOverridePatchSchema, req.body ?? {});
             const item = marketplaceStore.setMemberManagedItem(actor.id, target.id, itemId, patch);
             await deps.onAdminMutation?.({
@@ -285,10 +313,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.delete('/v1/lmc/accounts/:id/marketplace-managed/items/:itemId', async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id: targetId, itemId } = parse(memberItemParamsSchema, req.params);
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            assertCanManageTargetMember(actor, target, itemId);
             const removed = marketplaceStore.deleteMemberManagedItem(target.id, itemId);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
@@ -300,10 +329,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.put('/v1/lmc/accounts/:id/marketplace-managed/secrets/:key', { bodyLimit: 32 * 1024 }, async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id: targetId, key } = parse(memberSecretParamsSchema, req.params);
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            assertCanManageTargetMember(actor, target);
             const body = parse(ManagedSecretUpsertSchema, req.body ?? {});
             const secret = marketplaceStore.upsertMemberManagedSecret(actor.id, target.id, key, body);
             await deps.onAdminMutation?.({
@@ -316,10 +346,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.delete('/v1/lmc/accounts/:id/marketplace-managed/secrets/:key', async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id: targetId, key } = parse(memberSecretParamsSchema, req.params);
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            assertCanManageTargetMember(actor, target);
             const removed = marketplaceStore.deleteMemberManagedSecret(target.id, key);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
@@ -331,10 +362,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.delete('/v1/lmc/accounts/:id/marketplace-managed/all', async (req) => {
-            const actor = await requireAdminActor(req);
+            const actor = await requireMarketplaceManager(req);
             const { id: targetId } = parse(memberParamsSchema, req.params);
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
+            assertCanManageTargetMember(actor, target);
             const result = marketplaceStore.wipeAllMemberManaged(target.id);
             await deps.onAdminMutation?.({
                 actorId: actor.id,

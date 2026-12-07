@@ -15,12 +15,14 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
     const ORIGIN = 'https://yulor.example.test';
     const TOKENS: Record<string, { userId: string; kind: string }> = {
         'admin-web-token': { userId: 'acct_admin', kind: 'web' },
+        'coadmin-web-token': { userId: 'acct_coadmin', kind: 'web' },
         'member-web-token': { userId: 'acct_member', kind: 'web' },
         'member-session-token': { userId: 'acct_member', kind: 'session' },
         'admin-device-token': { userId: 'acct_admin', kind: 'device' },
     };
-    const ACCOUNTS: Record<string, { id: string; role: 'admin' | 'member'; enabled: boolean }> = {
+    const ACCOUNTS: Record<string, { id: string; role: 'admin' | 'co_admin' | 'member'; enabled: boolean }> = {
         acct_admin: { id: 'acct_admin', role: 'admin', enabled: true },
+        acct_coadmin: { id: 'acct_coadmin', role: 'co_admin', enabled: true },
         acct_member: { id: 'acct_member', role: 'member', enabled: true },
     };
 
@@ -46,6 +48,7 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
             listTeamAccounts: async () => [
                 { id: 'acct_admin', username: 'owner', role: 'admin', enabled: true, createdAt: 1700000000000 },
+                { id: 'acct_coadmin', username: 'lead', role: 'co_admin', enabled: true, createdAt: 1700000000500 },
                 { id: 'acct_member', username: 'alice', role: 'member', enabled: true, createdAt: 1700000001000 },
             ],
         });
@@ -733,8 +736,8 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             headers: { authorization: 'Bearer admin-device-token' },
         });
         expect(membersRes.statusCode).toBe(200);
-        expect(membersRes.json().members).toHaveLength(2);
-        expect(membersRes.json().members[1]).toMatchObject({ id: 'acct_member', username: 'alice', role: 'member' });
+        expect(membersRes.json().members).toHaveLength(3);
+        expect(membersRes.json().members[2]).toMatchObject({ id: 'acct_member', username: 'alice', role: 'member' });
 
         // Admin device token can set policy and grant yulor-desktop to a member
         expect((await app.inject({
@@ -771,6 +774,74 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
                 payload: { enabled: true },
             })).statusCode).toBe(403);
         }
+
+        await app.close();
+    });
+
+    it('allows co_admin to manage team catalog & non-admin member capabilities while blocking admin-account tampering and host desktop grants', async () => {
+        const app = buildApp();
+
+        // Co-admin gets isAdmin=true in Marketplace view so Admin Mode & member config are available
+        const viewRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace',
+            headers: { authorization: 'Bearer coadmin-web-token' },
+        });
+        expect(viewRes.statusCode).toBe(200);
+        expect(viewRes.json().isAdmin).toBe(true);
+
+        // Co-admin's member picker strictly excludes full admin accounts
+        const membersRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace/admin/members',
+            headers: { authorization: 'Bearer coadmin-web-token' },
+        });
+        expect(membersRes.statusCode).toBe(200);
+        const ids = membersRes.json().members.map((m: any) => m.id);
+        expect(ids).toContain('acct_member');
+        expect(ids).not.toContain('acct_admin');
+
+        // Co-admin CAN update standard team policies (MCP/Skills/Workflows/Contexts) and configure members
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/ctx-mysql-ddl-spec/policy',
+            headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+            payload: { policy: 'default_on' },
+        })).statusCode).toBe(200);
+
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/dingtalk-docs',
+            headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+            payload: { enabled: true, config: { url: 'https://mcp-gw.dingtalk.com/server/co-admin-configured' } },
+        })).statusCode).toBe(200);
+
+        // Co-admin CANNOT read or modify a full admin account's managed capabilities or secrets
+        expect((await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/accounts/acct_admin/marketplace-managed',
+            headers: { authorization: 'Bearer coadmin-web-token' },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_admin/marketplace-managed/items/dingtalk-docs',
+            headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+            payload: { enabled: true },
+        })).statusCode).toBe(403);
+
+        // Co-admin CANNOT change host desktop control (requiresAdminGrant) team policy or grant it to members
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/yulor-desktop/policy',
+            headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+            payload: { policy: 'default_on' },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/yulor-desktop',
+            headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+            payload: { enabled: true },
+        })).statusCode).toBe(403);
 
         await app.close();
     });

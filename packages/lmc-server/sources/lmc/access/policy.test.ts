@@ -5,13 +5,16 @@ import {
     canExecuteMachine,
     canExecuteMachineEngine,
     canManage,
+    canManageTeamCapabilities,
+    canViewTeamAnalytics,
+    isFullAdmin,
     resolveAllowedMachineEngines,
     validateAccountChange,
     validatePolicyChange,
     type Actor,
     type Policy,
 } from './policy';
-const owner: Actor = { id: 'a', role: 'member', enabled: true }, member: Actor = { id: 'b', role: 'member', enabled: true }, admin: Actor = { id: 'm', role: 'admin', enabled: true };
+const owner: Actor = { id: 'a', role: 'member', enabled: true }, member: Actor = { id: 'b', role: 'member', enabled: true }, coAdmin: Actor = { id: 'c', role: 'co_admin', enabled: true }, admin: Actor = { id: 'm', role: 'admin', enabled: true };
 const policy: Policy = { ownerAccountId: 'a', version: 4, adminManaged: false, grants: [{ accountId: 'b', actions: ['read'] }] };
 describe('unified resource permissions', () => {
     it('distinguishes management from content access', () => {
@@ -96,5 +99,26 @@ describe('unified resource permissions', () => {
             detectedAt: 123456,
         });
         expect(buildSharedMachineCliAvailability(hostAvail, null, ['read'], [])).toBeUndefined();
+    });
+
+    it('grants co_admin marketplace/analytics capabilities while strictly blocking session/resource/account admin access', () => {
+        expect(isFullAdmin('admin')).toBe(true);
+        expect(isFullAdmin('co_admin')).toBe(false);
+        expect(canManageTeamCapabilities('admin')).toBe(true);
+        expect(canManageTeamCapabilities('co_admin')).toBe(true);
+        expect(canManageTeamCapabilities('member')).toBe(false);
+        expect(canViewTeamAnalytics('admin')).toBe(true);
+        expect(canViewTeamAnalytics('co_admin')).toBe(true);
+        expect(canViewTeamAnalytics('member')).toBe(false);
+
+        // Co-admin CANNOT read or manage other members' or admin's sessions/resources
+        expect(canAccess(coAdmin, policy, 'read')).toBe(false);
+        expect(canManage(coAdmin, policy)).toBe(false);
+        expect(() => validatePolicyChange(coAdmin, policy, { ...policy, grants: [] }, 'session')).toThrow();
+        // Co-admin CANNOT alter account roles or enable/disable accounts
+        expect(() => validateAccountChange(coAdmin, member, { role: 'admin', enabled: true }, 1)).toThrow();
+        // Full admin CAN promote/demote a member to co_admin while protecting the sole active admin
+        expect(() => validateAccountChange(admin, member, { role: 'co_admin', enabled: true }, 1)).not.toThrow();
+        expect(() => validateAccountChange(admin, admin, { role: 'co_admin', enabled: true }, 1)).toThrow();
     });
 });

@@ -4,6 +4,7 @@ import {
     accountMe,
     listManagedResources,
     type AccountDirectoryItem,
+    type AccountRole,
     type EffectiveMemberPolicy,
 } from './apiAccounts';
 import { sync } from './sync';
@@ -14,8 +15,9 @@ export interface AdminSharingOverviewState {
     loaded: boolean;
     accountId: string | null;
     accountUsername: string | null;
-    accountRole: 'admin' | 'member' | null;
+    accountRole: AccountRole | null;
     isAdmin: boolean;
+    isCoAdmin: boolean;
     effectivePolicy: EffectiveMemberPolicy | null;
     hasOtherAccounts: boolean;
     memberNameById: Record<string, string>;
@@ -29,6 +31,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     accountUsername: null,
     accountRole: null,
     isAdmin: false,
+    isCoAdmin: false,
     effectivePolicy: null,
     hasOtherAccounts: false,
     memberNameById: {},
@@ -125,6 +128,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             accountUsername: me.username?.trim() || null,
             accountRole: me.role,
             isAdmin: me.role === 'admin',
+            isCoAdmin: me.role === 'co_admin',
             effectivePolicy: me.effectivePolicy ?? null,
             hasOtherAccounts,
             memberNameById,
@@ -234,15 +238,26 @@ export function useAdminSharingOverview(sessionCountKey: number): AdminSharingOv
 
 export function useCurrentLmcAccount() {
     const overview = useAdminSharingOverview(0);
-    // Single-account centers (no /v1/lmc/accounts/me -> accountId === null) retain owner quota views.
-    // Multi-account centers expose quota cards strictly to administrators.
-    const showQuota = overview.loaded ? (overview.accountId === null || overview.isAdmin) : false;
+    // Single-account centers (no /v1/lmc/accounts/me -> accountId === null) retain owner views.
+    // Multi-account centers expose:
+    // - full host/device/account management strictly to full administrators ('admin'),
+    // - team Marketplace governance, team usage analytics, and read-only quota cards to both 'admin' and 'co_admin'.
+    const isSingleAccount = overview.loaded && overview.accountId === null;
+    const isCoAdmin = overview.accountRole === 'co_admin';
+    const canManageDevices = overview.loaded ? (isSingleAccount || overview.isAdmin) : false;
+    const canManageMarketplace = overview.loaded ? (isSingleAccount || overview.isAdmin || isCoAdmin) : false;
+    const canViewTeamUsage = overview.loaded ? (overview.isAdmin || isCoAdmin) : false;
+    const showQuota = overview.loaded ? (isSingleAccount || overview.isAdmin || isCoAdmin) : false;
     return {
         loaded: overview.loaded,
         accountId: overview.accountId,
         username: overview.accountUsername,
         role: overview.accountRole,
         isAdmin: overview.isAdmin,
+        isCoAdmin,
+        canManageDevices,
+        canManageMarketplace,
+        canViewTeamUsage,
         effectivePolicy: overview.effectivePolicy,
         showQuota,
     };

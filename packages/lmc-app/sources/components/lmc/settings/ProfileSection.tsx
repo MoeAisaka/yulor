@@ -31,7 +31,7 @@ export function ProfileSection({
     serverUrl,
 }: {
     username?: string;
-    role?: 'admin' | 'member';
+    role?: 'admin' | 'co_admin' | 'member';
     serverUrl?: string;
 } = {}) {
     const { theme } = useUnistyles();
@@ -109,9 +109,11 @@ export function ProfileSection({
     const resolvedName = displayName || username || t('lmc.profile.noName');
     const roleLabel = role === 'admin'
         ? t('lmc.sharing.roleAdmin')
-        : role === 'member'
-            ? t('lmc.sharing.roleMember')
-            : null;
+        : role === 'co_admin'
+            ? t('lmc.sharing.roleCoAdmin')
+            : role === 'member'
+                ? t('lmc.sharing.roleMember')
+                : null;
     const chipBorder = theme.dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.10)';
     const chipBg = theme.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.03)';
 

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { AccessError, type AccountRole } from '../access/policy';
+import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
 import {
     interpolateSecretTemplates,
@@ -1132,9 +1132,14 @@ export const marketplaceStore = {
         };
     },
 
+    requiresFullAdminGrant(itemId: string): boolean {
+        const builtin = BUILTIN_MARKETPLACE_CATALOG.find((b) => b.id === itemId);
+        return Boolean(builtin?.requiresAdminGrant);
+    },
+
     getView(accountId: string, role: AccountRole): MarketplaceViewResponse {
         const state = readState();
-        const isAdmin = role === 'admin';
+        const isAdmin = canManageTeamCapabilities(role);
         const acct = state.accounts[accountId];
         const entries = collectCatalogEntriesForAccount(state, accountId, isAdmin);
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
@@ -1374,7 +1379,7 @@ export const marketplaceStore = {
         }
         const state = readState();
         const acct = ensureAccount(state, accountId);
-        const entries = collectCatalogEntriesForAccount(state, accountId, role === 'admin');
+        const entries = collectCatalogEntriesForAccount(state, accountId, canManageTeamCapabilities(role));
         const entry = entries.find((e) => e.id === itemId);
         if (!entry) throw new AccessError(404, 'not_found', '能力市场中不存在该项目');
         if (entry.policy === 'disabled') {
@@ -1982,7 +1987,7 @@ export const marketplaceStore = {
     } {
         const state = readState();
         const acct = state.accounts[accountId];
-        const entries = collectCatalogEntriesForAccount(state, accountId, role === 'admin')
+        const entries = collectCatalogEntriesForAccount(state, accountId, canManageTeamCapabilities(role))
             .filter((e) => e.kind === 'workflow' && e.policy !== 'disabled');
         const normalized = itemIdOrSlug.replace(/^\/+/, '').trim();
         const entry = entries.find(

@@ -216,14 +216,34 @@ export function TeamUserAnalyticsSection({
                                             paddingVertical: 1.5,
                                             borderRadius: 999,
                                             borderWidth: 1,
-                                            borderColor: user.role === 'admin' ? colors.brand : colors.border,
+                                            borderColor: user.role === 'admin'
+                                                ? colors.brand
+                                                : user.role === 'co_admin'
+                                                    ? (theme.dark ? 'rgba(74,222,128,0.45)' : 'rgba(22,163,74,0.35)')
+                                                    : colors.border,
                                             backgroundColor: user.role === 'admin'
                                                 ? (theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.08)')
-                                                : 'transparent',
+                                                : user.role === 'co_admin'
+                                                    ? (theme.dark ? 'rgba(22,163,74,0.22)' : 'rgba(22,163,74,0.1)')
+                                                    : 'transparent',
                                         }}
                                     >
-                                        <Text style={{ fontSize: 10.5, fontWeight: '600', color: user.role === 'admin' ? colors.brandInk : theme.colors.textSecondary }}>
-                                            {user.role === 'admin' ? t('lmc.sharing.roleAdmin') : t('lmc.sharing.roleMember')}
+                                        <Text
+                                            style={{
+                                                fontSize: 10.5,
+                                                fontWeight: '600',
+                                                color: user.role === 'admin'
+                                                    ? colors.brandInk
+                                                    : user.role === 'co_admin'
+                                                        ? (theme.dark ? '#86EFAC' : '#15803D')
+                                                        : theme.colors.textSecondary,
+                                            }}
+                                        >
+                                            {user.role === 'admin'
+                                                ? t('lmc.sharing.roleAdmin')
+                                                : user.role === 'co_admin'
+                                                    ? t('lmc.sharing.roleCoAdmin')
+                                                    : t('lmc.sharing.roleMember')}
                                         </Text>
                                     </View>
                                     {!user.enabled && (

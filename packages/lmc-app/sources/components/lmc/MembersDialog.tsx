@@ -624,12 +624,16 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                 ? (theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(16,24,40,0.06)')
                                 : member.role === 'admin'
                                   ? (theme.dark ? 'rgba(0,96,240,0.24)' : 'rgba(0,96,240,0.1)')
-                                  : (theme.dark ? 'rgba(255,255,255,0.1)' : 'rgba(16,24,40,0.07)');
+                                  : member.role === 'co_admin'
+                                    ? (theme.dark ? 'rgba(22,163,74,0.24)' : 'rgba(22,163,74,0.12)')
+                                    : (theme.dark ? 'rgba(255,255,255,0.1)' : 'rgba(16,24,40,0.07)');
                             const avatarFg = !member.enabled
                                 ? theme.colors.textSecondary
                                 : member.role === 'admin'
                                   ? (theme.dark ? '#85BAFF' : '#0055D4')
-                                  : theme.colors.text;
+                                  : member.role === 'co_admin'
+                                    ? (theme.dark ? '#86EFAC' : '#15803D')
+                                    : theme.colors.text;
 
                             return (
                                 <View
@@ -663,8 +667,12 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                 </Text>
                                                 {isSelf ? renderBadge(t('lmc.sharing.meBadge'), 'neutral') : null}
                                                 {renderBadge(
-                                                    member.role === 'admin' ? t('lmc.sharing.roleAdmin') : t('lmc.sharing.roleMember'),
-                                                    member.role === 'admin' ? 'blue' : 'neutral',
+                                                    member.role === 'admin'
+                                                        ? t('lmc.sharing.roleAdmin')
+                                                        : member.role === 'co_admin'
+                                                            ? t('lmc.sharing.roleCoAdmin')
+                                                            : t('lmc.sharing.roleMember'),
+                                                    member.role === 'admin' ? 'blue' : member.role === 'co_admin' ? 'green' : 'neutral',
                                                 )}
                                                 {!member.enabled ? renderBadge(t('lmc.sharing.disabledBadge'), 'danger') : null}
                                                 {member.effectivePolicy
@@ -722,16 +730,69 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                     : openResourceSharingList(member.id),
                                             { icon: 'share-social-outline', tone: 'secondary', compact: true },
                                         )}
-                                        {renderActionButton(
-                                            member.role === 'admin' ? t('lmc.sharing.makeMember') : t('lmc.sharing.makeAdmin'),
-                                            () => void update(member, { role: member.role === 'admin' ? 'member' : 'admin', enabled: member.enabled }),
-                                            {
-                                                icon: 'shield-outline',
-                                                tone: 'secondary',
-                                                compact: true,
-                                                disabled: isSoleEnabledAdmin,
-                                            },
-                                        )}
+                                        <View
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                borderRadius: 10,
+                                                borderWidth: 1,
+                                                borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(16,24,40,0.1)',
+                                                backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(16,24,40,0.03)',
+                                                padding: 2,
+                                                gap: 2,
+                                            }}
+                                        >
+                                            {(['member', 'co_admin', 'admin'] as const).map((nextRole) => {
+                                                const activeRole = member.role === nextRole;
+                                                const roleDisabled = activeRole || (isSoleEnabledAdmin && nextRole !== 'admin') || busy;
+                                                const label = nextRole === 'admin'
+                                                    ? t('lmc.sharing.roleAdmin')
+                                                    : nextRole === 'co_admin'
+                                                        ? t('lmc.sharing.roleCoAdmin')
+                                                        : t('lmc.sharing.roleMember');
+                                                return (
+                                                    <Pressable
+                                                        key={nextRole}
+                                                        testID={`member-role-${member.id}-${nextRole}`}
+                                                        accessibilityRole="button"
+                                                        accessibilityState={{ selected: activeRole, disabled: roleDisabled }}
+                                                        disabled={roleDisabled}
+                                                        onPress={() => void update(member, { role: nextRole, enabled: member.enabled })}
+                                                        style={({ pressed }) => ({
+                                                            paddingHorizontal: 9,
+                                                            height: 28,
+                                                            borderRadius: 8,
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center',
+                                                            backgroundColor: activeRole
+                                                                ? (nextRole === 'admin'
+                                                                    ? (theme.dark ? 'rgba(0,96,240,0.28)' : 'rgba(0,96,240,0.14)')
+                                                                    : nextRole === 'co_admin'
+                                                                        ? (theme.dark ? 'rgba(22,163,74,0.28)' : 'rgba(22,163,74,0.14)')
+                                                                        : (theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(16,24,40,0.1)'))
+                                                                : 'transparent',
+                                                            opacity: !activeRole && roleDisabled ? 0.45 : pressed ? 0.72 : 1,
+                                                        })}
+                                                    >
+                                                        <Text
+                                                            style={{
+                                                                fontSize: 12,
+                                                                fontWeight: activeRole ? '600' : '500',
+                                                                color: activeRole
+                                                                    ? (nextRole === 'admin'
+                                                                        ? (theme.dark ? '#85BAFF' : '#0055D4')
+                                                                        : nextRole === 'co_admin'
+                                                                            ? (theme.dark ? '#86EFAC' : '#15803D')
+                                                                            : theme.colors.text)
+                                                                    : theme.colors.textSecondary,
+                                                            }}
+                                                        >
+                                                            {label}
+                                                        </Text>
+                                                    </Pressable>
+                                                );
+                                            })}
+                                        </View>
                                         {renderActionButton(
                                             member.enabled ? t('lmc.sharing.disable') : t('lmc.sharing.enable'),
                                             () => void update(member, { role: member.role, enabled: !member.enabled }),

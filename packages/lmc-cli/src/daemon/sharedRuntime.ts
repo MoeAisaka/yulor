@@ -348,6 +348,21 @@ export function sharedRuntimeHandler(
                 && SAFE_RESUME_ID_RE.test(run.metadata.codexThreadId)
                 ? run.metadata.codexThreadId
                 : undefined;
+            const safeResumeAgyId = run.resume
+                && run.engine === 'agy'
+                && typeof run.metadata.agyConversationId === 'string'
+                && SAFE_RESUME_ID_RE.test(run.metadata.agyConversationId)
+                ? run.metadata.agyConversationId
+                : undefined;
+            const safeParentSessionId = typeof run.metadata.parentSessionId === 'string'
+                && /^[\w-]{1,191}$/.test(run.metadata.parentSessionId)
+                ? run.metadata.parentSessionId
+                : undefined;
+            const safeForkedFromMessageId = typeof run.metadata.forkedFromMessageId === 'string'
+                && /^[\w-]{1,191}$/.test(run.metadata.forkedFromMessageId)
+                ? run.metadata.forkedFromMessageId
+                : undefined;
+            const isSideChat = run.metadata.isSideChat === true;
 
             let file: string | null = null;
             try {
@@ -405,6 +420,10 @@ export function sharedRuntimeHandler(
                     ...(run.fastMode === true ? { fastMode: true } : {}),
                     ...(safeResumeClaudeId ? { resumeClaudeSessionId: safeResumeClaudeId } : {}),
                     ...(safeResumeCodexId ? { resumeCodexThreadId: safeResumeCodexId } : {}),
+                    ...(safeResumeAgyId ? { resumeAgyConversationId: safeResumeAgyId } : {}),
+                    ...(safeParentSessionId ? { parentSessionId: safeParentSessionId } : {}),
+                    ...(safeForkedFromMessageId ? { forkedFromMessageId: safeForkedFromMessageId } : {}),
+                    ...(isSideChat ? { isSideChat: true } : {}),
                 });
                 if (result.type !== 'success' || result.sessionId !== sessionId) throw new Error(result.type === 'error' ? result.errorMessage : '共享会话尚未完成注册');
                 activeSharedSessions.set(sessionId, run.accountId);

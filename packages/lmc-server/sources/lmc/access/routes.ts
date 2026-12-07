@@ -8,7 +8,7 @@ import { AccessError } from './policy';
 type Dependencies = { enabled: () => boolean; origin: string; accounts: typeof accountsService;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null> };
 const idParams = z.object({ id: z.string().min(1).max(191) }).strict();
-const role = z.enum(['admin', 'member']);
+const role = z.enum(['admin', 'co_admin', 'member']);
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new AccessError(400, 'invalid_input', '输入无效');

@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { machineRPC, refreshSessions } = vi.hoisted(() => ({
+const { machineRPC, requestMock, refreshSessions, mockSessions } = vi.hoisted(() => ({
     machineRPC: vi.fn(),
+    requestMock: vi.fn(),
     refreshSessions: vi.fn(),
+    mockSessions: {} as Record<string, any>,
 }));
 
 vi.mock('./apiSocket', () => ({
-    apiSocket: { machineRPC },
+    apiSocket: { machineRPC, request: requestMock },
 }));
 
 vi.mock('./sync', () => ({
@@ -14,17 +16,21 @@ vi.mock('./sync', () => ({
 }));
 
 vi.mock('./storage', () => ({
-    storage: { getState: vi.fn(() => ({ sessions: {} })) },
+    storage: { getState: vi.fn(() => ({ sessions: mockSessions })) },
 }));
 
 vi.mock('@/text', () => ({
     t: (key: string) => key,
+    getCurrentLanguage: () => 'zh-Hans',
+    isChineseLanguage: () => true,
 }));
 
 describe('Antigravity fork & conversations ops', () => {
     beforeEach(() => {
         machineRPC.mockReset();
+        requestMock.mockReset();
         refreshSessions.mockReset();
+        for (const k of Object.keys(mockSessions)) delete mockSessions[k];
     });
 
     it('forks an Antigravity conversation natively and spawns a resumed agy session', async () => {
@@ -105,5 +111,73 @@ describe('Antigravity fork & conversations ops', () => {
             limit: 20,
             sort: 'size',
         });
+    });
+
+    it('routes shared-device session forks through POST /v1/lmc/runtime/:id/fork without direct machineRPC', async () => {
+        mockSessions['shared-agy-src'] = {
+            id: 'shared-agy-src',
+            metadata: { sharedDevice: true, flavor: 'agy' },
+        };
+        requestMock.mockResolvedValue({
+            ok: true,
+            json: async () => ({ type: 'success', sessionId: 'shared-agy-forked' }),
+        });
+
+        const { forkAndSpawn } = await import('./ops');
+        const result = await forkAndSpawn(
+            {
+                kind: 'agy',
+                sessionId: 'shared-agy-src',
+                machineId: 'machine-1',
+                directory: '/shared/user/projects/default',
+                agyConversationId: 'agy-conv-shared-1',
+            },
+            { isSideChat: true },
+        );
+
+        expect(result).toEqual({ type: 'success', sessionId: 'shared-agy-forked' });
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(requestMock).toHaveBeenCalledWith(
+            '/v1/lmc/runtime/shared-agy-src/fork',
+            expect.objectContaining({
+                method: 'POST',
+                body: JSON.stringify({ isSideChat: true }),
+            }),
+        );
+        expect(refreshSessions).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves concurrency_limit metadata when shared-device fork is rejected', async () => {
+        mockSessions['shared-agy-src'] = {
+            id: 'shared-agy-src',
+            metadata: { sharedDevice: true, flavor: 'agy' },
+        };
+        requestMock.mockResolvedValue({
+            ok: false,
+            status: 409,
+            json: async () => ({
+                code: 'concurrency_limit',
+                error: '已达并发上限',
+                concurrency: { scope: 'account', current: 6, limit: 6 },
+            }),
+        });
+
+        const { forkAndSpawn } = await import('./ops');
+        const result = await forkAndSpawn({
+            kind: 'agy',
+            sessionId: 'shared-agy-src',
+            machineId: 'machine-1',
+            directory: '/shared/user/projects/default',
+            agyConversationId: 'agy-conv-shared-1',
+        });
+
+        expect(result).toEqual({
+            type: 'error',
+            errorMessage: '已达并发上限',
+            errorCode: 'concurrency_limit',
+            rawErrorMessage: '已达并发上限',
+            concurrency: { scope: 'account', current: 6, limit: 6 },
+        });
+        expect(refreshSessions).not.toHaveBeenCalled();
     });
 });

@@ -297,7 +297,7 @@ export const accountsService = {
             orderBy: { username: 'asc' },
             take: 1000,
         });
-        const adminNotes = actor.role === 'admin'
+        const adminNotes = (actor.role === 'admin' || actor.role === 'co_admin')
             ? memberPolicyStore.listAdminNotes(rows.map((r) => r.id))
             : {};
         return rows.map((row) => {
