@@ -122,6 +122,7 @@ export async function enforceEncryptedUserMessageGovernance(
                                 text: fileName,
                                 level: policy.promptReviewLevel,
                                 engine: storedFlavor,
+                                actorRole,
                             });
                             if (decision.blocked) {
                                 violation = {
@@ -171,6 +172,7 @@ export async function enforceEncryptedUserMessageGovernance(
                         text,
                         level: policy.promptReviewLevel,
                         engine: storedFlavor,
+                        actorRole,
                     });
                     if (decision.blocked) {
                         violation = {

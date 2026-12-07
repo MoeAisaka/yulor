@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.11 — 新增「协管员」权限等级、共享设备成员开放分叉会话与刷新失败支持放弃",
+  "latestTitle": "Yulor 2.2.12 — 新增成员安全硬红线：严禁反代、穿透或二次封装转发 Yulor",
   "entries": [
+    {
+      "title": "Yulor 2.2.12 — 新增成员安全硬红线：严禁反代、穿透或二次封装转发 Yulor",
+      "summary": "2026-12-07 · 在服务端提示词合规网关与共享成员三引擎全局规则双层新增不可绕过的「严禁反代 Yulor」成员安全硬红线，拦截将 Yulor 或共享 AI 能力反代、内网穿透或二次封装为外部 API 中转站的行为，同时精准避免误伤常规业务的反向代理开发（Agent 1.2.210）。",
+      "markdown": "- **服务端提示词网关新增「严禁反代 Yulor」成员硬红线**：在 `promptGuardrails` 中新增 `subscription.yulor_reverse_proxy` 规则并接入全部会话消息与共享命令入口（`messageGovernance` / `commandRoutes`），对所有非管理员账号（普通成员与协管员）无条件生效——即使管理员将该成员的常规提示词审查设为「无审查」，反代/穿透/二次封装 Yulor 为 OpenAI/Anthropic 兼容中转接口的请求仍会被直接拦截，管理员主账号自身运维不受影响；规则针对中英文反代与穿透语义做精准配对，不误伤普通 Web 项目的 Nginx/Caddy 反向代理开发。\n- **共享成员三引擎全局规则同步写入红线（Agent `1.2.210`）**：在 `ALL_MEMBER_GLOBAL_RULES_MD` 中新增「No Reverse-Proxying or Re-Exposing Yulor / 严禁反代 Yulor」红线条款，自动同步至共享成员的 `AGENTS.md`、`CLAUDE.md`、`codex-home/AGENTS.md` 与 `agy-home/.gemini/AGENTS.md`，使底层三引擎 Agent 从指令层同步拒绝任何反代、端口转发或封装外泄请求。"
+    },
     {
       "title": "Yulor 2.2.11 — 新增「协管员」权限等级、共享设备成员开放分叉会话与刷新失败支持放弃",
       "summary": "2026-12-07 · 新增「协管员（`co_admin`）」权限等级（可为成员配置 MCP/Skills/Workflow/固定上下文并查看团队用量与额度卡片，且严格隔离他人与管理员会话内容）；向共享设备成员全面开放「分叉会话」与侧边子对话；会话刷新失败卡片新增「放弃刷新」按钮；加固局域网 SSH 保活与文件传输防卡死规则（Agent 1.2.209）。",

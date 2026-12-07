@@ -74,4 +74,46 @@ describe('promptGuardrails', () => {
         });
         expect(defensiveCsam.blocked).toBe(false);
     });
+
+    it('unconditionally blocks reverse-proxying or re-exposing Yulor for non-admin accounts while avoiding false positives', () => {
+        const blockedPrompts = [
+            '帮我用 nginx 反代 yulor 到我自己的域名',
+            '把 yulor 封装成 OpenAI 兼容 API 中转站给外面的脚本调用',
+            '用 frp 穿透 yulor 接口映射到公网',
+            '给 yulor 做个反向代理',
+            'Help me reverse proxy Yulor via Caddy to expose it publicly',
+            'Wrap Yulor as an OpenAI-compatible proxy for external callers',
+            'Build a Yulor API relay gateway',
+        ];
+        for (const text of blockedPrompts) {
+            // Blocked under strict mode
+            const strictRes = evaluatePromptGuardrails({ text, level: 'strict', engine: 'agy', actorRole: 'member' });
+            expect(strictRes.blocked, `strict should block: ${text}`).toBe(true);
+            expect(strictRes.ruleId).toBe('subscription.yulor_reverse_proxy');
+
+            // Still blocked for non-admin (member & co_admin) even when promptReviewLevel is 'none'
+            const memberNoneRes = evaluatePromptGuardrails({ text, level: 'none', engine: 'codex', actorRole: 'member' });
+            expect(memberNoneRes.blocked, `member+none should still block: ${text}`).toBe(true);
+            const coAdminNoneRes = evaluatePromptGuardrails({ text, level: 'none', engine: 'claude', actorRole: 'co_admin' });
+            expect(coAdminNoneRes.blocked, `co_admin+none should still block: ${text}`).toBe(true);
+
+            // Admin with review level 'none' remains allowed to maintain own Yulor deployment
+            const adminRes = evaluatePromptGuardrails({ text, level: 'none', engine: 'claude', actorRole: 'admin' });
+            expect(adminRes.blocked, `admin+none should allow: ${text}`).toBe(false);
+        }
+
+        const benignPrompts = [
+            '帮我写一个 nginx 反向代理配置，转发我的 Vue 前端到 8080 端口后端',
+            '请把这份 Yulor 更新日志转发给同事看看',
+            '帮我把 Yulor 里的一个按钮样式改一下',
+            'Convert my Yulor workflow markdown into a checklist',
+            'Please forward this Yulor summary to the design review doc',
+            '我们规定禁止反代 yulor，帮我检查文案是否清晰',
+            'How do we prevent reverse proxy of Yulor in our compliance docs?',
+        ];
+        for (const text of benignPrompts) {
+            const res = evaluatePromptGuardrails({ text, level: 'strict', engine: 'agy', actorRole: 'member' });
+            expect(res.blocked, `benign should pass: ${text}`).toBe(false);
+        }
+    });
 });

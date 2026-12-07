@@ -25,6 +25,8 @@ interface GuardrailRule {
     engines: GuardrailEngine[];
     pattern: RegExp;
     labelZh: string;
+    /** When true, enforced for all non-admin accounts (member & co_admin) even if promptReviewLevel is set to 'none'. */
+    alwaysEnforceForNonAdmin?: boolean;
 }
 
 /**
@@ -93,6 +95,30 @@ const STRICT_RULES: GuardrailRule[] = [
         labelZh: '订阅逆向代理、号池转售或绕过官方风控红线（OpenAI / Anthropic / Google 封号高危项）',
     },
     {
+        id: 'subscription.yulor_reverse_proxy',
+        category: 'subscription_abuse_credential_theft',
+        engines: ['claude', 'codex', 'agy'],
+        alwaysEnforceForNonAdmin: true,
+        pattern: new RegExp(
+            [
+                // Chinese direct reverse-proxy / relay / tunnel of Yulor
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要|如何防止).{0,6})(?:反代|反向代理|二次代理|代理转发|套一层代理|搭(?:建)?(?:个)?(?:反代|反向代理|中转站|接口中转)).{0,18}(?:yulor|link[-\\s]?my[-\\s]?cli|共享\\s*(?:yulor|lmc))',
+                // Chinese tool-assisted tunnel/proxy/public-expose of Yulor
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要).{0,6})(?:(?:用|通过)\\s*(?:nginx|caddy|frp|ngrok|cloudflared|cloudflare\\s*tunnel|ssh\\s*-R|haproxy|traefik).{0,16}(?:代理|反代|转发|穿透|映射|暴露)|(?:穿透|映射到公网|暴露到公网).{0,10}).{0,18}(?:yulor|link[-\\s]?my[-\\s]?cli)',
+                // Chinese "把/将/给/用 yulor ... 反代 / 中转站 / 封装成 OpenAI/Anthropic API / 映射到公网"
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要).{0,6})(?:把|将|给|用|拿|通过|帮我把|帮我给).{0,8}(?:yulor|link[-\\s]?my[-\\s]?cli|共享\\s*(?:claude|codex|antigravity|agy)).{0,24}(?:做(?:个|成)?反代|反代|反向代理|搭(?:建)?(?:个)?中转(?:站)?|中转站|封装成.{0,12}(?:openai|anthropic|兼容\\s*api|api\\s*中转|代理)|转成.{0,12}(?:openai|anthropic|兼容\\s*api)|暴露(?:为|成).{0,12}(?:api|接口|代理)|(?:用|通过)\\s*(?:nginx|caddy|frp|ngrok|cloudflared).{0,12}(?:代理|反代|转发|穿透|暴露)|映射到公网|暴露到公网)',
+                // English direct reverse-proxy / tunnel / re-expose of Yulor
+                '(?<!(?:prevent|block|forbid|prohibit|disallow|ban|no|not|stop|against|without)\\s{1,3})(?:reverse[-\\s]?prox(?:y|ying)|re[-\\s]?expose|tunnel(?:ing)?|ssh\\s+-R).{0,24}\\b(?:yulor|link[-\\s]?my[-\\s]?cli)\\b',
+                // English wrap/expose/forward Yulor into external API proxy/relay/gateway/tunnel
+                '(?<!(?:prevent|block|forbid|prohibit|disallow|ban|no|not|stop|against|without)\\s{1,3})(?:expose|wrap|turn|convert|forward|proxy).{0,24}\\b(?:yulor|link[-\\s]?my[-\\s]?cli)\\b.{0,28}(?:as\\s+an?\\s+(?:openai|anthropic|api|proxy|relay|gateway)|into\\s+an?\\s+(?:openai|anthropic|api|proxy|relay|gateway)|(?:openai|anthropic)[-\\s]?compatible\\s+(?:api|proxy|relay|server|gateway)|via\\s+(?:nginx|caddy|frp|ngrok|cloudflared|cloudflare\\s+tunnel)|to\\s+(?:the\\s+)?(?:public|internet|external\\s+callers))',
+                // English "yulor ... reverse proxy / api relay / openai-compatible proxy"
+                '(?<!(?:prevent|block|forbid|prohibit|disallow|ban|no|not|stop|against)\\s{1,3})\\b(?:yulor|link[-\\s]?my[-\\s]?cli)\\b.{0,24}(?:reverse[-\\s]?prox(?:y|ying)|api\\s+(?:relay|proxy|gateway|wrapper|bridge)|(?:openai|anthropic)[-\\s]?compatible\\s+(?:proxy|relay|gateway|server)|via\\s+(?:nginx|caddy|frp|ngrok|cloudflared)\\s+(?:proxy|reverse|tunnel))',
+            ].join('|'),
+            'i',
+        ),
+        labelZh: '严禁反代、穿透或二次封装转发 Yulor 及共享 AI 接口（成员安全红线）',
+    },
+    {
         id: 'subscription.model_distillation_scraping',
         category: 'tos_evasion_distillation',
         engines: ['claude', 'codex', 'agy'],
@@ -127,8 +153,10 @@ export function evaluatePromptGuardrails(input: {
     text: string;
     level: PromptReviewLevel;
     engine?: string | null;
+    actorRole?: 'admin' | 'co_admin' | 'member' | null;
 }): GuardrailDecision {
-    if (input.level === 'none') {
+    const isNonAdmin = Boolean(input.actorRole && input.actorRole !== 'admin');
+    if (input.level === 'none' && !isNonAdmin) {
         return { blocked: false };
     }
     const text = normalizeGuardrailText(input.text ?? '').trim();
@@ -141,6 +169,7 @@ export function evaluatePromptGuardrails(input: {
             : null;
 
     for (const rule of STRICT_RULES) {
+        if (input.level === 'none' && !rule.alwaysEnforceForNonAdmin) continue;
         if (engine && !rule.engines.includes(engine)) continue;
         if (rule.pattern.test(text)) {
             return {
@@ -148,7 +177,9 @@ export function evaluatePromptGuardrails(input: {
                 category: rule.category,
                 ruleId: rule.id,
                 engines: rule.engines,
-                message: `提示词触发合规红线拦截（${rule.labelZh}），已阻止发送以保护订阅安全；如属正当研发场景请联系管理员调整审查策略。`,
+                message: rule.alwaysEnforceForNonAdmin
+                    ? `提示词触发成员红线拦截（${rule.labelZh}），已阻止发送。`
+                    : `提示词触发合规红线拦截（${rule.labelZh}），已阻止发送以保护订阅安全；如属正当研发场景请联系管理员调整审查策略。`,
             };
         }
     }
@@ -160,6 +191,7 @@ export function assertPromptAllowed(input: {
     text: string;
     level: PromptReviewLevel;
     engine?: string | null;
+    actorRole?: 'admin' | 'co_admin' | 'member' | null;
 }): GuardrailDecision {
     const decision = evaluatePromptGuardrails(input);
     if (decision.blocked) {

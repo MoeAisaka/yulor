@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.11 — Co-Admin Role with Strict Session Privacy, Shared-Device Fork Session & Dismissible Refresh Failures",
+  "latestTitle": "Yulor 2.2.12 — Strict Member Red Line Prohibiting Reverse-Proxying or Re-Exposing Yulor",
   "entries": [
+    {
+      "title": "Yulor 2.2.12 — Strict Member Red Line Prohibiting Reverse-Proxying or Re-Exposing Yulor",
+      "summary": "2026-12-07 · Added a defense-in-depth member security red line across both the server prompt compliance gateway and shared 3-engine global rules prohibiting reverse-proxying, tunneling, or wrapping Yulor or shared AI capacity as external API relays, while avoiding false positives on normal web reverse-proxy development (Agent 1.2.210).",
+      "markdown": "- **Unconditional Non-Admin Server Guardrail Against Reverse-Proxying Yulor**: Added the `subscription.yulor_reverse_proxy` rule in `promptGuardrails` wired across every encrypted message and shared-command ingestion path (`messageGovernance` and `commandRoutes`). Enforced unconditionally for all non-admin accounts (members and co-admins) even if general prompt review is set to None, while leaving full administrators unaffected for normal self-hosting operations and carefully avoiding false positives on routine application Nginx/Caddy reverse-proxy engineering.\n- **Shared 3-Engine Global Rules Reinforcement (Agent `1.2.210`)**: Added an explicit \"No Reverse-Proxying or Re-Exposing Yulor\" red-line directive to `ALL_MEMBER_GLOBAL_RULES_MD` (synced across `AGENTS.md`, `CLAUDE.md`, `codex-home/AGENTS.md`, and `agy-home/.gemini/AGENTS.md`) so Claude Code, Codex, and Antigravity sessions refuse requests to proxy, tunnel, or wrap Yulor or host AI CLIs for external callers."
+    },
     {
       "title": "Yulor 2.2.11 — Co-Admin Role with Strict Session Privacy, Shared-Device Fork Session & Dismissible Refresh Failures",
       "summary": "2026-12-07 · Added a new Co-Admin (`co_admin`) member role for configuring team capabilities and viewing team usage and quota cards while staying strictly isolated from everyone else's session contents; enabled Fork Session and Side Chat for members on shared devices; added a Dismiss / Give Up action on failed refresh banners; hardened LAN SSH keepalive and Windows file-transfer guidance (Agent 1.2.209).",

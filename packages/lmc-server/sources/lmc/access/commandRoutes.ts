@@ -168,6 +168,7 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             text: surface,
                             level: actorPolicy.promptReviewLevel,
                             engine: sessionFlavor,
+                            actorRole,
                         });
                         if (guardrail.blocked) {
                             blockedAudit = { category: guardrail.category, ruleId: guardrail.ruleId, engine: sessionFlavor };

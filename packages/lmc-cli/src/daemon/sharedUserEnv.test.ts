@@ -206,6 +206,8 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         const agentsText = readFileSync(synced.agentsMdPath, 'utf8');
         const claudeText = readFileSync(synced.claudeMdPath, 'utf8');
         expect(agentsText).toContain(SHARED_RULES_BEGIN);
+        expect(agentsText).toContain('No Reverse-Proxying or Re-Exposing Yulor');
+        expect(agentsText).toContain('严禁反代 Yulor');
         expect(agentsText).toContain(SHARED_LAN_DEVICES_BEGIN);
         expect(agentsText).toContain('member-alice');
         expect(agentsText).toContain('`alice-pc`');
