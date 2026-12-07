@@ -219,6 +219,7 @@ export type LanSshDeviceCompanionMeta = {
     installed: boolean;
     version: string;
     port: number;
+    transport?: 'ssh_tunnel' | 'direct';
     installedAt: string;
     capabilities?: string[];
     desktopAvailable?: boolean;
@@ -297,6 +298,8 @@ export type MachineLanCompanionStatusResponse = {
     installed: boolean;
     online: boolean;
     paused?: boolean;
+    latestVersion?: string;
+    updateAvailable?: boolean;
     device?: LanSshDeviceEntry;
     devices: LanSshDeviceEntry[];
     health?: Record<string, unknown>;

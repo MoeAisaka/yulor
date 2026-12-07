@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.14 — 根治成员会话 Windows SSH 管道卡死、预览 Chrome 泄漏与共享宿主机闲置内存占用",
+  "latestTitle": "Yulor 2.2.15 — Yulor Companion v1.1.0 升级（127.0.0.1 加密 SSH 隧道零防火墙、双向大文件直推、后台长命令与 DPI 截屏）及全局规则自动引导",
   "entries": [
+    {
+      "title": "Yulor 2.2.15 — Yulor Companion v1.1.0 升级（127.0.0.1 加密 SSH 隧道零防火墙、双向大文件直推、后台长命令与 DPI 截屏）及全局规则自动引导",
+      "summary": "2026-12-07 · 对标 VS Code Remote-SSH / JetBrains Gateway / Anthropic Computer Use 成熟实践，将「客户机增强组件（Yulor Companion）」升级至 v1.1.0：默认仅监听客户机 127.0.0.1 并经宿主机托管的加密 SSH `-L` 本地隧道通信（零外露局域网端口、零 Windows 防火墙弹窗、公用 Wi-Fi/Tailscale 均可用），新增宿主机到客户机双向大文件直推（`sync_from_workspace`）、后台长命令管理（`exec_start`/`exec_poll`/`exec_kill`）、Windows `PerMonitorV2` DPI 缩放 JPEG 截屏与锁屏检测、剪贴板读写，并在共享成员三引擎全局规则中加入主动引导开启增强组件规范（Agent 1.2.213）。",
+      "markdown": "- **Yulor Companion v1.1.0 升级为 `127.0.0.1` + 宿主机托管加密 SSH `-L` 隧道（零防火墙开放）**：参考 VS Code Remote-SSH / JetBrains Gateway 架构，新安装的客户机轻伴侣默认仅绑定 `127.0.0.1`（不再监听 `0.0.0.0`、不再需要配置 Windows 入站防火墙规则、彻底消除局域网明文 Bearer Token 风险，且兼容 Windows 公用网络、企业 EDR 与 Tailscale/Clash TUN）；宿主机按需复用加密 SSH 本地转发隧道（5 分钟闲置自动释放，保持 `<5ms` 低延迟，`-R`/`-D` 依然硬禁），并完全兼容已有 `v1.0.0` 设备与升级检测。\n- **补齐 4 项生产级客户机接管能力**：(1) 新增 `sync_from_workspace`（支持最高 16 MB 二进制安全直推，零 LLM Token 消耗，彻底替代容易死锁的 SSH stdin 管道传文件）；(2) 新增 `exec_start` / `exec_poll` / `exec_kill` 后台长命令管理与进程树终止（兼容长耗时构建，预览截图 CDP Chrome 同步补齐 `Browser.close` + 进程树防泄漏）；(3) 桌面截屏升级为 Windows `PerMonitorV2` DPI 感知 + JPEG 压缩缩放（默认最长边 1600px、质量 85，精准返回原生/缩略图比例与锁屏/UAC 检测），`desktop_action` 新增 `move`/`scroll` 与自动坐标映射；(4) 新增受桌面权限开关保护的 `clipboard_read` / `clipboard_write` 剪贴板读写。\n- **共享成员三引擎全局规则加入「主动引导开启 SSH 增强组件」**：在 `ALL_MEMBER_GLOBAL_RULES_MD` 与 `YULOR-LAN-DEVICES` 中明确引导 Agent 在成员配置免密 SSH 或高频操作个人电脑文件/构建/本地预览/桌面应用时，主动介绍并一键代装零凭证 `Yulor Companion`（明确重申会话 100% 运行在宿主机、零 AI 凭证、零反代与本地随时暂停/卸载）。\n- **回合长静默卡顿提醒阈值统一调宽至 5 分钟**：将 `agy` 会话进行中排队发消息时的静默提醒阈值从 1 分钟统一放宽至 5 分钟（支持 `LMC_TURN_STALL_NOTICE_MS` 配置），并将上下文 `token-count` 进展事件纳入活跃计时，避免长思考或构建期间过早刷出误报提示。"
+    },
     {
       "title": "Yulor 2.2.14 — 根治成员会话 Windows SSH 管道卡死、预览 Chrome 泄漏与共享宿主机闲置内存占用",
       "summary": "2026-12-07 · 针对共享宿主机成员会话卡死与宿主机提交内存吃紧的 4 项根因一次性治理：修复 Windows 无头预览截图 Chrome 与 `agy` 强停未杀进程树导致的僵尸泄漏、为成员 SSH 封装加入非交互 `-T` 与 300s 防死锁超时并自动升级全部存量成员封装、新增会话长静默卡顿提醒，以及共享成员会话闲置 30 分钟自动休眠 `agy acp` 释放内存（Agent 1.2.212）。",

@@ -546,12 +546,19 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
             }
             if (res.ok && res.online) {
+                const verStr = res.device?.companion?.version ?? '1.1.0';
+                const transportHint = res.device?.companion?.transport === 'ssh_tunnel'
+                    ? (zh ? '加密 SSH 隧道' : 'SSH tunnel')
+                    : (zh ? '局域网直连' : 'direct');
+                const upgradeHint = res.updateAvailable && res.latestVersion
+                    ? (zh ? ` · 可点「更新组件」升级至 v${res.latestVersion}` : ` · update available: v${res.latestVersion}`)
+                    : '';
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: true,
                     message: zh
-                        ? `增强组件在线（v${res.device?.companion?.version ?? '1.0.0'}，延迟 ${res.latencyMs}ms，桌面协作：${res.device?.companion?.desktopAvailable ? '可用' : '受限'}）`
-                        : `Companion online (v${res.device?.companion?.version ?? '1.0.0'}, ${res.latencyMs}ms, desktop: ${res.device?.companion?.desktopAvailable ? 'ready' : 'limited'})`,
+                        ? `增强组件在线（v${verStr} · ${transportHint}，延迟 ${res.latencyMs}ms，桌面协作：${res.device?.companion?.desktopAvailable ? '可用' : '受限'}）${upgradeHint}`
+                        : `Companion online (v${verStr} · ${transportHint}, ${res.latencyMs}ms, desktop: ${res.device?.companion?.desktopAvailable ? 'ready' : 'limited'})${upgradeHint}`,
                 });
             } else if (res.paused) {
                 setCompanionFeedback({
@@ -1207,8 +1214,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                     </Text>
                                     <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
                                         {zh
-                                            ? '会话仍在宿主机运行 · 客户机零 AI 凭证 · 不涉及反代 · 默认解锁本机文件直读/编辑/Git 与本地开发预览（桌面 GUI 与本机 Chrome 检查可按需勾选开启）'
-                                            : 'Sessions stay on host · zero AI credentials on PC · zero reverse-proxy · unlocks native file/edit/git & localhost preview (desktop GUI & Chrome inspection opt-in below)'}
+                                            ? '会话仍在宿主机运行 · 客户机零 AI 凭证 · 不涉及反代 · 仅监听本机 127.0.0.1 并走加密 SSH 隧道（零防火墙弹窗、公用 Wi-Fi/Tailscale 均可用），解锁本机文件直读/双向传输/后台长命令/Git 与本地预览（桌面 GUI 与 Chrome 检查可按需勾选）'
+                                            : 'Sessions stay on host · zero AI credentials on PC · zero reverse-proxy · binds 127.0.0.1 over encrypted SSH tunnel (zero firewall ports) · unlocks native file/edit/sync/async-exec/git & localhost preview (desktop GUI & Chrome opt-in below)'}
                                     </Text>
                                 </View>
                             </Pressable>

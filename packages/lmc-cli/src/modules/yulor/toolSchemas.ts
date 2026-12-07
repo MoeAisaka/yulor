@@ -162,15 +162,21 @@ export const lanCompanionSchema = {
         'fs_search',
         'git',
         'exec',
+        'exec_start',
+        'exec_poll',
+        'exec_kill',
         'preview_inspect',
         'desktop_windows',
         'desktop_screenshot',
         'desktop_action',
+        'clipboard_read',
+        'clipboard_write',
         'browser_tabs',
         'sync_to_workspace',
-    ]).describe('Operation to execute directly on the member\'s personal PC via authenticated LAN Companion (session stays on host; zero reverse-proxy): health, fs_list, fs_read, fs_write, fs_edit, fs_search, git, exec, preview_inspect (localhost dev servers on member PC), desktop_windows, desktop_screenshot, desktop_action, browser_tabs, sync_to_workspace (copy a file from member PC into the current host session workspace for publish_file).'),
+        'sync_from_workspace',
+    ]).describe('Operation to execute on the member\'s personal PC via encrypted SSH-tunneled 127.0.0.1 Yulor Companion (session stays on host; zero AI credentials on PC; zero reverse-proxy): health, fs_list, fs_read, fs_write, fs_edit, fs_search, git, exec (sync <=180s), exec_start/exec_poll/exec_kill (async long builds with process-tree cleanup), preview_inspect (localhost dev servers on member PC), desktop_windows, desktop_screenshot (PerMonitorV2 DPI-aware scaled JPEG + lock-screen check), desktop_action (click/double_click/right_click/move/scroll/type/hotkey/focus_window with optional scaleX/scaleY), clipboard_read/clipboard_write (opt-in with desktop), browser_tabs, sync_to_workspace (PC -> host workspace), sync_from_workspace (host workspace -> PC binary-safe push up to 16MB).'),
     params: z.record(z.string(), z.unknown()).optional()
-        .describe('Action-specific JSON parameters: fs_list({path, includeHidden?, limit?}), fs_read({path, startLine?, endLine?, encoding?}), fs_write({path, content, encoding?, overwrite?}), fs_edit({path, target, replacement, replaceAll?}), fs_search({root, query?, filename?, maxResults?}), git({cwd, action: status|diff|log|branch|show, args?}), exec({command, cwd?, timeoutMs?}), preview_inspect({port|url, path?, viewport?, includeScreenshot?}), desktop_action({kind: click|double_click|right_click|type|hotkey|focus_window, x?, y?, text?, keys?, windowTitle?}), browser_tabs({cdpPort?}), sync_to_workspace({remotePath, workspacePath}).'),
+        .describe('Action-specific JSON parameters: fs_list({path, includeHidden?, limit?}), fs_read({path, startLine?, endLine?, encoding?}), fs_write({path, content, encoding?, overwrite?}), fs_edit({path, target, replacement, replaceAll?}), fs_search({root, query?, filename?, maxResults?}), git({cwd, action: status|diff|log|branch|show, args?}), exec({command, cwd?, timeoutMs?}), exec_start({command, cwd?, timeoutMs?}), exec_poll({jobId?, stdoutOffset?, stderrOffset?}), exec_kill({jobId}), preview_inspect({port|url, path?, viewport?, includeScreenshot?}), desktop_screenshot({format?: "jpeg"|"png", quality?, maxWidth?, fullResolution?}), desktop_action({kind: click|double_click|right_click|move|scroll|type|hotkey|key|focus_window, x?, y?, scaleX?, scaleY?, virtualLeft?, virtualTop?, deltaY?, text?, keys?, windowTitle?}), clipboard_write({text}), browser_tabs({cdpPort?}), sync_to_workspace({remotePath, workspacePath}), sync_from_workspace({workspacePath, remotePath}).'),
     timeout_ms: z.number().int().min(3000).max(180000).optional()
         .describe('Optional RPC timeout in milliseconds.'),
 };

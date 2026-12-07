@@ -1,9 +1,11 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createConnection as createNetConnection, createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { killProcessTreeSync } from '@/utils/killProcessTree';
 import {
     ensureSharedAccountSsh,
     readSharedLanDevices,
@@ -18,9 +20,11 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export const YULOR_COMPANION_VERSION = '1.0.0';
+export const YULOR_COMPANION_VERSION = '1.1.0';
 const COMPANION_PORT_BASE = 39100;
 const COMPANION_PORT_SPAN = 850; // 39100–39949
+const MAX_SYNC_FILE_BYTES = 16 * 1024 * 1024;
+const SSH_TUNNEL_IDLE_MS = 5 * 60 * 1000;
 
 export interface LanCompanionInstallResult {
     ok: boolean;
@@ -39,6 +43,8 @@ export interface LanCompanionStatusResult {
     installed: boolean;
     online: boolean;
     paused?: boolean;
+    latestVersion?: string;
+    updateAvailable?: boolean;
     device?: SharedLanDeviceEntry;
     devices: SharedLanDeviceEntry[];
     health?: Record<string, unknown>;
@@ -95,8 +101,9 @@ export function buildYulorCompanionScript(): string {
     return `#!/usr/bin/env node
 // Yulor Companion v${YULOR_COMPANION_VERSION} — Zero-Credential Client Execution Daemon
 // Sessions remain 100% on the shared host. Zero AI credentials. Zero Yulor reverse-proxying.
-import { execFile, spawn } from 'node:child_process';
-import { timingSafeEqual } from 'node:crypto';
+// Binds strictly to 127.0.0.1 by default (zero open LAN ports; accessed over encrypted SSH -L).
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -124,11 +131,29 @@ const CONFIG_PATH = path.join(BASE_DIR, 'config.json');
 const PID_PATH = path.join(BASE_DIR, 'companion.pid');
 const PAUSED_MARKER_PATH = path.join(BASE_DIR, 'paused');
 
-const MAX_BODY_BYTES = 5 * 1024 * 1024;
-const MAX_READ_BYTES = 2 * 1024 * 1024;
-const MAX_WRITE_BYTES = 4 * 1024 * 1024;
+const MAX_BODY_BYTES = 24 * 1024 * 1024;
+const MAX_READ_BYTES = 16 * 1024 * 1024;
+const MAX_WRITE_BYTES = 16 * 1024 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 256 * 1024;
+const MAX_BG_JOBS = 16;
+const BG_JOB_RETENTION_MS = 30 * 60 * 1000;
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.venv', '__pycache__', '.cache']);
+
+function killTree(pid, detached) {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 4000 });
+      return;
+    } catch {}
+  } else if (detached) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+      return;
+    } catch {}
+  }
+  try { process.kill(pid, 'SIGKILL'); } catch {}
+}
 
 function loadConfig() {
   if (!existsSync(CONFIG_PATH)) {
@@ -153,7 +178,7 @@ function loadConfig() {
   return {
     alias: typeof raw.alias === 'string' && raw.alias.trim() ? raw.alias.trim() : 'my-pc',
     port,
-    bindHost: typeof raw.bindHost === 'string' && raw.bindHost.trim() ? raw.bindHost.trim() : '0.0.0.0',
+    bindHost: typeof raw.bindHost === 'string' && raw.bindHost.trim() ? raw.bindHost.trim() : '127.0.0.1',
     authToken,
     allowedHosts,
     allowDesktop: raw.allowDesktop === true,
@@ -511,6 +536,26 @@ async function handleGit(body) {
   }
 }
 
+function spawnShellCommand(command, cwd) {
+  const detached = process.platform !== 'win32';
+  if (process.platform === 'win32') {
+    const psScript = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ' + command;
+    const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    return { proc, detached: false };
+  }
+  const sh = existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh';
+  const proc = spawn(sh, ['-lc', command], {
+    cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached,
+  });
+  return { proc, detached };
+}
+
 async function handleExec(body) {
   const command = typeof body.command === 'string' ? body.command : '';
   if (!command.trim()) return { ok: false, error: 'Missing command' };
@@ -518,27 +563,14 @@ async function handleExec(body) {
   const timeoutMs = Math.min(180_000, Math.max(1000, Number(body.timeoutMs) || 30_000));
   const started = Date.now();
   return new Promise((resolveExec) => {
-    let proc;
-    if (process.platform === 'win32') {
-      const psScript = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ' + command;
-      proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
-        cwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-    } else {
-      const sh = existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh';
-      proc = spawn(sh, ['-lc', command], {
-        cwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    }
+    const { proc, detached } = spawnShellCommand(command, cwd);
     let stdout = '';
     let stderr = '';
     let truncated = false;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
+      killTree(proc.pid, detached);
       try { proc.kill('SIGKILL'); } catch {}
     }, timeoutMs);
     proc.stdout?.on('data', (d) => {
@@ -577,6 +609,147 @@ async function handleExec(body) {
       });
     });
   });
+}
+
+const BG_JOBS = new Map();
+
+function pruneBgJobs() {
+  const now = Date.now();
+  for (const [id, job] of BG_JOBS.entries()) {
+    if (!job.running && job.endedAt && (now - job.endedAt) > BG_JOB_RETENTION_MS) {
+      BG_JOBS.delete(id);
+    }
+  }
+}
+
+async function handleExecStart(body) {
+  pruneBgJobs();
+  const command = typeof body.command === 'string' ? body.command : '';
+  if (!command.trim()) return { ok: false, error: 'Missing command' };
+  let runningCount = 0;
+  for (const j of BG_JOBS.values()) {
+    if (j.running) runningCount += 1;
+  }
+  if (runningCount >= MAX_BG_JOBS) {
+    return { ok: false, error: 'Too many concurrent background jobs (' + runningCount + '/' + MAX_BG_JOBS + '); kill or wait for existing jobs first.' };
+  }
+  const cwd = resolveUserPath(body.cwd);
+  const timeoutMs = Math.min(1_800_000, Math.max(5_000, Number(body.timeoutMs) || 600_000));
+  const jobId = 'job-' + randomUUID().slice(0, 12);
+  const { proc, detached } = spawnShellCommand(command, cwd);
+  const job = {
+    jobId,
+    pid: proc.pid,
+    detached,
+    command: command.slice(0, 400),
+    cwd,
+    startedAt: Date.now(),
+    endedAt: null,
+    running: true,
+    exitCode: null,
+    timedOut: false,
+    killed: false,
+    truncated: false,
+    stdout: '',
+    stderr: '',
+    timer: null,
+  };
+  job.timer = setTimeout(() => {
+    if (!job.running) return;
+    job.timedOut = true;
+    killTree(proc.pid, detached);
+    try { proc.kill('SIGKILL'); } catch {}
+  }, timeoutMs);
+  job.timer.unref?.();
+
+  proc.stdout?.on('data', (d) => {
+    const s = String(d);
+    if (job.stdout.length + s.length > MAX_EXEC_OUTPUT_BYTES) {
+      job.stdout += s.slice(0, Math.max(0, MAX_EXEC_OUTPUT_BYTES - job.stdout.length));
+      job.truncated = true;
+    } else {
+      job.stdout += s;
+    }
+  });
+  proc.stderr?.on('data', (d) => {
+    const s = String(d);
+    if (job.stderr.length + s.length > MAX_EXEC_OUTPUT_BYTES) {
+      job.stderr += s.slice(0, Math.max(0, MAX_EXEC_OUTPUT_BYTES - job.stderr.length));
+      job.truncated = true;
+    } else {
+      job.stderr += s;
+    }
+  });
+  proc.on('error', (err) => {
+    if (job.timer) clearTimeout(job.timer);
+    job.running = false;
+    job.endedAt = Date.now();
+    job.exitCode = 1;
+    job.stderr += (job.stderr ? '\\n' : '') + String(err.message || err);
+  });
+  proc.on('close', (code) => {
+    if (job.timer) clearTimeout(job.timer);
+    job.running = false;
+    job.endedAt = Date.now();
+    job.exitCode = typeof code === 'number' ? code : (job.timedOut ? 124 : (job.killed ? 137 : 1));
+  });
+  BG_JOBS.set(jobId, job);
+  return { ok: true, jobId, pid: job.pid, cwd, startedAt: job.startedAt, timeoutMs };
+}
+
+async function handleExecPoll(body) {
+  pruneBgJobs();
+  const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
+  if (!jobId) {
+    const jobs = Array.from(BG_JOBS.values()).map((j) => ({
+      jobId: j.jobId,
+      pid: j.pid,
+      cwd: j.cwd,
+      command: j.command,
+      running: j.running,
+      exitCode: j.exitCode,
+      timedOut: j.timedOut,
+      killed: j.killed,
+      durationMs: (j.endedAt ?? Date.now()) - j.startedAt,
+      stdoutBytes: j.stdout.length,
+      stderrBytes: j.stderr.length,
+    }));
+    return { ok: true, count: jobs.length, jobs };
+  }
+  const job = BG_JOBS.get(jobId);
+  if (!job) return { ok: false, error: 'Background job not found: ' + jobId };
+  const stdoutOffset = Math.max(0, Number(body.stdoutOffset) || 0);
+  const stderrOffset = Math.max(0, Number(body.stderrOffset) || 0);
+  return {
+    ok: true,
+    jobId: job.jobId,
+    pid: job.pid,
+    cwd: job.cwd,
+    running: job.running,
+    exitCode: job.exitCode,
+    timedOut: job.timedOut,
+    killed: job.killed,
+    truncated: job.truncated,
+    durationMs: (job.endedAt ?? Date.now()) - job.startedAt,
+    stdout: job.stdout.slice(stdoutOffset),
+    stderr: job.stderr.slice(stderrOffset),
+    nextStdoutOffset: job.stdout.length,
+    nextStderrOffset: job.stderr.length,
+  };
+}
+
+async function handleExecKill(body) {
+  const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
+  if (!jobId) return { ok: false, error: 'Missing jobId' };
+  const job = BG_JOBS.get(jobId);
+  if (!job) return { ok: false, error: 'Background job not found: ' + jobId };
+  const wasRunning = job.running;
+  if (wasRunning) {
+    job.killed = true;
+    if (job.timer) clearTimeout(job.timer);
+    killTree(job.pid, job.detached);
+  }
+  return { ok: true, jobId, wasRunning, killed: true };
 }
 
 function getFreePort() {
@@ -642,6 +815,7 @@ async function handlePreviewInspect(body) {
     const cdpPort = await getFreePort();
     const tmpProfile = path.join(os.tmpdir(), 'yulor-comp-cdp-' + process.pid + '-' + Date.now());
     mkdirSync(tmpProfile, { recursive: true });
+    const detachedChrome = process.platform !== 'win32';
     const proc = spawn(browserBin, [
       '--headless=new',
       '--disable-gpu',
@@ -652,7 +826,7 @@ async function handlePreviewInspect(body) {
       '--user-data-dir=' + tmpProfile,
       '--window-size=' + width + ',' + height,
       'about:blank',
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', detached: detachedChrome, windowsHide: true });
     let ws = null;
     try {
       const deadline = Date.now() + 6000;
@@ -710,9 +884,21 @@ async function handlePreviewInspect(body) {
     } catch {
       // Fall back gracefully to HTTP preview info
     } finally {
+      try {
+        if (ws && ws.readyState === 1) {
+          ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' }));
+          await new Promise((r) => setTimeout(r, 140));
+        }
+      } catch {}
       try { ws?.close(); } catch {}
+      killTree(proc.pid, detachedChrome);
       try { proc.kill('SIGKILL'); } catch {}
-      try { rmSync(tmpProfile, { recursive: true, force: true }); } catch {}
+      try {
+        rmSync(tmpProfile, { recursive: true, force: true });
+      } catch {
+        await new Promise((r) => setTimeout(r, 250));
+        try { rmSync(tmpProfile, { recursive: true, force: true }); } catch {}
+      }
     }
   }
 
@@ -750,59 +936,143 @@ async function handleDesktopWindows(config) {
   }
 }
 
-async function handleDesktopScreenshot(config) {
+async function handleDesktopScreenshot(config, body) {
   if (!config.allowDesktop) return { ok: false, error: 'Desktop control is disabled in companion config' };
-  const tmpPng = path.join(os.tmpdir(), 'yulor-desktop-' + process.pid + '-' + Date.now() + '.png');
+  const format = body?.format === 'png' ? 'png' : 'jpeg';
+  const quality = Math.min(95, Math.max(50, Math.round(Number(body?.quality) || 85)));
+  const fullResolution = body?.fullResolution === true;
+  const maxWidth = fullResolution ? 0 : Math.min(3840, Math.max(640, Math.round(Number(body?.maxWidth) || 1600)));
+  const ext = format === 'png' ? '.png' : '.jpg';
+  const tmpImg = path.join(os.tmpdir(), 'yulor-desktop-' + process.pid + '-' + Date.now() + ext);
   try {
+    let meta = { nativeWidth: 0, nativeHeight: 0, virtualLeft: 0, virtualTop: 0, imageWidth: 0, imageHeight: 0 };
     if (process.platform === 'win32') {
       const ps = [
+        '$ErrorActionPreference = "Stop";',
         'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
+        'Add-Type -MemberDefinition "[DllImport(\\"user32.dll\\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDPIAware(); [DllImport(\\"user32.dll\\")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access); [DllImport(\\"user32.dll\\")] public static extern bool CloseDesktop(IntPtr h);" -Name DpiDesk -Namespace Win;',
+        'try { if (-not [Win.DpiDesk]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [Win.DpiDesk]::SetProcessDPIAware() | Out-Null } } catch { try { [Win.DpiDesk]::SetProcessDPIAware() | Out-Null } catch {} }',
+        '$hDesk = [Win.DpiDesk]::OpenInputDesktop(0, $false, 0x0100);',
+        'if ($hDesk -eq [IntPtr]::Zero) { Write-Output "DESKTOP_LOCKED"; exit 0 }',
+        '[Win.DpiDesk]::CloseDesktop($hDesk) | Out-Null;',
         '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen;',
-        '$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height);',
-        '$g = [System.Drawing.Graphics]::FromImage($bmp);',
-        '$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size);',
-        '$bmp.Save(' + JSON.stringify(tmpPng) + ', [System.Drawing.Imaging.ImageFormat]::Png);',
-        '$g.Dispose(); $bmp.Dispose();',
+        'if ($b.Width -le 0 -or $b.Height -le 0) { Write-Output "DESKTOP_LOCKED"; exit 0 }',
+        '$raw = New-Object System.Drawing.Bitmap($b.Width, $b.Height);',
+        '$g = [System.Drawing.Graphics]::FromImage($raw);',
+        '$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $raw.Size);',
+        '$g.Dispose();',
+        '$tw = $b.Width; $th = $b.Height;',
+        '$maxW = ' + maxWidth + ';',
+        'if ($maxW -gt 0 -and $b.Width -gt $maxW) { $tw = $maxW; $th = [Math]::Max(1, [int][Math]::Round($b.Height * ($maxW / [double]$b.Width))) }',
+        '$outBmp = $raw;',
+        'if ($tw -ne $b.Width -or $th -ne $b.Height) {',
+        '  $outBmp = New-Object System.Drawing.Bitmap($tw, $th);',
+        '  $g2 = [System.Drawing.Graphics]::FromImage($outBmp);',
+        '  $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;',
+        '  $g2.DrawImage($raw, 0, 0, $tw, $th);',
+        '  $g2.Dispose(); $raw.Dispose();',
+        '}',
+        format === 'png'
+          ? '$outBmp.Save(' + JSON.stringify(tmpImg) + ', [System.Drawing.Imaging.ImageFormat]::Png);'
+          : '$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1; $ep = New-Object System.Drawing.Imaging.EncoderParameters(1); $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]' + quality + '); $outBmp.Save(' + JSON.stringify(tmpImg) + ', $codec, $ep);',
+        '$outBmp.Dispose();',
+        'Write-Output (ConvertTo-Json -Compress @{ nativeWidth=$b.Width; nativeHeight=$b.Height; virtualLeft=$b.Left; virtualTop=$b.Top; imageWidth=$tw; imageHeight=$th });',
       ].join(' ');
-      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 15_000, windowsHide: true });
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 15_000, windowsHide: true });
+      const trimmed = String(stdout || '').trim();
+      if (trimmed.includes('DESKTOP_LOCKED')) {
+        return { ok: false, desktopLocked: true, error: 'Client desktop is locked or showing a UAC secure desktop; ask the user to unlock first.' };
+      }
+      try { meta = { ...meta, ...JSON.parse(trimmed.split(/\\r?\\n/).pop() || '{}') }; } catch {}
     } else if (process.platform === 'darwin') {
-      await execFileAsync('/usr/sbin/screencapture', ['-x', '-t', 'png', tmpPng], { timeout: 15_000 });
+      await execFileAsync('/usr/sbin/screencapture', ['-x', '-t', format === 'png' ? 'png' : 'jpg', tmpImg], { timeout: 15_000 });
+      try {
+        const { stdout: dimRaw } = await execFileAsync('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', tmpImg], { timeout: 5000 });
+        const w = Number((dimRaw.match(/pixelWidth:\\s*(\\d+)/) || [])[1]) || 0;
+        const h = Number((dimRaw.match(/pixelHeight:\\s*(\\d+)/) || [])[1]) || 0;
+        meta.nativeWidth = w;
+        meta.nativeHeight = h;
+        meta.imageWidth = w;
+        meta.imageHeight = h;
+        if (maxWidth > 0 && w > maxWidth) {
+          await execFileAsync('/usr/bin/sips', ['--resampleWidth', String(maxWidth), ...(format === 'jpeg' ? ['-s', 'formatOptions', String(quality)] : []), tmpImg], { timeout: 8000 });
+          const { stdout: dim2 } = await execFileAsync('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', tmpImg], { timeout: 5000 });
+          meta.imageWidth = Number((dim2.match(/pixelWidth:\\s*(\\d+)/) || [])[1]) || maxWidth;
+          meta.imageHeight = Number((dim2.match(/pixelHeight:\\s*(\\d+)/) || [])[1]) || Math.round(h * (maxWidth / w));
+        }
+      } catch {}
     } else {
       try {
-        await execFileAsync('scrot', [tmpPng], { timeout: 15_000 });
+        await execFileAsync('scrot', [tmpImg], { timeout: 15_000 });
       } catch {
-        await execFileAsync('gnome-screenshot', ['-f', tmpPng], { timeout: 15_000 });
+        await execFileAsync('gnome-screenshot', ['-f', tmpImg], { timeout: 15_000 });
       }
     }
-    const buf = readFileSync(tmpPng);
-    return { ok: true, mime: 'image/png', bytes: buf.length, base64: buf.toString('base64') };
+    const buf = readFileSync(tmpImg);
+    const scaleX = meta.nativeWidth > 0 && meta.imageWidth > 0 ? Number((meta.nativeWidth / meta.imageWidth).toFixed(4)) : 1;
+    const scaleY = meta.nativeHeight > 0 && meta.imageHeight > 0 ? Number((meta.nativeHeight / meta.imageHeight).toFixed(4)) : 1;
+    return {
+      ok: true,
+      mime: format === 'png' ? 'image/png' : 'image/jpeg',
+      format,
+      bytes: buf.length,
+      base64: buf.toString('base64'),
+      ...meta,
+      scaleX,
+      scaleY,
+    };
   } catch (err) {
     return { ok: false, error: 'Desktop screenshot failed (check interactive desktop session / screen recording permission): ' + String(err.message || err) };
   } finally {
-    try { unlinkSync(tmpPng); } catch {}
+    try { unlinkSync(tmpImg); } catch {}
   }
+}
+
+function resolveDesktopPoint(body) {
+  const rawX = Number(body.x);
+  const rawY = Number(body.y);
+  if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return null;
+  const scaleX = Number.isFinite(Number(body.scaleX)) && Number(body.scaleX) > 0 ? Number(body.scaleX) : 1;
+  const scaleY = Number.isFinite(Number(body.scaleY)) && Number(body.scaleY) > 0 ? Number(body.scaleY) : 1;
+  const offsetX = Number.isFinite(Number(body.virtualLeft)) ? Number(body.virtualLeft) : 0;
+  const offsetY = Number.isFinite(Number(body.virtualTop)) ? Number(body.virtualTop) : 0;
+  return {
+    x: Math.round(offsetX + rawX * scaleX),
+    y: Math.round(offsetY + rawY * scaleY),
+  };
 }
 
 async function handleDesktopAction(config, body) {
   if (!config.allowDesktop) return { ok: false, error: 'Desktop control is disabled in companion config' };
   const kind = String(body.kind || '').trim();
   if (process.platform === 'win32') {
-    if (kind === 'click' || kind === 'double_click' || kind === 'right_click') {
-      const x = Math.round(Number(body.x));
-      const y = Math.round(Number(body.y));
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, error: 'Invalid x/y coordinates' };
-      const down = kind === 'right_click' ? '0x0008' : '0x0002';
-      const up = kind === 'right_click' ? '0x0010' : '0x0004';
-      const clicks = kind === 'double_click' ? 2 : 1;
-      const ps = [
-        'Add-Type -MemberDefinition "[DllImport(\\"user32.dll\\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\\"user32.dll\\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint cButtons, UIntPtr dwExtraInfo);" -Name U32 -Namespace Win;',
-        '[Win.U32]::SetCursorPos(' + x + ', ' + y + ') | Out-Null;',
-        ...Array.from({ length: clicks }, () => '[Win.U32]::mouse_event(' + down + ',0,0,0,[UIntPtr]::Zero); [Win.U32]::mouse_event(' + up + ',0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60;'),
-      ].join(' ');
-      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 10_000, windowsHide: true });
-      return { ok: true, kind, x, y };
+    const dpiPreamble = 'Add-Type -MemberDefinition "[DllImport(\\"user32.dll\\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDPIAware(); [DllImport(\\"user32.dll\\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\\"user32.dll\\")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);" -Name U32 -Namespace Win; try { if (-not [Win.U32]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [Win.U32]::SetProcessDPIAware() | Out-Null } } catch { try { [Win.U32]::SetProcessDPIAware() | Out-Null } catch {} };';
+    if (kind === 'click' || kind === 'double_click' || kind === 'right_click' || kind === 'move') {
+      const pt = resolveDesktopPoint(body);
+      if (!pt) return { ok: false, error: 'Invalid x/y coordinates' };
+      const actions = ['[Win.U32]::SetCursorPos(' + pt.x + ', ' + pt.y + ') | Out-Null;'];
+      if (kind !== 'move') {
+        const down = kind === 'right_click' ? '0x0008' : '0x0002';
+        const up = kind === 'right_click' ? '0x0010' : '0x0004';
+        const clicks = kind === 'double_click' ? 2 : 1;
+        for (let i = 0; i < clicks; i += 1) {
+          actions.push('[Win.U32]::mouse_event(' + down + ',0,0,0,[UIntPtr]::Zero); [Win.U32]::mouse_event(' + up + ',0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60;');
+        }
+      }
+      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', dpiPreamble + ' ' + actions.join(' ')], { timeout: 10_000, windowsHide: true });
+      return { ok: true, kind, x: pt.x, y: pt.y };
     }
-    if (kind === 'type' || kind === 'hotkey') {
+    if (kind === 'scroll') {
+      const deltaY = Math.round(Number(body.deltaY ?? body.delta ?? -360));
+      if (!Number.isFinite(deltaY) || deltaY === 0) return { ok: false, error: 'Invalid non-zero deltaY for scroll' };
+      const pt = resolveDesktopPoint(body);
+      const actions = [];
+      if (pt) actions.push('[Win.U32]::SetCursorPos(' + pt.x + ', ' + pt.y + ') | Out-Null;');
+      actions.push('[Win.U32]::mouse_event(0x0800, 0, 0, ' + deltaY + ', [UIntPtr]::Zero);');
+      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', dpiPreamble + ' ' + actions.join(' ')], { timeout: 10_000, windowsHide: true });
+      return { ok: true, kind, deltaY, ...(pt ? { x: pt.x, y: pt.y } : {}) };
+    }
+    if (kind === 'type' || kind === 'hotkey' || kind === 'key') {
       const text = String(body.text || body.keys || '');
       if (!text) return { ok: false, error: 'Missing text/keys' };
       const b64 = Buffer.from(text, 'utf8').toString('base64');
@@ -836,6 +1106,56 @@ async function handleDesktopAction(config, body) {
     return { ok: false, error: 'Unsupported macOS desktop action kind (supported: type, focus_window; use screenshot/windows for inspection): ' + kind };
   }
   return { ok: false, error: 'Desktop actions not implemented for ' + process.platform };
+}
+
+async function handleClipboardRead(config) {
+  if (!config.allowDesktop) return { ok: false, error: 'Clipboard access requires desktop control to be enabled in companion config' };
+  try {
+    if (process.platform === 'win32') {
+      const ps = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-Clipboard -Raw -ErrorAction SilentlyContinue; if ($null -ne $t) { [Console]::Out.Write($t) }';
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 8000, maxBuffer: 512 * 1024, windowsHide: true });
+      const text = String(stdout || '').slice(0, 256 * 1024);
+      return { ok: true, text, bytes: Buffer.byteLength(text, 'utf8') };
+    }
+    if (process.platform === 'darwin') {
+      const { stdout } = await execFileAsync('/usr/bin/pbpaste', [], { timeout: 5000, maxBuffer: 512 * 1024 });
+      const text = String(stdout || '').slice(0, 256 * 1024);
+      return { ok: true, text, bytes: Buffer.byteLength(text, 'utf8') };
+    }
+    const { stdout } = await execFileAsync('xclip', ['-o', '-selection', 'clipboard'], { timeout: 5000, maxBuffer: 512 * 1024 });
+    const text = String(stdout || '').slice(0, 256 * 1024);
+    return { ok: true, text, bytes: Buffer.byteLength(text, 'utf8') };
+  } catch (err) {
+    return { ok: false, error: 'Clipboard read failed: ' + String(err.message || err) };
+  }
+}
+
+async function handleClipboardWrite(config, body) {
+  if (!config.allowDesktop) return { ok: false, error: 'Clipboard access requires desktop control to be enabled in companion config' };
+  const text = typeof body.text === 'string' ? body.text : '';
+  if (Buffer.byteLength(text, 'utf8') > 256 * 1024) {
+    return { ok: false, error: 'Clipboard payload exceeds 256 KB limit' };
+  }
+  try {
+    if (process.platform === 'win32') {
+      const b64 = Buffer.from(text, 'utf8').toString('base64');
+      const ps = '$s = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + b64 + '")); Set-Clipboard -Value $s';
+      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 8000, windowsHide: true });
+      return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };
+    }
+    if (process.platform === 'darwin') {
+      const proc = spawn('/usr/bin/pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+      proc.stdin.end(text, 'utf8');
+      await new Promise((res, rej) => { proc.on('exit', (c) => (c === 0 ? res() : rej(new Error('pbcopy exit ' + c)))); proc.on('error', rej); });
+      return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };
+    }
+    const proc = spawn('xclip', ['-i', '-selection', 'clipboard'], { stdio: ['pipe', 'ignore', 'ignore'] });
+    proc.stdin.end(text, 'utf8');
+    await new Promise((res, rej) => { proc.on('exit', (c) => (c === 0 ? res() : rej(new Error('xclip exit ' + c)))); proc.on('error', rej); });
+    return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };
+  } catch (err) {
+    return { ok: false, error: 'Clipboard write failed: ' + String(err.message || err) };
+  }
 }
 
 async function handleBrowserTabs(config, body) {
@@ -880,12 +1200,16 @@ const server = http.createServer(async (req, res) => {
     const paused = existsSync(PAUSED_MARKER_PATH);
 
     if (req.method === 'GET' && urlPath === '/health') {
+      pruneBgJobs();
       const browserBin = detectBrowserBinary();
       const desktopAvailable = detectDesktopAvailable(config);
+      let activeJobs = 0;
+      for (const j of BG_JOBS.values()) { if (j.running) activeJobs += 1; }
       return sendJson(res, 200, {
         ok: true,
         version: VERSION,
         alias: config.alias,
+        transport: (config.bindHost === '127.0.0.1' || config.bindHost === '::1') ? 'ssh_tunnel' : 'direct',
         os: process.platform,
         hostname: os.hostname(),
         username: os.userInfo().username,
@@ -893,12 +1217,14 @@ const server = http.createServer(async (req, res) => {
         pid: process.pid,
         nodeVersion: process.version,
         uptimeSec: Math.round(process.uptime()),
+        activeJobs,
         paused,
         desktopAvailable,
         browserAvailable: Boolean(browserBin),
         capabilities: [
-          'fs_list', 'fs_read', 'fs_write', 'fs_edit', 'fs_search', 'git', 'exec', 'preview_inspect',
-          ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_action'] : []),
+          'fs_list', 'fs_read', 'fs_write', 'fs_edit', 'fs_search', 'git', 'exec',
+          'exec_start', 'exec_poll', 'exec_kill', 'preview_inspect',
+          ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_action', 'clipboard_read', 'clipboard_write'] : []),
           ...(config.allowBrowser ? ['browser_tabs'] : []),
         ],
       });
@@ -922,10 +1248,15 @@ const server = http.createServer(async (req, res) => {
       case '/rpc/fs/search': result = await handleFsSearch(body, config); break;
       case '/rpc/git': result = await handleGit(body); break;
       case '/rpc/exec': result = await handleExec(body); break;
+      case '/rpc/exec/start': result = await handleExecStart(body); break;
+      case '/rpc/exec/poll': result = await handleExecPoll(body); break;
+      case '/rpc/exec/kill': result = await handleExecKill(body); break;
       case '/rpc/preview/inspect': result = await handlePreviewInspect(body); break;
       case '/rpc/desktop/windows': result = await handleDesktopWindows(config); break;
-      case '/rpc/desktop/screenshot': result = await handleDesktopScreenshot(config); break;
+      case '/rpc/desktop/screenshot': result = await handleDesktopScreenshot(config, body); break;
       case '/rpc/desktop/action': result = await handleDesktopAction(config, body); break;
+      case '/rpc/clipboard/read': result = await handleClipboardRead(config); break;
+      case '/rpc/clipboard/write': result = await handleClipboardWrite(config, body); break;
       case '/rpc/browser/tabs': result = await handleBrowserTabs(config, body); break;
       default:
         return sendJson(res, 404, { ok: false, error: 'Unknown companion RPC endpoint: ' + urlPath });
@@ -943,6 +1274,9 @@ server.listen(config.port, config.bindHost, () => {
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
+    for (const j of BG_JOBS.values()) {
+      if (j.running) killTree(j.pid, j.detached);
+    }
     try { unlinkSync(PID_PATH); } catch {}
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();
@@ -951,7 +1285,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 `;
 }
 
-function buildWindowsInstallPs1(port: number): string {
+function buildWindowsInstallPs1(): string {
     return [
         '$ErrorActionPreference = "Stop"',
         '$base = Join-Path $env:USERPROFILE ".yulor-companion"',
@@ -992,13 +1326,10 @@ function buildWindowsInstallPs1(port: number): string {
         '$vbsPath = Join-Path $base "run-companion.vbs"',
         '$vbs = "Set sh = CreateObject(""WScript.Shell"")" + "`r`n" + "sh.Run """""" + $node + """"" """"" + $scriptPath + """""", 0, False"',
         'Set-Content -Path $vbsPath -Value $vbs -Encoding ascii',
-        '# Open Private/Domain LAN firewall strictly for LocalSubnet on this single port',
+        '# Companion v1.1.0+ binds strictly to 127.0.0.1 over SSH -L (zero open LAN ports); remove any legacy firewall rule cleanly',
         '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
         'if ($isAdmin) {',
-        '  try {',
-        '    Remove-NetFirewallRule -Name "Yulor-Companion-In-TCP" -ErrorAction SilentlyContinue',
-        `    New-NetFirewallRule -Name "Yulor-Companion-In-TCP" -DisplayName "Yulor Companion (LAN)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort ${port} -RemoteAddress LocalSubnet -Profile Domain,Private | Out-Null`,
-        '  } catch {}',
+        '  try { Remove-NetFirewallRule -Name "Yulor-Companion-In-TCP" -ErrorAction SilentlyContinue } catch {}',
         '}',
         '# Register Interactive Desktop Scheduled Task so GUI screenshot/control runs in Session 1+ (NOT Session 0)',
         '$startedInteractive = $false',
@@ -1163,13 +1494,225 @@ function cleanSshExecEnv(): NodeJS.ProcessEnv {
     };
 }
 
+interface ActiveCompanionTunnel {
+    key: string;
+    localPort: number;
+    child: ChildProcess;
+    idleTimer: NodeJS.Timeout | null;
+    closed: boolean;
+}
+
+const activeCompanionTunnels = new Map<string, ActiveCompanionTunnel>();
+const inFlightCompanionTunnels = new Map<string, Promise<ActiveCompanionTunnel>>();
+let tunnelExitHookRegistered = false;
+
+function registerTunnelExitHook(): void {
+    if (tunnelExitHookRegistered) return;
+    tunnelExitHookRegistered = true;
+    process.on('exit', () => {
+        for (const t of activeCompanionTunnels.values()) {
+            if (t.idleTimer) clearTimeout(t.idleTimer);
+            killProcessTreeSync(t.child.pid);
+        }
+        activeCompanionTunnels.clear();
+    });
+}
+
+function getLocalFreePort(): Promise<number> {
+    return new Promise((res, rej) => {
+        const srv = createNetServer();
+        srv.unref();
+        srv.on('error', rej);
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            const p = typeof addr === 'object' && addr ? addr.port : 0;
+            srv.close(() => res(p));
+        });
+    });
+}
+
+function probeLocalTcpPort(port: number, timeoutMs = 400): Promise<boolean> {
+    return new Promise((resolveProbe) => {
+        let settled = false;
+        const done = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            socket.destroy();
+            resolveProbe(ok);
+        };
+        const socket = createNetConnection({ host: '127.0.0.1', port });
+        socket.setTimeout(timeoutMs);
+        socket.once('connect', () => done(true));
+        socket.once('timeout', () => done(false));
+        socket.once('error', () => done(false));
+    });
+}
+
+function companionTunnelKey(userSshDir: string, alias: string, host: string, sshPort: number, remoteCompanionPort: number): string {
+    return `${resolve(userSshDir)}::${alias.trim().toLowerCase()}::${host}:${sshPort}->${remoteCompanionPort}`;
+}
+
+export function closeCompanionSshTunnel(userSshDir: string, alias: string): void {
+    const prefix = `${resolve(userSshDir)}::${alias.trim().toLowerCase()}::`;
+    for (const [key, tunnel] of Array.from(activeCompanionTunnels.entries())) {
+        if (!key.startsWith(prefix)) continue;
+        tunnel.closed = true;
+        if (tunnel.idleTimer) clearTimeout(tunnel.idleTimer);
+        activeCompanionTunnels.delete(key);
+        killProcessTreeSync(tunnel.child.pid);
+    }
+}
+
+function touchCompanionTunnel(tunnel: ActiveCompanionTunnel): void {
+    if (tunnel.idleTimer) clearTimeout(tunnel.idleTimer);
+    tunnel.idleTimer = setTimeout(() => {
+        tunnel.closed = true;
+        activeCompanionTunnels.delete(tunnel.key);
+        killProcessTreeSync(tunnel.child.pid);
+    }, SSH_TUNNEL_IDLE_MS);
+    tunnel.idleTimer.unref?.();
+}
+
+/**
+ * Establish (or reuse) an encrypted host -> client SSH Local Forward (`ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`)
+ * using strictly the member's isolated SSH keypair. Zero reverse forwarding (`-R`/`-D` never used),
+ * zero open LAN ports on the client PC, and zero plaintext Bearer token exposure on the LAN.
+ */
+async function ensureCompanionSshTunnel(opts: {
+    userSshDir: string;
+    device: SharedLanDeviceEntry;
+    remoteCompanionPort: number;
+    platform?: NodeJS.Platform;
+}): Promise<{ ok: true; localPort: number } | { ok: false; error: string }> {
+    registerTunnelExitHook();
+    const key = companionTunnelKey(opts.userSshDir, opts.device.alias, opts.device.host, opts.device.port, opts.remoteCompanionPort);
+    const existing = activeCompanionTunnels.get(key);
+    if (existing && !existing.closed && existing.child.exitCode === null && !existing.child.killed) {
+        touchCompanionTunnel(existing);
+        return { ok: true, localPort: existing.localPort };
+    }
+    const inFlight = inFlightCompanionTunnels.get(key);
+    if (inFlight) {
+        try {
+            const tunnel = await inFlight;
+            touchCompanionTunnel(tunnel);
+            return { ok: true, localPort: tunnel.localPort };
+        } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+    }
+
+    const startPromise = (async (): Promise<ActiveCompanionTunnel> => {
+        const localPort = await getLocalFreePort();
+        const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
+        const privateKeyPath = join(opts.userSshDir, 'id_ed25519');
+        const knownHostsPath = join(opts.userSshDir, 'known_hosts');
+        const baseArgs = buildIsolatedOpenSshBaseArgs({ privateKeyPath, knownHostsPath }, opts.device);
+        const remoteTarget = `${opts.device.username}@${opts.device.host}`;
+        const args = [
+            ...baseArgs,
+            '-N',
+            '-T',
+            '-o', 'ExitOnForwardFailure=yes',
+            '-o', 'GatewayPorts=no',
+            '-L', `127.0.0.1:${localPort}:127.0.0.1:${opts.remoteCompanionPort}`,
+            '-p', String(opts.device.port),
+            remoteTarget,
+        ];
+        let stderrBuf = '';
+        const child = spawn(sshBin, args, {
+            stdio: ['ignore', 'ignore', 'pipe'],
+            env: cleanSshExecEnv(),
+            windowsHide: true,
+        });
+        child.unref?.();
+        child.stderr?.on('data', (chunk) => {
+            if (stderrBuf.length < 1024) stderrBuf += String(chunk);
+        });
+        let exited = false;
+        let exitCode: number | null = null;
+        let spawnErr: Error | null = null;
+        child.once('error', (err) => {
+            spawnErr = err;
+            exited = true;
+        });
+        child.once('exit', (code) => {
+            exited = true;
+            exitCode = code;
+            const current = activeCompanionTunnels.get(key);
+            if (current && current.child === child) {
+                current.closed = true;
+                if (current.idleTimer) clearTimeout(current.idleTimer);
+                activeCompanionTunnels.delete(key);
+            }
+        });
+
+        const deadline = Date.now() + 9000;
+        while (Date.now() < deadline) {
+            if (exited) {
+                const errObj = spawnErr as Error | null;
+                throw new Error(
+                    errObj?.message
+                    || stderrBuf.trim()
+                    || `SSH local forward exited (${exitCode ?? 'unknown'})`,
+                );
+            }
+            if (await probeLocalTcpPort(localPort, 300)) {
+                const tunnel: ActiveCompanionTunnel = {
+                    key,
+                    localPort,
+                    child,
+                    idleTimer: null,
+                    closed: false,
+                };
+                activeCompanionTunnels.set(key, tunnel);
+                touchCompanionTunnel(tunnel);
+                return tunnel;
+            }
+            await new Promise((r) => setTimeout(r, 150));
+        }
+        killProcessTreeSync(child.pid);
+        throw new Error(stderrBuf.trim() || `Timed out opening encrypted SSH tunnel to ${opts.device.alias}`);
+    })();
+
+    inFlightCompanionTunnels.set(key, startPromise);
+    try {
+        const tunnel = await startPromise;
+        return { ok: true, localPort: tunnel.localPort };
+    } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+        inFlightCompanionTunnels.delete(key);
+    }
+}
+
+async function resolveCompanionBaseUrl(opts: {
+    userSshDir: string;
+    device: SharedLanDeviceEntry;
+    companionPort: number;
+    transport?: 'ssh_tunnel' | 'direct';
+    platform?: NodeJS.Platform;
+}): Promise<{ ok: true; baseUrl: string; viaTunnel: boolean } | { ok: false; error: string }> {
+    if (opts.transport === 'ssh_tunnel') {
+        const tunnel = await ensureCompanionSshTunnel({
+            userSshDir: opts.userSshDir,
+            device: opts.device,
+            remoteCompanionPort: opts.companionPort,
+            platform: opts.platform,
+        });
+        if (!tunnel.ok) return tunnel;
+        return { ok: true, baseUrl: `http://127.0.0.1:${tunnel.localPort}`, viaTunnel: true };
+    }
+    const hostLiteral = opts.device.host.includes(':') ? `[${opts.device.host}]` : opts.device.host;
+    return { ok: true, baseUrl: `http://${hostLiteral}:${opts.companionPort}`, viaTunnel: false };
+}
+
 async function pollCompanionHealth(
-    host: string,
-    port: number,
+    baseUrl: string,
     authToken: string,
     timeoutMs = 12_000,
 ): Promise<{ ok: true; health: Record<string, unknown> } | { ok: false; error: string }> {
-    const url = `http://${host.includes(':') ? `[${host}]` : host}:${port}/health`;
+    const url = `${baseUrl}/health`;
     const deadline = Date.now() + timeoutMs;
     let lastError = 'Connection refused';
     while (Date.now() < deadline) {
@@ -1230,13 +1773,12 @@ export async function installLanCompanionViaSsh(opts: {
         ? opts.port
         : (device.companion?.port ?? deriveCompanionPort(opts.accountId, device.alias));
     const authToken = device.companion?.authToken || randomBytes(32).toString('hex');
-    const allowedHosts = collectHostLanAddresses();
     const companionConfig = {
         alias: device.alias,
         port: companionPort,
-        bindHost: '0.0.0.0',
+        bindHost: '127.0.0.1',
         authToken,
-        allowedHosts,
+        allowedHosts: ['127.0.0.1', '::1'],
         allowDesktop: opts.allowDesktop === true,
         allowBrowser: opts.allowBrowser === true,
     };
@@ -1257,7 +1799,7 @@ export async function installLanCompanionViaSsh(opts: {
         const targetOs: SharedLanDeviceOs = device.os;
         if (targetOs === 'windows') {
             const installPs1 = join(stagingDir, 'install.ps1');
-            writeFileSync(installPs1, buildWindowsInstallPs1(companionPort), { mode: 0o600 });
+            writeFileSync(installPs1, buildWindowsInstallPs1(), { mode: 0o600 });
             // 1. Ensure remote directory exists
             await execFileAsync(
                 sshBin,
@@ -1333,14 +1875,33 @@ export async function installLanCompanionViaSsh(opts: {
         try { rmSync(stagingDir, { recursive: true, force: true }); } catch {}
     }
 
-    // 4. Verify direct authenticated LAN health check from host -> member PC
-    const probe = await pollCompanionHealth(device.host, companionPort, authToken, 12_000);
-    if (!probe.ok) {
+    // 4. Verify encrypted SSH-tunneled health check from host -> client 127.0.0.1:<port> (zero open LAN ports)
+    closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
+    const endpoint = await resolveCompanionBaseUrl({
+        userSshDir: sshInfo.sshDir,
+        device,
+        companionPort,
+        transport: 'ssh_tunnel',
+        platform: opts.platform,
+    });
+    if (!endpoint.ok) {
         return {
             ok: false,
             alias: device.alias,
             devices: sanitizeLanDevicesForClient(sshInfo.devices),
-            error: `增强组件已在客户机部署，但宿主机未能直连端口 ${companionPort}（可能是客户机防火墙未放行该局域网端口）。`,
+            error: `增强组件已在客户机部署，但宿主机建立加密 SSH 本地隧道失败（请确认客户机 sshd 未禁用 AllowTcpForwarding）。`,
+            detail: endpoint.error,
+            latencyMs: Date.now() - startedAt,
+        };
+    }
+    const probe = await pollCompanionHealth(endpoint.baseUrl, authToken, 12_000);
+    if (!probe.ok) {
+        closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
+        return {
+            ok: false,
+            alias: device.alias,
+            devices: sanitizeLanDevicesForClient(sshInfo.devices),
+            error: `增强组件已在客户机部署，但经加密 SSH 隧道健康检查未通过（端口 ${companionPort}）。`,
             detail: probe.error,
             latencyMs: Date.now() - startedAt,
         };
@@ -1354,6 +1915,7 @@ export async function installLanCompanionViaSsh(opts: {
         installed: true,
         version: typeof probe.health.version === 'string' ? probe.health.version : YULOR_COMPANION_VERSION,
         port: companionPort,
+        transport: 'ssh_tunnel',
         authToken,
         installedAt: nowIso,
         capabilities,
@@ -1423,9 +1985,21 @@ export async function checkLanCompanionStatus(opts: {
         };
     }
 
-    const probe = await pollCompanionHealth(device.host, device.companion.port, device.companion.authToken, 3500);
+    const endpoint = await resolveCompanionBaseUrl({
+        userSshDir: sshInfo.sshDir,
+        device,
+        companionPort: device.companion.port,
+        transport: device.companion.transport,
+        platform: opts.platform,
+    });
+    const probe = endpoint.ok
+        ? await pollCompanionHealth(endpoint.baseUrl, device.companion.authToken, 3500)
+        : { ok: false as const, error: endpoint.error };
     const nowIso = new Date().toISOString();
     if (!probe.ok) {
+        if (device.companion.transport === 'ssh_tunnel') {
+            closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
+        }
         const updated = updateSharedLanDeviceCompanionMeta({
             accountId: opts.accountId,
             accountUsername: opts.accountUsername,
@@ -1444,6 +2018,8 @@ export async function checkLanCompanionStatus(opts: {
             alias: device.alias,
             installed: true,
             online: false,
+            latestVersion: YULOR_COMPANION_VERSION,
+            updateAvailable: device.companion.version !== YULOR_COMPANION_VERSION,
             device: updated.device ? sanitizeLanDeviceForClient(updated.device) : sanitizeLanDeviceForClient(device),
             devices: sanitizeLanDevicesForClient(updated.devices),
             error: probe.error,
@@ -1452,6 +2028,7 @@ export async function checkLanCompanionStatus(opts: {
     }
 
     const paused = probe.health.paused === true;
+    const liveVersion = typeof probe.health.version === 'string' ? probe.health.version : device.companion.version;
     const updated = updateSharedLanDeviceCompanionMeta({
         accountId: opts.accountId,
         accountUsername: opts.accountUsername,
@@ -1460,7 +2037,7 @@ export async function checkLanCompanionStatus(opts: {
         alias: device.alias,
         companion: {
             ...device.companion,
-            version: typeof probe.health.version === 'string' ? probe.health.version : device.companion.version,
+            version: liveVersion,
             capabilities: Array.isArray(probe.health.capabilities)
                 ? probe.health.capabilities.filter((c): c is string => typeof c === 'string')
                 : device.companion.capabilities,
@@ -1477,6 +2054,8 @@ export async function checkLanCompanionStatus(opts: {
         installed: true,
         online: !paused,
         paused,
+        latestVersion: YULOR_COMPANION_VERSION,
+        updateAvailable: liveVersion !== YULOR_COMPANION_VERSION,
         device: updated.device ? sanitizeLanDeviceForClient(updated.device) : sanitizeLanDeviceForClient(device),
         devices: sanitizeLanDevicesForClient(updated.devices),
         health: probe.health,
@@ -1551,6 +2130,7 @@ export async function uninstallLanCompanionViaSsh(opts: {
         try { rmSync(stagingDir, { recursive: true, force: true }); } catch {}
     }
 
+    closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
     const updated = updateSharedLanDeviceCompanionMeta({
         accountId: opts.accountId,
         accountUsername: opts.accountUsername,
@@ -1579,14 +2159,20 @@ export type LanCompanionAction =
     | 'fs_search'
     | 'git'
     | 'exec'
+    | 'exec_start'
+    | 'exec_poll'
+    | 'exec_kill'
     | 'preview_inspect'
     | 'desktop_windows'
     | 'desktop_screenshot'
     | 'desktop_action'
+    | 'clipboard_read'
+    | 'clipboard_write'
     | 'browser_tabs'
-    | 'sync_to_workspace';
+    | 'sync_to_workspace'
+    | 'sync_from_workspace';
 
-const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_to_workspace'>, string> = {
+const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_to_workspace' | 'sync_from_workspace'>, string> = {
     fs_list: '/rpc/fs/list',
     fs_read: '/rpc/fs/read',
     fs_write: '/rpc/fs/write',
@@ -1594,12 +2180,52 @@ const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_t
     fs_search: '/rpc/fs/search',
     git: '/rpc/git',
     exec: '/rpc/exec',
+    exec_start: '/rpc/exec/start',
+    exec_poll: '/rpc/exec/poll',
+    exec_kill: '/rpc/exec/kill',
     preview_inspect: '/rpc/preview/inspect',
     desktop_windows: '/rpc/desktop/windows',
     desktop_screenshot: '/rpc/desktop/screenshot',
     desktop_action: '/rpc/desktop/action',
+    clipboard_read: '/rpc/clipboard/read',
+    clipboard_write: '/rpc/clipboard/write',
     browser_tabs: '/rpc/browser/tabs',
 };
+
+function resolveConfinedWorkspacePath(
+    workspaceRoot: string,
+    workspaceRelPath: string,
+): { ok: true; rootCanonical: string; resolvedPath: string } | { ok: false; error: string } {
+    const rootResolved = resolve(workspaceRoot);
+    let rootCanonical: string;
+    try {
+        rootCanonical = realpathSync(rootResolved);
+    } catch {
+        return { ok: false, error: 'Session workspace root does not exist or cannot be resolved.' };
+    }
+    const destResolved = resolve(rootCanonical, workspaceRelPath);
+    const rel = relative(rootCanonical, destResolved);
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        return { ok: false, error: 'workspacePath must stay strictly inside the current session workspace.' };
+    }
+    const relSegments = rel.split(sep).filter(Boolean);
+    let cursor = rootCanonical;
+    for (let i = 0; i < relSegments.length; i += 1) {
+        cursor = join(cursor, relSegments[i]);
+        if (existsSync(cursor)) {
+            const lst = lstatSync(cursor);
+            if (lst.isSymbolicLink()) {
+                return { ok: false, error: 'Refused: symlink detected along workspacePath; refusing to follow symlinks.' };
+            }
+            const realCursor = realpathSync(cursor);
+            const realRel = relative(rootCanonical, realCursor);
+            if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+                return { ok: false, error: 'Refused: resolved workspacePath escapes session workspace.' };
+            }
+        }
+    }
+    return { ok: true, rootCanonical, resolvedPath: destResolved };
+}
 
 /**
  * Direct host-to-member-PC authenticated RPC client used by the session's `lan_companion` MCP tool.
@@ -1630,7 +2256,19 @@ export async function invokeLanCompanionAction(opts: {
         };
     }
 
-    const baseUrl = `http://${dev.host.includes(':') ? `[${dev.host}]` : dev.host}:${dev.companion.port}`;
+    const endpointRes = await resolveCompanionBaseUrl({
+        userSshDir: opts.userSshDir,
+        device: dev,
+        companionPort: dev.companion.port,
+        transport: dev.companion.transport,
+    });
+    if (!endpointRes.ok) {
+        return {
+            ok: false,
+            error: `Failed to establish Companion transport to "${dev.alias}": ${endpointRes.error}`,
+        };
+    }
+    const baseUrl = endpointRes.baseUrl;
     const headers: Record<string, string> = {
         Authorization: `Bearer ${dev.companion.authToken}`,
         'Content-Type': 'application/json',
@@ -1648,7 +2286,14 @@ export async function invokeLanCompanionAction(opts: {
             if (!res.ok || !data) {
                 return { ok: false, error: (data?.error as string) || `Companion HTTP ${res.status}` };
             }
-            return { ok: true, data };
+            return {
+                ok: true,
+                data: {
+                    ...data,
+                    latestVersion: YULOR_COMPANION_VERSION,
+                    updateAvailable: typeof data.version === 'string' && data.version !== YULOR_COMPANION_VERSION,
+                },
+            };
         }
 
         if (opts.action === 'sync_to_workspace') {
@@ -1660,35 +2305,10 @@ export async function invokeLanCompanionAction(opts: {
             if (!opts.workspaceRoot) {
                 return { ok: false, error: 'Session workspace root unavailable for sync_to_workspace.' };
             }
-            const rootResolved = resolve(opts.workspaceRoot);
-            let rootCanonical: string;
-            try {
-                rootCanonical = realpathSync(rootResolved);
-            } catch {
-                return { ok: false, error: 'Session workspace root does not exist or cannot be resolved.' };
-            }
-            const destResolved = resolve(rootCanonical, workspaceRelPath);
-            const rel = relative(rootCanonical, destResolved);
-            if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-                return { ok: false, error: 'workspacePath must stay strictly inside the current session workspace.' };
-            }
-            // Walk every segment beneath rootCanonical to block symlink-escape directories & symlink targets.
-            const relSegments = rel.split(sep).filter(Boolean);
-            let cursor = rootCanonical;
-            for (let i = 0; i < relSegments.length; i += 1) {
-                cursor = join(cursor, relSegments[i]);
-                if (existsSync(cursor)) {
-                    const lst = lstatSync(cursor);
-                    if (lst.isSymbolicLink()) {
-                        return { ok: false, error: 'Refused: symlink detected along workspacePath; refusing to follow symlinks.' };
-                    }
-                    const realCursor = realpathSync(cursor);
-                    const realRel = relative(rootCanonical, realCursor);
-                    if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
-                        return { ok: false, error: 'Refused: resolved workspacePath escapes session workspace.' };
-                    }
-                }
-            }
+            const confined = resolveConfinedWorkspacePath(opts.workspaceRoot, workspaceRelPath);
+            if (!confined.ok) return confined;
+            const { rootCanonical, resolvedPath: destResolved } = confined;
+
             const res = await fetch(`${baseUrl}/rpc/fs/read`, {
                 method: 'POST',
                 headers,
@@ -1701,7 +2321,6 @@ export async function invokeLanCompanionAction(opts: {
             }
             const buf = Buffer.from(data.content, 'base64');
             mkdirSync(dirname(destResolved), { recursive: true });
-            // Re-verify canonical parent directory right before atomic write.
             const parentCanonical = realpathSync(dirname(destResolved));
             const parentRel = relative(rootCanonical, parentCanonical);
             if (parentRel === '..' || parentRel.startsWith(`..${sep}`) || isAbsolute(parentRel)) {
@@ -1724,6 +2343,54 @@ export async function invokeLanCompanionAction(opts: {
             };
         }
 
+        if (opts.action === 'sync_from_workspace') {
+            const workspaceRelPath = typeof opts.params?.workspacePath === 'string' ? opts.params.workspacePath.trim() : '';
+            const remotePath = typeof opts.params?.remotePath === 'string' ? opts.params.remotePath.trim() : '';
+            if (!workspaceRelPath || !remotePath) {
+                return { ok: false, error: 'sync_from_workspace requires workspacePath (relative to session workspace) and remotePath.' };
+            }
+            if (!opts.workspaceRoot) {
+                return { ok: false, error: 'Session workspace root unavailable for sync_from_workspace.' };
+            }
+            const confined = resolveConfinedWorkspacePath(opts.workspaceRoot, workspaceRelPath);
+            if (!confined.ok) return confined;
+            const { resolvedPath: srcResolved } = confined;
+            if (!existsSync(srcResolved)) {
+                return { ok: false, error: `Source file not found in session workspace: ${workspaceRelPath}` };
+            }
+            const st = statSync(srcResolved);
+            if (!st.isFile()) {
+                return { ok: false, error: `Source path is not a regular file: ${workspaceRelPath}` };
+            }
+            if (st.size > MAX_SYNC_FILE_BYTES) {
+                return { ok: false, error: `File exceeds ${MAX_SYNC_FILE_BYTES} byte transfer limit (${st.size} bytes). Use scp for larger archives.` };
+            }
+            const buf = readFileSync(srcResolved);
+            const res = await fetch(`${baseUrl}/rpc/fs/write`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    path: remotePath,
+                    content: buf.toString('base64'),
+                    encoding: 'base64',
+                }),
+                signal: AbortSignal.timeout(Math.max(timeoutMs, 30_000)),
+            });
+            const data = await res.json().catch(() => null) as Record<string, unknown> | null;
+            if (!res.ok || !data?.ok) {
+                return { ok: false, error: (data?.error as string) || `Failed to write remote file (${res.status})` };
+            }
+            return {
+                ok: true,
+                data: {
+                    ok: true,
+                    workspacePath: srcResolved,
+                    remotePath: data.path ?? remotePath,
+                    bytes: buf.length,
+                },
+            };
+        }
+
         const endpoint = ACTION_ENDPOINT_MAP[opts.action];
         const res = await fetch(`${baseUrl}${endpoint}`, {
             method: 'POST',
@@ -1735,7 +2402,7 @@ export async function invokeLanCompanionAction(opts: {
         if (!res.ok || !data) {
             return { ok: false, error: (data?.error as string) || `Companion HTTP ${res.status}` };
         }
-        // Persist large PNG screenshots into the host session workspace instead of dumping
+        // Persist large JPEG/PNG screenshots into the host session workspace instead of dumping
         // raw base64 into the LLM text stream, so Read / publish_file work seamlessly.
         const rawB64 = opts.action === 'desktop_screenshot'
             ? (typeof data.base64 === 'string' ? data.base64 : null)
@@ -1746,7 +2413,9 @@ export async function invokeLanCompanionAction(opts: {
             const safeAlias = dev.alias.replace(/[^a-zA-Z0-9._-]+/g, '_');
             const capDir = join(resolve(opts.workspaceRoot), '.yulor-companion-captures');
             mkdirSync(capDir, { recursive: true });
-            const outPath = join(capDir, `${safeAlias}-${opts.action}-${Date.now()}.png`);
+            const mime = String(data.mime || data.screenshotMime || 'image/png').toLowerCase();
+            const ext = mime.includes('jpeg') || mime.includes('jpg') ? '.jpg' : '.png';
+            const outPath = join(capDir, `${safeAlias}-${opts.action}-${Date.now()}${ext}`);
             const buf = Buffer.from(rawB64, 'base64');
             writeFileSync(outPath, buf);
             const cleaned: Record<string, unknown> = { ...data };
@@ -1759,9 +2428,12 @@ export async function invokeLanCompanionAction(opts: {
         }
         return { ok: data.ok !== false, data, ...(data.ok === false && typeof data.error === 'string' ? { error: data.error } : {}) };
     } catch (err) {
+        if (endpointRes.viaTunnel) {
+            closeCompanionSshTunnel(opts.userSshDir, dev.alias);
+        }
         return {
             ok: false,
-            error: `Failed to reach Yulor Companion on "${dev.alias}" (${dev.host}:${dev.companion.port}): ${err instanceof Error ? err.message : String(err)}`,
+            error: `Failed to reach Yulor Companion on "${dev.alias}" (${endpointRes.viaTunnel ? 'encrypted SSH tunnel' : `${dev.host}:${dev.companion.port}`}): ${err instanceof Error ? err.message : String(err)}`,
         };
     }
 }

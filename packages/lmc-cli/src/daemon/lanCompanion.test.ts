@@ -322,5 +322,94 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(resumedExec.ok).toBe(true);
         expect(String(resumedExec.data?.stdout)).toContain('RESUMED_OK');
-    }, 20_000);
+
+        // 8. v1.1.0 sync_from_workspace (host -> client binary-safe push + symlink escape block)
+        const hostDeliverable = join(workspaceDir, 'deliverables', 'report.bin');
+        mkdirSync(join(workspaceDir, 'deliverables'), { recursive: true });
+        writeFileSync(hostDeliverable, Buffer.from([0x59, 0x55, 0x4c, 0x4f, 0x52, 0x00, 0xff, 0x42]));
+        const pushedRemote = join(pcWorkDir, 'from-host', 'report.bin');
+        const pushRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'sync_from_workspace',
+            params: { workspacePath: 'deliverables/report.bin', remotePath: pushedRemote },
+        });
+        expect(pushRes.ok).toBe(true);
+        expect(pushRes.data?.bytes).toBe(8);
+        expect(readFileSync(pushedRemote)).toEqual(Buffer.from([0x59, 0x55, 0x4c, 0x4f, 0x52, 0x00, 0xff, 0x42]));
+
+        const pushEscape = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'sync_from_workspace',
+            params: { workspacePath: 'evil-link/secret.txt', remotePath: join(pcWorkDir, 'leak.txt') },
+        });
+        expect(pushEscape.ok).toBe(false);
+        expect(pushEscape.error).toContain('symlink');
+
+        // 9. v1.1.0 async background jobs (exec_start -> exec_poll -> exec_kill)
+        const started = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'exec_start',
+            params: { command: 'echo BG_STEP_1 && sleep 0.2 && echo BG_STEP_2', cwd: pcWorkDir },
+        });
+        expect(started.ok).toBe(true);
+        const jobId = String(started.data?.jobId || '');
+        expect(jobId.startsWith('job-')).toBe(true);
+
+        let bgDone = false;
+        let bgStdout = '';
+        for (let i = 0; i < 20; i += 1) {
+            const poll = await invokeLanCompanionAction({
+                userSshDir,
+                workspaceRoot: workspaceDir,
+                alias: 'test-pc',
+                action: 'exec_poll',
+                params: { jobId },
+            });
+            expect(poll.ok).toBe(true);
+            bgStdout = String(poll.data?.stdout || '');
+            if (poll.data?.running === false) {
+                bgDone = true;
+                expect(poll.data?.exitCode).toBe(0);
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 100));
+        }
+        expect(bgDone).toBe(true);
+        expect(bgStdout).toContain('BG_STEP_1');
+        expect(bgStdout).toContain('BG_STEP_2');
+
+        const longJob = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'exec_start',
+            params: { command: 'sleep 30', cwd: pcWorkDir },
+        });
+        expect(longJob.ok).toBe(true);
+        const killRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'exec_kill',
+            params: { jobId: String(longJob.data?.jobId) },
+        });
+        expect(killRes.ok).toBe(true);
+        expect(killRes.data?.killed).toBe(true);
+
+        // 10. Clipboard access stays blocked when allowDesktop=false
+        const clipBlocked = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'test-pc',
+            action: 'clipboard_read',
+        });
+        expect(clipBlocked.ok).toBe(false);
+        expect(clipBlocked.error).toContain('desktop control');
+    }, 25_000);
 });

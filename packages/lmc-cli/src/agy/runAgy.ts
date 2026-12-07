@@ -360,6 +360,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   let stallNoticeEmittedForTurn = false;
   let turnStallTimer: NodeJS.Timeout | null = null;
   let idleAcpHibernateTimer: NodeJS.Timeout | null = null;
+  const rawTurnStallNoticeMs = Number(process.env.LMC_TURN_STALL_NOTICE_MS ?? 5 * 60 * 1000);
+  const turnStallNoticeMs = Number.isFinite(rawTurnStallNoticeMs) && rawTurnStallNoticeMs > 0
+    ? Math.max(60_000, Math.floor(rawTurnStallNoticeMs))
+    : 5 * 60 * 1000;
   const rawSharedAcpIdleMs = Number(process.env.LMC_SHARED_ACP_IDLE_MS ?? 30 * 60 * 1000);
   const sharedAcpIdleMs = Number.isFinite(rawSharedAcpIdleMs) && rawSharedAcpIdleMs > 0
     ? Math.max(60_000, Math.floor(rawSharedAcpIdleMs))
@@ -639,6 +643,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       return;
     }
     if (msg.type === 'token-count' && msg.scope === 'context') {
+      if (turnActive) lastTurnActivityAt = Date.now();
       const stepConversationId =
         typeof msg.conversationId === 'string' && msg.conversationId
           ? msg.conversationId
@@ -784,7 +789,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (turnActive || autonomousTurnActive) await handleAbort();
     } else {
       messageQueue.push(prompt, mode, undefined, { key: message.localKey });
-      if (turnActive && lastTurnActivityAt > 0 && Date.now() - lastTurnActivityAt >= 60_000) {
+      if (turnActive && lastTurnActivityAt > 0 && Date.now() - lastTurnActivityAt >= turnStallNoticeMs) {
         const silentMin = Math.max(1, Math.round((Date.now() - lastTurnActivityAt) / 60_000));
         session.sendSessionEvent({
           type: 'message',
@@ -937,7 +942,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       turnStallTimer = setInterval(() => {
         if (!turnActive || stallNoticeEmittedForTurn || lastTurnActivityAt <= 0) return;
         const silentMs = Date.now() - lastTurnActivityAt;
-        if (silentMs >= 5 * 60 * 1000) {
+        if (silentMs >= turnStallNoticeMs) {
           stallNoticeEmittedForTurn = true;
           const silentMin = Math.round(silentMs / 60_000);
           session.sendSessionEvent({

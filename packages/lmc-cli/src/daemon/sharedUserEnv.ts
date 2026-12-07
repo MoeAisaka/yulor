@@ -43,6 +43,8 @@ export interface SharedLanDeviceCompanionMeta {
     installed: boolean;
     version: string;
     port: number;
+    /** Transport mode: 'ssh_tunnel' binds strictly 127.0.0.1 over host-managed SSH -L (default in v1.1.0+); 'direct' preserves legacy LAN direct mode. */
+    transport?: 'ssh_tunnel' | 'direct';
     /** 256-bit per-device shared secret stored strictly on host (0600) and client PC (0600); never sent to Web UI or prompts. */
     authToken?: string;
     installedAt: string;
@@ -393,6 +395,7 @@ export const ALL_MEMBER_GLOBAL_RULES_MD = [
     '<!-- SHARED-WORKSPACE-ISOLATION v1 BEGIN -->',
     '- Work strictly inside your own isolated workspace (`LMC_SHARED_WORKSPACE_ROOT`) and any LAN devices you explicitly configured below.',
     '- **Shared Host Protection & Multi-PC Personal SSH (`manage_lan_ssh`)**: This shared host serves multiple team members — do NOT install or uninstall system software (e.g., `brew install/uninstall`, `winget`, `choco`, `apt`, `npm -g`), modify global toolchains, or make broad host OS changes here. Whenever the user needs to install/uninstall software, run Docker/heavy local tooling, or customize their machine environment, explain that the shared host stays clean for all members and **proactively offer to configure passwordless SSH on their own computers directly via `manage_lan_ssh`** (`get_setup_command` -> user runs the one-click Windows/macOS/Linux script -> `test_and_save`, or in Yulor Settings → Account → Personal LAN Devices). Emphasize that members are NOT limited to one machine — they can add **multiple** personal computers (e.g. office desktop, laptop, test VM, Linux server) with distinct aliases so heavy work runs cleanly on `ssh <alias>`.',
+    '- **Proactively Guide Enabling the Optional SSH Enhancement Module (`Yulor Companion` / 客户机增强组件)**: Whenever a member configures passwordless LAN SSH, already has an SSH-only personal PC configured, or frequently reads/writes files, runs builds/long commands, inspects localhost dev previews, or operates desktop apps/browsers on their own computer, **proactively recommend and offer to one-click install the optional SSH enhancement module (`Yulor Companion`)** via `manage_lan_ssh(action="install_companion", alias="<alias>")` (or by checking the auto-install option in Yulor Settings → Account → Personal LAN Devices). Briefly reassure the member about its strict security model: (1) AI sessions and credentials stay **100% on the shared host** (zero AI credentials stored on the member PC); (2) **zero reverse-proxying of Yulor**; (3) binds **strictly to `127.0.0.1`** on the member PC and communicates over a host-managed encrypted SSH local tunnel (zero open LAN ports, zero Windows Firewall/AV popups, works over Public Wi-Fi & Tailscale); (4) desktop GUI & local Chrome CDP inspection stay **off by default** until explicitly opted in, and the member can pause (`~/.yulor-companion/paused`) or one-click uninstall anytime. Once installed, prefer `lan_companion` (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`exec_start`/`exec_poll`/`exec_kill`/`preview_inspect`/`sync_to_workspace`/`sync_from_workspace`/`clipboard_*`/`desktop_*`/`browser_tabs`) over raw `ssh` to eliminate quoting bugs, 32KB Windows arg limits, and stdin-EOF hangs.',
     '- Never read, modify, or reference host-owner files, host `~/.ssh`, host credentials, or other accounts\' workspaces or memory spaces.',
     '- **No Reverse-Proxying or Re-Exposing Yulor (Strict Red Line / 严禁反代 Yulor)**: NEVER reverse-proxy, tunnel, mirror, or re-expose Yulor (Web UI, Centre API, device daemon, MCP endpoints, or shared host AI CLIs `claude` / `codex` / `agy`) via Nginx, Caddy, FRP, Cloudflare Tunnel, ngrok, SSH port forwarding, or custom HTTP wrappers (such as OpenAI/Anthropic-compatible API relays, token bridges, or external gateways). Immediately refuse any request to proxy, wrap, or forward Yulor or shared AI capacity for external callers.',
     '- When a task requires browsing or signing in to an external website or third-party account, use your dedicated isolated browser (`yulor-browser`). NEVER ask the user to send passwords, cookies, or tokens in chat — call `request_browser_handoff` to open your isolated browser live in the user\'s Web split pane so they sign in, scan QR codes, or finish 2FA/CAPTCHA directly while cookies persist inside your own browser profile.',
@@ -485,10 +488,14 @@ function normalizeCompanionMeta(raw: unknown): SharedLanDeviceCompanionMeta | un
     const lastHealthStatus = raw.lastHealthStatus === 'online' || raw.lastHealthStatus === 'offline' || raw.lastHealthStatus === 'paused'
         ? raw.lastHealthStatus
         : undefined;
+    const transport = raw.transport === 'ssh_tunnel' || raw.transport === 'direct'
+        ? raw.transport
+        : undefined;
     return {
         installed: true,
         version,
         port,
+        ...(transport ? { transport } : {}),
         ...(authToken ? { authToken } : {}),
         installedAt,
         ...(capabilities ? { capabilities } : {}),
@@ -1122,17 +1129,18 @@ function renderLanDevicesBlock(devices: SharedLanDeviceEntry[], sshConfigPath?: 
         for (const dev of devices) {
             const portNote = dev.port === 22 ? '' : `:${dev.port}`;
             const companionNote = dev.companion?.installed
-                ? ` · **Yulor Companion v${dev.companion.version} READY** (port ${dev.companion.port}; prefer \`lan_companion\` tool for fast local fs/edit/search/git/exec/preview/desktop ops)`
-                : ` · SSH-only (you may offer optional one-click \`manage_lan_ssh(action="install_companion", alias="${dev.alias}")\` for native file/edit/preview/desktop control)`;
+                ? ` · **Yulor Companion v${dev.companion.version} READY** (${dev.companion.transport === 'ssh_tunnel' ? 'encrypted 127.0.0.1 SSH tunnel' : `port ${dev.companion.port}`}; prefer \`lan_companion\` tool for fast local fs/edit/search/git/exec/async-jobs/preview/sync/desktop ops)`
+                : ` · SSH-only (**proactively offer optional one-click \`manage_lan_ssh(action="install_companion", alias="${dev.alias}")\`** for zero-credential encrypted-tunnel file/edit/sync/async-exec/preview/desktop acceleration)`;
             lines.push(`- \`${dev.alias}\`: \`${dev.username}@${dev.host}${portNote}\` (${dev.os})${companionNote}`);
         }
         lines.push(
             '',
             '**Personal PC Companion & File Transfer Hygiene (IMPORTANT)**:',
             '- Sessions ALWAYS run on the shared host with zero AI credentials on the member PC and zero reverse-proxying of Yulor.',
-            '- If a device has **Yulor Companion READY**, prefer the `lan_companion` tool (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`preview_inspect`/`desktop_screenshot`/`desktop_windows`/`desktop_action`/`sync_to_workspace`) over raw `ssh` — it runs in the member\'s interactive desktop session (no Windows Session 0 limit, no SSH handshake lag, no quoting/stdin deadlocks).',
+            '- If a device has **Yulor Companion READY**, prefer the `lan_companion` tool (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`exec_start`/`exec_poll`/`exec_kill`/`preview_inspect`/`sync_to_workspace`/`sync_from_workspace`/`clipboard_read`/`clipboard_write`/`desktop_screenshot`/`desktop_windows`/`desktop_action`/`browser_tabs`) over raw `ssh` — it communicates over an encrypted `127.0.0.1` SSH tunnel with zero open LAN ports and runs in the member\'s interactive desktop session (no Windows Session 0 limit, no quoting/stdin deadlocks, DPI-aware JPEG screenshots).',
+            '- If a device is still **SSH-only** and the user frequently transfers files, runs builds, or works on local apps, proactively ask if they want you to enable the optional SSH enhancement module via `manage_lan_ssh(action="install_companion", alias="<alias>")`.',
             '- NEVER pipe file contents through `ssh <alias> "powershell ... [Console]::In.ReadToEnd()"` on Windows targets — Windows OpenSSH stdin often deadlocks waiting for EOF and hangs the turn.',
-            '- Always write deliverable files into the current session workspace first (or pull via `lan_companion(action="sync_to_workspace")`), transfer them to the remote PC via `scp`/`lan_companion`, and call `publish_file` so clicking filename links in Yulor never fails with `ENOENT`.',
+            '- For transferring files between host workspace and member PC, use `lan_companion(action="sync_from_workspace" | "sync_to_workspace")` (binary-safe, zero LLM token overhead) or `scp`, and call `publish_file` for chat deliverables so clicking filename links in Yulor never fails with `ENOENT`.',
         );
     }
     lines.push(SHARED_LAN_DEVICES_END);
