@@ -71,6 +71,7 @@
     border: 1px solid var(--border); background: var(--surface); color: var(--text);
     border-radius: 999px; padding: 7px 13px; font-size: 13px; font-weight: 600;
     cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    white-space: nowrap; flex-shrink: 0;
     transition: border-color .15s, background .15s;
   }
   .pill-btn:hover { border-color: var(--border-strong); background: var(--surface-2); }
@@ -145,6 +146,7 @@
     border: 1px solid var(--border); background: var(--surface); color: var(--text);
     border-radius: 9px; padding: 6px 11px; font-size: 12.5px; font-weight: 600;
     cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    white-space: nowrap; flex-shrink: 0;
   }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn:hover { opacity: 0.9; }
@@ -188,7 +190,7 @@
       </button>
       <button class="pill-btn" id="btn-theme" type="button">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17"/></svg>
-        <span id="lbl-theme">深浅切换</span>
+        <span id="lbl-theme">深色</span>
       </button>
     </div>
   </header>
@@ -288,7 +290,7 @@
             <strong id="t-sec-title">本地浏览器随机加密密钥</strong>
             <span id="t-sec-sub">通过 Web Crypto 在本机生成 LMC_MASTER_KEY、MySQL 密码与一次性初始化令牌</span>
           </div>
-          <button class="btn" id="btn-regen" type="button">重新生成密钥</button>
+          <button class="btn" id="btn-regen" type="button">刷新密钥</button>
         </div>
       </div>
     </div>
@@ -299,15 +301,15 @@
         <button class="tab active" data-tab="cmd" type="button" id="tab-cmd">一键命令</button>
         <button class="tab" data-tab="compose" type="button">docker-compose.yml</button>
         <button class="tab" data-tab="env" type="button">.env</button>
-        <button class="tab" data-tab="proxy" type="button" id="tab-proxy">反代 / 隧道</button>
-        <button class="tab" data-tab="agent" type="button" id="tab-agent">Agent 机接入</button>
+        <button class="tab" data-tab="proxy" type="button" id="tab-proxy">反代配置</button>
+        <button class="tab" data-tab="agent" type="button" id="tab-agent">接入 Agent</button>
       </div>
       <div class="code-head">
         <span class="code-desc" id="code-desc"></span>
         <div class="btn-group">
           <button class="btn primary" id="btn-copy" type="button">复制</button>
-          <button class="btn" id="btn-dl" type="button">下载当前文件</button>
-          <button class="btn" id="btn-dl-all" type="button">下载全套配置</button>
+          <button class="btn" id="btn-dl" type="button">下载文件</button>
+          <button class="btn" id="btn-dl-all" type="button">下载全套</button>
         </div>
       </div>
       <pre><code id="code-out"></code></pre>
@@ -351,7 +353,8 @@
       title: 'Yulor 傻瓜式可视化部署向导',
       subtitle: '零依赖离线生成 · 覆盖网络、数据库、中心服务、主账号与 Agent 机全流程',
       langBtn: 'English',
-      themeBtn: '深浅切换',
+      themeDark: '深色',
+      themeLight: '浅色',
       j1t: '部署中心服务端', j1s: '选好网络与数据库，30 秒启动',
       j2t: '选语言与建主账号', j2s: '浏览器打开初始化链接创建管理员',
       j3t: '一行接入 Agent 机', j3s: 'Web 引导页一键复制并实时感知上线',
@@ -374,9 +377,9 @@
       maT: '多账号邀请与共享宿主机（MIT 全功能零坐席限制）',
       maS: '允许管理员创建邀请链接，团队成员共享宿主机且目录与凭据硬隔离',
       secT: '本地浏览器随机加密密钥', secS: '通过 Web Crypto 在本机生成 LMC_MASTER_KEY、MySQL 密码与一次性令牌',
-      regen: '重新生成密钥',
-      tabCmd: '一键命令', tabProxy: '反代 / 隧道', tabAgent: 'Agent 机接入',
-      copy: '复制', copied: '已复制 ✓', dl: '下载当前文件', dlAll: '下载全套配置',
+      regen: '刷新密钥',
+      tabCmd: '一键命令', tabProxy: '反代配置', tabAgent: '接入 Agent',
+      copy: '复制', copied: '已复制 ✓', dl: '下载文件', dlAll: '下载全套',
       backupWarn: '请将 .env 中的 LMC_MASTER_KEY 与数据库备份分开妥善保存；丢失根密钥将无法解密历史端到端加密记录。',
       descCmd: '在中心服务器终端直接粘贴运行（推荐使用交互式向导，自动完成环境预检与启动）：',
       descCompose: '保存为 ./yulor-server/docker-compose.yml 后执行 docker compose up -d：',
@@ -389,7 +392,8 @@
       title: 'Yulor Visual Deployment Config Generator',
       subtitle: 'Zero-dependency offline wizard · Network, Database, Centre, Admin Account & Agent Machine',
       langBtn: '简体中文',
-      themeBtn: 'Theme',
+      themeDark: 'Dark',
+      themeLight: 'Light',
       j1t: 'Deploy Centre', j1s: 'Pick network & DB, launch in 30s',
       j2t: 'Language & Admin', j2s: 'Open setup link to create owner account',
       j3t: 'Connect Agent PC', j3s: 'Copy 1-line command & watch live online',
@@ -412,9 +416,9 @@
       maT: 'Multi-Account Invitations & Shared Hosts (MIT, zero seat cap)',
       maS: 'Allow admin invitations with strict per-member directory & secret isolation',
       secT: 'Local Cryptographic Random Secrets', secS: 'Generated locally via Web Crypto — never leaves your browser',
-      regen: 'Regenerate Keys',
-      tabCmd: 'One-Line Command', tabProxy: 'Proxy / Tunnel', tabAgent: 'Connect Agent',
-      copy: 'Copy', copied: 'Copied ✓', dl: 'Download File', dlAll: 'Download Bundle',
+      regen: 'Regenerate',
+      tabCmd: 'Quick Cmd', tabProxy: 'Proxy', tabAgent: 'Agent',
+      copy: 'Copy', copied: 'Copied ✓', dl: 'Download', dlAll: 'Download all',
       backupWarn: 'Back up LMC_MASTER_KEY from .env separately from DB dumps; losing it prevents decrypting historical E2EE data.',
       descCmd: 'Paste into your server terminal (interactive wizard handles preflight checks & startup):',
       descCompose: 'Save as ./yulor-server/docker-compose.yml then run docker compose up -d:',
@@ -652,7 +656,7 @@ volumes:
     document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
     document.documentElement.dataset.theme = state.theme;
     const map = {
-      't-title': tr.title, 't-subtitle': tr.subtitle, 'lbl-lang': tr.langBtn, 'lbl-theme': tr.themeBtn,
+      't-title': tr.title, 't-subtitle': tr.subtitle, 'lbl-lang': tr.langBtn, 'lbl-theme': state.theme === 'dark' ? tr.themeLight : tr.themeDark,
       'j1-t': tr.j1t, 'j1-s': tr.j1s, 'j2-t': tr.j2t, 'j2-s': tr.j2s, 'j3-t': tr.j3t, 'j3-s': tr.j3s, 'j4-t': tr.j4t, 'j4-s': tr.j4s,
       's1-title': tr.s1, 'os-linux-t': tr.osLinuxT, 'os-linux-s': tr.osLinuxS, 'os-win-t': tr.osWinT, 'os-win-s': tr.osWinS,
       's2-title': tr.s2, 'net-local-t': tr.netLocalT, 'net-local-s': tr.netLocalS, 'net-lan-t': tr.netLanT, 'net-lan-s': tr.netLanS,

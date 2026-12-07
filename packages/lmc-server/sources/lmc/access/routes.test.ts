@@ -13,17 +13,32 @@ describe('registerAccountRoutes bodyless & malformed JSON handling', () => {
             token: 't'.repeat(43),
         });
         const revokeInvitation = vi.fn().mockResolvedValue(undefined);
+        const setMemberNote = vi.fn().mockResolvedValue({ accountId: 'u-2', adminNote: '小铁' });
 
         const app = Fastify();
         registerAccountRoutes(app, {
             enabled: () => true,
             origin: 'https://lmc.example',
-            accounts: { invite, revokeInvitation } as any,
+            accounts: { invite, revokeInvitation, setMemberNote } as any,
             verifyToken: async () => ({ userId: 'admin-1', kind: 'web' }),
         });
         await app.ready();
 
         try {
+            const putNote = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/accounts/u-2/note',
+                headers: {
+                    authorization: 'Bearer valid',
+                    origin: 'https://lmc.example',
+                    'content-type': 'application/json',
+                },
+                payload: JSON.stringify({ note: '小铁' }),
+            });
+            expect(putNote.statusCode).toBe(200);
+            expect(setMemberNote).toHaveBeenCalledWith('admin-1', 'u-2', '小铁');
+            expect(putNote.json()).toEqual({ accountId: 'u-2', adminNote: '小铁' });
+
             const postEmptyJson = await app.inject({
                 method: 'POST',
                 url: '/v1/lmc/invitations',

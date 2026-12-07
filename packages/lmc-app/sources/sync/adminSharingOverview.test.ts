@@ -159,4 +159,24 @@ describe('adminSharingOverview', () => {
             'member-1': 'https://cdn.example/alice.png',
         });
     });
+
+    it('appends adminNote in parentheses to memberNameById when returned for admins', async () => {
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'admin-1', username: 'owner', role: 'admin', enabled: true, accessVersion: 1 },
+        });
+        accountDirectoryMock.mockResolvedValueOnce({
+            accounts: [
+                { id: 'admin-1', username: 'owner' },
+                { id: 'member-1', username: 'maotiezhu', adminNote: '小铁' },
+            ],
+        });
+        listManagedResourcesMock.mockResolvedValueOnce({ resources: [] });
+
+        refreshAdminSharingOverview(false);
+        await flushMicrotasks();
+
+        const snap = getAdminSharingOverviewSnapshot();
+        expect(snap.memberNameById['admin-1']).toBe('owner');
+        expect(snap.memberNameById['member-1']).toMatch(/^maotiezhu[（(]小铁[）)]$/);
+    });
 });

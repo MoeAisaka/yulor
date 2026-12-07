@@ -18,9 +18,11 @@ import {
     getSharing,
     putSharing,
     transferSessionOwnership,
+    type AccountDirectoryItem,
     type ShareableResourceSummary,
     type SharingPolicy,
 } from '@/sync/apiAccounts';
+import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { getFileAsset, listFileAssets } from '@/sync/apiFileAssets';
 import { storage, useAllMachines, useAllSessions, useMachine, useSession } from '@/sync/storage';
 import type { Machine, Session } from '@/sync/storageTypes';
@@ -331,7 +333,7 @@ export function ResourceSharingDialog({
     const sessionMachine = useMachine(session?.metadata?.machineId ?? '');
     const [fileMeta, setFileMeta] = React.useState<{ name: string; size: number } | null>(null);
     const [policy, setPolicy] = React.useState<SharingPolicy | null>(null);
-    const [members, setMembers] = React.useState<Array<{ id: string; username: string | null }>>([]);
+    const [members, setMembers] = React.useState<AccountDirectoryItem[]>([]);
     const [admin, setAdmin] = React.useState(false);
     const [busy, setBusy] = React.useState(true);
     const [error, setError] = React.useState('');
@@ -416,7 +418,10 @@ export function ResourceSharingDialog({
         [id, kind, session, machine, sessionMachine, fileMeta],
     );
 
-    const name = (accountId: string) => members.find((m) => m.id === accountId)?.username ?? accountId;
+    const name = (accountId: string) => {
+        const m = members.find((item) => item.id === accountId);
+        return m ? formatMemberUsernameWithNote(m.username, m.adminNote, accountId) : accountId;
+    };
     const disabled = busy || !policy?.canManage || !policy.sharingSupported;
     const cardBg = theme.dark ? theme.colors.surfaceHigh : '#F9FAFC';
     const kindLabel =
@@ -542,8 +547,9 @@ export function ResourceSharingDialog({
                             {members
                                 .filter((m) => m.id !== policy.ownerAccountId)
                                 .map((member) => {
-                                    const memberDisplay = member.username ?? member.id;
-                                    const initial = (memberDisplay.trim()[0] ?? '?').toUpperCase();
+                                    const rawMemberName = member.username ?? member.id;
+                                    const memberDisplay = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
+                                    const initial = (rawMemberName.trim()[0] ?? '?').toUpperCase();
                                     const grant = policy.grants.find((g) => g.accountId === member.id);
                                     const isGranted = Boolean(grant);
                                     return (
@@ -840,7 +846,7 @@ export function ResourceSharingDialog({
                                                     }}
                                                 >
                                                     <Text style={{ fontSize: 12.5, fontWeight: '600', color: selected ? theme.colors.textLink : theme.colors.text }}>
-                                                        {member.username ?? member.id}
+                                                        {formatMemberUsernameWithNote(member.username, member.adminNote, member.id)}
                                                     </Text>
                                                 </Pressable>
                                             );
@@ -979,7 +985,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
     const allSessions = useAllSessions();
     const allMachines = useAllMachines();
     const [resources, setResources] = React.useState<ShareableResourceSummary[] | null>(null);
-    const [members, setMembers] = React.useState<Array<{ id: string; username: string | null }>>([]);
+    const [members, setMembers] = React.useState<AccountDirectoryItem[]>([]);
     const [selfId, setSelfId] = React.useState<string>('');
     const [filesById, setFilesById] = React.useState<Record<string, { name: string; size: number }>>({});
     const [sharedMachinesById, setSharedMachinesById] = React.useState<
@@ -1011,7 +1017,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
             accountRequest<{ resources: ShareableResourceSummary[] }>(
                 '/v1/lmc/sharing/resources' + (ownerId ? '?ownerId=' + encodeURIComponent(ownerId) : ''),
             ),
-            accountDirectory().catch(() => ({ accounts: [] as Array<{ id: string; username: string | null }> })),
+            accountDirectory().catch(() => ({ accounts: [] as AccountDirectoryItem[] })),
             accountMe().catch(() => null),
         ])
             .then(([result, directory, me]) => {
@@ -1108,7 +1114,10 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
     React.useEffect(() => loadAll(), [loadAll]);
 
     const memberNameOf = React.useCallback(
-        (accountId: string) => members.find((m) => m.id === accountId)?.username ?? shortenResourceId(accountId),
+        (accountId: string) => {
+            const m = members.find((item) => item.id === accountId);
+            return m ? formatMemberUsernameWithNote(m.username, m.adminNote, shortenResourceId(accountId)) : shortenResourceId(accountId);
+        },
         [members],
     );
 

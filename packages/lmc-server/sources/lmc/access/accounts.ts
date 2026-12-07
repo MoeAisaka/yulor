@@ -75,8 +75,33 @@ export const accountsService = {
         const stored = memberPolicyStore.list(rows.map((r) => r.id));
         return rows.map((row) => ({
             ...row,
+            adminNote: stored[row.id]?.adminNote ?? null,
             effectivePolicy: resolveEffectiveMemberPolicy(row.id, row.role, stored[row.id] ?? null),
         }));
+    },
+    async setMemberNote(actorId: string, targetId: string, rawNote: string | null) {
+        requireAdmin(await loadActor(actorId));
+        const target = await db.account.findUnique({ where: { id: targetId }, select: publicAccount });
+        if (!target) throw new AccessError(404, 'not_found', '账号不存在');
+        const before = memberPolicyStore.getAdminNote(target.id);
+        const after = memberPolicyStore.setAdminNote(target.id, rawNote, actorId);
+        if (before !== after) {
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId,
+                    targetId: target.id,
+                    kind: 'account',
+                    action: 'account.note.update',
+                    before: { adminNote: before },
+                    after: { adminNote: after },
+                },
+            });
+            sharingChanges.emit('change', { kind: 'account', resourceId: target.id, accountIds: [actorId] });
+        }
+        return {
+            accountId: target.id,
+            adminNote: after,
+        };
     },
     async getMemberPolicy(actorId: string, targetId: string) {
         requireAdmin(await loadActor(actorId));
@@ -261,16 +286,20 @@ export const accountsService = {
         return this.getMemberMachineGrants(actorId, targetId);
     },
     async directory(id: string) {
-        await loadActor(id);
+        const actor = await loadActor(id);
         // Shared directory deliberately excludes provider identity, email and activity;
         // it exposes only safe profile display fields (username, displayName, avatarUrl)
-        // for member-grouped session lists and sharing pickers.
+        // for member-grouped session lists and sharing pickers. Admin remarks (`adminNote`)
+        // are included strictly for administrator callers and never exposed to regular members.
         const rows = await db.account.findMany({
             where: { enabled: true },
             select: { id: true, username: true, firstName: true, lastName: true, avatar: true },
             orderBy: { username: 'asc' },
             take: 1000,
         });
+        const adminNotes = actor.role === 'admin'
+            ? memberPolicyStore.listAdminNotes(rows.map((r) => r.id))
+            : {};
         return rows.map((row) => {
             const displayName = [row.firstName, row.lastName]
                 .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
@@ -282,11 +311,13 @@ export const accountsService = {
             const avatarUrl = typeof avatarObj?.path === 'string' && avatarObj.path.trim()
                 ? getPublicUrl(avatarObj.path.trim())
                 : (typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null);
+            const note = adminNotes[row.id];
             return {
                 id: row.id,
                 username: row.username,
                 displayName,
                 avatarUrl,
+                ...(note ? { adminNote: note } : {}),
             };
         });
     },

@@ -1,4 +1,8 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { memberPolicyStore } from './memberPolicies';
 
 const findUniqueMock = vi.fn();
 const findManyMock = vi.fn();
@@ -19,9 +23,20 @@ vi.mock('@/storage/files', () => ({
 import { accountsService } from './accounts';
 
 describe('accountsService.directory', () => {
+    const prevDataDir = process.env.DATA_DIR;
+    let tempDir = '';
+
     beforeEach(() => {
+        tempDir = mkdtempSync(join(tmpdir(), 'lmc-dir-note-'));
+        process.env.DATA_DIR = tempDir;
         findUniqueMock.mockReset();
         findManyMock.mockReset();
+    });
+
+    afterEach(() => {
+        if (prevDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = prevDataDir;
+        if (tempDir) rmSync(tempDir, { recursive: true, force: true });
     });
 
     it('returns safe displayName and resolved avatarUrl alongside id and username', async () => {
@@ -76,6 +91,30 @@ describe('accountsService.directory', () => {
                 displayName: 'Bob',
                 avatarUrl: 'https://cdn.example/bob.png',
             },
+        ]);
+    });
+
+    it('exposes adminNote strictly to admin callers and hides it from regular members', async () => {
+        memberPolicyStore.setAdminNote('acc-2', '小铁', 'acc-1');
+        findManyMock.mockResolvedValue([
+            { id: 'acc-1', username: 'owner', firstName: null, lastName: null, avatar: null },
+            { id: 'acc-2', username: 'maotiezhu', firstName: null, lastName: null, avatar: null },
+        ]);
+
+        // Admin caller sees adminNote
+        findUniqueMock.mockResolvedValueOnce({ id: 'acc-1', username: 'owner', role: 'admin', enabled: true, accessVersion: 1 });
+        const adminRows = await accountsService.directory('acc-1');
+        expect(adminRows).toEqual([
+            { id: 'acc-1', username: 'owner', displayName: null, avatarUrl: null },
+            { id: 'acc-2', username: 'maotiezhu', displayName: null, avatarUrl: null, adminNote: '小铁' },
+        ]);
+
+        // Non-admin member does NOT see adminNote
+        findUniqueMock.mockResolvedValueOnce({ id: 'acc-2', username: 'maotiezhu', role: 'member', enabled: true, accessVersion: 1 });
+        const memberRows = await accountsService.directory('acc-2');
+        expect(memberRows).toEqual([
+            { id: 'acc-1', username: 'owner', displayName: null, avatarUrl: null },
+            { id: 'acc-2', username: 'maotiezhu', displayName: null, avatarUrl: null },
         ]);
     });
 });

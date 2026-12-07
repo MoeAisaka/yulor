@@ -8,6 +8,7 @@ import {
 } from './apiAccounts';
 import { sync } from './sync';
 import type { SessionShareGrant } from '@/utils/lmc/accountSessionGroups';
+import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 
 export interface AdminSharingOverviewState {
     loaded: boolean;
@@ -79,7 +80,8 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
         const memberAvatarById: Record<string, string> = {};
         let hasOtherAccounts = false;
         for (const acct of dirRes.accounts) {
-            const displayName = acct.displayName?.trim() || acct.username?.trim();
+            const baseName = acct.displayName?.trim() || acct.username?.trim();
+            const displayName = formatMemberUsernameWithNote(baseName, acct.adminNote);
             if (displayName) {
                 memberNameById[acct.id] = displayName;
             }

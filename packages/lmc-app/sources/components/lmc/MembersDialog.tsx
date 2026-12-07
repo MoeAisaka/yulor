@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform, View, ScrollView, ActivityIndicator } from 'react-native';
+import { Platform, View, ScrollView, ActivityIndicator, TextInput } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -18,6 +18,7 @@ import {
     accountUpdate,
     createInvitation,
     getOnboardingDefaults,
+    putMemberNote,
     putOnboardingDefaults,
     type LmcAccount,
     type AccountInvitation,
@@ -35,11 +36,12 @@ import {
     type SharedMachineEngine,
 } from '@/utils/lmc/machineEngineGrants';
 import { getServerUrl } from '@/sync/serverConfig';
-import { t, getDateLocale } from '@/text';
+import { t, getDateLocale, getCurrentLanguage, isChineseLanguage } from '@/text';
 import { openResourceSharingList } from './ResourceSharingDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from './ConcurrencySettingsDialog';
 import { MemberGovernanceEditor } from './MemberGovernanceEditor';
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
+import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 
 type ActionTone = 'primary' | 'secondary' | 'accent' | 'danger';
 
@@ -48,6 +50,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { brandInk } = lmcColors(theme);
     const settingsNav = useSettingsNavigation();
     const locale = getDateLocale();
+    const zh = isChineseLanguage(getCurrentLanguage());
     const machines = useAllMachines({ includeOffline: true });
     const [me, setMe] = React.useState<LmcAccount | null>(null);
     const [members, setMembers] = React.useState<LmcAccount[]>([]);
@@ -62,6 +65,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [link, setLink] = React.useState('');
     const [copied, setCopied] = React.useState(false);
     const [expandedPolicyMemberId, setExpandedPolicyMemberId] = React.useState<string | null>(null);
+    const [editingNoteMemberId, setEditingNoteMemberId] = React.useState<string | null>(null);
+    const [noteDraft, setNoteDraft] = React.useState('');
     const active = React.useRef(true);
     const working = React.useRef(false);
 
@@ -260,6 +265,18 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         await run(async () => {
             await accountUpdate(member, patch);
             await load();
+        });
+    };
+
+    const saveMemberNote = async (member: LmcAccount, nextRaw: string | null) => {
+        const trimmed = typeof nextRaw === 'string' ? nextRaw.trim() : '';
+        await run(async () => {
+            await putMemberNote(member.id, trimmed || null);
+            await load();
+            if (active.current) {
+                setEditingNoteMemberId(null);
+                setNoteDraft('');
+            }
         });
     };
 
@@ -597,9 +614,11 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
                     <View style={{ gap: 10 }}>
                         {members.map((member) => {
-                            const displayName = member.username ?? member.id;
-                            const initial = [...displayName.trim()].slice(0, 1).join('').toUpperCase() || '?';
+                            const rawUsername = member.username ?? member.id;
+                            const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
+                            const initial = [...rawUsername.trim()].slice(0, 1).join('').toUpperCase() || '?';
                             const isSelf = member.id === me?.id;
+                            const isEditingNote = editingNoteMemberId === member.id;
                             const isSoleEnabledAdmin = member.role === 'admin' && member.enabled && enabledAdminCount <= 1;
                             const avatarBg = !member.enabled
                                 ? (theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(16,24,40,0.06)')
@@ -665,6 +684,23 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
                                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                                         {renderActionButton(
+                                            zh ? '备注' : 'Note',
+                                            () => {
+                                                if (isEditingNote) {
+                                                    setEditingNoteMemberId(null);
+                                                    setNoteDraft('');
+                                                } else {
+                                                    setEditingNoteMemberId(member.id);
+                                                    setNoteDraft(member.adminNote ?? '');
+                                                }
+                                            },
+                                            {
+                                                icon: 'create-outline',
+                                                tone: isEditingNote ? 'accent' : 'secondary',
+                                                compact: true,
+                                            },
+                                        )}
+                                        {renderActionButton(
                                             expandedPolicyMemberId === member.id
                                                 ? t('lmc.sharing.collapseMemberPolicy')
                                                 : t('lmc.sharing.configureMemberPolicy'),
@@ -707,6 +743,68 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             },
                                         )}
                                     </View>
+                                    {isEditingNote && (
+                                        <View
+                                            testID={`member-note-editor-${member.id}`}
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                flexWrap: 'wrap',
+                                                gap: 8,
+                                                padding: 10,
+                                                borderRadius: 11,
+                                                borderWidth: 1,
+                                                borderColor: theme.dark ? 'rgba(112,167,255,0.34)' : 'rgba(0,96,240,0.22)',
+                                                backgroundColor: theme.colors.surface,
+                                            }}
+                                        >
+                                            <TextInput
+                                                testID={`member-note-input-${member.id}`}
+                                                value={noteDraft}
+                                                onChangeText={setNoteDraft}
+                                                maxLength={64}
+                                                autoFocus
+                                                editable={!busy}
+                                                placeholder={zh ? '成员备注（显示在用户名后括号内）' : 'Member note (shown in parentheses)'}
+                                                placeholderTextColor={theme.colors.textSecondary}
+                                                returnKeyType="done"
+                                                onSubmitEditing={() => void saveMemberNote(member, noteDraft)}
+                                                style={{
+                                                    flex: 1,
+                                                    minWidth: 160,
+                                                    height: 32,
+                                                    paddingHorizontal: 10,
+                                                    borderRadius: 8,
+                                                    borderWidth: 1,
+                                                    borderColor: theme.colors.divider,
+                                                    backgroundColor: cardBg,
+                                                    color: theme.colors.text,
+                                                    fontSize: 13,
+                                                }}
+                                            />
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                {renderActionButton(
+                                                    zh ? '保存' : 'Save',
+                                                    () => void saveMemberNote(member, noteDraft),
+                                                    { tone: 'primary', compact: true },
+                                                )}
+                                                {!!member.adminNote &&
+                                                    renderActionButton(
+                                                        zh ? '清除' : 'Clear',
+                                                        () => void saveMemberNote(member, null),
+                                                        { tone: 'danger', compact: true },
+                                                    )}
+                                                {renderActionButton(
+                                                    zh ? '取消' : 'Cancel',
+                                                    () => {
+                                                        setEditingNoteMemberId(null);
+                                                        setNoteDraft('');
+                                                    },
+                                                    { tone: 'secondary', compact: true },
+                                                )}
+                                            </View>
+                                        </View>
+                                    )}
                                     <SmoothCollapsible expanded={expandedPolicyMemberId === member.id} unmountWhenCollapsed>
                                         <MemberGovernanceEditor
                                             member={member}

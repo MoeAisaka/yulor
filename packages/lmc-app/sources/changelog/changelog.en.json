@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.2 — Keep Inline Task Checklist Ring Spinning While Steps Are In Progress",
+  "latestTitle": "Yulor 2.2.3 — Admin Member Remarks in Parentheses & Compact Non-Wrapping Setup Buttons",
   "entries": [
+    {
+      "title": "Yulor 2.2.3 — Admin Member Remarks in Parentheses & Compact Non-Wrapping Setup Buttons",
+      "summary": "2026-12-07 · Added admin-only member remarks displayed in parentheses right after usernames (`username (note)`) across Members, sidebar session groups, and sharing pickers without signing members out; tightened all setup wizard and onboarding buttons into concise single-line labels.",
+      "markdown": "- **Admin-Only Member Username Remarks**: Added `PUT /v1/lmc/accounts/:id/note` (admin-only, 64-char limit, audited, zero session revocation) and an inline Note editor on every member card in Settings -> Account -> Members to add, update, or clear remarks.\n- **Consistent Parenthetical Display for Admins**: Admin remarks remain strictly hidden from regular members and automatically appear as `username (note)` across the member list, member resource drill-down, sidebar member-grouped session lists, and resource/device sharing dialogs.\n- **Concise Non-Wrapping Setup Buttons**: Tightened button copy across `docs/setup-wizard.html` and `OnboardingWorkbench` (`Regenerate`, `Download`, `Download all`, `Dark/Light`, `Copy`, `Pair device`, `Host network`, `Marketplace`, `Start chat`) with `white-space: nowrap` to eliminate multi-line button wrapping."
+    },
     {
       "title": "Yulor 2.2.2 — Keep Inline Task Checklist Ring Spinning While Steps Are In Progress",
       "summary": "2026-12-06 · Fixed `LiveStepChecklistBar`'s header SVG progress ring freezing once the first step finished even while remaining steps were still running; the ring now spins smoothly throughout execution with a dynamically growing arc until all steps complete.",

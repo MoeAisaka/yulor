@@ -140,4 +140,27 @@ describe('memberPolicies', () => {
             effortLevel: null,
         })).toThrow(/思考层级/);
     });
+
+    it('persists, normalizes, clears, and preserves adminNote across governance policy updates', () => {
+        expect(memberPolicyStore.getAdminNote('acct_member')).toBeNull();
+
+        const saved = memberPolicyStore.setAdminNote('acct_member', '  小铁 \n 前端负责人  ', 'acct_admin');
+        expect(saved).toBe('小铁 前端负责人');
+        expect(memberPolicyStore.getAdminNote('acct_member')).toBe('小铁 前端负责人');
+        expect(memberPolicyStore.listAdminNotes(['acct_member', 'acct_other'])).toEqual({
+            acct_member: '小铁 前端负责人',
+        });
+
+        // Updating governance policy must preserve existing adminNote
+        memberPolicyStore.set('acct_member', { promptReviewLevel: 'none' }, 'acct_admin');
+        expect(memberPolicyStore.getAdminNote('acct_member')).toBe('小铁 前端负责人');
+
+        // Reject >64 chars
+        expect(() => memberPolicyStore.setAdminNote('acct_member', 'a'.repeat(65), 'acct_admin')).toThrow(/64/);
+
+        // Clearing with empty string or null removes adminNote
+        expect(memberPolicyStore.setAdminNote('acct_member', '   ', 'acct_admin')).toBeNull();
+        expect(memberPolicyStore.getAdminNote('acct_member')).toBeNull();
+        expect(memberPolicyStore.listAdminNotes(['acct_member'])).toEqual({});
+    });
 });

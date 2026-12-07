@@ -37,10 +37,27 @@ export const MemberGovernancePolicySchema = z
     .object({
         promptReviewLevel: z.enum(PROMPT_REVIEW_LEVELS).optional(),
         modelPolicy: MemberModelPolicySchema.optional(),
+        adminNote: z.string().max(64).optional(),
         updatedAt: z.number().int().nonnegative().optional(),
         updatedBy: z.string().regex(SAFE_ID).optional(),
     })
     .strict();
+
+export const MemberAdminNotePatchSchema = z
+    .object({
+        note: z.string().max(128).nullable(),
+    })
+    .strict();
+
+export function normalizeAdminNote(raw: string | null | undefined): string | null {
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    if (!cleaned) return null;
+    if (cleaned.length > 64) {
+        throw new AccessError(400, 'invalid_note', '备注长度不能超过 64 个字符');
+    }
+    return cleaned;
+}
 
 export const MemberGovernancePolicyPatchSchema = z
     .object({
@@ -231,6 +248,39 @@ export const memberPolicyStore = {
             if (state.accounts[id]) out[id] = state.accounts[id];
         }
         return out;
+    },
+    getAdminNote(accountId: string): string | null {
+        if (!SAFE_ID.test(accountId)) return null;
+        const note = readState().accounts[accountId]?.adminNote;
+        return typeof note === 'string' && note.trim() ? note.trim() : null;
+    },
+    listAdminNotes(accountIds: string[]): Record<string, string> {
+        const state = readState();
+        const out: Record<string, string> = {};
+        for (const id of accountIds) {
+            const note = state.accounts[id]?.adminNote;
+            if (typeof note === 'string' && note.trim()) out[id] = note.trim();
+        }
+        return out;
+    },
+    setAdminNote(accountId: string, rawNote: string | null, actorId: string): string | null {
+        if (!SAFE_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');
+        const note = normalizeAdminNote(rawNote);
+        const state = readState();
+        const prev = state.accounts[accountId] ?? {};
+        const next: MemberGovernancePolicy = {
+            ...prev,
+            updatedAt: Date.now(),
+            updatedBy: actorId,
+        };
+        if (note) {
+            next.adminNote = note;
+        } else {
+            delete next.adminNote;
+        }
+        state.accounts[accountId] = next;
+        writeState(state);
+        return note;
     },
     set(accountId: string, patch: MemberGovernancePolicyPatch, actorId: string): MemberGovernancePolicy {
         if (!SAFE_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');

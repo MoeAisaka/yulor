@@ -349,7 +349,7 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                         <View style={{ flexDirection: 'row', padding: 3, borderRadius: 10, backgroundColor: subtleBg, gap: 2 }}>
                             {([
                                 { key: 'posix' as const, label: 'macOS / Linux' },
-                                { key: 'windows' as const, label: 'Windows (PowerShell)' },
+                                { key: 'windows' as const, label: 'Windows' },
                             ]).map((tab) => {
                                 const active = osTab === tab.key;
                                 return (
@@ -362,10 +362,11 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                             paddingHorizontal: 11,
                                             paddingVertical: 5,
                                             borderRadius: 8,
+                                            flexShrink: 0,
                                             backgroundColor: active ? (theme.dark ? 'rgba(255,255,255,0.14)' : '#FFFFFF') : 'transparent',
                                         }}
                                     >
-                                        <Text style={{ fontSize: 12, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default(active ? 'semiBold' : 'regular') }}>
+                                        <Text numberOfLines={1} style={{ fontSize: 12, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default(active ? 'semiBold' : 'regular'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                             {tab.label}
                                         </Text>
                                     </Pressable>
@@ -383,17 +384,18 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     gap: 5,
-                                    paddingHorizontal: 9,
+                                    paddingHorizontal: 10,
                                     height: 30,
                                     borderRadius: 8,
                                     borderWidth: 1,
                                     borderColor: theme.colors.divider,
+                                    flexShrink: 0,
                                     opacity: refreshing || pressed ? 0.65 : 1,
                                 })}
                             >
                                 <YulorIcon name="refresh" size={13} color={theme.colors.textSecondary} />
-                                <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {zh ? '刷新状态' : 'Refresh'}
+                                <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                    {zh ? '刷新' : 'Refresh'}
                                 </Text>
                             </Pressable>
                         </View>
@@ -435,15 +437,16 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                         flexDirection: 'row',
                                         alignItems: 'center',
                                         gap: 4,
-                                        paddingHorizontal: 9,
+                                        paddingHorizontal: 10,
                                         height: 28,
                                         borderRadius: 8,
                                         backgroundColor: 'rgba(255,255,255,0.10)',
+                                        flexShrink: 0,
                                         opacity: pressed ? 0.7 : 1,
                                     })}
                                 >
                                     <YulorIcon name={copiedKey === 'setup' ? 'check' : 'terminal'} size={12.5} color="#E2E8F0" />
-                                    <Text style={{ fontSize: 11.5, color: '#E2E8F0', ...Typography.default('semiBold') }}>
+                                    <Text numberOfLines={1} style={{ fontSize: 11.5, color: '#E2E8F0', ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                         {copiedKey === 'setup' ? (zh ? '已复制' : 'Copied') : 'yulor setup'}
                                     </Text>
                                 </Pressable>
@@ -459,12 +462,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                         height: 28,
                                         borderRadius: 8,
                                         backgroundColor: copiedKey === 'install' ? '#16A34A' : '#2563EB',
+                                        flexShrink: 0,
                                         opacity: pressed ? 0.8 : 1,
                                     })}
                                 >
                                     <YulorIcon name={copiedKey === 'install' ? 'check' : 'copy'} size={12.5} color="#FFFFFF" />
-                                    <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
-                                        {copiedKey === 'install' ? (zh ? '已复制命令' : 'Copied') : (zh ? '一键复制命令' : 'Copy Command')}
+                                    <Text numberOfLines={1} style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                        {copiedKey === 'install' ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy')}
                                     </Text>
                                 </Pressable>
                             </View>
@@ -488,12 +492,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                 borderWidth: 1,
                                 borderColor: theme.colors.divider,
                                 backgroundColor: subtleBg,
+                                flexShrink: 0,
                                 opacity: pairing || pressed ? 0.65 : 1,
                             })}
                         >
                             <YulorIcon name="laptop" size={14} color={theme.colors.text} />
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {t('lmc.empty.connectDevice')}
+                            <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                {zh ? '配对设备' : 'Pair device'}
                             </Text>
                         </Pressable>
                         {onEnterUrlManually && (
@@ -508,12 +513,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                     paddingHorizontal: 11,
                                     height: 32,
                                     borderRadius: 9,
+                                    flexShrink: 0,
                                     opacity: pressed ? 0.65 : 1,
                                 })}
                             >
                                 <YulorIcon name="link" size={13.5} color={theme.colors.textSecondary} />
-                                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {t('connect.enterUrlManually')}
+                                <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                    {zh ? '手动输入' : 'Manual URL'}
                                 </Text>
                             </Pressable>
                         )}
@@ -631,12 +637,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                 height: 34,
                                 borderRadius: 10,
                                 backgroundColor: subtleBg,
+                                flexShrink: 0,
                                 opacity: pressed ? 0.7 : 1,
                             })}
                         >
                             <YulorIcon name="shield-check" size={14.5} color={theme.colors.text} />
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {zh ? '宿主机网络与穿透' : 'Host Network & Tunnel'}
+                            <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                {zh ? '宿主机网络' : 'Host network'}
                             </Text>
                         </Pressable>
                         <Pressable
@@ -651,12 +658,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                 height: 34,
                                 borderRadius: 10,
                                 backgroundColor: subtleBg,
+                                flexShrink: 0,
                                 opacity: pressed ? 0.7 : 1,
                             })}
                         >
                             <YulorIcon name="blocks-plus" size={14.5} color={theme.colors.text} />
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {t('lmc.settings.marketplace')}
+                            <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                {zh ? '能力市场' : 'Marketplace'}
                             </Text>
                         </Pressable>
                         {currentAccount.isAdmin && (
@@ -672,12 +680,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                     height: 34,
                                     borderRadius: 10,
                                     backgroundColor: subtleBg,
+                                    flexShrink: 0,
                                     opacity: pressed ? 0.7 : 1,
                                 })}
                             >
                                 <YulorIcon name="user-circle" size={14.5} color={theme.colors.text} />
-                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                    {zh ? '成员与邀请' : 'Members & Invites'}
+                                <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                    {zh ? '成员管理' : 'Members'}
                                 </Text>
                             </Pressable>
                         )}
@@ -690,8 +699,8 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                 onPress={onShowArchived}
                                 style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
                             >
-                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {t('sidebar.showArchived')}
+                                <Text numberOfLines={1} style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                    {zh ? '历史会话' : 'Archived'}
                                 </Text>
                             </Pressable>
                         ) : <View />}
@@ -709,12 +718,13 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                 height: 40,
                                 borderRadius: 999,
                                 backgroundColor: primaryBg,
+                                flexShrink: 0,
                                 opacity: !hasOnlineMachine ? 0.42 : pressed ? 0.8 : 1,
                             })}
                         >
                             <YulorIcon name="sparkles" size={15} color={primaryFg} />
-                            <Text style={{ fontSize: 13.5, color: primaryFg, ...Typography.default('semiBold') }}>
-                                {zh ? '立即发起第一次对话' : 'Start Your First Session'}
+                            <Text numberOfLines={1} style={{ fontSize: 13.5, color: primaryFg, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                {zh ? '开始对话' : 'Start chat'}
                             </Text>
                         </Pressable>
                     </View>

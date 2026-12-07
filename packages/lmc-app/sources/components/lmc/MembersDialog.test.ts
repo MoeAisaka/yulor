@@ -43,6 +43,10 @@ vi.mock('react-native-unistyles', () => ({
 }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
+vi.mock('./SmoothCollapsible', () => ({
+    SmoothCollapsible: ({ children, expanded }: any) => (expanded ? React.createElement('SmoothCollapsible', null, children) : null),
+}));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), confirm: vi.fn().mockResolvedValue(true) } }));
 vi.mock('@/sync/sync', () => ({
     sync: { getCredentials: () => ({ token: 'web-token-123', secret: 's' }) },
@@ -144,6 +148,7 @@ describe('accountRequest & MembersDialog', () => {
             revokedAt: string | null;
             token?: string;
         }> = [];
+        let memberNote: string | null = null;
 
         const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
             const path = url.replace('https://yulor.example.com/', '');
@@ -164,11 +169,19 @@ describe('accountRequest & MembersDialog', () => {
                     ok: true,
                     json: async () => ({
                         accounts: [
-                            { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 },
-                            { id: 'u-member', username: 'candidate-web-check', role: 'member', enabled: false, accessVersion: 2 },
+                            { id: 'u-admin', username: 'Alice', adminNote: null, role: 'admin', enabled: true, accessVersion: 1 },
+                            { id: 'u-member', username: 'candidate-web-check', adminNote: memberNote, role: 'member', enabled: false, accessVersion: 2 },
                         ],
                     }),
                 };
+            }
+            if (path === '/v1/lmc/accounts/u-member/note' && method === 'PUT') {
+                const payload = JSON.parse(String(init?.body ?? '{}'));
+                memberNote = payload.note ?? null;
+                return { ok: true, json: async () => ({ accountId: 'u-member', adminNote: memberNote }) };
+            }
+            if (path === '/v1/lmc/onboarding/defaults' && method === 'GET') {
+                return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
             }
             if (path === '/v1/lmc/invitations' && method === 'GET') {
                 return { ok: true, json: async () => ({ invitations: invitesState }) };
@@ -247,6 +260,23 @@ describe('accountRequest & MembersDialog', () => {
                 findButton('撤销')!.props.onPress();
             });
             expect(textContent()).toContain('已撤销');
+
+            // Edit and save admin remark on member -> displays in parentheses after username
+            const noteButtons = buttons().filter((b: any) =>
+                b.findAllByType('Text').some((tNode: any) => tNode.children.join('') === '备注'),
+            );
+            expect(noteButtons.length).toBeGreaterThanOrEqual(2);
+            await act(async () => {
+                noteButtons[1]!.props.onPress();
+            });
+            const noteInput = tree.root.findByProps({ testID: 'member-note-input-u-member' });
+            await act(async () => {
+                noteInput.props.onChangeText('小铁');
+            });
+            await act(async () => {
+                findButton('保存')!.props.onPress();
+            });
+            expect(textContent()).toContain('candidate-web-check（小铁）');
         } finally {
             if (tree) await act(async () => tree.unmount());
             vi.unstubAllGlobals();

@@ -38,6 +38,7 @@ export type MemberMachineGrantsResponse = {
 export type LmcAccount = {
     id: string;
     username: string | null;
+    adminNote?: string | null;
     role: 'admin' | 'member';
     enabled: boolean;
     accessVersion: number;
@@ -100,11 +101,20 @@ export type AccountDirectoryItem = {
     username: string | null;
     displayName?: string | null;
     avatarUrl?: string | null;
+    adminNote?: string | null;
 };
 export const accountMe = () => accountRequest<AccountCapabilities>('/v1/lmc/accounts/me');
 export const accountList = () => accountRequest<{ accounts: LmcAccount[] }>('/v1/lmc/accounts');
 export const accountDirectory = () => accountRequest<{ accounts: AccountDirectoryItem[] }>('/v1/lmc/accounts/directory');
 export const accountUpdate = (account: LmcAccount, patch: Pick<LmcAccount, 'role' | 'enabled'>) => accountRequest('/v1/lmc/accounts/' + encodeURIComponent(account.id), { method: 'PATCH', body: JSON.stringify({ ...patch, version: account.accessVersion }) });
+export const putMemberNote = async (accountId: string, note: string | null) => {
+    const result = await accountRequest<{ accountId: string; adminNote: string | null }>(
+        '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/note',
+        { method: 'PUT', body: JSON.stringify({ note }) },
+    );
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
 export const getMemberPolicy = (accountId: string) =>
     accountRequest<MemberPolicyResponse>('/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/policy');
 export const putMemberPolicy = async (accountId: string, patch: MemberGovernancePolicyPatch) => {

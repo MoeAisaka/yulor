@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { accountsService } from './accounts';
 import { OnboardingMachineGrantPresetSchema, OnboardingPresetSchema } from './onboarding';
-import { MemberGovernancePolicyPatchSchema } from './memberPolicies';
+import { MemberAdminNotePatchSchema, MemberGovernancePolicyPatchSchema } from './memberPolicies';
 import { AccessError } from './policy';
 
 type Dependencies = { enabled: () => boolean; origin: string; accounts: typeof accountsService;
@@ -52,6 +52,12 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             const { id } = parse(idParams, req.params);
             const patch = parse(z.object({ role, enabled: z.boolean(), version: z.number().int().nonnegative() }).strict(), req.body);
             return { account: await deps.accounts.update(actorId, id, patch) };
+        });
+        scope.put('/v1/lmc/accounts/:id/note', { bodyLimit: 2048 }, async req => {
+            const actorId = await user(req);
+            const { id } = parse(idParams, req.params);
+            const body = parse(MemberAdminNotePatchSchema, req.body);
+            return deps.accounts.setMemberNote(actorId, id, body.note);
         });
         scope.get('/v1/lmc/accounts/:id/policy', async req => {
             const actorId = await user(req);
