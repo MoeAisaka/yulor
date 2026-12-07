@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.6 — Fix \"Load earlier messages\" in User Prompt Navigation Appearing Unresponsive on Long Sessions",
+  "latestTitle": "Yulor 2.2.7 — Fix Web Marketplace Config Overlays Unable to Focus or Type into MCP URL & Secret Inputs",
   "entries": [
+    {
+      "title": "Yulor 2.2.7 — Fix Web Marketplace Config Overlays Unable to Focus or Type into MCP URL & Secret Inputs",
+      "summary": "2026-12-07 · Fixed an issue where opening Marketplace configuration dialogs (such as DingTalk Docs, custom extensions, managed secrets, or workflow runners) from Settings on Web prevented typing or pasting into TextInputs because the parent Settings modal's focus trap reclaimed focus.",
+      "markdown": "- **Fix Nested Marketplace Overlay Focus Trapping on Web**: Unified `FloatingBlurShell` in `MarketplaceOverlay` to render through `react-native`'s `Modal` on Web (`animationType=\"none\"` for immediate `activeModalStack` handoff, non-focusable dismiss backdrop, and stopped pointer/click propagation) instead of bypassing `Modal` with a raw `document.body` portal, restoring reliable typing and pasting across all Marketplace configuration inputs and ensuring `Esc` closes only the topmost active dialog."
+    },
     {
       "title": "Yulor 2.2.6 — Fix \"Load earlier messages\" in User Prompt Navigation Appearing Unresponsive on Long Sessions",
       "summary": "2026-12-07 · Fixed clicking \"Load earlier messages\" inside the User Messages navigator doing nothing during heavy multi-tool agent turns or stalling silently when the backward pagination cursor was missing or already at sequence 1.",
