@@ -14,8 +14,9 @@ export type UserMessageBubbleGlassPalette = {
     tint: string;
 };
 
-// gray matches the pre-picker bubble (theme userMessageBackground #2C2C2E dark)
-export const DEFAULT_USER_MESSAGE_BUBBLE_COLOR: UserMessageBubbleColor = 'gray';
+// Default to a calm tinted blue bubble so user prompts stay clearly distinct
+// from AI replies and dark-mode code blocks when scrolling long threads.
+export const DEFAULT_USER_MESSAGE_BUBBLE_COLOR: UserMessageBubbleColor = 'blue';
 
 const lightPalettes: Record<UserMessageBubbleColor, UserMessageBubblePalette> = {
     blue: {
@@ -43,10 +44,10 @@ const lightPalettes: Record<UserMessageBubbleColor, UserMessageBubblePalette> = 
         border: '#D9C292',
         indicator: '#B28B3D',
     },
-    // Exactly the pre-picker bubble: theme.colors.userMessageBackground (light)
+    // Neutral warm paper tint with a subtle edge so it separates cleanly from cards.
     gray: {
-        background: '#f0eee6',
-        border: '#f0eee6',
+        background: '#F0EEE6',
+        border: '#DBD7CA',
         indicator: '#8E8E93',
     },
 };
@@ -77,10 +78,11 @@ const darkPalettes: Record<UserMessageBubbleColor, UserMessageBubblePalette> = {
         border: '#8D7A55',
         indicator: '#E8C878',
     },
-    // Exactly the pre-picker bubble: theme.colors.userMessageBackground (dark)
+    // Lifted cool-slate neutral with a visible 1px border so even gray never
+    // blends into #212121 dark canvas or #292929 AI code blocks.
     gray: {
-        background: '#2C2C2E',
-        border: '#2C2C2E',
+        background: '#31343C',
+        border: '#4B5260',
         indicator: '#8E8E93',
     },
 };

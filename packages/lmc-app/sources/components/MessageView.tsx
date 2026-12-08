@@ -587,7 +587,7 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: '100%',
   },
   userMessageBubbleSolid: {
-    borderWidth: Platform.select({ web: 0, default: StyleSheet.hairlineWidth }),
+    borderWidth: Platform.select({ web: 1, default: StyleSheet.hairlineWidth }),
     overflow: 'hidden',
   },
   goalMessageBubble: {
@@ -647,7 +647,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   userCopyTarget: {
     alignItems: 'flex-end',
-    maxWidth: '100%',
+    maxWidth: '88%',
   },
   agentEventContainer: {
     marginHorizontal: 16,

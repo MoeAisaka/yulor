@@ -75,7 +75,7 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
                     </Pressable>
                 </View>
                 <View key={replay} {...{ dataSet: { lmcMessage: 'true', lmcPersonalizationPreview: 'true' } }} style={{ gap: theme.personalization.messageGap }}>
-                    <View {...{dataSet: {lmcSurface: 'panel'}}} style={{ alignSelf: 'flex-end', maxWidth: '95%', backgroundColor: palette.background, borderRadius: 12, paddingHorizontal: 12 }}>
+                    <View {...{dataSet: {lmcSurface: 'panel'}}} style={{ alignSelf: 'flex-end', maxWidth: '88%', backgroundColor: palette.background, borderWidth: 1, borderColor: palette.border, borderRadius: 12, paddingHorizontal: 12 }}>
                         <MarkdownView presentation="plain" markdown={t('personalization.previewUser')} />
                     </View>
                     <MarkdownView markdown={t('personalization.previewReply') + '\n\n```ts\n// LMC · 中文注释 / code\nconst workspace = "LMC";\n```'} />

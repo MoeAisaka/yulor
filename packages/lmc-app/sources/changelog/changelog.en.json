@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.25 — Eliminate Hub <-> Worker Stall Points (Auto-Forward Unreported Turns & Auto-Wake Archived Workers)",
+  "latestTitle": "Yulor 2.2.26 — Distinct User Message Bubbles in Long Chats (Tinted Blue Default, Crisp 1px Borders & Right-Aligned 88% Max Width)",
   "entries": [
+    {
+      "title": "Yulor 2.2.26 — Distinct User Message Bubbles in Long Chats (Tinted Blue Default, Crisp 1px Borders & Right-Aligned 88% Max Width)",
+      "summary": "2026-12-08 · Improved visual separation between user messages and AI replies/code blocks in long chats: switched the default user bubble preset from charcoal gray to calm blue, enabled crisp 1px borders on Web for all presets (including a lifted dark cool-slate gray), and constrained user bubbles to 88% right-aligned max width so scrolling back makes your prompts unmistakable at a glance.",
+      "markdown": "- **Calm Blue Default User Bubble (`DEFAULT_USER_MESSAGE_BUBBLE_COLOR = 'blue'`)**: Unconfigured accounts now default to calm tinted blue (`#17324D` fill / `#2F6EA8` border in dark mode; `#E8F2FF` fill / `#9CC9FF` border in light mode) instead of `#2C2C2E` charcoal gray that blended into `#292929` dark-mode AI code blocks.\n- **Crisp 1px Web Borders & Lifted Neutral Gray Palette**: Enabled 1px border rendering on Web in `MessageView` and the Appearance preview, and lifted the dark neutral `gray` preset to cool slate (`#31343C` fill + `#4B5260` border; `#DBD7CA` border in light mode) so even explicit gray bubbles stand cleanly apart from code blocks.\n- **Right-Aligned 88% Max Width**: Capped `userCopyTarget` at `88%` width so long multi-line prompts or pasted code stay visibly right-anchored and never mimic full-width AI code blocks."
+    },
     {
       "title": "Yulor 2.2.25 — Eliminate Hub <-> Worker Stall Points (Auto-Forward Unreported Turns & Auto-Wake Archived Workers)",
       "summary": "2026-12-08 · Fixed two root-cause Hub <-> Worker handoff stalls across all three engines (Agent 1.2.222): added a post-turn auto-report guard so if a worker finishes a turn without calling `report_task`, the runner automatically packages its final answer into a standard `[report ...]` mail to wake the Hub immediately (and wired failure reporting into Antigravity); `assign_task` now detects archived workers and automatically triggers local resume or remote wake so tasks never strand in offline mailboxes (with idle sweep widened to 5m).",

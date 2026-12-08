@@ -17,7 +17,14 @@ describe('user message bubble color', () => {
     it('cycles through presets', () => {
         expect(getNextUserMessageBubbleColor('gray')).toBe('blue');
         expect(getNextUserMessageBubbleColor(USER_MESSAGE_BUBBLE_COLORS[USER_MESSAGE_BUBBLE_COLORS.length - 1])).toBe('gray');
-        expect(getNextUserMessageBubbleColor('missing')).toBe('blue');
+        expect(getNextUserMessageBubbleColor('missing')).toBe('green');
+    });
+
+    it('gives dark and light gray bubbles a distinct visible border', () => {
+        const darkGray = resolveUserMessageBubbleColor('gray', true);
+        expect(darkGray.border).not.toBe(darkGray.background);
+        const lightGray = resolveUserMessageBubbleColor('gray', false);
+        expect(lightGray.border).not.toBe(lightGray.background);
     });
 
     it('resolves different palettes for light and dark themes', () => {

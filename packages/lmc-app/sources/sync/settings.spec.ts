@@ -193,7 +193,7 @@ describe('settings', () => {
                 alwaysShowContextSize: false,
                 agentInputEnterToSend: true,
                 sessionListGrouping: 'flat',
-                userMessageBubbleColor: 'gray',
+                userMessageBubbleColor: 'blue',
                 usageLimitShowRemaining: false,
                 hiddenQuotaProviders: [],
                 lockedSessionIds: [],
