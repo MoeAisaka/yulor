@@ -388,6 +388,7 @@ model UsageReport {
   @@unique([accountId, sessionId, key])
   @@index([accountId])
   @@index([sessionId])
+  @@index([createdAt])
   @@index([accountId, createdAt])
   @@index([accountId, updatedAt])
 }

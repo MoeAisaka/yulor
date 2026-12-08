@@ -12,7 +12,7 @@ import { ProviderIcon } from '@/components/ProviderIcon';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
 import { compactTokens as fmt, fiveHourUsageRange, summarizeUsage, type UsageBucket, type UsagePeriod } from '@/sync/usageAnalytics';
-import type { UsageAnalyticsState } from '@/sync/useUsageAnalytics';
+import type { UsageAnalyticsState, UsageQueryScope } from '@/sync/useUsageAnalytics';
 import { emptyUsage, usageTotal, type AccountQuotaSnapshot } from 'lmc-wire';
 import { UsageSessionDetails } from './UsageSessionDetails';
 import { AiTrafficCard, type AiTrafficMachine } from './AiTrafficCard';
@@ -42,6 +42,13 @@ const styles = StyleSheet.create(theme => ({
     chipActive: { backgroundColor: lmcColors(theme).brand },
     chipText: { fontSize: 12, color: theme.colors.text, fontWeight: '500' },
     chipTextActive: { color: '#FFFFFF' },
+    scopeSwitch: { flexDirection: 'row', alignItems: 'center', gap: 3, padding: 3, borderRadius: 11, backgroundColor: lmcColors(theme).subtle },
+    scopeTab: { minHeight: 28, borderRadius: 8, paddingHorizontal: 11, paddingVertical: 4, justifyContent: 'center' },
+    scopeTabActive: { backgroundColor: lmcColors(theme).brand },
+    scopeBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: lmcColors(theme).border, backgroundColor: lmcColors(theme).subtle },
+    scopeBadgeTeam: { borderColor: lmcColors(theme).brand, backgroundColor: theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.08)' },
+    scopeBadgeText: { fontSize: 11, fontWeight: '600', color: theme.colors.textSecondary },
+    scopeBadgeTeamText: { color: lmcColors(theme).brandInk },
     engineFilters: { flexDirection: 'row', gap: 8 },
     engineFiltersNarrow: { flexDirection: 'column' },
     engineFilter: {
@@ -110,8 +117,11 @@ function Trend({ buckets, daily, small = false, onSelect, selected, emptyLabel }
 
 export type UsageDashboardProps = UsageAnalyticsState & {
     period: UsagePeriod; onPeriod: (period: UsagePeriod) => void; onRefresh: () => void;
+    viewScope?: UsageQueryScope; onViewScope?: (scope: UsageQueryScope) => void;
     monthOffset?: number; onMonth?: (offset: number) => void; quotaSnapshot?: AccountQuotaSnapshot | null;
     sessionNames: Record<string, string>; machineNames: Record<string, string>;
+    sessionOwners?: Record<string, string>;
+    ownedSessionIds?: ReadonlySet<string>;
     sessionRoles?: Record<string, UsageSessionRole>;
     onSession: (id: string) => void; quota?: React.ReactNode;
     /** Each machine's AI traffic ledger; the card is left out when the caller has none to give. */
@@ -129,14 +139,19 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const [sessionId, setSession] = React.useState('');
     const [selectedAt, setSelectedAt] = React.useState<number | null>(null);
     const [recordPage, setRecordPage] = React.useState(1);
+    const [showAllModels, setShowAllModels] = React.useState(false);
     const phone = width < 640, wide = width >= 900;
     const stackEngineFilters = width < 480;
     const monthOffset = props.monthOffset ?? 0;
     const window = React.useMemo(() => fiveHourUsageRange(props.quotaSnapshot, engine, props.now), [props.quotaSnapshot, engine, props.now]);
     const scope = { engine, machineId, sessionId, monthOffset, ...(props.period === '5hours' ? { range: window } : {}) };
     const summary = React.useMemo(() => summarizeUsage(props.records, props.period, props.now, scope), [props.records, props.period, props.now, engine, machineId, sessionId, monthOffset, window]);
-    React.useEffect(() => { setSelectedAt(null); }, [engine, machineId, sessionId, props.period, monthOffset]);
-    React.useEffect(() => { setRecordPage(1); }, [engine, machineId, sessionId, props.period, monthOffset, selectedAt]);
+    React.useEffect(() => { setSelectedAt(null); }, [engine, machineId, sessionId, props.period, monthOffset, props.viewScope]);
+    React.useEffect(() => { setRecordPage(1); }, [engine, machineId, sessionId, props.period, monthOffset, selectedAt, props.viewScope]);
+    React.useEffect(() => { setSession(''); setShowAllModels(false); }, [props.viewScope]);
+    const viewScopeBadge = props.viewScope
+        ? (props.viewScope === 'team' ? t('lmc.usage.viewScopeTeamBadge') : t('lmc.usage.viewScopeMineBadge'))
+        : null;
     const machines = [...new Set(props.records.map(r => r.machineId))];
     const sessionName = (id: string) => props.sessionNames[id] ?? t('lmc.usage.sessionFallback', { id: id.slice(-8) });
     const total = usageTotal(summary.total);
@@ -159,7 +174,32 @@ export function UsageDashboard(props: UsageDashboardProps) {
     return <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surfaceHigh }} contentContainerStyle={{ flexGrow: 1 }}>
         <View testID="usage-dashboard" onLayout={e => setWidth(e.nativeEvent.layout.width)} style={[styles.page, phone && { padding: 14, gap: 14 }]}>
             <View style={styles.spread}>
-                <Text accessibilityRole="header" style={styles.heading}>{t('lmc.usage.title')}</Text>
+                <View style={styles.row}>
+                    <Text accessibilityRole="header" style={styles.heading}>{t('lmc.usage.title')}</Text>
+                    {props.viewScope && props.onViewScope && (
+                        <View style={styles.scopeSwitch} testID="usage-view-scope-switch">
+                            {([
+                                ['team', t('lmc.usage.viewScopeTeam')],
+                                ['mine', t('lmc.usage.viewScopeMine')],
+                            ] as const).map(([value, label]) => {
+                                const active = props.viewScope === value;
+                                return (
+                                    <Pressable
+                                        key={value}
+                                        testID={`usage-scope-${value}`}
+                                        accessibilityRole="button"
+                                        accessibilityState={{ selected: active }}
+                                        accessibilityLabel={label}
+                                        onPress={() => props.onViewScope?.(value)}
+                                        style={({ pressed }) => [styles.scopeTab, active && styles.scopeTabActive, pressed && { opacity: 0.75 }]}
+                                    >
+                                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                    )}
+                </View>
                 <View style={styles.row}>{([['5hours', t('lmc.usage.period5h')], ['today', t('lmc.usage.periodToday')], ['7days', t('lmc.usage.period7d')], ['30days', t('lmc.usage.period30d')], ['month', t('lmc.usage.periodMonth')]] as const).map(([value, label]) =>
                     <Choice key={value} label={label} selected={props.period === value} onPress={() => props.onPeriod(value)} />)}
                     <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.refreshA11y')} onPress={props.onRefresh} style={styles.chip}>
@@ -168,7 +208,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                 </View>
             </View>
             <View style={styles.spread}>
-                <Caption>{engine || t('lmc.usage.allEngines')} · {machineId ? props.machineNames[machineId] ?? machineId.slice(-6) : t('lmc.usage.allDevices')}</Caption>
+                <Caption>{viewScopeBadge ? `${viewScopeBadge} · ` : ''}{engine || t('lmc.usage.allEngines')} · {machineId ? props.machineNames[machineId] ?? machineId.slice(-6) : t('lmc.usage.allDevices')}</Caption>
                 <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.filters')} accessibilityState={{ expanded: filtersOpen }} onPress={() => setFiltersOpen(v => !v)}
                     style={[{ borderRadius: 8 }, styles.row, { minHeight: 36, paddingHorizontal: 10 }]}><Ionicons name="options-outline" size={16} color={theme.colors.textSecondary} /><Text style={styles.chipText}>{t('lmc.usage.filters')}</Text></Pressable>
             </View>
@@ -235,8 +275,23 @@ export function UsageDashboard(props: UsageDashboardProps) {
                     <Trend buckets={summary.buckets} daily={props.period !== 'today' && props.period !== '5hours'} selected={selected < 0 ? null : selected} onSelect={i => setSelectedAt(selected === i ? null : summary.buckets[i].at)} emptyLabel={emptyChartLabel} />
                     {!!summary.count && <Caption>{selectedBucket ? t('lmc.usage.selectedBucketCaption', { time: new Date(selectedBucket.at).toLocaleString(locale), tokens: fmt(usageTotal(selectedBucket.tokens)), count: selectedBucket.count }) : t('lmc.usage.clickBarHint')}</Caption>}
                 </DashboardCard>
-                <DashboardCard testID="usage-model-card" {...(Platform.OS === 'web' ? {dataSet: {lmcChromeSurface: 'true'}} : {})} style={card(wide)}><Text style={styles.title}>{selectedBucket ? `${dayLabel} · ` : ''}{t('lmc.usage.modelDistribution')}</Text>{breakdown.models.length ? breakdown.models.slice(0, 5).map(m => <View key={m.id} style={{ gap: 5 }}><View style={styles.spread}><Text numberOfLines={1} style={[styles.muted, { flex: 1 }]}>{m.id}</Text><Text style={styles.text}>{fmt(usageTotal(m.tokens))}</Text></View><View style={{ height: 4, backgroundColor: lmcColors(theme).border, borderRadius: 3 }}><View style={{ height: 4, width: `${usageTotal(m.tokens) / Math.max(1, usageTotal(breakdown.total)) * 100}%`, backgroundColor: m.engines[0] === 'claude' ? palette.output : palette.input, borderRadius: 3 }} /></View></View>) : <Caption>{t('lmc.usage.noModelRecords')}</Caption>}
-                    {breakdown.models.length > 5 && <Caption>{t('lmc.usage.moreModelsHint', { count: breakdown.models.length - 5 })}</Caption>}
+                <DashboardCard testID="usage-model-card" {...(Platform.OS === 'web' ? {dataSet: {lmcChromeSurface: 'true'}} : {})} style={card(wide)}>
+                    <View style={styles.spread}>
+                        <Text style={styles.title}>{selectedBucket ? `${dayLabel} · ` : ''}{t('lmc.usage.modelDistribution')}</Text>
+                        {viewScopeBadge && (
+                            <View testID="usage-model-scope-badge" style={[styles.scopeBadge, props.viewScope === 'team' && styles.scopeBadgeTeam]}>
+                                <Text style={[styles.scopeBadgeText, props.viewScope === 'team' && styles.scopeBadgeTeamText]}>{viewScopeBadge}</Text>
+                            </View>
+                        )}
+                    </View>
+                    {breakdown.models.length ? (showAllModels ? breakdown.models : breakdown.models.slice(0, 5)).map(m => <View key={m.id} style={{ gap: 5 }}><View style={styles.spread}><Text numberOfLines={1} style={[styles.muted, { flex: 1 }]}>{m.id}</Text><Text style={styles.text}>{fmt(usageTotal(m.tokens))}</Text></View><View style={{ height: 4, backgroundColor: lmcColors(theme).border, borderRadius: 3 }}><View style={{ height: 4, width: `${usageTotal(m.tokens) / Math.max(1, usageTotal(breakdown.total)) * 100}%`, backgroundColor: m.engines[0] === 'claude' ? palette.output : palette.input, borderRadius: 3 }} /></View></View>) : <Caption>{t('lmc.usage.noModelRecords')}</Caption>}
+                    {breakdown.models.length > 5 && (
+                        <Pressable accessibilityRole="button" onPress={() => setShowAllModels(v => !v)} style={{ alignSelf: 'flex-start', paddingVertical: 2 }}>
+                            <Text style={[styles.muted, { color: lmcColors(theme).brandInk, fontWeight: '500' }]}>
+                                {showAllModels ? t('lmc.usage.collapseModels') : t('lmc.usage.showAllModels', { count: breakdown.models.length })}
+                            </Text>
+                        </Pressable>
+                    )}
                     <View style={styles.line} /><Caption>{t('lmc.usage.noCostEstimateNote')}</Caption>
                 </DashboardCard>
             </View>
@@ -254,8 +309,10 @@ export function UsageDashboard(props: UsageDashboardProps) {
                 <AiTrafficCard machines={props.aiTraffic} period={props.period} now={props.now} machineId={machineId} phone={phone} />
             </DashboardSection>}
             <DashboardSection title={t('lmc.usage.sessionsSection')} summary={t('lmc.usage.sessionsCount', { count: breakdown.sessions.length })} testID="usage-session-card">
-                <UsageSessionDetails sessions={breakdown.sessions} roles={props.sessionRoles} names={props.sessionNames} total={usageTotal(breakdown.total)} ready={ready}
-                    scopeKey={`${props.period}:${monthOffset}:${engine}:${machineId}:${sessionId}:${selectedAt}`} onSession={props.onSession} onFilterSession={setSession} />
+                <UsageSessionDetails sessions={breakdown.sessions} roles={props.sessionRoles} names={props.sessionNames}
+                    sessionOwners={props.sessionOwners} ownedSessionIds={props.ownedSessionIds}
+                    total={usageTotal(breakdown.total)} ready={ready}
+                    scopeKey={`${props.viewScope ?? 'mine'}:${props.period}:${monthOffset}:${engine}:${machineId}:${sessionId}:${selectedAt}`} onSession={props.onSession} onFilterSession={setSession} />
             </DashboardSection>
             <DashboardSection testID="usage-records-card" title={selectedBucket ? t('lmc.usage.dayUsageRecords', { day: dayLabel }) : t('lmc.usage.recentUsageRecords')} summary={t('lmc.usage.showingRecords', { shown: Math.min(recordPage * 10, detailRecords.length), total: detailRecords.length })}>
                 {detailRecords.slice(0, recordPage * 10).map(r => <View key={`${r.sessionId}:${r.key}`} style={styles.spread}>

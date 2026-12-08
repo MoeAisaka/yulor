@@ -6,8 +6,11 @@ import { storage } from './storage';
 import { usageQueryRange, type UsagePeriod } from './usageAnalytics';
 import { t } from '@/text';
 
+export type UsageQueryScope = 'mine' | 'team';
+
 export type UsageAnalyticsState = {
     records: UsageRecord[];
+    sessionAccounts?: Record<string, string>;
     loading: boolean;
     error: string | null;
     collectedSince: number | null;
@@ -17,32 +20,43 @@ export type UsageAnalyticsState = {
 
 interface CachedAccountUsage {
     accountKey: string;
+    scope: UsageQueryScope;
     records: Map<string, UsageRecord>;
+    sessionAccounts: Record<string, string>;
     coveredRanges: Array<{ start: number; end: number; since: number }>;
     collectedSince: number | null;
     updatedAt: number | null;
 }
 
 const MAX_CACHED_RECORDS = 120_000;
-let accountCache: CachedAccountUsage | null = null;
+let cachedOwnerAccountKey: string | null = null;
+const scopeCaches = new Map<UsageQueryScope, CachedAccountUsage>();
 
 function currentAccountKey(): string {
     const profile = storage.getState().profile;
     return profile?.id || '__anonymous__';
 }
 
-function getAccountCache(): CachedAccountUsage {
+function getAccountCache(scope: UsageQueryScope): CachedAccountUsage {
     const key = currentAccountKey();
-    if (!accountCache || accountCache.accountKey !== key) {
-        accountCache = {
+    if (cachedOwnerAccountKey !== key) {
+        scopeCaches.clear();
+        cachedOwnerAccountKey = key;
+    }
+    let cache = scopeCaches.get(scope);
+    if (!cache) {
+        cache = {
             accountKey: key,
+            scope,
             records: new Map(),
+            sessionAccounts: {},
             coveredRanges: [],
             collectedSince: null,
             updatedAt: null,
         };
+        scopeCaches.set(scope, cache);
     }
-    return accountCache;
+    return cache;
 }
 
 /** Fast structural guard avoiding per-row Zod overhead across tens of thousands of records on mobile. */
@@ -101,17 +115,19 @@ function pruneCacheIfNeeded(cache: CachedAccountUsage): void {
 }
 
 export function resetUsageAnalyticsCache(): void {
-    accountCache = null;
+    cachedOwnerAccountKey = null;
+    scopeCaches.clear();
 }
 
-export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
+export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0, scope: UsageQueryScope = 'mine') {
     const [state, setState] = React.useState<UsageAnalyticsState>(() => {
         const now = Date.now();
         const range = usageQueryRange(period, now, monthOffset);
-        const cache = getAccountCache();
+        const cache = getAccountCache(scope);
         const cached = selectRecordsInRange(cache.records, range.start, range.end);
         return {
             records: cached,
+            sessionAccounts: { ...cache.sessionAccounts },
             loading: true,
             error: null,
             collectedSince: cache.collectedSince,
@@ -123,12 +139,13 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
     React.useEffect(() => {
         let disposed = false, busy = false;
         const abort = new AbortController();
-        const cache = getAccountCache();
+        const cache = getAccountCache(scope);
         const initNow = Date.now();
         const initRange = usageQueryRange(period, initNow, monthOffset);
         const initialCached = selectRecordsInRange(cache.records, initRange.start, initRange.end);
         setState({
             records: initialCached,
+            sessionAccounts: { ...cache.sessionAccounts },
             loading: true,
             error: null,
             collectedSince: cache.collectedSince,
@@ -142,7 +159,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
             setState((s) => ({ ...s, loading: true, error: null }));
             const now = Date.now();
             const range = usageQueryRange(period, now, monthOffset);
-            const activeCache = getAccountCache();
+            const activeCache = getAccountCache(scope);
             const since = forceFull ? 0 : findCoveringWatermark(activeCache, range.start, range.end, now);
             try {
                 let cursor: string | undefined, snapshotAt: number | undefined;
@@ -161,6 +178,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
                             signal: pageAbort.signal,
                             body: JSON.stringify({
                                 ...range,
+                                ...(scope === 'team' ? { scope: 'team' } : {}),
                                 updatedSince: since || undefined,
                                 cursor,
                                 snapshotAt,
@@ -184,6 +202,13 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
                             receivedAny = true;
                         }
                     }
+                    if (page.sessionAccounts && typeof page.sessionAccounts === 'object') {
+                        for (const [sid, aid] of Object.entries(page.sessionAccounts as Record<string, unknown>)) {
+                            if (typeof aid === 'string' && aid) {
+                                activeCache.sessionAccounts[sid] = aid;
+                            }
+                        }
+                    }
                     if (page.nextCursor && page.nextCursor === cursor) {
                         throw new Error(t('lmc.usage.errUsagePagination'));
                     }
@@ -197,6 +222,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
                     if (!disposed && cursor && receivedAny) {
                         setState({
                             records: selectRecordsInRange(activeCache.records, range.start, range.end),
+                            sessionAccounts: { ...activeCache.sessionAccounts },
                             loading: true,
                             error: null,
                             collectedSince: activeCache.collectedSince,
@@ -214,6 +240,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
                 activeCache.updatedAt = now;
                 setState({
                     records: selectRecordsInRange(activeCache.records, range.start, range.end),
+                    sessionAccounts: { ...activeCache.sessionAccounts },
                     loading: false,
                     error: null,
                     collectedSince: activeCache.collectedSince,
@@ -248,6 +275,6 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0) {
             sub.remove();
             if (Platform.OS === 'web') document.removeEventListener('visibilitychange', visible);
         };
-    }, [period, monthOffset]);
+    }, [period, monthOffset, scope]);
     return { ...state, refresh: () => refreshRef.current() };
 }

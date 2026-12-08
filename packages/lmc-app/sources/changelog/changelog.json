@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.41 — 对齐文件预览弹窗宽度至 1100px（与工具详情及项目文件预览窗口保持统一宽屏体验）",
+  "latestTitle": "Yulor 2.2.42 — 用量看板新增管理员「全队 / 本人」口径切换、全队模型分布汇总与跨账号用量查询索引优化",
   "entries": [
+    {
+      "title": "Yulor 2.2.42 — 用量看板新增管理员「全队 / 本人」口径切换、全队模型分布汇总与跨账号用量查询索引优化",
+      "summary": "2026-12-08 · 为管理员与协管员在用量统计顶部新增「全队 / 本人」口径切换（默认「全队汇总」并记住选择），支持将总 Token、趋势图、引擎筛选、模型分布与会话明细统一按全队或个人视角聚合，并在模型分布卡片显著标注当前口径及支持行内展开全部型号；同时在「各用户维度统计」顶部新增全队汇总卡，并补充 `UsageReport(createdAt)` 数据库索引加速跨账号全队范围扫描。",
+      "markdown": "- **管理员「全队 / 本人」口径切换（`/v2/usage/query` + `UsageDashboard`）**：服务端 `POST /v2/usage/query` 新增可选 `scope: \"team\" | \"mine\"`（`team` 严格校验活跃 `admin` / `co_admin` 权限，普通成员或停用账号固定返回 `403`），返回脱敏的 `sessionAccounts` 归属映射并隔离个人与全队 `collectedSince` 缓存；前端按 `scope` 独立缓存并在顶部提供「全队 / 本人」切换开关，切换为「全队」时总用量、趋势图、模型分布、额度效率与会话列表统一按全队聚合，外部成员会话自动标注所属成员并禁止误跳不可访问路由。\n- **模型分布口径角标与全队汇总卡（`UsageDashboard` + `TeamUserAnalyticsSection`）**：在「模型分布」卡片右上角新增「全队汇总 / 仅本人」口径角标并支持一键行内展开全部型号；在「各用户维度统计」顶部新增全队汇总卡片（全队 Token、总请求数、活跃成员数、AI 流量及全队模型分布条），即使主看板切到「仅本人」也能随时查看全队模型占比。\n- **全队范围查询索引优化（`202612080001_usage_report_created_at_idx`）**：新增 `UsageReport(createdAt)` 索引（InnoDB 自动附带主键 `id`），消除 `/v2/usage/query(scope=team)` 与 `/v2/usage/team-breakdown` 的全表 filesort 扫描。"
+    },
     {
       "title": "Yulor 2.2.41 — 对齐文件预览弹窗宽度至 1100px（与工具详情及项目文件预览窗口保持统一宽屏体验）",
       "summary": "2026-12-08 · 将已发布单文件预览弹窗（`SavedFileDialog`）与文件库弹窗（`SavedFilesDialog`）的桌面最大尺寸统一对齐至 `1100 × 860`（90% 视口高度），与工具详情（`SessionToolOverlay`）、项目文件及代码变更窗口保持一致，长文档、Markdown 表格与报表预览更加舒展。",

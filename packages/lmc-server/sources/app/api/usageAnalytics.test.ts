@@ -303,4 +303,55 @@ describe('usage storage contract', () => {
         expect(mocks.usageReport.findMany).toHaveBeenCalledTimes(2);
         await app.close();
     });
+
+    it('gates POST /v2/usage/query scope=team to active admin/co_admin and isolates collectedSince + returns sessionAccounts', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        let currentActorId = 'member-1';
+        app.decorate('authenticate', async (req: any) => { req.userId = currentActorId; });
+        usageAnalyticsRoutes(app as any);
+
+        const start = record.occurredAt;
+        const end = start + 86400_000;
+        const rowTime = new Date(start + 1000);
+
+        // Regular member is rejected with 403
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'member', enabled: true });
+        const memberRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
+        expect(memberRes.statusCode).toBe(403);
+        expect(mocks.usageReport.findMany).not.toHaveBeenCalled();
+
+        // Disabled admin is also rejected with 403
+        currentActorId = 'disabled-admin';
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: false });
+        const disabledRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
+        expect(disabledRes.statusCode).toBe(403);
+
+        // Active co_admin succeeds, omits accountId filter, and receives sessionAccounts map
+        currentActorId = 'coadmin-1';
+        const memberRecord: UsageRecord = { ...record, key: 'u2:agy:member', sessionId: 's-member', engine: 'agy', model: 'gemini-4-neon-high' };
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'co_admin', enabled: true });
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            { id: 'r1', accountId: 'admin-1', createdAt: rowTime, data: { detail: record } },
+            { id: 'r2', accountId: 'member-1', createdAt: rowTime, data: { detail: memberRecord } },
+        ]);
+        mocks.usageReport.findFirst.mockResolvedValueOnce({ createdAt: new Date(start - 86400_000) });
+
+        const teamRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
+        expect(teamRes.statusCode).toBe(200);
+        const teamBody = teamRes.json();
+        expect(teamBody.records).toHaveLength(2);
+        expect(teamBody.sessionAccounts).toEqual({ s1: 'admin-1', 's-member': 'member-1' });
+        expect(teamBody.collectedSince).toBe(start - 86400_000);
+        expect(mocks.usageReport.findMany.mock.calls[0][0].where).not.toHaveProperty('accountId');
+
+        // Personal query for the same co_admin uses isolated collectedSince cache and strictly filters accountId
+        mocks.usageReport.findMany.mockResolvedValueOnce([]);
+        mocks.usageReport.findFirst.mockResolvedValueOnce({ createdAt: new Date(start) });
+        const mineRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'mine' } });
+        expect(mineRes.statusCode).toBe(200);
+        expect(mineRes.json().collectedSince).toBe(start);
+        expect(mineRes.json().sessionAccounts).toBeUndefined();
+        expect(mocks.usageReport.findMany.mock.calls[1][0].where).toMatchObject({ accountId: 'coadmin-1' });
+        await app.close();
+    });
 });

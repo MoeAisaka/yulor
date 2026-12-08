@@ -120,6 +120,7 @@ export function TeamUserAnalyticsSection({
     const [loading, setLoading] = React.useState<boolean>(true);
     const [error, setError] = React.useState<string>('');
     const [expandedAccountId, setExpandedAccountId] = React.useState<string | null>(null);
+    const [showAllTeamModels, setShowAllTeamModels] = React.useState<boolean>(false);
 
     React.useEffect(() => {
         let alive = true;
@@ -146,6 +147,30 @@ export function TeamUserAnalyticsSection({
         };
     }, [range.start, range.end, refreshTick]);
 
+    const teamSummary = React.useMemo(() => {
+        let totalTokens = 0;
+        let totalRequests = 0;
+        let activeMembers = 0;
+        let totalAiTrafficBytes = 0;
+        const modelMap = new Map<string, { engine: string; model: string; tokens: number; requests: number; users: number }>();
+        for (const u of users) {
+            totalTokens += u.totals.totalTokens;
+            totalRequests += u.totals.requests;
+            if (u.totals.totalTokens > 0 || u.totals.requests > 0) activeMembers += 1;
+            totalAiTrafficBytes += u.traffic.effectiveAiBytes ?? u.traffic.totalBytes ?? 0;
+            for (const m of u.models) {
+                const key = `${m.engine}:${m.model}`;
+                const prev = modelMap.get(key) ?? { engine: m.engine, model: m.model, tokens: 0, requests: 0, users: 0 };
+                prev.tokens += m.tokens;
+                prev.requests += m.requests;
+                prev.users += 1;
+                modelMap.set(key, prev);
+            }
+        }
+        const models = Array.from(modelMap.values()).sort((a, b) => b.tokens - a.tokens);
+        return { totalTokens, totalRequests, activeMembers, totalAiTrafficBytes, models };
+    }, [users]);
+
     if (loading && users.length === 0) {
         return (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 }}>
@@ -168,9 +193,78 @@ export function TeamUserAnalyticsSection({
     }
 
     const maxTeamTokens = Math.max(1, ...users.map((u) => u.totals.totalTokens));
+    const visibleTeamModels = showAllTeamModels ? teamSummary.models : teamSummary.models.slice(0, 5);
 
     return (
         <View style={{ gap: 10 }} testID="team-user-analytics-section">
+            {/* Team aggregate summary + model distribution */}
+            <View
+                testID="team-usage-summary-card"
+                style={{
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: theme.dark ? 'rgba(0,96,240,0.08)' : '#F4F7FC',
+                    padding: 12,
+                    gap: 10,
+                }}
+            >
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={{ fontSize: 13.5, fontWeight: '600', color: theme.colors.text }}>
+                            {t('lmc.usage.teamSummaryTitle')}
+                        </Text>
+                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                            {t('lmc.usage.teamSummaryActiveMembers', { count: teamSummary.activeMembers })}
+                        </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', rowGap: 8, columnGap: 16 }}>
+                        <MetricInline label={t('lmc.usage.teamColTokens')} value={compactTokens(teamSummary.totalTokens)} />
+                        <MetricInline label={t('lmc.usage.teamColRequests')} value={`${teamSummary.totalRequests}`} />
+                        <MetricInline label={zh ? 'AI 流量' : 'AI Traffic'} value={formatBytes(teamSummary.totalAiTrafficBytes)} />
+                    </View>
+                </View>
+
+                {teamSummary.models.length > 0 && (
+                    <View style={{ gap: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary }}>
+                            {t('lmc.usage.teamSummaryModels')}
+                        </Text>
+                        {visibleTeamModels.map((m) => {
+                            const pct = Math.min(100, (m.tokens / Math.max(1, teamSummary.totalTokens)) * 100);
+                            return (
+                                <View key={`team:${m.engine}:${m.model}`} style={{ gap: 4 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                        <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text }}>
+                                            {ENGINE_LABELS[m.engine] ?? m.engine} · {m.model}
+                                        </Text>
+                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}>
+                                            {compactTokens(m.tokens)} ({m.requests})
+                                        </Text>
+                                    </View>
+                                    <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.border }}>
+                                        <View
+                                            style={{
+                                                height: 4,
+                                                width: `${pct}%`,
+                                                borderRadius: 2,
+                                                backgroundColor: ENGINE_COLORS[m.engine] ?? colors.brand,
+                                            }}
+                                        />
+                                    </View>
+                                </View>
+                            );
+                        })}
+                        {teamSummary.models.length > 5 && (
+                            <Pressable accessibilityRole="button" onPress={() => setShowAllTeamModels((v) => !v)} style={{ alignSelf: 'flex-start', paddingTop: 2 }}>
+                                <Text style={{ fontSize: 12, fontWeight: '500', color: colors.brandInk }}>
+                                    {showAllTeamModels ? t('lmc.usage.collapseModels') : t('lmc.usage.showAllModels', { count: teamSummary.models.length })}
+                                </Text>
+                            </Pressable>
+                        )}
+                    </View>
+                )}
+            </View>
             {users.map((user) => {
                 const expanded = expandedAccountId === user.accountId;
                 const engineEntries = Object.entries(user.engines).sort((a, b) => b[1].tokens - a[1].tokens);

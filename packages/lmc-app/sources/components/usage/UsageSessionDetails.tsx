@@ -38,8 +38,9 @@ function Breakdown({ tokens }: { tokens: UsageTokens }) {
     ] as const).map(([key, label]) => <Text key={key} style={styles.muted} accessibilityLabel={`${label} ${tokens[key].toLocaleString()} Token`}>{label} {fmt(tokens[key])}</Text>)}</View>;
 }
 
-export function UsageSessionDetails({ sessions, roles = {}, names, total, ready, scopeKey, onSession, onFilterSession }: {
+export function UsageSessionDetails({ sessions, roles = {}, names, sessionOwners, ownedSessionIds, total, ready, scopeKey, onSession, onFilterSession }: {
     sessions: UsageGroup[]; roles?: Record<string, UsageSessionRole>; names: Record<string, string>;
+    sessionOwners?: Record<string, string>; ownedSessionIds?: ReadonlySet<string>;
     total: number; ready: boolean; scopeKey: string; onSession: (id: string) => void; onFilterSession: (id: string) => void;
 }) {
     const { theme } = useUnistyles();
@@ -52,6 +53,7 @@ export function UsageSessionDetails({ sessions, roles = {}, names, total, ready,
     React.useEffect(() => { setExpanded({}); }, [search]);
     const grouped = React.useMemo(() => groupUsageByHub(sessions, roles), [sessions, roles]);
     const name = (id: string) => names[id] ?? t('lmc.usage.sessionFallback', { id: id.slice(-8) });
+    const isOwned = (id: string) => !ownedSessionIds || ownedSessionIds.has(id);
     const otherTitle = t('lmc.usage.otherSessions');
     const query = search.trim().toLocaleLowerCase();
     const matches = (id: string) => name(id).toLocaleLowerCase().includes(query) || id.toLowerCase().includes(query);
@@ -59,23 +61,34 @@ export function UsageSessionDetails({ sessions, roles = {}, names, total, ready,
     const groups = grouped.groups.filter(g => (g.hubId ? matches(g.hubId) : otherTitle.toLocaleLowerCase().includes(query)) || g.sessions.some(s => matches(s.id)));
     const count = mode === 'sessions' ? rows.length : groups.length;
     const roleLabel = (id: string) => {
+        if (!isOwned(id) && sessionOwners?.[id]) {
+            return t('lmc.usage.memberSessionOwner', { owner: sessionOwners[id] });
+        }
         const role = roles[id];
         return role?.role === 'hub' ? t('lmc.usage.roleHubSelf') : role?.role === 'worker' ? t('lmc.usage.roleWorkerOf', { name: name(role.hubId) })
             : role?.role === 'standalone' ? t('lmc.usage.roleStandalone') : t('lmc.usage.roleUnconfirmed');
     };
-    const renderSession = (s: UsageGroup) => <View key={s.id} testID={`usage-session-row-${s.id}`} style={styles.entry}>
-        <View style={styles.between}>
-            <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.openSessionA11y', { name: name(s.id) })} onPress={() => onSession(s.id)} style={[{ borderRadius: 8 }, styles.title]}>
-                <Text numberOfLines={2} style={styles.text}>{name(s.id)}</Text>
-                <Text style={styles.muted}>{roleLabel(s.id)}</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.filterBySessionA11y', { name: name(s.id) })} accessibilityHint={t('lmc.usage.totalTokensHint', { tokens: usageTotal(s.tokens).toLocaleString() })} onPress={() => onFilterSession(s.id)} style={[{ borderRadius: 8 }, styles.amountButton]}>
-                <Text style={styles.amount}>{fmt(usageTotal(s.tokens))}</Text><Text style={styles.muted}>Token · {total ? (usageTotal(s.tokens) / total * 100).toFixed(1) : '0.0'}%</Text>
-            </Pressable>
-        </View>
-        <Breakdown tokens={s.tokens} />
-        <Text style={styles.muted}>{s.engines.map(e => e === 'claude' ? 'Claude' : e === 'agy' ? 'Antigravity' : 'Codex').join(' / ')} · {t('lmc.usage.recordsShortCount', { count: s.count.toLocaleString() })}</Text>
-    </View>;
+    const renderSession = (s: UsageGroup) => {
+        const owned = isOwned(s.id);
+        return <View key={s.id} testID={`usage-session-row-${s.id}`} style={styles.entry}>
+            <View style={styles.between}>
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={owned ? t('lmc.usage.openSessionA11y', { name: name(s.id) }) : t('lmc.usage.filterBySessionA11y', { name: name(s.id) })}
+                    onPress={() => (owned ? onSession(s.id) : onFilterSession(s.id))}
+                    style={[{ borderRadius: 8 }, styles.title]}
+                >
+                    <Text numberOfLines={2} style={styles.text}>{name(s.id)}</Text>
+                    <Text style={styles.muted}>{roleLabel(s.id)}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.filterBySessionA11y', { name: name(s.id) })} accessibilityHint={t('lmc.usage.totalTokensHint', { tokens: usageTotal(s.tokens).toLocaleString() })} onPress={() => onFilterSession(s.id)} style={[{ borderRadius: 8 }, styles.amountButton]}>
+                    <Text style={styles.amount}>{fmt(usageTotal(s.tokens))}</Text><Text style={styles.muted}>Token · {total ? (usageTotal(s.tokens) / total * 100).toFixed(1) : '0.0'}%</Text>
+                </Pressable>
+            </View>
+            <Breakdown tokens={s.tokens} />
+            <Text style={styles.muted}>{s.engines.map(e => e === 'claude' ? 'Claude' : e === 'agy' ? 'Antigravity' : 'Codex').join(' / ')} · {t('lmc.usage.recordsShortCount', { count: s.count.toLocaleString() })}</Text>
+        </View>;
+    };
 
     return <View style={styles.root}>
         <View style={styles.row}><Text style={styles.heading}>{t('lmc.usage.sessionUsageTitle')}</Text>

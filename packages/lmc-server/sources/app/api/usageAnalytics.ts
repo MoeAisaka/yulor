@@ -235,12 +235,22 @@ export function usageAnalyticsRoutes(app: Fastify) {
         start: z.number().int().positive(), end: z.number().int().positive(),
         updatedSince: z.number().int().nonnegative().optional(),
         snapshotAt: z.number().int().positive().optional(), cursor: z.string().max(200).optional(),
+        scope: z.enum(['mine', 'team']).optional(),
     }) } }, async (request, reply) => {
         const { start, end, updatedSince, cursor } = request.body;
+        const scope = request.body.scope ?? 'mine';
+        if (scope === 'team') {
+            const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
+            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+                return reply.code(403).send({ error: '需要管理员或协管员权限' });
+            }
+        }
         if (end <= start || end - start > 32 * 86400_000) return reply.code(400).send({ error: 'Invalid time range' });
         const now = Date.now();
         const snapshotAt = Math.min(request.body.snapshotAt ?? now, now);
-        const base = { accountId: request.userId, key: { startsWith: 'u2:' }, sessionId: { not: null } };
+        const base = scope === 'team'
+            ? { key: { startsWith: 'u2:' }, sessionId: { not: null } }
+            : { accountId: request.userId, key: { startsWith: 'u2:' }, sessionId: { not: null } };
         const parsedCursor = parseCompositeCursor(cursor);
 
         const createdAtRange = { gte: new Date(start), lt: new Date(end) };
@@ -271,7 +281,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
             ? { id: 'asc' as const }
             : [{ createdAt: 'asc' as const }, { id: 'asc' as const }];
 
-        const cachedFirst = collectedSinceCache.get(request.userId);
+        const collectedCacheKey = scope === 'team' ? '__team__' : request.userId;
+        const cachedFirst = collectedSinceCache.get(collectedCacheKey);
         const needCollectedSince = !cursor && (!cachedFirst || now - cachedFirst.fetchedAt > COLLECTED_SINCE_TTL_MS);
 
         const [reports, first] = await Promise.all([
@@ -279,7 +290,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 where,
                 orderBy,
                 take: USAGE_PAGE_SIZE + 1,
-                select: { id: true, createdAt: true, data: true },
+                select: { id: true, accountId: true, createdAt: true, data: true },
             }),
             needCollectedSince
                 ? db.usageReport.findFirst({ where: base, orderBy: { createdAt: 'asc' }, select: { createdAt: true } })
@@ -289,15 +300,20 @@ export function usageAnalyticsRoutes(app: Fastify) {
         let collectedSince = cachedFirst?.value ?? null;
         if (needCollectedSince) {
             collectedSince = first?.createdAt.getTime() ?? null;
-            collectedSinceCache.set(request.userId, { value: collectedSince, fetchedAt: now });
+            collectedSinceCache.set(collectedCacheKey, { value: collectedSince, fetchedAt: now });
         }
 
         const hasMore = reports.length > USAGE_PAGE_SIZE;
         const pageRows = hasMore ? reports.slice(0, USAGE_PAGE_SIZE) : reports;
         const records: UsageRecord[] = [];
+        const sessionAccounts: Record<string, string> = {};
         for (const r of pageRows) {
             const detail = fastReadUsageRecord((r.data as any)?.detail);
-            if (detail) records.push(detail);
+            if (!detail) continue;
+            records.push(detail);
+            if (scope === 'team' && typeof r.accountId === 'string' && r.accountId.length > 0) {
+                sessionAccounts[detail.sessionId] = r.accountId;
+            }
         }
         const lastRow = hasMore ? pageRows[pageRows.length - 1] : null;
         const nextCursor = lastRow
@@ -305,6 +321,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 ? lastRow.id
                 : `${lastRow.createdAt.getTime()}|${lastRow.id}`)
             : null;
+        if (scope === 'team') {
+            return { records, nextCursor, snapshotAt, collectedSince, sessionAccounts };
+        }
         return { records, nextCursor, snapshotAt, collectedSince };
     });
 
