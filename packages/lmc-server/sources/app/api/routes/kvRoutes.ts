@@ -143,6 +143,136 @@ export function kvRoutes(app: Fastify) {
         }
     });
 
+    // PATCH /v1/lmc/admin/routines/:accountId/:routineId - Admin toggle any account's routine enabled state
+    app.patch('/v1/lmc/admin/routines/:accountId/:routineId', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.object({
+                accountId: z.string().min(1).max(191),
+                routineId: z.string().min(1).max(64),
+            }),
+            body: z.object({
+                enabled: z.boolean(),
+            }),
+        },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        if ((request as any).runtimeScope) {
+            return reply.code(403).send({ error: 'Session credential cannot modify admin routines' });
+        }
+        try {
+            const actor = await db.account.findUnique({
+                where: { id: request.userId },
+                select: { id: true, role: true, enabled: true },
+            });
+            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+                return reply.code(403).send({ error: 'Admin privileges required' });
+            }
+            const { accountId, routineId } = request.params;
+            const { enabled } = request.body;
+
+            for (let attempt = 0; attempt < 5; attempt++) {
+                const row = await db.userKVStore.findUnique({
+                    where: { accountId_key: { accountId, key: ROUTINES_KV_KEY } },
+                });
+                if (!row || !row.value) {
+                    return reply.code(404).send({ error: 'Routine not found' });
+                }
+                const routines = parseStoredRoutinesBuffer(row.value);
+                const idx = routines.findIndex((r) => r.id === routineId);
+                if (idx === -1) {
+                    return reply.code(404).send({ error: 'Routine not found' });
+                }
+                const target = routines[idx];
+                const resetRuns = enabled
+                    && typeof target.maxRuns === 'number'
+                    && target.maxRuns > 0
+                    && (target.runCount ?? 0) >= target.maxRuns;
+                const updated: AdminRoutineItem = {
+                    ...target,
+                    enabled,
+                    runCount: resetRuns ? 0 : target.runCount,
+                };
+                const nextRoutines = routines.map((r, i) => (i === idx ? updated : r));
+                const encoded = Buffer.from(JSON.stringify({ version: 1, updatedAt: Date.now(), routines: nextRoutines }), 'utf8').toString('base64');
+                const res = await kvMutate({ uid: accountId }, [{ key: ROUTINES_KV_KEY, value: encoded, version: row.version }]);
+                if (res.success) {
+                    await db.lmcAccessAudit.create({
+                        data: {
+                            actorId: request.userId,
+                            kind: 'routine',
+                            targetId: `${accountId}:${routineId}`,
+                            action: 'admin.routine.toggle',
+                            after: { enabled },
+                        },
+                    }).catch(() => {});
+                    return reply.send({ ok: true, routine: updated });
+                }
+            }
+            return reply.code(409).send({ error: 'Concurrent routine update conflict; please retry' });
+        } catch (error) {
+            log({ module: 'api', level: 'error' }, `Failed to toggle admin routine: ${error}`);
+            return reply.code(500).send({ error: 'Failed to toggle routine' });
+        }
+    });
+
+    // DELETE /v1/lmc/admin/routines/:accountId/:routineId - Admin delete any account's routine
+    app.delete('/v1/lmc/admin/routines/:accountId/:routineId', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.object({
+                accountId: z.string().min(1).max(191),
+                routineId: z.string().min(1).max(64),
+            }),
+        },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        if ((request as any).runtimeScope) {
+            return reply.code(403).send({ error: 'Session credential cannot delete admin routines' });
+        }
+        try {
+            const actor = await db.account.findUnique({
+                where: { id: request.userId },
+                select: { id: true, role: true, enabled: true },
+            });
+            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+                return reply.code(403).send({ error: 'Admin privileges required' });
+            }
+            const { accountId, routineId } = request.params;
+
+            for (let attempt = 0; attempt < 5; attempt++) {
+                const row = await db.userKVStore.findUnique({
+                    where: { accountId_key: { accountId, key: ROUTINES_KV_KEY } },
+                });
+                if (!row || !row.value) {
+                    return reply.code(404).send({ error: 'Routine not found' });
+                }
+                const routines = parseStoredRoutinesBuffer(row.value);
+                if (!routines.some((r) => r.id === routineId)) {
+                    return reply.code(404).send({ error: 'Routine not found' });
+                }
+                const nextRoutines = routines.filter((r) => r.id !== routineId);
+                const encoded = Buffer.from(JSON.stringify({ version: 1, updatedAt: Date.now(), routines: nextRoutines }), 'utf8').toString('base64');
+                const res = await kvMutate({ uid: accountId }, [{ key: ROUTINES_KV_KEY, value: encoded, version: row.version }]);
+                if (res.success) {
+                    await db.lmcAccessAudit.create({
+                        data: {
+                            actorId: request.userId,
+                            kind: 'routine',
+                            targetId: `${accountId}:${routineId}`,
+                            action: 'admin.routine.delete',
+                        },
+                    }).catch(() => {});
+                    return reply.send({ ok: true, deletedId: routineId });
+                }
+            }
+            return reply.code(409).send({ error: 'Concurrent routine update conflict; please retry' });
+        } catch (error) {
+            log({ module: 'api', level: 'error' }, `Failed to delete admin routine: ${error}`);
+            return reply.code(500).send({ error: 'Failed to delete routine' });
+        }
+    });
+
     // GET /v1/kv/:key - Get single value
     app.get('/v1/kv/:key', {
         preHandler: app.authenticate,

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.46 — 定时巡检弹窗新增管理员「全员按账号汇总」视图与严格账号隔离审计接口",
+  "latestTitle": "Yulor 2.2.47 — 管理员全设备活跃会话治理（一键安全刷新全员旧版本会话 / 归档释压）与全员定时任务启停管控",
   "entries": [
+    {
+      "title": "Yulor 2.2.47 — 管理员全设备活跃会话治理（一键安全刷新全员旧版本会话 / 归档释压）与全员定时任务启停管控",
+      "summary": "2026-12-08 · 补齐管理员最高运维控制面（全走服务端鉴权与审计日志、零成员私钥下发与零私聊内容暴露）：新增单机全员活跃会话总览与「一键安全刷新全部旧版本会话」（自动识别低于当前 Daemon 版本的旧会话、默认跳过正在思考中的会话、兼容主账号与共享成员会话）及单会话刷新/归档释压；同步在「定时巡检 → 全员汇总」为管理员补齐跨账号定时任务启停与删除管控。",
+      "markdown": "- **管理员全设备活跃会话治理与一键批量安全刷新（`adminOpsRoutes.ts` + `AdminMachineSessionsDialog.tsx` + `DevicesUpgradePane.tsx`）**：\n  - 新增 `GET /v1/lmc/admin/machines/:id/sessions`、`POST /v1/lmc/admin/machines/:id/refresh-stale-sessions`、`POST /v1/lmc/admin/sessions/:id/refresh` 与 `POST /v1/lmc/admin/sessions/:id/archive`（严格仅活跃 `admin` / `co_admin` 可调，普通成员与会话令牌固定 `403`，全部写入 `LmcAccessAudit` 审计日志）；\n  - 在 `设置 → 设备` 中为管理员新增「活跃会话治理 · 一键刷新旧会话」小窗：按账号分组展示当前设备的全部活跃会话（引擎、Agent 版本与旧版本标识、运行中/空闲状态与实时内存 RSS），支持一键安全刷新全员旧版本空闲会话（自动跳过思考中回合）及单条刷新/归档释放内存与名额。\n- **管理员全员定时任务管控闭环（`PATCH/DELETE /v1/lmc/admin/routines/:accountId/:routineId` + `ScheduledRoutinesDialog.tsx`）**：管理员在「定时巡检 → 全员汇总」视图中现可直接启停或删除任意成员账号的异常/失控定时任务（经原子 KV CAS 写入并记录审计日志）。"
+    },
     {
       "title": "Yulor 2.2.46 — 定时巡检弹窗新增管理员「全员按账号汇总」视图与严格账号隔离审计接口",
       "summary": "2026-12-08 · 新增管理员专属 `GET /v1/lmc/admin/routines` 聚合接口（严格校验活跃管理员/协管员身份，普通成员与会话令牌固定返回 `403`，普通成员的 `lmc:routines:v1` 始终严格按 `accountId` 隔离不可跨账号查看），并在 Web 端「定时巡检」小窗中为管理员新增「本人 / 全员汇总」切换与按账号分组卡片，清晰呈现各成员的启用状态、Cron/时区/一次性周期、下次触发时间与异常回执。",

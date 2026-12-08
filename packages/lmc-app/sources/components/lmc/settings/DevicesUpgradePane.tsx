@@ -1,6 +1,7 @@
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from '@/components/lmc/ConcurrencySettingsDialog';
+import { openAdminMachineSessionsDialog } from '@/components/lmc/AdminMachineSessionsDialog';
 import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
 import { openHostNetworkEnvDialog } from '@/components/lmc/HostNetworkEnvDialog';
 import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
@@ -476,6 +477,17 @@ function DeviceCard({
                         showChevron={online}
                         onPress={online ? () => openConcurrencySettingsDialog(machine.id) : undefined}
                     />
+                    {canManageHostNetwork && (
+                        <Item
+                            icon={<SettingsRowIcon name="layers-outline" />}
+                            title={zh ? '活跃会话治理 · 一键刷新旧会话' : 'Active Sessions & Batch Refresh'}
+                            subtitle={zh ? '按账号查看全员活跃会话与版本，一键安全刷新旧版本或归档空闲会话' : 'Inspect active sessions by account, batch-refresh stale sessions, or archive idle ones'}
+                            detail={online ? (zh ? '治理' : 'Manage') : undefined}
+                            disabled={!online}
+                            showChevron={online}
+                            onPress={online ? () => openAdminMachineSessionsDialog({ machineId: machine.id, machineName: name }) : undefined}
+                        />
+                    )}
                     <DeviceCliAuthRows
                         machineId={machine.id}
                         online={online}

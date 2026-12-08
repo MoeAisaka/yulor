@@ -94,6 +94,29 @@ export async function fetchAdminRoutinesSummary(): Promise<AdminRoutinesSummary 
     return data as AdminRoutinesSummary;
 }
 
+export async function adminToggleRoutine(accountId: string, routineId: string, enabled: boolean): Promise<boolean> {
+    const headers = authHeaders();
+    if (!headers) return false;
+    const base = getServerUrl().replace(/\/$/, '');
+    const res = await fetch(`${base}/v1/lmc/admin/routines/${encodeURIComponent(accountId)}/${encodeURIComponent(routineId)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ enabled }),
+    });
+    return res.ok;
+}
+
+export async function adminDeleteRoutine(accountId: string, routineId: string): Promise<boolean> {
+    const headers = authHeaders();
+    if (!headers) return false;
+    const base = getServerUrl().replace(/\/$/, '');
+    const res = await fetch(`${base}/v1/lmc/admin/routines/${encodeURIComponent(accountId)}/${encodeURIComponent(routineId)}`, {
+        method: 'DELETE',
+        headers,
+    });
+    return res.ok;
+}
+
 export async function readRoutinesFromServerKv(): Promise<{ exists: boolean; version: number; routines: ScheduledRoutine[] } | null> {
     const headers = authHeaders();
     if (!headers) return null;

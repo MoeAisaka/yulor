@@ -22,6 +22,7 @@ import { enableAuthentication } from "./utils/enableAuthentication";
 import { userRoutes } from "./routes/userRoutes";
 import { feedRoutes } from "./routes/feedRoutes";
 import { kvRoutes } from "./routes/kvRoutes";
+import { registerAdminOpsRoutes } from "@/lmc/access/adminOpsRoutes";
 import { v3SessionRoutes } from "./routes/v3SessionRoutes";
 import { attachmentRoutes } from "./routes/attachmentRoutes";
 import { fileAssetRoutes } from "./routes/fileAssetRoutes";
@@ -134,6 +135,7 @@ export async function startApi(opts: StartApiOptions = {}) {
     userRoutes(typed);
     feedRoutes(typed);
     kvRoutes(typed);
+    registerAdminOpsRoutes(typed);
     v3SessionRoutes(typed);
     attachmentRoutes(typed);
     fileAssetRoutes(typed);

@@ -10,6 +10,8 @@ import { t } from '@/text';
 import { storage, useAllSessions, useSetting } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import {
+    adminDeleteRoutine,
+    adminToggleRoutine,
     fetchAdminRoutinesSummary,
     readRoutinesFromServerKv,
     writeRoutinesToServerKv,
@@ -447,11 +449,34 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                                             <Text numberOfLines={1} style={{ flex: 1, fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                                                 {routine.title}
                                                             </Text>
-                                                            <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: routine.enabled ? 'rgba(22, 163, 74, 0.14)' : colors.subtle }}>
+                                                            <Pressable
+                                                                onPress={() => {
+                                                                    void adminToggleRoutine(group.accountId, routine.id, !routine.enabled).then((ok) => {
+                                                                        if (ok) {
+                                                                            showNotice(routine.enabled ? '已暂停该定时任务' : '已启用该定时任务');
+                                                                            void loadTeamSummary();
+                                                                        }
+                                                                    });
+                                                                }}
+                                                                style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: routine.enabled ? 'rgba(22, 163, 74, 0.14)' : colors.subtle }}
+                                                            >
                                                                 <Text style={{ fontSize: 10.5, color: routine.enabled ? '#16A34A' : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                                                     {routine.enabled ? 'ON' : 'OFF'}
                                                                 </Text>
-                                                            </View>
+                                                            </Pressable>
+                                                            <Pressable
+                                                                onPress={() => {
+                                                                    void adminDeleteRoutine(group.accountId, routine.id).then((ok) => {
+                                                                        if (ok) {
+                                                                            showNotice('已删除该定时任务');
+                                                                            void loadTeamSummary();
+                                                                        }
+                                                                    });
+                                                                }}
+                                                                style={{ width: 24, height: 24, borderRadius: 6, alignItems: 'center', justifyContent: 'center' }}
+                                                            >
+                                                                <Ionicons name="trash-outline" size={14} color={theme.colors.status.error} />
+                                                            </Pressable>
                                                         </View>
                                                         <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
                                                             {sessLabel} · {formatRoutineScheduleSummary(routine)} · {t('lmc.workspace.routinesNextRun', { time: formatNextRunLabel(routine, now) })}

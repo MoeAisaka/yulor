@@ -553,6 +553,21 @@ export function getUserTelemetrySnapshot(accountId: string, now = Date.now()): U
     };
 }
 
+export function getLiveSessionRuntimeState(
+    sessionId: string,
+    now = Date.now(),
+): { thinking: boolean; online: boolean; rssBytes: number } {
+    const act = sessionActivity.get(sessionId);
+    const mem = sessionMemory.get(sessionId);
+    const actFresh = Boolean(act && now - act.updatedAt <= SESSION_MEMORY_TTL_MS);
+    const memFresh = Boolean(mem && now - mem.updatedAt <= SESSION_MEMORY_TTL_MS);
+    return {
+        thinking: Boolean(actFresh && act?.thinking),
+        online: actFresh || memFresh,
+        rssBytes: memFresh && mem ? mem.rssBytes : 0,
+    };
+}
+
 export function resetUserTelemetryForTests(): void {
     if (flushTimer) {
         clearTimeout(flushTimer);
