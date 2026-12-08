@@ -463,6 +463,7 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
 [data-yulor-checklist-inner] {
     min-height: 0;
     overflow: hidden;
+    overflow: clip;
     opacity: 1;
     transform: translate3d(0, 0, 0);
     transition:

@@ -390,12 +390,12 @@ export function InlineWorkerRunCard({
                     <View
                         pointerEvents="none"
                         {...({ dataSet: { lmcBloom: 'true' } } as any)}
-                        style={{ position: 'absolute', left: -10, right: -10, top: -10, bottom: -10, opacity: 0.72 }}
+                        style={{ position: 'absolute', left: -10, right: -10, top: -10, bottom: -10, opacity: 0.72, overflow: 'clip' as any }}
                     />
                     <View
                         pointerEvents="none"
                         {...({ dataSet: { lmcGlow: 'true' } } as any)}
-                        style={{ position: 'absolute', left: -1.25, right: -1.25, top: -1.25, bottom: -1.25, borderRadius: 17.25, overflow: 'hidden' }}
+                        style={{ position: 'absolute', left: -1.25, right: -1.25, top: -1.25, bottom: -1.25, borderRadius: 17.25, overflow: 'clip' as any }}
                     >
                         <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
                     </View>
@@ -433,7 +433,7 @@ export function InlineWorkerRunCard({
                             left: 0,
                             zIndex: 0,
                             opacity: finishingOrbOpacity,
-                            overflow: 'hidden',
+                            overflow: 'clip' as any,
                             borderRadius: 15,
                             ...({ transition: 'opacity 900ms ease-out' } as any),
                         }}
@@ -441,7 +441,7 @@ export function InlineWorkerRunCard({
                         <View
                             pointerEvents="none"
                             {...({ dataSet: { lmcGlow: 'true' } } as any)}
-                            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'clip' as any }}
                         >
                             <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
                         </View>
@@ -1085,7 +1085,7 @@ const styles = StyleSheet.create((theme) => ({
     inlineCard: {
         borderRadius: 16,
         borderWidth: 1,
-        overflow: 'hidden',
+        overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
         minWidth: 0,
         position: 'relative',
         zIndex: 2,
@@ -1314,7 +1314,7 @@ const styles = StyleSheet.create((theme) => ({
         marginVertical: 5,
         borderRadius: 12,
         borderWidth: StyleSheet.hairlineWidth,
-        overflow: 'hidden',
+        overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
         minWidth: 0,
     },
     compactHead: {

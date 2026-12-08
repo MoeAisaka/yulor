@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.29 — Prevent Woken Workers from Auto-Archiving on Stale Pre-Boot Accepted Reviews (Agent 1.2.224)",
+  "latestTitle": "Yulor 2.2.30 — Prevent Worker Task Cards from Scrolling Away on Blank-Area Drag or Swipe",
   "entries": [
+    {
+      "title": "Yulor 2.2.30 — Prevent Worker Task Cards from Scrolling Away on Blank-Area Drag or Swipe",
+      "summary": "2026-12-08 · Fixed a Web layout bug where dragging or swiping in the blank area of an active worker task card could scroll the entire card upward/sideways out of its clipped box, leaving an empty gap below. Added `overflow: clip` + `contain: layout paint` to `[data-lmc-bloom]`/`[data-lmc-glow]` and switched non-scrolling Web card wrappers to `overflow: clip` so they can never become scroll containers.",
+      "markdown": "- **Lock Worker Task & Chat Cards Against Phantom Scrolling (`lmcRainbow`, `OrchestrationCards`, `MessageView`, `ToolGroupView`, `LiveStepChecklistBar`, `SmoothCollapsible`)**: Active worker cards' orbiting `[data-lmc-bloom]` pseudo-elements (`260x260px`) previously inflated the hidden scrollable bounds of ancestor `overflow: hidden` wrappers on Web, allowing blank-area drag/selection gestures to scroll the card away inside its own container. Added `overflow: clip` + `contain: layout paint` to `[data-lmc-bloom]`/`[data-lmc-glow]` and upgraded Web card/collapsible clip wrappers to `overflow: clip` so `scrollTop`/`scrollLeft` stay permanently locked at zero."
+    },
     {
       "title": "Yulor 2.2.29 — Prevent Woken Workers from Auto-Archiving on Stale Pre-Boot Accepted Reviews (Agent 1.2.224)",
       "summary": "2026-12-08 · Fixed a race where an archived worker woken for a new task could receive an undelivered `[review ... · accepted]` mail from a prior boot and immediately trigger the 15-second auto-archive timer before the new assignment arrived (Agent 1.2.224).",

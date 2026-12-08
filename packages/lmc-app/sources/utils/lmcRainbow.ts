@@ -39,6 +39,9 @@ export function installLmcRainbow() {
    conic sweep with no 1024px cap and no whole-box static border halo. */
 [data-lmc-glow="true"] {
     container-type: size;
+    overflow: hidden;
+    overflow: clip;
+    contain: layout paint;
 }
 [data-lmc-bloom="true"] {
     display: none;
@@ -119,6 +122,9 @@ export function installLmcRainbow() {
     [data-lmc-bloom="true"] {
         display: block;
         pointer-events: none;
+        overflow: hidden;
+        overflow: clip;
+        contain: layout paint;
         -webkit-mask-box-image-source: ${BLOOM_MASK_SVG};
         -webkit-mask-box-image-slice: 36 fill;
         -webkit-mask-box-image-width: 36px;

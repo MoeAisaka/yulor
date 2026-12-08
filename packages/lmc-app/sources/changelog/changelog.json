@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.29 — 修复唤醒归档执行节点收到旧验收回执误触发 15 秒自动归档的问题（Agent 1.2.224）",
+  "latestTitle": "Yulor 2.2.30 — 修复任务节点卡片空白处拖滑导致整张卡片移位消失的问题",
   "entries": [
+    {
+      "title": "Yulor 2.2.30 — 修复任务节点卡片空白处拖滑导致整张卡片移位消失的问题",
+      "summary": "2026-12-08 · 根治 Web 端运行中的执行单元卡片在空白区域拖选或滑动时被意外卷走、顶部被裁切且下方出现空白带的问题：为流光晕边层补齐 `overflow: clip` + `contain: layout paint` 消除不可见轨道溢出，并将消息行、任务节点卡、任务进度卡与折叠容器的 Web 端裁切全面升级为永不形成滚动容器的 `overflow: clip`。",
+      "markdown": "- **根治任务节点卡片空白处被滑走（`lmcRainbow` + `OrchestrationCards` / `MessageView` / `ToolGroupView` / `LiveStepChecklistBar` / `SmoothCollapsible`）**：此前运行中卡片的 `[data-lmc-bloom]` 轨道光球伪元素（`260×260px`）未做布局裁切，撑大了外层 `overflow: hidden` 容器的隐性可滚动区域，导致在空白处滑动或拖选时浏览器滚动 `scrollTop`/`scrollLeft` 将整张卡片滑出视口。现已为 `[data-lmc-bloom]`/`[data-lmc-glow]` 补齐 `overflow: clip` 与 `contain: layout paint`，并将对话消息与任务节点外层容器在 Web 端全面切换为 `overflow: clip`，彻底锁死卡片零滑移。"
+    },
     {
       "title": "Yulor 2.2.29 — 修复唤醒归档执行节点收到旧验收回执误触发 15 秒自动归档的问题（Agent 1.2.224）",
       "summary": "2026-12-08 · 修复已归档执行节点（Worker）被重新唤醒接新任务时，若信箱中残留中枢在其休眠后发送的旧 `[review … · accepted]` 回执，首轮拉信会误触发 15 秒自动归档导致刚唤醒就休眠的问题（Agent 1.2.224）。",

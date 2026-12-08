@@ -413,7 +413,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     borderWidth: 1,
                     borderColor: cardBorder,
                     borderRadius: 16,
-                    overflow: 'hidden',
+                    overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
                 },
                 cardWebSurface,
             ]}

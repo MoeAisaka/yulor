@@ -569,7 +569,7 @@ const styles = StyleSheet.create((theme) => ({
     flexBasis: 0,
     minWidth: 0,
     maxWidth: layout.maxWidth,
-    overflow: 'hidden',
+    overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
   },
   userMessageContainer: {
     maxWidth: '100%',
@@ -673,7 +673,7 @@ const styles = StyleSheet.create((theme) => ({
   toolContainer: {
     marginHorizontal: 16,
     maxWidth: '100%',
-    overflow: 'hidden',
+    overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
   },
   debugText: {
     color: theme.colors.agentEventText,

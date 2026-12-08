@@ -37,6 +37,17 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(rainbowMounts.length).toBe(1);
         expect(agentInput).toContain("lmcBloom: 'true'");
         expect(agentInput).toContain('left: 4, right: 4, top: -12, bottom: -12');
+
+        // Keep orbiting glow/bloom orbs strictly clipped and painted inside their bounds, and
+        // ensure non-scrolling chat/worker/checklist wrappers use overflow: clip on Web so
+        // dragging/swiping in blank space can never scroll a card out of its own box.
+        expect(rainbowCss).toContain('overflow: clip;');
+        expect(rainbowCss).toContain('contain: layout paint;');
+        expect(src('components/lmc/OrchestrationCards.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
+        expect(src('components/MessageView.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
+        expect(src('components/ToolGroupView.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
+        expect(src('components/lmc/LiveStepChecklistBar.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
+        expect(src('interaction.css')).toContain('overflow: clip;');
     });
 
     it('keeps bottom transcript fade blur-free while frosting the top header veil against text bleed-through', () => {

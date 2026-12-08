@@ -1,7 +1,7 @@
 import { Text } from '@/components/StyledText';
 import { useChatMaxWidth } from './ChatWidthContext';
 import * as React from 'react';
-import { View, ActivityIndicator } from 'react-native';
+import { Platform, View, ActivityIndicator } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { openSessionFile, openToolDetail } from '@/components/lmc/toolOverlayStore';
@@ -412,14 +412,14 @@ const styles = StyleSheet.create((theme) => ({
         minWidth: 0,
         maxWidth: layout.maxWidth,
         marginVertical: 8,
-        overflow: 'hidden',
+        overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
     },
     nestedOuterContainer: {
-        overflow: 'hidden',
+        overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
     },
     nestedInnerContainer: {
         minWidth: 0,
-        overflow: 'hidden',
+        overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
     },
     header: {
         flexDirection: 'row',
