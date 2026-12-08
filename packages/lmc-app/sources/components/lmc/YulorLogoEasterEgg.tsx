@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { lmcColors, withAlpha } from './lmcColors';
+import { lmcColors } from './lmcColors';
 import { YulorLogo, type YulorLogoProps } from './YulorLogo';
 
 const COMBO_RESET_MS = 2800;
@@ -28,11 +28,11 @@ const SPARK_OFFSETS: ReadonlyArray<{ x: number; y: number; scale: number }> = [
 
 /**
  * Pure combo state reducer exported for deterministic unit testing.
- * Rapid clicks within the combo window count 1..10; reaching 10 triggers the
- * celebratory "Thanks!" milestone and wraps cleanly on the next click.
+ * Rapid clicks within the combo window increment continuously (1, 2, ...);
+ * every 10th click (10, 20, 30, ...) triggers a celebratory "Thanks!" burst.
  */
 export function nextLogoEasterEggCount(prevCount: number, elapsedMs: number): number {
-    if (elapsedMs > COMBO_RESET_MS || prevCount >= CELEBRATE_TARGET) {
+    if (elapsedMs > COMBO_RESET_MS) {
         return 1;
     }
     return prevCount + 1;
@@ -87,10 +87,10 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
         countRef.current = nextCount;
         lastClickAtRef.current = now;
 
-        const isThanks = nextCount === CELEBRATE_TARGET;
+        const isThanks = nextCount > 0 && nextCount % CELEBRATE_TARGET === 0;
         seqRef.current += 1;
         const burstId = seqRef.current;
-        const driftX = ((burstId % 5) - 2) * 3;
+        const driftX = isThanks ? 2 : ((burstId % 5) - 2) * 3;
 
         setBoopState((prev) => {
             if (isThanks) return 'celebrate';
@@ -116,9 +116,10 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
         }, isThanks ? 620 : 440);
     }, [scheduleTimer]);
 
-    const pillBg = theme.dark ? 'rgba(24, 26, 32, 0.94)' : 'rgba(255, 255, 255, 0.96)';
-    const thanksBg = theme.dark ? withAlpha(colors.brandInk, 0.24) : withAlpha(colors.brandInk, 0.14);
-    const thanksBorder = withAlpha(colors.brandInk, theme.dark ? 0.55 : 0.36);
+    // Unified opaque pill surface (pure white in light mode, solid surface in dark mode)
+    // so both "👍 +N" and "Thanks!" stay crisp with zero bleed-through from "Yulor".
+    const pillBg = theme.dark ? '#1C1E26' : '#FFFFFF';
+    const pillBorder = theme.colors.divider;
 
     return (
         <View style={{ position: 'relative', overflow: 'visible', zIndex: 20 }}>
@@ -206,7 +207,8 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                     style: {
                                         position: 'absolute',
                                         left: burst.driftX,
-                                        top: 0,
+                                        top: burst.isThanks ? -6 : 0,
+                                        zIndex: burst.isThanks ? 2 : 1,
                                         flexDirection: 'row',
                                         alignItems: 'center',
                                         gap: 4,
@@ -214,8 +216,8 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                         paddingVertical: burst.isThanks ? 3.5 : 2.5,
                                         borderRadius: 999,
                                         borderWidth: 1,
-                                        borderColor: burst.isThanks ? thanksBorder : theme.colors.divider,
-                                        backgroundColor: burst.isThanks ? pillBg : pillBg,
+                                        borderColor: pillBorder,
+                                        backgroundColor: pillBg,
                                         boxShadow: theme.dark
                                             ? '0 4px 12px rgba(0, 0, 0, 0.38)'
                                             : '0 4px 12px rgba(15, 23, 42, 0.12)',
@@ -226,7 +228,8 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                     style: {
                                         position: 'absolute',
                                         left: burst.driftX,
-                                        top: 0,
+                                        top: burst.isThanks ? -6 : 0,
+                                        zIndex: burst.isThanks ? 2 : 1,
                                         flexDirection: 'row',
                                         alignItems: 'center',
                                         gap: 4,
@@ -234,25 +237,11 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                         paddingVertical: burst.isThanks ? 3.5 : 2.5,
                                         borderRadius: 999,
                                         borderWidth: 1,
-                                        borderColor: burst.isThanks ? thanksBorder : theme.colors.divider,
-                                        backgroundColor: burst.isThanks ? thanksBg : pillBg,
+                                        borderColor: pillBorder,
+                                        backgroundColor: pillBg,
                                     },
                                 })}
                         >
-                            {burst.isThanks && (
-                                <View
-                                    pointerEvents="none"
-                                    style={{
-                                        position: 'absolute',
-                                        top: 0,
-                                        right: 0,
-                                        bottom: 0,
-                                        left: 0,
-                                        borderRadius: 999,
-                                        backgroundColor: thanksBg,
-                                    }}
-                                />
-                            )}
                             <Text
                                 numberOfLines={1}
                                 style={{
@@ -262,7 +251,7 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                     ...Typography.default('semiBold'),
                                 }}
                             >
-                                {burst.isThanks ? `👍 +${burst.count} · Thanks!` : `👍 +${burst.count}`}
+                                {burst.isThanks ? 'Thanks!' : `👍 +${burst.count}`}
                             </Text>
                         </View>
                     ))}

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.35 — Member Session & Host Memory Status, Accurate 3-State Task Checklist Running/Paused/Stopped & Worker Report Deduplication (Agent 1.2.228)",
+  "latestTitle": "Yulor 2.2.36 — Refine Top-Left Logo Easter Egg: Crisp Pure-White Thanks! Burst Every 10 Clicks",
   "entries": [
+    {
+      "title": "Yulor 2.2.36 — Refine Top-Left Logo Easter Egg: Crisp Pure-White Thanks! Burst Every 10 Clicks",
+      "summary": "2026-12-08 · Polished the hidden top-left Yulor logo click easter egg so every 10th click bursts a clean count-free `Thanks!` pill on a unified solid white pill background (opaque dark card in dark mode) with zero text bleed-through.",
+      "markdown": "- **Top-Left Logo Easter Egg Polish (`YulorLogoEasterEgg`)**: Continuous click combo now bursts a crisp count-free **`Thanks!`** pill on every multiple of 10 (10, 20, 30, ...) lifted slightly above subsequent counter pills, using the same solid opaque white pill background in light mode (solid dark surface in dark mode) so the underlying `Yulor` wordmark never bleeds through."
+    },
     {
       "title": "Yulor 2.2.35 — Member Session & Host Memory Status, Accurate 3-State Task Checklist Running/Paused/Stopped & Worker Report Deduplication (Agent 1.2.228)",
       "summary": "2026-12-08 · Brought the live `Session X GB · Host Y/Z GB` composer memory strip to regular members on shared hosts (server `/v1/lmc/shared-machines` filters host memory strictly to the host RAM summary plus the caller's own session RSS with zero cross-user leakage, refreshed every 30s); aligned `ChatList` and turn elapsed timing with `isSessionTurnRunning + hasWorkingHubWorkers` so active sessions in `runtime.phase === 'working'` or with running workers never falsely show `Stopped`, and split unsettled checklists into Running / Paused / Stopped; fixed duplicate `[auto-forwarded]` worker mails after explicit `report_task` calls and eliminated the 7.5s Windows DNS lookup flake in `sharedUserEnv.test.ts` (Agent 1.2.228).",

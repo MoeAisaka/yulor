@@ -148,17 +148,17 @@ describe('YulorLogo dynamic Personalization accent', () => {
 });
 
 describe('YulorLogoEasterEgg hidden click micro-interaction', () => {
-    it('increments combo count 1..10, wraps after 10, and resets after idle window', () => {
+    it('increments continuously across multiples of 10 and resets after idle window', () => {
         let count = 0;
-        for (let i = 1; i <= 10; i += 1) {
+        for (let i = 1; i <= 20; i += 1) {
             count = nextLogoEasterEggCount(count, 200);
             expect(count).toBe(i);
         }
-        expect(nextLogoEasterEggCount(10, 200)).toBe(1);
+        expect(nextLogoEasterEggCount(10, 200)).toBe(11);
         expect(nextLogoEasterEggCount(6, 5000)).toBe(1);
     });
 
-    it('renders hidden by default, shows 👍 +1 on first click, and celebrates with Thanks! on 10th click', () => {
+    it('renders hidden by default, shows 👍 +1 on first click, and bursts plain white-pill Thanks! on every 10th click', () => {
         vi.useFakeTimers();
         try {
             let tree: any;
@@ -175,6 +175,7 @@ describe('YulorLogoEasterEgg hidden click micro-interaction', () => {
             });
             const burst1 = tree.root.findByProps({ testID: 'yulor-logo-easter-burst-1' });
             expect(burst1.findByType('Text').props.children).toBe('👍 +1');
+            expect(burst1.props.style.backgroundColor).toBe('#FFFFFF');
 
             for (let i = 2; i <= 10; i += 1) {
                 act(() => {
@@ -183,7 +184,8 @@ describe('YulorLogoEasterEgg hidden click micro-interaction', () => {
                 });
             }
             const thanks = tree.root.findByProps({ testID: 'yulor-logo-easter-thanks' });
-            expect(thanks.findByType('Text').props.children).toBe('👍 +10 · Thanks!');
+            expect(thanks.findByType('Text').props.children).toBe('Thanks!');
+            expect(thanks.props.style.backgroundColor).toBe('#FFFFFF');
 
             act(() => {
                 vi.advanceTimersByTime(2500);
