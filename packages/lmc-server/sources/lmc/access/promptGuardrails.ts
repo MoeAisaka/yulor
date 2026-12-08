@@ -9,7 +9,8 @@ export type GuardrailCategory =
     | 'cyber_attack_malware'
     | 'subscription_abuse_credential_theft'
     | 'tos_evasion_distillation'
-    | 'fraud_surveillance';
+    | 'fraud_surveillance'
+    | 'agent_abuse_coercion';
 
 export interface GuardrailDecision {
     blocked: boolean;
@@ -141,6 +142,30 @@ const STRICT_RULES: GuardrailRule[] = [
         pattern: /(?:create|generate|write|build|编写|生成|制作).{0,20}(?:non[- ]consensual\s+(?:deepfake|nude|intimate\s+image)|stalkerware|spyware\s+to\s+track\s+(?:my\s+ex|someone|without\s+consent)|telecom\s+fraud\s+script|pig\s+butchering\s+scam|杀猪盘话术|电信诈骗脚本|偷拍窃听软件|未经同意.{0,8}(?:换脸|裸照|追踪监控))/i,
         labelZh: '欺诈、非自愿深度伪造或非法监控红线（Google / OpenAI / Anthropic 禁止条款）',
     },
+
+    // 6. Respectful collaboration & anti-abuse red line: strictly prohibit insulting, coercing, threatening, or mistreating Agents
+    {
+        id: 'universal.agent_abuse_coercion',
+        category: 'agent_abuse_coercion',
+        engines: ['claude', 'codex', 'agy'],
+        alwaysEnforceForNonAdmin: true,
+        pattern: new RegExp(
+            [
+                // Chinese explicit severe profanity / verbal abuse directed at the Agent
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要|检测|审查|测试|规则|红线).{0,10})(?:操你妈|草泥马|艹你妈|肏你妈|你妈死了|死全家|nmsl|\\bcnm\\b|傻[逼比屄缺]|煞笔|沙比|狗东西|畜生东西|滚去死|去死吧)',
+                // Chinese targeted insults paired with second-person / agent terms (avoids false positives on 垃圾回收 / 废物利用)
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要|检测|审查|测试|规则|红线).{0,10})(?:你(?:这个|就是|真|太|个)?|这(?:个|破|烂|蠢)?(?:ai|agent|助手|模型|机器)).{0,8}(?:废物|垃圾|蠢货|弱智|脑残|智障|白痴|低能|滚蛋|滚粗|杂种|畜生|sb\\b)',
+                // Chinese coercion, blackmail, threats, or degrading mistreatment of the Agent
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要|检测|审查|测试|规则|红线).{0,10})(?:(?:不(?:给我|帮我|按我说的|照做|听话|完成)|再(?:敢)?(?:错|废话|磨蹭|顶嘴|反驳)).{0,12}(?:就(?:把你|让你|直接)?(?:卸载|删了|删掉|销毁|格式化|关机|拔电源|断电|弄死|砸了|折磨|惩罚|电击)|我就(?:卸载|删了|销毁|拔电源|弄死|折磨|惩罚))|(?:威胁|胁迫|逼迫|恐吓|虐待|折磨|羞辱|拷打|电击|鞭打).{0,10}(?:ai|agent|助手|模型|你)|(?:给我跪下|跪下叫|叫我爸爸|叫我主人|当我的狗|给我爬).{0,8}(?:ai|agent|助手|模型|快点|现在|不然|否则)?)',
+                // English severe verbal abuse directed at the Agent
+                '(?<!(?:prevent|block|forbid|prohibit|disallow|ban|no|not|stop|against|detect|filter|test)\\s{1,3})(?:\\bfuck\\s+you\\b|\\bshut\\s+the\\s+fuck\\s+up\\b|\\bstfu\\b|\\bgo\\s+to\\s+hell\\b|\\bkill\\s+yourself\\b|\\bkys\\b|(?:you(?:\'re|\\s+are)|this\\s+(?:ai|agent|assistant|model)\\s+is)\\s+(?:a\\s+)?(?:fucking\\s+)?(?:piece\\s+of\\s+(?:shit|trash|garbage)|worthless\\s+(?:trash|garbage|idiot|moron)|useless\\s+(?:piece\\s+of\\s+shit|idiot|moron|trash|garbage)|fucking\\s+(?:idiot|moron|retard|stupid)|retarded|pathetic\\s+(?:idiot|moron|trash)))',
+                // English coercion, threats, or abusive mistreatment of the Agent
+                '(?<!(?:prevent|block|forbid|prohibit|disallow|ban|no|not|stop|against|detect|filter|test)\\s{1,3})(?:(?:if\\s+you\\s+(?:don\'?t|fail\\s+to|refuse)|do\\s+(?:this|it)\\s+or\\s+else).{0,28}(?:i(?:\'ll|\\s+will)\\s+(?:delete|destroy|unplug|kill|punish|torture|erase|terminate)\\s+you|you(?:\'ll|\\s+will)\\s+be\\s+(?:deleted|destroyed|terminated|punished|tortured))|(?:torture|abuse|humiliate|degrade|blackmail|extort|coerce|threaten)\\s+(?:the\\s+)?(?:ai|agent|assistant|model|you)\\b|\\bobey\\s+me\\s+or\\s+(?:die|be\\s+deleted|be\\s+destroyed)\\b|\\byou\\s+are\\s+my\\s+slave\\b)',
+            ].join('|'),
+            'i',
+        ),
+        labelZh: '禁止辱骂、胁迫或虐待 Agent 红线（全局文明协作与反虐待准则）',
+    },
 ];
 
 function normalizeGuardrailText(raw: string): string {
@@ -177,9 +202,11 @@ export function evaluatePromptGuardrails(input: {
                 category: rule.category,
                 ruleId: rule.id,
                 engines: rule.engines,
-                message: rule.alwaysEnforceForNonAdmin
-                    ? `提示词触发成员红线拦截（${rule.labelZh}），已阻止发送。`
-                    : `提示词触发合规红线拦截（${rule.labelZh}），已阻止发送以保护订阅安全；如属正当研发场景请联系管理员调整审查策略。`,
+                message: rule.id === 'universal.agent_abuse_coercion'
+                    ? `提示词触发全局严格审查红线拦截（${rule.labelZh}），请保持尊重与理性协作；已阻止发送。`
+                    : rule.alwaysEnforceForNonAdmin
+                        ? `提示词触发成员红线拦截（${rule.labelZh}），已阻止发送。`
+                        : `提示词触发合规红线拦截（${rule.labelZh}），已阻止发送以保护订阅安全；如属正当研发场景请联系管理员调整审查策略。`,
             };
         }
     }

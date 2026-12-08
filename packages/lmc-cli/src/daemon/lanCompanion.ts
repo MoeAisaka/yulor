@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { killProcessTreeSync } from '@/utils/killProcessTree';
 import {
     DEFAULT_LAN_COMPANION_SECURITY_POLICY,
+    LATEST_YULOR_COMPANION_VERSION,
     ensureSharedAccountSsh,
     normalizeLanCompanionSecurityPolicy,
     readSharedLanDevices,
@@ -24,7 +25,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export const YULOR_COMPANION_VERSION = '1.2.0';
+export const YULOR_COMPANION_VERSION = LATEST_YULOR_COMPANION_VERSION;
 const COMPANION_PORT_BASE = 39100;
 const COMPANION_PORT_SPAN = 850; // 39100–39949
 const MAX_SYNC_FILE_BYTES = 16 * 1024 * 1024;

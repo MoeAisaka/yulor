@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from './InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
-import { YulorLogo } from './lmc/YulorLogo';
+import { YulorLogoEasterEgg } from './lmc/YulorLogoEasterEgg';
 import { t } from '@/text';
 import { openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
 import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
@@ -62,9 +62,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     listCard: {
         flex: 1,
         minHeight: 0,
-        paddingHorizontal: 8,
-        paddingTop: 4,
-        paddingBottom: 4,
+        paddingHorizontal: 6,
+        paddingTop: 6,
+        paddingBottom: 6,
     },
     accountCard: {
         // Together with the 1px border, a uniform 4px inset: 16 - 4 = 12.
@@ -100,7 +100,7 @@ export const SidebarView = React.memo(() => {
                 style={[styles.card, styles.headerCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
             >
                 <View style={styles.brandRow}>
-                    <YulorLogo size={26} borderRadius={8} />
+                    <YulorLogoEasterEgg size={26} borderRadius={8} />
                     <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
                     <Pressable
                         testID="sidebar-review-queue-button"

@@ -75,7 +75,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 12,
         paddingVertical: 10,
         backgroundColor: 'transparent',
-        marginHorizontal: 8,
+        marginHorizontal: 6,
         marginVertical: 2,
         borderRadius: 10,
         borderWidth: 1,

@@ -53,7 +53,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     contentContainer: {
         backgroundColor: theme.colors.surface,
         marginHorizontal: Platform.select({ ios: 16, default: 12 }),
-        paddingVertical: Platform.select({ web: 4, default: 0 }),
+        paddingVertical: Platform.select({ web: 3, default: 0 }),
         borderRadius: Platform.select({ web: 16, default: 14 }),
         borderWidth: Platform.select({ web: 0, default: StyleSheet.hairlineWidth }),
         borderColor: theme.colors.divider,
@@ -68,10 +68,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     flatHeader: { paddingTop: 18, paddingBottom: 7, paddingHorizontal: 22 },
     flatHeaderText: { ...Typography.default('semiBold'), fontSize: 12.5, lineHeight: 17, letterSpacing: 0.15, color: theme.colors.textSecondary, textTransform: 'none', fontWeight: '600' },
     // Soft grouped rounded card inside the Settings sheet (unified 14px radius & calm surface).
+    // Uniform 4px concentric inset on all four sides (2px vertical padding + 2px item margin = 4px; 4px horizontal padding),
+    // matching the 10px inner row radius cleanly (14 - 4 = 10) with zero edge bleed.
     flatContent: {
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.025)',
         marginHorizontal: 14,
         paddingVertical: 2,
+        paddingHorizontal: 4,
         borderRadius: 14,
         borderWidth: 1,
         borderColor: theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.075)',

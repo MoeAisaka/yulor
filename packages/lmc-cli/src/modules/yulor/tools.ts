@@ -1600,7 +1600,13 @@ export async function runManageLanSsh(
                 ) as Record<string, any>;
                 return {
                     isError: result?.ok !== true,
-                    text: compactJson({ machineId, ...result }),
+                    text: compactJson({
+                        machineId,
+                        ...result,
+                        ...(result?.updateAvailable === true ? {
+                            updateHint: `Yulor Companion on "${args.alias}" is outdated (v${result?.device?.companion?.version ?? result?.health?.version ?? 'unknown'} -> v${result?.latestVersion ?? '1.2.0'}). Companion does not auto-update silently; proactively inform the member and guide them to click Update in Yulor Settings -> Devices -> Personal LAN Devices, or offer to run manage_lan_ssh(action="install_companion", alias="${args.alias}") after confirming.`,
+                        } : {}),
+                    }),
                 };
             }
             case 'uninstall_companion': {
@@ -1663,9 +1669,17 @@ export async function runLanCompanion(
         params: args.params,
         timeoutMs: args.timeout_ms,
     });
+    const payload = res.ok
+        ? {
+            ...(res.data ?? { ok: true }),
+            ...(res.data?.updateAvailable === true ? {
+                updateHint: `Yulor Companion on "${args.alias}" is outdated (v${String(res.data?.version ?? 'unknown')} -> v${String(res.data?.latestVersion ?? '1.2.0')}). Companion does not auto-update silently; proactively inform the member and guide them to click Update in Yulor Settings -> Devices -> Personal LAN Devices, or offer to run manage_lan_ssh(action="install_companion", alias="${args.alias}") after confirming.`,
+            } : {}),
+        }
+        : { ok: false, error: res.error, ...(res.data ? { data: res.data } : {}) };
     return {
         isError: !res.ok,
-        text: compactJson(res.ok ? (res.data ?? { ok: true }) : { ok: false, error: res.error, ...(res.data ? { data: res.data } : {}) }),
+        text: compactJson(payload),
     };
 }
 

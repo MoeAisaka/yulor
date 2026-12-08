@@ -98,7 +98,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         paddingHorizontal: 10,
-        borderRadius: 10,
+        borderRadius: 12,
         gap: 10,
     },
     menuItemPressed: {

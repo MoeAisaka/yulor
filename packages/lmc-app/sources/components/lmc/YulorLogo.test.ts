@@ -7,11 +7,32 @@ const mockThemeRef = vi.hoisted(() => ({
     current: {
         dark: false,
         personalization: { accent: 'blue' } as { accent?: string } | undefined,
+        colors: {
+            text: '#111827',
+            textSecondary: '#6B7280',
+            textLink: '#0060F0',
+            divider: '#E5E7EB',
+            surface: '#FFFFFF',
+            surfaceHigh: '#F3F4F6',
+            surfaceHighest: '#E5E7EB',
+        },
     },
 }));
 
 vi.mock('react-native', () => ({
-    Platform: { OS: 'web' },
+    Platform: { OS: 'web', select: (map: Record<string, unknown>) => map.web ?? map.default },
+    View: 'View',
+    Text: 'Text',
+    Pressable: 'Pressable',
+}));
+vi.mock('@/components/InteractionPressable', () => ({
+    InteractionPressable: 'Pressable',
+}));
+vi.mock('@/components/StyledText', () => ({
+    Text: 'Text',
+}));
+vi.mock('@/constants/Typography', () => ({
+    Typography: { default: () => ({}) },
 }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: mockThemeRef.current }),
@@ -19,11 +40,24 @@ vi.mock('react-native-unistyles', () => ({
 
 import { brandLogoPalettes, type Personalization } from '@/sync/personalization';
 import { YulorLogo, buildYulorLogoSvgString, resolveBrandLogoPalette } from './YulorLogo';
+import { YulorLogoEasterEgg, nextLogoEasterEggCount } from './YulorLogoEasterEgg';
 import { resetFavicon, setFaviconAccent, updateFaviconWithNotification } from '@/utils/web/faviconGenerator';
 
 describe('YulorLogo dynamic Personalization accent', () => {
     afterEach(() => {
-        mockThemeRef.current = { dark: false, personalization: { accent: 'blue' } };
+        mockThemeRef.current = {
+            dark: false,
+            personalization: { accent: 'blue' },
+            colors: {
+                text: '#111827',
+                textSecondary: '#6B7280',
+                textLink: '#0060F0',
+                divider: '#E5E7EB',
+                surface: '#FFFFFF',
+                surfaceHigh: '#F3F4F6',
+                surfaceHighest: '#E5E7EB',
+            },
+        };
         delete (globalThis as { document?: unknown }).document;
     });
 
@@ -44,7 +78,7 @@ describe('YulorLogo dynamic Personalization accent', () => {
     });
 
     it('automatically inherits theme.personalization.accent and supports explicit override & missing personalization fallback', () => {
-        mockThemeRef.current = { dark: false, personalization: { accent: 'purple' } };
+        mockThemeRef.current = { ...mockThemeRef.current, dark: false, personalization: { accent: 'purple' } };
         let tree: any;
         act(() => {
             tree = create(React.createElement(YulorLogo, { size: 42, borderRadius: 11, accessibilityLabel: 'Yulor' }));
@@ -62,7 +96,11 @@ describe('YulorLogo dynamic Personalization accent', () => {
         tree.unmount();
 
         // Explicit accent prop overrides theme accent; missing personalization safely falls back to blue.
-        mockThemeRef.current = { dark: true, personalization: undefined };
+        mockThemeRef.current = {
+            ...mockThemeRef.current,
+            dark: true,
+            personalization: undefined,
+        };
         act(() => {
             tree = create(React.createElement(React.Fragment, null,
                 React.createElement(YulorLogo, { size: 26, borderRadius: 8 }),
@@ -106,5 +144,54 @@ describe('YulorLogo dynamic Personalization accent', () => {
         expect(link.href.startsWith('/yulor-favicon.ico?t=')).toBe(true);
 
         expect(buildYulorLogoSvgString('amber', { activeBadge: true })).toContain(brandLogoPalettes.amber.start);
+    });
+});
+
+describe('YulorLogoEasterEgg hidden click micro-interaction', () => {
+    it('increments combo count 1..10, wraps after 10, and resets after idle window', () => {
+        let count = 0;
+        for (let i = 1; i <= 10; i += 1) {
+            count = nextLogoEasterEggCount(count, 200);
+            expect(count).toBe(i);
+        }
+        expect(nextLogoEasterEggCount(10, 200)).toBe(1);
+        expect(nextLogoEasterEggCount(6, 5000)).toBe(1);
+    });
+
+    it('renders hidden by default, shows 👍 +1 on first click, and celebrates with Thanks! on 10th click', () => {
+        vi.useFakeTimers();
+        try {
+            let tree: any;
+            act(() => {
+                tree = create(React.createElement(YulorLogoEasterEgg, { size: 26, borderRadius: 8 }));
+            });
+
+            const btn = tree.root.findByProps({ testID: 'yulor-logo-easter-egg' });
+            expect(btn.props.interaction).toBe('none');
+            expect(tree.root.findAllByProps({ testID: 'yulor-logo-easter-burst-1' })).toHaveLength(0);
+
+            act(() => {
+                btn.props.onPress();
+            });
+            const burst1 = tree.root.findByProps({ testID: 'yulor-logo-easter-burst-1' });
+            expect(burst1.findByType('Text').props.children).toBe('👍 +1');
+
+            for (let i = 2; i <= 10; i += 1) {
+                act(() => {
+                    vi.advanceTimersByTime(150);
+                    btn.props.onPress();
+                });
+            }
+            const thanks = tree.root.findByProps({ testID: 'yulor-logo-easter-thanks' });
+            expect(thanks.findByType('Text').props.children).toBe('👍 +10 · Thanks!');
+
+            act(() => {
+                vi.advanceTimersByTime(2500);
+            });
+            expect(tree.root.findAllByProps({ testID: 'yulor-logo-easter-thanks' })).toHaveLength(0);
+            tree.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

@@ -109,7 +109,7 @@ const styles = StyleSheet.create((theme) => ({
     menu: {
         position: 'absolute',
         paddingVertical: 6,
-        borderRadius: 14,
+        borderRadius: 16,
         backgroundColor: theme.colors.surface,
         ...lmcSurfaceBorder(theme),
         ...lmcElevation(theme, 3),

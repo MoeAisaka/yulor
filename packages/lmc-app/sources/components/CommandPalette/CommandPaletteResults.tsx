@@ -106,7 +106,7 @@ const styles = StyleSheet.create({
         } as any : {
             maxHeight: 420, // Fallback for native
         }),
-        paddingVertical: 8,
+        paddingVertical: 6,
     },
     emptyContainer: {
         padding: 48,

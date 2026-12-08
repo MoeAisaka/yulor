@@ -47,9 +47,9 @@ export const useAccountMenu = create<{ anchor: AccountMenuAnchor | null; open: (
 }));
 
 const styles = StyleSheet.create((theme) => ({
-    menu: { position: 'absolute', paddingHorizontal: 4, paddingVertical: 8, borderRadius: 24, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 3) },
+    menu: { position: 'absolute', paddingHorizontal: 2, paddingVertical: 6, borderRadius: 24, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 3) },
     divider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginVertical: 6 },
-    item: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 7, minHeight: 34, borderRadius: 10 },
+    item: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 7, minHeight: 34, borderRadius: 12 },
     itemText: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
 }));
 
@@ -152,7 +152,7 @@ export function AccountMenu({
         <>
                 {/* Keep content at its original 12px inset, with the overlay scrollbar
                     in the outer 8px lane instead of on top of quota cards. */}
-                <ScrollView testID="account-menu-scroll" showsVerticalScrollIndicator style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 2 }}>
+                <ScrollView testID="account-menu-scroll" showsVerticalScrollIndicator style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 6, paddingVertical: 2 }}>
                 {showQuota ? (
                     <AccountMenuQuotaSection />
                 ) : (

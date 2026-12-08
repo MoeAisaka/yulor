@@ -675,7 +675,17 @@ export function LanCompanionSecurityPanel({
                     <Pressable
                         accessibilityRole="button"
                         onPress={() => setShowHardening((v) => !v)}
-                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            borderRadius: 7,
+                            marginHorizontal: -8,
+                            marginVertical: -4,
+                            paddingHorizontal: 8,
+                            paddingVertical: 6,
+                        }}
                     >
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                             <Ionicons name="lock-closed-outline" size={14} color={tokens.accentInk} />

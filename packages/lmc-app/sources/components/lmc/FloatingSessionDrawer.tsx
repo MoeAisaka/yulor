@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useWindowDimensions, View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
-import { YulorLogo } from './YulorLogo';
+import { YulorLogoEasterEgg } from './YulorLogoEasterEgg';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, runOnJS } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -154,7 +154,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                     style={[styles.panel, panelStyle, { top: effectiveTop, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}
                 >
                     <View style={styles.brandRow}>
-                        <YulorLogo size={24} borderRadius={7} />
+                        <YulorLogoEasterEgg size={24} borderRadius={7} />
                         <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
                         <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
                         <Pressable

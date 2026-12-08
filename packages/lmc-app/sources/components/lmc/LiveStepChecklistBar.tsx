@@ -422,7 +422,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                 cardWebSurface,
             ]}
         >
-            {/* Collapsible header */}
+            {/* Collapsible header — uniform 4px concentric inset (16 - 4 = 12) so hover never touches outer card borders */}
             <Pressable
                 testID="live-step-checklist-toggle"
                 accessibilityRole="button"
@@ -433,8 +433,10 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     flexDirection: 'row',
                     alignItems: 'center',
                     gap: 10,
-                    paddingHorizontal: 14,
-                    paddingVertical: 11,
+                    margin: 4,
+                    borderRadius: 12,
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
                     opacity: pressed ? 0.78 : 1,
                 })}
             >

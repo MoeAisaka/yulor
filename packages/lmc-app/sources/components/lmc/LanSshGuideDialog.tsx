@@ -72,6 +72,22 @@ interface LanSshDraftRow {
 }
 
 const MAX_DRAFT_ROWS = 10;
+const LATEST_COMPANION_VERSION = '1.2.0';
+
+function compareSemver(a: string, b: string): number {
+    const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+        const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+        if (diff !== 0) return diff;
+    }
+    return 0;
+}
+
+function isCompanionOutdated(version: string | undefined): boolean {
+    if (!version || !version.trim()) return true;
+    return compareSemver(version.trim(), LATEST_COMPANION_VERSION) < 0;
+}
 
 function suggestNextLanAlias(
     devices: LanSshDeviceEntry[] | undefined,
@@ -995,7 +1011,16 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                 <Pressable
                                     accessibilityRole="button"
                                     onPress={() => setShowKeyText((v) => !v)}
-                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        borderRadius: 6,
+                                        paddingHorizontal: 6,
+                                        paddingVertical: 3,
+                                        marginHorizontal: -6,
+                                        marginVertical: -3,
+                                    }}
                                 >
                                     <Text style={{ fontSize: 11.5, color: tokens.accentInk, ...Typography.default('semiBold') }}>
                                         {showKeyText ? (zh ? '隐藏公钥全文' : 'Hide key') : (zh ? '查看公钥全文' : 'Show key')}
@@ -1051,6 +1076,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                     const comp = dev.companion;
                                     const compInstalled = Boolean(comp?.installed);
                                     const compOnline = compInstalled && comp?.lastHealthStatus !== 'offline' && comp?.lastHealthStatus !== 'paused';
+                                    const compUpdateAvailable = compInstalled && isCompanionOutdated(comp?.version);
                                     const isCompBusy = companionBusy?.alias === dev.alias;
                                     const devCompFeedback = companionFeedback?.alias === dev.alias ? companionFeedback : null;
                                     const compBadgeLabel = compInstalled
@@ -1094,6 +1120,13 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                             </Text>
                                                             <SettingsBadge label={dev.os} tone="neutral" />
                                                             <SettingsBadge label={compBadgeLabel} tone={compBadgeTone} />
+                                                            {compUpdateAvailable && (
+                                                                <SettingsBadge
+                                                                    label={zh ? `有新版 v${LATEST_COMPANION_VERSION}` : `Update v${LATEST_COMPANION_VERSION}`}
+                                                                    tone="warning"
+                                                                    icon="arrow-up-circle-outline"
+                                                                />
+                                                            )}
                                                             {compInstalled && (
                                                                 <SettingsBadge
                                                                     label={policyPresetLabel}
@@ -1167,10 +1200,13 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                             <SettingsButton
                                                                 testID={`lan-ssh-reinstall-companion-${dev.alias}`}
                                                                 size="sm"
-                                                                variant="secondary"
+                                                                variant={compUpdateAvailable ? 'primary' : 'secondary'}
+                                                                icon={compUpdateAvailable ? 'arrow-up-circle-outline' : undefined}
                                                                 loading={isCompBusy && companionBusy?.action === 'install'}
                                                                 disabled={testing || Boolean(companionBusy)}
-                                                                label={zh ? '更新' : 'Update'}
+                                                                label={compUpdateAvailable
+                                                                    ? (zh ? `更新到 v${LATEST_COMPANION_VERSION}` : `Update v${LATEST_COMPANION_VERSION}`)
+                                                                    : (zh ? '更新' : 'Update')}
                                                                 onPress={() => void handleInstallCompanion(dev)}
                                                             />
                                                             <SettingsButton
@@ -1244,7 +1280,18 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                             <Pressable
                                 accessibilityRole="button"
                                 onPress={() => setAddSectionOpen((v) => !v)}
-                                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 10,
+                                    borderRadius: 10,
+                                    marginHorizontal: -10,
+                                    marginTop: -10,
+                                    marginBottom: addSectionOpen ? -4 : -10,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 10,
+                                }}
                             >
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
                                     <SettingsRowIcon name="add-circle-outline" tone="accent" />
