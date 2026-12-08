@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.40 / Agent 1.2.229 — 启用共享成员同账号跨会话 Agent Mail 与执行单元自动归档",
+  "latestTitle": "Yulor 2.2.41 — 对齐文件预览弹窗宽度至 1100px（与工具详情及项目文件预览窗口保持统一宽屏体验）",
   "entries": [
+    {
+      "title": "Yulor 2.2.41 — 对齐文件预览弹窗宽度至 1100px（与工具详情及项目文件预览窗口保持统一宽屏体验）",
+      "summary": "2026-12-08 · 将已发布单文件预览弹窗（`SavedFileDialog`）与文件库弹窗（`SavedFilesDialog`）的桌面最大尺寸统一对齐至 `1100 × 860`（90% 视口高度），与工具详情（`SessionToolOverlay`）、项目文件及代码变更窗口保持一致，长文档、Markdown 表格与报表预览更加舒展。",
+      "markdown": "- **文件预览弹窗宽屏对齐（`SavedFileDialog.tsx` + `SavedFilesDialog.tsx`）**：将单文件预览弹窗从原先的 `800 × 760`（88% 视口高）以及文件库弹窗默认的 `900` 宽度统一提升至 `maxWidth: 1100`、`maxHeight: 860`（90% 视口高），与 `SessionToolOverlay` / `SessionFilesDialog` / `SessionPreviewDialog` / `SessionChangesDialog` 单栏桌面尺寸完全一致。"
+    },
     {
       "title": "Yulor 2.2.40 / Agent 1.2.229 — 启用共享成员同账号跨会话 Agent Mail 与执行单元自动归档",
       "summary": "2026-12-08 · 移除 CLI 侧 `agentMailLoop` 中对合法共享成员会话的早期禁用守卫，并同步在服务端 `runtimeScope` 放行本会话自身的 `/v1/sessions/:sid/archive`：共享成员新发起的会话现可正常上报同账号会话目录（`list_sessions` / `search_sessions`）、实时收发跨会话 `send_to_session` 与中枢/执行单元编排通信（`assign_task` / `report_task` / `review_report`），并自动回收空闲执行单元；全部通信仍严格限定在同账号与本会话边界内。",

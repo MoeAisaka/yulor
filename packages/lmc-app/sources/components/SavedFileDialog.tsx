@@ -10,13 +10,17 @@ import { SavedFileDetails } from '@/components/SavedFileDetails';
 import { lmcElevation } from '@/components/lmc/elevation';
 import { t } from '@/text';
 
+// Match SessionToolOverlay / SessionFilesDialog / SessionPreviewDialog / SessionChangesDialog
+// single-pane width so saved-file preview shares one consistent desktop footprint.
+const SAVED_FILE_DIALOG_MAX_WIDTH = 1100;
+
 export function SavedFileDialog({ id, onClose }: { id: string; onClose?: () => void }) {
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
     const insets = useSafeAreaInsets();
     return <View testID="saved-file-dialog" style={{
-        width: Math.min(800, width - insets.left - insets.right - 24),
-        height: Math.min(760, (height - insets.top - insets.bottom) * 0.88),
+        width: Math.min(SAVED_FILE_DIALOG_MAX_WIDTH, Math.max(0, width - insets.left - insets.right - 24)),
+        height: Math.min(860, (height - insets.top - insets.bottom) * 0.9),
         borderRadius: 16, overflow: 'hidden', backgroundColor: theme.colors.surface,
         borderWidth: 1, borderColor: theme.colors.divider, ...lmcElevation(theme, 3),
     }}>

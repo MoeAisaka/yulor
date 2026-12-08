@@ -3,7 +3,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
-vi.mock('react-native', () => ({ View: 'View', Pressable: 'Pressable' }));
+vi.mock('react-native', () => ({ View: 'View', Pressable: 'Pressable', Platform: { OS: 'web', select: (v: any) => v.web ?? v.default } }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { colors: {} } }) }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn() } }));
@@ -16,6 +16,7 @@ it('keeps the file list mounted when opening a detail and returning, and closes 
     const close = vi.fn();
     let tree: any;
     await act(async () => { tree = create(React.createElement(SavedFilesDialog, { onClose: close })); });
+    expect(tree.root.findByType('UtilityDialog').props.maxWidth).toBe(1100);
     const list = tree.root.findByType('SavedFilesList');
     await act(async () => list.props.onOpen('file-one'));
     expect(tree.root.findByType('SavedFilesList')).toBe(list);
