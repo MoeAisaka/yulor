@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.21 — Expand Member Global Rules with Skills, Rules, Workflows & MCP Migration Guidance",
+  "latestTitle": "Yulor 2.2.22 — Static Clean Sidebar Engine Group Headers & Skills/Context Migration Polish",
   "entries": [
+    {
+      "title": "Yulor 2.2.22 — Static Clean Sidebar Engine Group Headers & Skills/Context Migration Polish",
+      "summary": "2026-12-08 · Removed the unnecessary interactive hover/press wrapper and grey icon backdrop box from sidebar engine group headers (Antigravity / Claude / Codex) so non-interactive headers stay visually clean, alongside member global rules for migrating prior AI session context & Skills (Agent 1.2.219).",
+      "markdown": "- **Clean Non-Interactive Sidebar Engine Group Headers**: Removed `ProjectAvatarButton` hover/click chrome and the `colors.subtle` grey square backdrop behind engine icons in `MemberEngineHeader`, rendering bare theme-adaptive `ProviderIcon` marks directly aligned with the sidebar tree guide line.\n- **Member Global Rules AI Context & Skills Migration (Agent `1.2.219`)**: Includes full guidance for migrating prior AI session context, Skills, custom rules, workflows, and non-secret MCP setups from members' personal PCs."
+    },
     {
       "title": "Yulor 2.2.21 — Expand Member Global Rules with Skills, Rules, Workflows & MCP Migration Guidance",
       "summary": "2026-12-08 · Expanded member global rules beyond prior session context migration to proactively guide migrating existing Skills, custom rules, slash workflows, and non-secret MCP definitions from a member's own PC directly into Yulor Capability Marketplace via `manage_extensions` with in-place session config refresh (Agent 1.2.219).",

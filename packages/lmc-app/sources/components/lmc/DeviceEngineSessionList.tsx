@@ -20,7 +20,6 @@ import { openLockedChatsPinModal } from './LockedChatsPinModal';
 import type { Session } from '@/sync/storageTypes';
 import { getSessionName } from '@/utils/sessionUtils';
 import { Image } from 'expo-image';
-import { ProjectAvatarButton } from '@/components/ProjectAvatarButton';
 import { SortableSessionRows } from '@/components/SortableSessionRows';
 import { engineKeyForSession, groupSessionsByEngine, isHiddenWorkerSession, machineDisplayName, sessionNeedsReply, type LmcEngineGroup } from '@/utils/lmc/deviceEngineGroups';
 import { listArchiveRule } from '@/sync/sessionArchive';
@@ -137,7 +136,7 @@ const styles = StyleSheet.create((theme) => ({
     engineHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 8, paddingTop: 8, paddingBottom: 2 },
     engineGroup: { position: 'relative' },
     engineGuide: { position: 'absolute', left: 19, top: 2, bottom: 6, width: StyleSheet.hairlineWidth, zIndex: 2 },
-    engineAvatar: { width: 22, height: 22, borderRadius: 7, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+    engineAvatar: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     engineName: { fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 24, paddingHorizontal: 10, paddingVertical: conversationRowPadding(), borderRadius: 12, alignSelf: 'stretch', minHeight: 40 },
     // The list's type scale: titles 14, meta 11, pills 10.5. Three steps and no others.
@@ -431,26 +430,22 @@ const EngineBadge = React.memo(({ session }: { session: Session }) => {
 });
 
 /**
- * Compact engine subheader under a member group when `sessionListGroupByEngine`
- * is enabled, reusing engine icons and customizable project avatars.
+ * Static non-interactive engine subheader under a member group when
+ * `sessionListGroupByEngine` is enabled. Renders the bare engine icon
+ * directly without click/hover states or a grey backdrop box.
  */
-const MemberEngineHeader = React.memo(({ sectionId, memberName, engine }: { sectionId: string; memberName: string; engine: LmcEngineGroup }) => {
+const MemberEngineHeader = React.memo(({ engine }: { engine: LmcEngineGroup }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const avatarKey = `lmc:member:${sectionId}:${engine.key}`;
-    const override = useSetting('projectAvatarOverrides')[avatarKey];
-    const source = override?.uri ? { uri: override.uri } : ENGINE_ICONS[engine.key] ?? null;
     return (
-        <View style={styles.engineHeader}>
-            <ProjectAvatarButton projectId={avatarKey} ordinary projectName={`${memberName} · ${engine.label}`} hasCustomAvatar={!!override}>
-                <View style={[styles.engineAvatar, { backgroundColor: colors.subtle }]}>
-                    {source
-                        ? <Image source={source} placeholder={override?.thumbhash ? { thumbhash: override.thumbhash } : undefined} style={{ width: 22, height: 22 }} contentFit="cover" />
-                        : <Ionicons name="hardware-chip-outline" size={14} color={colors.tertiary} />}
-                </View>
-                <Text style={styles.engineName}>{engine.label}</Text>
-                <Text style={[styles.engineName, { color: colors.placeholder, ...Typography.default() }]}>{engine.sessions.length}</Text>
-            </ProjectAvatarButton>
+        <View style={styles.engineHeader} testID={`member-engine-header-${engine.key}`}>
+            <View style={styles.engineAvatar}>
+                {engine.key === 'other'
+                    ? <Ionicons name="hardware-chip-outline" size={14} color={colors.tertiary} />
+                    : <ProviderIcon kind={engine.key} size={18} />}
+            </View>
+            <Text style={styles.engineName}>{engine.label}</Text>
+            <Text style={[styles.engineName, { color: colors.placeholder, ...Typography.default() }]}>{engine.sessions.length}</Text>
         </View>
     );
 });
@@ -708,7 +703,7 @@ const AccountSessionsSection = React.memo(({
                 }}>
                     {groupByEngine ? engineGroups.map((engine) => (
                         <View key={engine.key}>
-                            <MemberEngineHeader sectionId={sectionId} memberName={title} engine={engine} />
+                            <MemberEngineHeader engine={engine} />
                             <View style={styles.engineGroup}>
                                 {isSelf ? (
                                     <SortableSessionRows

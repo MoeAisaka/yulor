@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.21 — 成员全局规则扩展至 Skills/规则/Workflow/MCP 个性化能力一键迁移引导",
+  "latestTitle": "Yulor 2.2.22 — 侧边栏引擎分组头去点击态与去灰底框，成员全局规则补齐 Skills 等个性化能力迁移引导",
   "entries": [
+    {
+      "title": "Yulor 2.2.22 — 侧边栏引擎分组头去点击态与去灰底框，成员全局规则补齐 Skills 等个性化能力迁移引导",
+      "summary": "2026-12-08 · 移除侧边栏引擎分组标题（如 Antigravity / Claude / Codex）多余的点击/悬停态外壳与图标灰色底框，还原清爽静态分组样式；同步上线成员全局规则「自有机原 AI 产品上下文与 Skills/规则/Workflow/非涉密 MCP 个性化能力迁移接续」引导与 Windows 增强组件跨 Shell `-EncodedCommand` 加固（Agent 1.2.219）。",
+      "markdown": "- **侧边栏引擎分组头移除多余点击态与图标灰底框**：`MemberEngineHeader` 不再包裹可点击悬停胶囊（无交互即不做点击态），同时移除 Antigravity / Claude / Codex 引擎图标后的灰色圆角底框并复用深浅色自适应 `ProviderIcon`，与下方树形引导线继续保持居中对齐。\n- **成员全局规则补齐 Skills 等个性化能力迁移引导（Agent `1.2.219`）**：同步包含成员自有机原 AI 产品历史会话上下文及 Skills、项目规则、Workflow 与非涉密 MCP 的迁移导入指引。"
+    },
     {
       "title": "Yulor 2.2.21 — 成员全局规则扩展至 Skills/规则/Workflow/MCP 个性化能力一键迁移引导",
       "summary": "2026-12-08 · 在成员全局规则「自有机原 AI 产品上下文迁移接续」基础上，进一步扩展支持主动引导迁移成员自有电脑上已有的 Skills、自定义规则、快捷指令/Workflow 与非涉密 MCP 配置，并由 Agent 通过 `manage_extensions` 直接导入能力市场后原地「刷新会话配置」生效（Agent 1.2.219）。",
