@@ -133,4 +133,39 @@ describe('LiveStepChecklistBar', () => {
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });
+
+    it('settles unfinished in_progress steps into static stopped state when active is false (interrupted or ended turn)', async () => {
+        const checklist = {
+            sourceId: 'step-interrupted',
+            sourceTool: 'update_steps' as const,
+            steps: [
+                { title: 'Step 1 done', status: 'done' as const },
+                { title: 'Step 2 interrupted', status: 'in_progress' as const },
+                { title: 'Step 3 pending', status: 'pending' as const },
+            ],
+            completedCount: 1,
+            totalCount: 3,
+            inProgressStep: { title: 'Step 2 interrupted', status: 'in_progress' as const },
+            allTerminal: false,
+            hasFailed: false,
+        };
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LiveStepChecklistBar, { checklist, active: false }));
+        });
+
+        const headerRing = tree.root.findByProps({ testID: 'live-step-header-ring' });
+        expect(headerRing.props.dataSet).toBeUndefined();
+        const pulsingNodes = tree.root.findAll((node: any) => node.props?.dataSet?.yulorStepPulse === 'true');
+        expect(pulsingNodes).toHaveLength(0);
+
+        const allText = tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
+        expect(allText).toContain('任务进度 · 已中止');
+        expect(allText).toContain('已中止');
+        expect(allText).not.toContain('进行中');
+
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
 });

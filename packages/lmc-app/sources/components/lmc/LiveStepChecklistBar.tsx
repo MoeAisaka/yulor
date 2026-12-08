@@ -13,6 +13,9 @@ import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 export interface LiveStepChecklistBarProps {
     checklist: LiveStepChecklist;
     defaultCollapsed?: boolean;
+    /** Whether the owning turn is still actively executing. When false, any unfinished
+     *  in_progress steps settle cleanly into a static stopped state instead of spinning forever. */
+    active?: boolean;
 }
 
 const RING_SIZE = 20;
@@ -25,20 +28,24 @@ function ChecklistHeaderRing({
     isAllDone,
     hasFailed,
     isRunning,
+    isStopped,
     dark,
     accentColor,
     doneColor,
     failedColor,
+    stoppedColor,
     trackColor,
 }: {
     ratio: number;
     isAllDone: boolean;
     hasFailed: boolean;
     isRunning: boolean;
+    isStopped: boolean;
     dark: boolean;
     accentColor: string;
     doneColor: string;
     failedColor: string;
+    stoppedColor: string;
     trackColor: string;
 }) {
     if (isAllDone) {
@@ -101,6 +108,7 @@ function ChecklistHeaderRing({
         ? (ratio <= 0 ? 0.28 : Math.max(0.24, Math.min(0.82, ratio)))
         : Math.max(0.08, Math.min(1, ratio));
     const dashOffset = RING_CIRCUMFERENCE * (1 - effectiveRatio);
+    const arcStroke = isStopped ? stoppedColor : accentColor;
 
     return (
         <View
@@ -126,7 +134,7 @@ function ChecklistHeaderRing({
                     cx={RING_SIZE / 2}
                     cy={RING_SIZE / 2}
                     r={RING_RADIUS}
-                    stroke={accentColor}
+                    stroke={arcStroke}
                     strokeWidth={RING_STROKE}
                     strokeLinecap="round"
                     strokeDasharray={`${RING_CIRCUMFERENCE} ${RING_CIRCUMFERENCE}`}
@@ -142,6 +150,7 @@ function ChecklistHeaderRing({
 export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     checklist,
     defaultCollapsed = false,
+    active = true,
 }: LiveStepChecklistBarProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -149,16 +158,21 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const [collapsed, setCollapsed] = React.useState(defaultCollapsed);
 
     const isAllDone = checklist.allTerminal && !checklist.hasFailed;
-    const isRunning = Boolean(checklist.inProgressStep) && !checklist.allTerminal;
+    const isStopped = !active && !isAllDone && !checklist.hasFailed;
+    const isRunning = active && Boolean(checklist.inProgressStep) && !checklist.allTerminal;
     const progressRatio = checklist.totalCount > 0
         ? Math.min(1, Math.max(0, checklist.completedCount / checklist.totalCount))
         : 0;
     const headerTitle = collapsed
-        ? (checklist.inProgressStep?.title
-            ?? checklist.steps.find((step) => step.status === 'failed')?.title
-            ?? (isAllDone ? (zh ? '任务进度 · 已完成' : 'Task steps · Completed') : checklist.steps[0]?.title)
-            ?? (zh ? '任务进度' : 'Task steps'))
-        : (zh ? '任务进度' : 'Task steps');
+        ? (isStopped
+            ? (zh ? '任务进度 · 已中止' : 'Task steps · Stopped')
+            : checklist.inProgressStep?.title
+                ?? checklist.steps.find((step) => step.status === 'failed')?.title
+                ?? (isAllDone ? (zh ? '任务进度 · 已完成' : 'Task steps · Completed') : checklist.steps[0]?.title)
+                ?? (zh ? '任务进度' : 'Task steps'))
+        : (isStopped
+            ? (zh ? '任务进度 · 已中止' : 'Task steps · Stopped')
+            : (zh ? '任务进度' : 'Task steps'));
 
     // Keep the checkmark stroke itself semantic green, while the surrounding
     // soft circle, progress bar, spines, and active highlights follow the accent color.
@@ -167,7 +181,9 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const doneSoftBg = withAlpha(accentColor, theme.dark ? 0.20 : 0.13);
     const failedColor = theme.colors.textDestructive;
     const failedSoftBg = theme.dark ? 'rgba(248, 113, 113, 0.16)' : 'rgba(220, 38, 38, 0.11)';
-    const progressFillColor = checklist.hasFailed ? failedColor : accentColor;
+    const stoppedColor = theme.dark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(15, 23, 42, 0.42)';
+    const stoppedRowBg = theme.dark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.032)';
+    const progressFillColor = checklist.hasFailed ? failedColor : isStopped ? stoppedColor : accentColor;
 
     // Tactile elevated surface — intentionally distinct from the borderless tool log above it
     // and harmonized with the sculptural composer card below it.
@@ -212,7 +228,8 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
 
     const renderStepRow = (step: LiveStepItem, index: number) => {
         const isDone = step.status === 'done';
-        const isInProgress = step.status === 'in_progress';
+        const isInProgress = active && step.status === 'in_progress';
+        const isRowStopped = !active && step.status === 'in_progress';
         const isFailed = step.status === 'failed';
         const isSkipped = step.status === 'skipped';
         const prevStep = index > 0 ? steps[index - 1] : null;
@@ -223,7 +240,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
             ? (isDone ? spineDone : isInProgress ? spineActive : spineIdle)
             : spineIdle;
         const bottomSpineColor = isDone
-            ? (steps[index + 1]?.status === 'done' ? spineDone : steps[index + 1]?.status === 'in_progress' ? spineActive : spineIdle)
+            ? (steps[index + 1]?.status === 'done' ? spineDone : (active && steps[index + 1]?.status === 'in_progress') ? spineActive : spineIdle)
             : spineIdle;
 
         return (
@@ -240,7 +257,9 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                         ? activeRowBg
                         : isFailed
                             ? failedRowBg
-                            : 'transparent',
+                            : isRowStopped
+                                ? stoppedRowBg
+                                : 'transparent',
                 }}
             >
                 {/* Connected vertical progress spine + bespoke status node */}
@@ -295,6 +314,21 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                                         backgroundColor: accentColor,
                                     }}
                                 />
+                            </View>
+                        ) : isRowStopped ? (
+                            <View
+                                style={{
+                                    width: 14,
+                                    height: 14,
+                                    borderRadius: 7,
+                                    borderWidth: 1.5,
+                                    borderColor: stoppedColor,
+                                    backgroundColor: cardBg,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}
+                            >
+                                <View style={{ width: 5, height: 5, borderRadius: 1.2, backgroundColor: stoppedColor }} />
                             </View>
                         ) : isFailed ? (
                             <View
@@ -399,6 +433,19 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                         >
                             {zh ? '进行中' : 'Active'}
                         </Text>
+                    ) : isRowStopped ? (
+                        <Text
+                            style={{
+                                fontSize: 11,
+                                lineHeight: 15,
+                                color: theme.colors.textSecondary,
+                                flexShrink: 0,
+                                opacity: 0.85,
+                                ...Typography.default('semiBold'),
+                            }}
+                        >
+                            {zh ? '已中止' : 'Stopped'}
+                        </Text>
                     ) : null}
                 </View>
             </View>
@@ -445,10 +492,12 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     isAllDone={isAllDone}
                     hasFailed={checklist.hasFailed}
                     isRunning={isRunning}
+                    isStopped={isStopped}
                     dark={theme.dark}
                     accentColor={accentColor}
                     doneColor={doneColor}
                     failedColor={failedColor}
+                    stoppedColor={stoppedColor}
                     trackColor={ringTrackColor}
                 />
 

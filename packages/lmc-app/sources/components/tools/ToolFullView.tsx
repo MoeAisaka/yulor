@@ -31,8 +31,8 @@ export function ToolFullView({ tool, metadata, messages = [], sessionId, focusFi
     const devModeEnabled = (useLocalSetting('devModeEnabled') || __DEV__);
 
     return (
-        <ScrollView testID="tool-detail-scroll" style={[styles.container, compact && { flexGrow: 0, flexBasis: 'auto', flexShrink: 1 }, { paddingHorizontal: compact ? 12 : screenWidth > 700 ? 16 : 0 }]} contentContainerStyle={{ paddingBottom: 12 }}>
-            <View style={styles.contentWrapper}>
+        <ScrollView testID="tool-detail-scroll" style={[styles.container, compact && { flexGrow: 0, flexBasis: 'auto', flexShrink: 1 }, { paddingHorizontal: compact ? 20 : screenWidth > 700 ? 16 : 0 }]} contentContainerStyle={{ paddingBottom: 12 }}>
+            <View style={[styles.contentWrapper, compact && styles.contentWrapperFull]}>
                 <ToolTimelineTiming tool={tool} active={active} compact={compact} />
                 {/* Tool-specific content or generic fallback */}
                 {SpecializedFullView ? (
@@ -139,6 +139,9 @@ const styles = StyleSheet.create((theme) => ({
         maxWidth: layout.maxWidth,
         alignSelf: 'center',
         width: '100%',
+    },
+    contentWrapperFull: {
+        maxWidth: undefined,
     },
     section: {
         marginBottom: 28,

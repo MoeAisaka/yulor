@@ -13,9 +13,12 @@ import { ToolFullView } from '@/components/tools/ToolFullView';
 import { ToolHeader } from '@/components/tools/ToolHeader';
 import { ToolStatusIndicator } from '@/components/tools/ToolStatusIndicator';
 import { FileViewPanel } from '@/components/FileViewPanel';
-import { useChatMaxWidth } from '@/components/ChatWidthContext';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { t } from '@/text';
+
+// Match SessionPreviewDialog / SessionFilesDialog / SessionChangesDialog single-pane width
+// so tool inspection and file preview windows share one consistent desktop footprint.
+const OVERLAY_DIALOG_MAX_WIDTH = 1100;
 
 const styles = StyleSheet.create((theme) => ({
     layer: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 1080, alignItems: 'center', paddingHorizontal: 12, paddingBottom: 12 },
@@ -64,7 +67,6 @@ export const SessionToolOverlay = React.memo(({ sessionId, messageId, filePath, 
     const { messages } = useSessionMessages(sessionId);
     const active = (session?.thinking === true || Boolean(session?.agentState?.requests && Object.keys(session.agentState.requests).length))
         && isCurrentTurnMessage(messages, messageId ?? '');
-    const chatMaxWidth = useChatMaxWidth();
     const progress = useSharedValue(0);
     React.useEffect(() => {
         progress.value = 0;
@@ -85,7 +87,7 @@ export const SessionToolOverlay = React.memo(({ sessionId, messageId, filePath, 
             ]}
             pointerEvents="box-none"
         >
-            <Animated.View testID="session-tool-overlay" style={[styles.card, !filePath && styles.compactCard, style, { maxWidth: chatMaxWidth }, lmcSurfaceBorder(theme), lmcElevation(theme, 3)]}>
+            <Animated.View testID="session-tool-overlay" style={[styles.card, !filePath && styles.compactCard, style, { maxWidth: OVERLAY_DIALOG_MAX_WIDTH }, lmcSurfaceBorder(theme), lmcElevation(theme, 3)]}>
                 <View style={styles.header}>
                     <View style={{ flex: 1, minWidth: 0 }}>
                         {filePath

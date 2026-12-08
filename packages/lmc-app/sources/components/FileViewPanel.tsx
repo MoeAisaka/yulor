@@ -588,7 +588,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     </View>
                     <ScrollView
                         style={{ flex: 1 }}
-                        contentContainerStyle={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}
+                        contentContainerStyle={{ paddingHorizontal: 16, width: '100%' }}
                     >
                         <DiffChunk
                             fileName={filePath}
@@ -642,7 +642,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                 <View style={styles.bodySplit}>
                     <ScrollView
                         style={{ flex: 1 }}
-                        contentContainerStyle={{ padding: 16, maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}
+                        contentContainerStyle={{ padding: 20, maxWidth: Math.max(layout.maxWidth, 960), alignSelf: 'center', width: '100%' }}
                     >
                         <MarkdownView markdown={editContent} sessionId={sessionId} presentation="prose" inferOptions={false} />
                     </ScrollView>

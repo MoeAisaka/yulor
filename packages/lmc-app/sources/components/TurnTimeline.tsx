@@ -120,7 +120,7 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
         const insertAt = group.completedAt !== null
             ? sections.length
             : (lastProcessSectionIndex >= 0 ? Math.min(sections.length, lastProcessSectionIndex + 1) : sections.length);
-        sections.splice(insertAt, 0, <LiveStepChecklistBar key={`checklist-${turnChecklist.sourceId}`} checklist={turnChecklist} />);
+        sections.splice(insertAt, 0, <LiveStepChecklistBar key={`checklist-${turnChecklist.sourceId}`} checklist={turnChecklist} active={active} />);
     }
     return <View testID="turn-timeline">{sections}</View>;
 
