@@ -37,6 +37,74 @@ import {
     portableSshStore,
     type PortableSshProfile,
 } from './portableSsh';
+import { getAccountLiveSessionMemoryMap } from './userTelemetry';
+
+export interface SharedMachineResources {
+    sampledAt: number;
+    memory: { totalBytes: number; availableBytes: number };
+    sessions: Record<string, { rssBytes: number; processes: number }>;
+}
+
+/**
+ * Extracts host memory and actor-owned session RSS from a machine's decrypted daemonState.
+ * Strictly strips all other accounts' session IDs/RSS and host daemonRssBytes.
+ */
+export function filterSharedMachineResources(
+    rawDaemonState: unknown,
+    actorSessionIds: ReadonlySet<string>,
+    liveActorMemory?: Readonly<Record<string, { rssBytes: number; processes: number }>>,
+): SharedMachineResources | undefined {
+    if (!rawDaemonState || typeof rawDaemonState !== 'object' || Array.isArray(rawDaemonState)) {
+        return undefined;
+    }
+    const rawResources = (rawDaemonState as Record<string, unknown>).resources;
+    if (!rawResources || typeof rawResources !== 'object' || Array.isArray(rawResources)) {
+        return undefined;
+    }
+    const rec = rawResources as Record<string, unknown>;
+    const sampledAt = typeof rec.sampledAt === 'number' && Number.isFinite(rec.sampledAt) ? rec.sampledAt : 0;
+    const rawMem = rec.memory && typeof rec.memory === 'object' && !Array.isArray(rec.memory)
+        ? rec.memory as Record<string, unknown>
+        : null;
+    const totalBytes = typeof rawMem?.totalBytes === 'number' && Number.isFinite(rawMem.totalBytes) ? rawMem.totalBytes : 0;
+    const availableBytes = typeof rawMem?.availableBytes === 'number' && Number.isFinite(rawMem.availableBytes) ? rawMem.availableBytes : -1;
+    if (totalBytes <= 0 || availableBytes < 0) {
+        return undefined;
+    }
+
+    const sessions: Record<string, { rssBytes: number; processes: number }> = {};
+    const rawSessions = rec.sessions && typeof rec.sessions === 'object' && !Array.isArray(rec.sessions)
+        ? rec.sessions as Record<string, unknown>
+        : null;
+    if (rawSessions) {
+        for (const sid of actorSessionIds) {
+            const entry = rawSessions[sid];
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+            const e = entry as Record<string, unknown>;
+            if (typeof e.rssBytes === 'number' && Number.isFinite(e.rssBytes) && e.rssBytes > 0) {
+                const processes = typeof e.processes === 'number' && Number.isFinite(e.processes) && e.processes >= 0
+                    ? Math.round(e.processes)
+                    : 1;
+                sessions[sid] = { rssBytes: Math.round(e.rssBytes), processes };
+            }
+        }
+    }
+    if (liveActorMemory) {
+        for (const sid of actorSessionIds) {
+            if (sessions[sid]) continue;
+            const live = liveActorMemory[sid];
+            if (live && Number.isFinite(live.rssBytes) && live.rssBytes > 0) {
+                sessions[sid] = { rssBytes: Math.round(live.rssBytes), processes: Math.max(1, Math.round(live.processes || 1)) };
+            }
+        }
+    }
+
+    return {
+        sampledAt: sampledAt || Date.now(),
+        memory: { totalBytes, availableBytes },
+        sessions,
+    };
+}
 
 const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) });
 const SHARED_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'yolo', 'read-only', 'safe-yolo', 'auto'] as const;
@@ -213,7 +281,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         };
         scope.get('/v1/lmc/shared-machines', async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
-            const policies = await db.lmcResourcePolicy.findMany({ where: { kind: 'machine', grants: { some: { accountId: actor.userId } } }, include: { grants: { where: { accountId: actor.userId } } } });
+            const [policies, actorActiveSessions] = await Promise.all([
+                db.lmcResourcePolicy.findMany({ where: { kind: 'machine', grants: { some: { accountId: actor.userId } } }, include: { grants: { where: { accountId: actor.userId } } } }),
+                db.session.findMany({ where: { accountId: actor.userId, active: true }, select: { id: true } }),
+            ]);
+            const actorSessionIds = new Set(actorActiveSessions.map((s) => s.id));
+            const liveActorMemory = getAccountLiveSessionMemoryMap(actor.userId);
             const result: Array<{
                 id: string;
                 name: string;
@@ -229,13 +302,29 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 cliAvailability?: SharedMachineCliAvailability;
                 modelCatalogs?: unknown;
                 concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+                resources?: SharedMachineResources;
             }> = [];
             for (const policy of policies) {
                 const rawActions = Array.isArray(policy.grants[0]?.actions) ? (policy.grants[0].actions as string[]) : [];
                 if (!rawActions.includes('read')) continue;
                 const machine = await db.machine.findUnique({ where: { id: policy.resourceId } });
                 if (!machine?.dataEncryptionKey || machine.accountId !== policy.ownerAccountId) continue;
-                const metadata = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => decryptResourceJson(key, machine.metadata))) as Record<string, unknown>;
+                const { metadata, daemonState } = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => {
+                    const meta = decryptResourceJson(key, machine.metadata) as Record<string, unknown>;
+                    let state: unknown = null;
+                    if (machine.daemonState) {
+                        try {
+                            state = decryptResourceJson(key, machine.daemonState);
+                        } catch {
+                            state = null;
+                        }
+                    }
+                    return { metadata: meta, daemonState: state };
+                }));
+                const isMachineActive = machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000;
+                const resources = isMachineActive
+                    ? filterSharedMachineResources(daemonState, actorSessionIds, liveActorMemory)
+                    : undefined;
                 const host = typeof metadata.host === 'string' && metadata.host.trim() ? metadata.host.trim() : undefined;
                 const displayName = typeof metadata.displayName === 'string' && metadata.displayName.trim() ? metadata.displayName.trim() : undefined;
                 const agentVersion = typeof metadata.happyCliVersion === 'string' ? metadata.happyCliVersion : undefined;
@@ -277,7 +366,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(displayName ? { displayName } : {}),
                     platform: String(metadata.platform ?? ''),
                     deviceRole: resolveEffectiveMachineRole(machineRoleStore.getExplicitRole(machine.id), true),
-                    active: machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000,
+                    active: isMachineActive,
                     lastActiveAt: machine.lastActiveAt.getTime(),
                     canExecute: allowedEngines.length > 0,
                     allowedEngines,
@@ -285,6 +374,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(filteredCliAvailability !== undefined ? { cliAvailability: filteredCliAvailability } : {}),
                     ...(filteredModelCatalogs !== undefined ? { modelCatalogs: filteredModelCatalogs } : {}),
                     ...(concurrencyLimits ? { concurrencyLimits } : {}),
+                    ...(resources ? { resources } : {}),
                 });
             }
             return { machines: result };

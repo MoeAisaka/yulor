@@ -851,7 +851,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     machineId: settings.machineId,
     pollMail: () => agentMail.pollNow(),
     consumeQueuedReport,
-    onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
+    onReportDone: (taskId) => {
+      unreportedTurnGuard?.markExplicitReport();
+      agentMail.autoArchive.scheduleAfterReportDone(taskId);
+    },
     sharedTerminalEnv: sharedPolicyRuntime?.env,
     actorRole: policyAccountId ? 'member' : 'admin',
     sharedProject: sharedRuntime?.project,

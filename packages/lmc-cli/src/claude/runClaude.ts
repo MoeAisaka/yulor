@@ -688,7 +688,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport: (id, attempt, dispatchId) => consumeQueuedReport?.(id, attempt, dispatchId),
-        onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
+        onReportDone: (taskId) => {
+            unreportedTurnGuard.markExplicitReport();
+            agentMail.autoArchive.scheduleAfterReportDone(taskId);
+        },
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,

@@ -33,9 +33,10 @@ import { FloatingOverlay } from './FloatingOverlay';
 import { MultiTextInputHandle } from './MultiTextInput';
 import { applySuggestion } from './autocomplete/applySuggestion';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useMachine, useSession, useSetting } from '@/sync/storage';
+import { storage, useMachine, useSession, useSetting, useSharedMachines } from '@/sync/storage';
+import { fetchSharedMachines } from '@/sync/apiAccounts';
 import { useRouter } from 'expo-router';
-import { formatBytes, formatMemoryUsage, sessionMemoryFigure } from '@/utils/lmc/machineResources';
+import { formatBytes, formatMemoryUsage, sessionMemoryFigure, sharedMachineMemoryFigure } from '@/utils/lmc/machineResources';
 import { hackMode, hackModes } from '@/sync/modeHacks';
 import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils/permissionModeLabels';
 import { lmcElevation } from '@/components/lmc/elevation';
@@ -846,8 +847,40 @@ export const AgentInputUsageRow = React.memo(function AgentInputUsageRow(p: Usag
     const wide = useWindowDimensions().width >= 500;
     const router = useRouter();
     const memorySession = useSession(p.sessionId ?? '');
-    const memoryMachine = useMachine(memorySession?.metadata?.machineId ?? '');
-    const memory = sessionMemoryFigure(memorySession, memoryMachine);
+    const sessionMachineId = memorySession?.metadata?.machineId ?? '';
+    const memoryMachine = useMachine(sessionMachineId);
+    const sharedMachines = useSharedMachines({ includeOffline: true });
+    const sharedMemoryMachine = React.useMemo(
+        () => (!memoryMachine && sessionMachineId ? sharedMachines.find((m) => m.id === sessionMachineId) ?? null : null),
+        [memoryMachine, sessionMachineId, sharedMachines],
+    );
+    const isSharedMachineMemory = !memoryMachine && Boolean(sharedMemoryMachine);
+
+    // Keep host & session memory fresh for members on shared machines (owners receive live
+    // daemonState socket updates via /v1/machines, while members read filtered /v1/lmc/shared-machines).
+    React.useEffect(() => {
+        if (memoryMachine || !sessionMachineId) return;
+        let cancelled = false;
+        const refresh = () => {
+            if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) return;
+            void fetchSharedMachines()
+                .then((res) => {
+                    if (!cancelled && Array.isArray(res?.machines)) {
+                        storage.getState().applySharedMachines(res.machines);
+                    }
+                })
+                .catch(() => {});
+        };
+        refresh();
+        const timer = setInterval(refresh, 30_000);
+        return () => {
+            cancelled = true;
+            clearInterval(timer);
+        };
+    }, [memoryMachine, sessionMachineId]);
+
+    const memory = sessionMemoryFigure(memorySession, memoryMachine)
+        ?? sharedMachineMemoryFigure(memorySession, sharedMemoryMachine);
     const hasFigures = !!p.contextStatus || !!p.turnElapsed || !!memory;
     // Compaction leaves the session with no context figure for a moment.
     // Unmounting the row for those
@@ -879,7 +912,22 @@ export const AgentInputUsageRow = React.memo(function AgentInputUsageRow(p: Usag
             {(p.turnElapsed || memory) && <View style={memory ? { flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0 } : { flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
                 {p.turnElapsed && <TurnElapsedLabel timing={p.turnElapsed} compact={compact || (!!memory && !wide)} />}
             </View>}
-            {memory && (
+            {memory && (isSharedMachineMemory ? (
+                <View
+                    testID="agent-input-memory"
+                    accessibilityLabel={t('agentInput.context.memoryLabel', { name: memory.machineName })}
+                    style={{ borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}
+                >
+                    <Text numberOfLines={1} style={{ fontSize: 11, color: theme.colors.textSecondary, ...Typography.default() }}>
+                        {memory.sessionBytes !== null && `${wide ? t('agentInput.context.memorySession', { size: formatBytes(memory.sessionBytes) }) : formatBytes(memory.sessionBytes)} · `}
+                        <Text testID="agent-input-memory-machine" style={{ color: memory.tight ? MEMORY_TIGHT_COLOR : theme.colors.textSecondary }}>
+                            {wide
+                                ? t('agentInput.context.memoryMachine', { name: memory.machineName, usage: formatMemoryUsage(memory.usedBytes, memory.totalBytes) })
+                                : t('agentInput.context.memoryThisMachine', { usage: formatMemoryUsage(memory.usedBytes, memory.totalBytes) })}
+                        </Text>
+                    </Text>
+                </View>
+            ) : (
                 <Pressable
                     testID="agent-input-memory"
                     accessibilityRole="button"
@@ -897,7 +945,7 @@ export const AgentInputUsageRow = React.memo(function AgentInputUsageRow(p: Usag
                         </Text>
                     </Text>
                 </Pressable>
-            )}
+            ))}
             <View testID="agent-input-usage-figures" style={memory
                 ? { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0 }
                 : { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: compact ? 8 : 10, flexShrink: 1, maxWidth: compact ? '72%' : undefined }}>

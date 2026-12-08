@@ -29,6 +29,8 @@ export type AgentWorkGroupItem = {
     hasPendingPermission: boolean;
     startedAt: number;
     completedAt: number | null;
+    /** True when a newer user turn already exists after this group (turn > 0). */
+    superseded?: boolean;
 };
 
 export type ToolDisplayItem = TextItem | ToolGroupItem;
@@ -335,6 +337,7 @@ function collectAgentWorkGroups(
                 hasPendingPermission: hasPendingPermission(hiddenMessages),
                 startedAt,
                 completedAt,
+                superseded: turn > 0,
             },
         });
     }

@@ -189,10 +189,11 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             expect(code).toBe(126);
         }
         // Legitimate remote command containing ".." (e.g. git log HEAD~3..HEAD) must NOT exit 126 from the guard!
+        // Use -G (print resolved SSH config without opening a socket or triggering 7.5s Windows LLMNR/NetBIOS lookup).
         let dotDotCode = 0;
         let dotDotErr = '';
         try {
-            execFileSync(process.execPath, [winGuard, 'ssh', 'my-pc', 'git log HEAD~3..HEAD'], { stdio: 'pipe' });
+            execFileSync(process.execPath, [winGuard, 'ssh', '-G', 'my-pc', 'git log HEAD~3..HEAD'], { stdio: 'pipe' });
         } catch (err: any) {
             dotDotCode = err.status;
             dotDotErr = String(err.stderr ?? '');

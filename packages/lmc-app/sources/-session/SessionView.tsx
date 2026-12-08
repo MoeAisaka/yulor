@@ -1,4 +1,4 @@
-import { resolveSessionSendIntent } from '@/sync/sessionState';
+import { isSessionTurnRunning, resolveSessionSendIntent } from '@/sync/sessionState';
 import { iconActionFrame } from '@/components/interactionGeometry';
 import { openSessionFiles } from '@/components/lmc/SessionFilesDialog';
 import { openQuickOpenFileDialog } from '@/components/codeReader/QuickOpenFileDialog';
@@ -1825,10 +1825,10 @@ export function SessionViewLoaded({
         const base = resolveTurnElapsed(
             transcriptMessages,
             session.turnLifecycle,
-            session.active && (session.thinking || Object.keys(session.agentState?.requests ?? {}).length > 0),
+            session.active && (isSessionTurnRunning(session) || Object.keys(session.agentState?.requests ?? {}).length > 0),
         );
         return resolveHubTurnElapsed(base, session.turnLifecycle, workingHubWorkers);
-    }, [transcriptMessages, session.turnLifecycle, session.active, session.thinking, session.agentState?.requests, workingHubWorkers]);
+    }, [transcriptMessages, session.turnLifecycle, session.active, session.thinking, session.agentState, workingHubWorkers]);
 
     const usageData = React.useMemo(() => {
         const source = sessionUsage ?? session.latestUsage;

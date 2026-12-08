@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.34 — 统一工具详情与文件预览弹窗宽度并去除多余留白、修复会话打断后旧任务进度卡片持续运转的问题",
+  "latestTitle": "Yulor 2.2.35 — 成员视角补齐会话与归属设备实时内存状态、修复运行中任务进度误显「已中止」与执行节点重复转发（Agent 1.2.228）",
   "entries": [
+    {
+      "title": "Yulor 2.2.35 — 成员视角补齐会话与归属设备实时内存状态、修复运行中任务进度误显「已中止」与执行节点重复转发（Agent 1.2.228）",
+      "summary": "2026-12-08 · 为普通成员会话底栏补齐「会话 X GB · 归属设备 Y/Z GB」实时内存展示（服务端 `/v1/lmc/shared-machines` 严格仅透出宿主机总/可用内存与当前成员本人会话内存，绝不暴露其他成员或管理员会话，前端按 30 秒周期自动刷新）；统一 `ChatList` 与底栏耗时计算对齐 `isSessionTurnRunning + hasWorkingHubWorkers`，根治会话后台续跑或执行节点工作时任务进度卡片误显示「已中止」的问题，并区分「进行中 / 待继续 / 已中止」三态；同步修复 `workerUnreportedTurn` 在显式调用 `report_task` 后向历史任务重复自动转发及 Windows `ssh-guard` 单测 DNS 延迟（Agent 1.2.228）。",
+      "markdown": "- **成员视角补齐会话与归属设备实时内存状态（Server + Web）**：服务端 `GET /v1/lmc/shared-machines` 解密宿主机活跃 `daemonState.resources` 时严格过滤只保留宿主机总内存/可用内存及**当前登录成员本人**的会话 RSS（并叠加 `session-alive` 实时采样，彻底剥离其他成员、管理员会话及 `daemonRssBytes`）；成员打开共享主机上的会话后，输入框底栏同步展示 `会话 X GB · 设备名 Y/Z GB` 并每 30 秒静默刷新，内存紧张（≥85%）时同样变色提醒。\n- **修复任务进度卡片仍在运行却误显「已中止」（三态精准收口）**：`ChatList` 与 `SessionView` 统一使用 `isSessionTurnRunning(session)`（同时覆盖 `session.thinking` 与 `agentState.runtime.phase === 'working'`）并纳入活跃 Hub 执行节点（`hasWorkingHubWorkers`），确保后台续跑、重连或子执行节点运行期间，当前回合任务进度卡片与底栏耗时始终保持「进行中」；同时引入 `superseded` 区分：最新回合等待定时/后台且未被打断时转为静态「任务进度 · 待继续」，被新用户消息插入打断的历史回合才显示静态「任务进度 · 已中止」。\n- **执行节点防重复自动转发与 Windows 单测加固（Agent `1.2.228`）**：三引擎（Antigravity / Codex / Claude Code）在 `report_task` 显式汇报成功后标记本轮已汇报，彻底消除存在历史残留看板任务时的重复 `[auto-forwarded]` 邮件；同步将 `sharedUserEnv.test.ts` 的 Windows `ssh-guard` 放行用例改为 `ssh -G` 零网络探测模式，消除 Windows NetBIOS/LLMNR 7.5 秒解析超时。"
+    },
     {
       "title": "Yulor 2.2.34 — 统一工具详情与文件预览弹窗宽度并去除多余留白、修复会话打断后旧任务进度卡片持续运转的问题",
       "summary": "2026-12-08 · 统一工具详情弹窗（SessionToolOverlay）与文件预览弹窗的桌面端宽度至 1100px，同时移除弹窗内 ToolFullView 与文件冲突/预览视图的 800px 窄栏限制，彻底消除宽屏下左右大片留白；修复会话被新消息打断或回合结束后，历史「任务进度」卡片（LiveStepChecklistBar）仍持续转圈与脉冲显示「进行中」的 Bug，现自动收口为静态「任务进度 · 已中止」。",

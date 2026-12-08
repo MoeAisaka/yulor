@@ -1372,7 +1372,10 @@ export async function runCodex(opts: {
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport,
-        onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
+        onReportDone: (taskId) => {
+            unreportedTurnGuard?.markExplicitReport();
+            agentMail.autoArchive.scheduleAfterReportDone(taskId);
+        },
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: policyAccountId ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,

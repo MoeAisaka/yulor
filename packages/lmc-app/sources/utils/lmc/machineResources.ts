@@ -37,6 +37,39 @@ export function formatMemoryUsage(usedBytes: number, totalBytes: number): string
 /** Share of machine memory in use above which the figure is drawn as a warning. */
 export const MEMORY_TIGHT_RATIO = 0.85;
 
+export interface SharedMachineMemorySource {
+    id: string;
+    name?: string;
+    host?: string;
+    displayName?: string;
+    active: boolean;
+    resources?: MachineResources | null;
+}
+
+/**
+ * Fallback composer memory figure for shared-host sessions (regular members / co-admins)
+ * where the viewer does not own the machine in `storage.machines`. Uses the privacy-filtered
+ * `resources` snapshot returned by `/v1/lmc/shared-machines` (host RAM + caller's own sessions).
+ */
+export function sharedMachineMemoryFigure(
+    session: Pick<Session, 'id' | 'metadata'> | null | undefined,
+    sharedMachine: SharedMachineMemorySource | null | undefined,
+): SessionMemoryFigure | null {
+    if (!session || !sharedMachine || !sharedMachine.active) return null;
+    const parsed = MachineResourcesSchema.safeParse(sharedMachine.resources);
+    if (!parsed.success || parsed.data.memory.totalBytes <= 0) return null;
+    const resources = parsed.data;
+    const usedBytes = Math.max(0, resources.memory.totalBytes - resources.memory.availableBytes);
+    return {
+        machineId: sharedMachine.id,
+        machineName: sharedMachine.displayName ?? sharedMachine.name ?? sharedMachine.host ?? sharedMachine.id.slice(0, 8),
+        sessionBytes: resources.sessions[session.id]?.rssBytes ?? null,
+        usedBytes,
+        totalBytes: resources.memory.totalBytes,
+        tight: usedBytes / resources.memory.totalBytes >= MEMORY_TIGHT_RATIO,
+    };
+}
+
 export interface SessionMemoryFigure {
     machineId: string;
     machineName: string;

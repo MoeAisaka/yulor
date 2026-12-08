@@ -1,6 +1,8 @@
 import { isTimelineExpanded } from '@/utils/turnTimeline';
 import * as React from 'react';
-import { storage, useSession, useSessionMessages, useSetting } from "@/sync/storage";
+import { storage, useAllSessions, useSession, useSessionMessages, useSetting } from "@/sync/storage";
+import { isSessionTurnRunning } from '@/sync/sessionState';
+import { findWorkingHubWorkers } from '@/utils/lmc/hubWorkerActivity';
 import { sync } from '@/sync/sync';
 import { ActivityIndicator, AppState, FlatList, NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -216,10 +218,22 @@ const ChatListInternal = React.memo((props: {
     // Collapse agent work between a user prompt and the final answer.
     // The same timeline stays mounted while a turn runs and after it ends.
     const groupToolCalls = useSetting('groupToolCalls');
+    const allSessions = useAllSessions();
     const hasPendingPermission = Boolean(
         session?.agentState?.requests && Object.keys(session.agentState.requests).length > 0,
     );
-    const collapseCurrentTurn = session?.thinking !== true && !hasPendingPermission;
+    const hasWorkingHubWorkers = React.useMemo(
+        () => Boolean(session && findWorkingHubWorkers(session, allSessions).length > 0),
+        [session, allSessions],
+    );
+    const isCurrentTurnRunning = Boolean(
+        session && (
+            isSessionTurnRunning(session)
+            || hasPendingPermission
+            || hasWorkingHubWorkers
+        ),
+    );
+    const collapseCurrentTurn = !isCurrentTurnRunning;
     const workerCardIndex = React.useMemo(
         () => buildHubWorkerCardIndex(props.messages),
         [props.messages],

@@ -218,6 +218,11 @@ export type SharedMachineSummary = {
         detectedAt?: number;
     };
     modelCatalogs?: unknown;
+    resources?: {
+        sampledAt: number;
+        memory: { totalBytes: number; availableBytes: number };
+        sessions: Record<string, { rssBytes: number; processes: number }>;
+    };
 };
 export type SharedProjectEntry = { name: string; path: string; isDefault?: boolean };
 export type LanSshDeviceOs = 'windows' | 'macos' | 'linux';

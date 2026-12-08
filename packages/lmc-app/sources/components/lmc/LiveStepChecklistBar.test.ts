@@ -134,7 +134,7 @@ describe('LiveStepChecklistBar', () => {
         vi.unstubAllGlobals();
     });
 
-    it('settles unfinished in_progress steps into static stopped state when active is false (interrupted or ended turn)', async () => {
+    it('settles unfinished in_progress steps into static stopped (superseded) or paused (latest idle) states when active is false', async () => {
         const checklist = {
             sourceId: 'step-interrupted',
             sourceTool: 'update_steps' as const,
@@ -152,7 +152,7 @@ describe('LiveStepChecklistBar', () => {
 
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LiveStepChecklistBar, { checklist, active: false }));
+            tree = create(React.createElement(LiveStepChecklistBar, { checklist, active: false, superseded: true }));
         });
 
         const headerRing = tree.root.findByProps({ testID: 'live-step-header-ring' });
@@ -160,10 +160,22 @@ describe('LiveStepChecklistBar', () => {
         const pulsingNodes = tree.root.findAll((node: any) => node.props?.dataSet?.yulorStepPulse === 'true');
         expect(pulsingNodes).toHaveLength(0);
 
-        const allText = tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
-        expect(allText).toContain('任务进度 · 已中止');
-        expect(allText).toContain('已中止');
-        expect(allText).not.toContain('进行中');
+        const allText = () => tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
+        expect(allText()).toContain('任务进度 · 已中止');
+        expect(allText()).toContain('已中止');
+        expect(allText()).not.toContain('进行中');
+
+        await act(async () => tree.unmount());
+
+        // Latest turn yielding for a background timer/check (not superseded by a newer user message)
+        await act(async () => {
+            tree = create(React.createElement(LiveStepChecklistBar, { checklist, active: false, superseded: false }));
+        });
+        expect(tree.root.findByProps({ testID: 'live-step-header-ring' }).props.dataSet).toBeUndefined();
+        expect(tree.root.findAll((node: any) => node.props?.dataSet?.yulorStepPulse === 'true')).toHaveLength(0);
+        expect(allText()).toContain('任务进度 · 待继续');
+        expect(allText()).toContain('待继续');
+        expect(allText()).not.toContain('已中止');
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();

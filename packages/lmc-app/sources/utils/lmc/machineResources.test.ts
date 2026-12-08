@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatMemoryUsage, machineResourcesOf, sessionMemoryFigure } from './machineResources';
+import { formatBytes, formatMemoryUsage, machineResourcesOf, sessionMemoryFigure, sharedMachineMemoryFigure } from './machineResources';
 
 const GB = 1024 ** 3, MB = 1024 ** 2;
 describe('machine resources', () => {
@@ -30,5 +30,28 @@ describe('machine resources', () => {
         expect(sessionMemoryFigure(session('s1'), machine(16, false))).toBeNull();
         expect(sessionMemoryFigure(session('s1'), null)).toBeNull();
         expect(sessionMemoryFigure(null, machine(16))).toBeNull();
+    });
+    it('builds the member composer memory figure from a shared machine summary', () => {
+        const shared = {
+            id: 'shared-m1',
+            name: 'MacMini',
+            active: true,
+            resources: {
+                sampledAt: 1,
+                memory: { totalBytes: 32 * GB, availableBytes: 14 * GB },
+                sessions: { s1: { rssBytes: 3.5 * GB, processes: 4 } },
+            },
+        };
+        const session = { id: 's1', metadata: { machineId: 'shared-m1' } } as any;
+        expect(sharedMachineMemoryFigure(session, shared)).toEqual({
+            machineId: 'shared-m1',
+            machineName: 'MacMini',
+            sessionBytes: 3.5 * GB,
+            usedBytes: 18 * GB,
+            totalBytes: 32 * GB,
+            tight: false,
+        });
+        expect(sharedMachineMemoryFigure(session, { ...shared, active: false })).toBeNull();
+        expect(sharedMachineMemoryFigure(session, { ...shared, resources: undefined })).toBeNull();
     });
 });

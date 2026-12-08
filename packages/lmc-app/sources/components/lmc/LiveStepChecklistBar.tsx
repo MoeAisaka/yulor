@@ -13,9 +13,10 @@ import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 export interface LiveStepChecklistBarProps {
     checklist: LiveStepChecklist;
     defaultCollapsed?: boolean;
-    /** Whether the owning turn is still actively executing. When false, any unfinished
-     *  in_progress steps settle cleanly into a static stopped state instead of spinning forever. */
+    /** Whether the owning turn is still actively executing (including working runtime phase or active Hub workers). */
     active?: boolean;
+    /** True when a newer user message/turn has already superseded this historical turn. */
+    superseded?: boolean;
 }
 
 const RING_SIZE = 20;
@@ -151,6 +152,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     checklist,
     defaultCollapsed = false,
     active = true,
+    superseded = false,
 }: LiveStepChecklistBarProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -158,20 +160,25 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const [collapsed, setCollapsed] = React.useState(defaultCollapsed);
 
     const isAllDone = checklist.allTerminal && !checklist.hasFailed;
-    const isStopped = !active && !isAllDone && !checklist.hasFailed;
+    const isStopped = !active && superseded && !isAllDone && !checklist.hasFailed;
+    const isPaused = !active && !superseded && !isAllDone && !checklist.hasFailed;
+    const isSettledIncomplete = isStopped || isPaused;
     const isRunning = active && Boolean(checklist.inProgressStep) && !checklist.allTerminal;
     const progressRatio = checklist.totalCount > 0
         ? Math.min(1, Math.max(0, checklist.completedCount / checklist.totalCount))
         : 0;
+    const settledSuffix = isStopped
+        ? (zh ? '任务进度 · 已中止' : 'Task steps · Stopped')
+        : (zh ? '任务进度 · 待继续' : 'Task steps · Paused');
     const headerTitle = collapsed
-        ? (isStopped
-            ? (zh ? '任务进度 · 已中止' : 'Task steps · Stopped')
+        ? (isSettledIncomplete
+            ? settledSuffix
             : checklist.inProgressStep?.title
                 ?? checklist.steps.find((step) => step.status === 'failed')?.title
                 ?? (isAllDone ? (zh ? '任务进度 · 已完成' : 'Task steps · Completed') : checklist.steps[0]?.title)
                 ?? (zh ? '任务进度' : 'Task steps'))
-        : (isStopped
-            ? (zh ? '任务进度 · 已中止' : 'Task steps · Stopped')
+        : (isSettledIncomplete
+            ? settledSuffix
             : (zh ? '任务进度' : 'Task steps'));
 
     // Keep the checkmark stroke itself semantic green, while the surrounding
@@ -322,13 +329,22 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                                     height: 14,
                                     borderRadius: 7,
                                     borderWidth: 1.5,
-                                    borderColor: stoppedColor,
+                                    borderColor: isPaused ? withAlpha(accentColor, 0.65) : stoppedColor,
                                     backgroundColor: cardBg,
                                     alignItems: 'center',
                                     justifyContent: 'center',
+                                    flexDirection: 'row',
+                                    gap: 1.8,
                                 }}
                             >
-                                <View style={{ width: 5, height: 5, borderRadius: 1.2, backgroundColor: stoppedColor }} />
+                                {isPaused ? (
+                                    <>
+                                        <View style={{ width: 1.6, height: 5.5, borderRadius: 0.8, backgroundColor: withAlpha(accentColor, 0.78) }} />
+                                        <View style={{ width: 1.6, height: 5.5, borderRadius: 0.8, backgroundColor: withAlpha(accentColor, 0.78) }} />
+                                    </>
+                                ) : (
+                                    <View style={{ width: 5, height: 5, borderRadius: 1.2, backgroundColor: stoppedColor }} />
+                                )}
                             </View>
                         ) : isFailed ? (
                             <View
@@ -438,13 +454,13 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                             style={{
                                 fontSize: 11,
                                 lineHeight: 15,
-                                color: theme.colors.textSecondary,
+                                color: isPaused ? withAlpha(accentColor, 0.85) : theme.colors.textSecondary,
                                 flexShrink: 0,
-                                opacity: 0.85,
+                                opacity: 0.88,
                                 ...Typography.default('semiBold'),
                             }}
                         >
-                            {zh ? '已中止' : 'Stopped'}
+                            {isPaused ? (zh ? '待继续' : 'Paused') : (zh ? '已中止' : 'Stopped')}
                         </Text>
                     ) : null}
                 </View>

@@ -307,6 +307,25 @@ export function clearSessionTelemetrySample(sessionId: string): void {
     sessionActivity.delete(sessionId);
 }
 
+/**
+ * Returns live per-session RSS samples owned strictly by `accountId`.
+ * Used to enrich shared-machine memory views without exposing other users' sessions.
+ */
+export function getAccountLiveSessionMemoryMap(
+    accountId: string,
+    now = Date.now(),
+): Record<string, { rssBytes: number; processes: number }> {
+    if (!accountId) return {};
+    pruneStaleMemory(now);
+    const out: Record<string, { rssBytes: number; processes: number }> = {};
+    for (const sample of sessionMemory.values()) {
+        if (sample.accountId !== accountId) continue;
+        if (!Number.isFinite(sample.rssBytes) || sample.rssBytes <= 0) continue;
+        out[sample.sessionId] = { rssBytes: sample.rssBytes, processes: 1 };
+    }
+    return out;
+}
+
 export function recordSessionMemorySample(input: {
     sessionId: string;
     accountId: string;

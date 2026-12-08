@@ -93,6 +93,15 @@ describe('createWorkerUnreportedTurnGuard', () => {
         });
         expect(await withPending.onTurnCompleted('more queued')).toBe(false);
 
+        const afterExplicitReport = createWorkerUnreportedTurnGuard({
+            selfId: 'worker-1',
+            metadata: () => makeWorkerMetadata('dispatched'),
+            updateMetadata: async () => {},
+            sendMail,
+        });
+        afterExplicitReport.markExplicitReport();
+        expect(await afterExplicitReport.onTurnCompleted('explicitly reported newer task')).toBe(false);
+
         expect(sendMail).not.toHaveBeenCalled();
     });
 });

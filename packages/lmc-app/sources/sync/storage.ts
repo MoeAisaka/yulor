@@ -290,6 +290,11 @@ interface StorageState {
             accountLimit: number;
             machineTotalLimit: number;
         };
+        resources?: {
+            sampledAt: number;
+            memory: { totalBytes: number; availableBytes: number };
+            sessions: Record<string, { rssBytes: number; processes: number }>;
+        };
     }>;
     projects: Record<string, Project>;
     artifacts: Record<string, DecryptedArtifact>;  // New artifacts storage

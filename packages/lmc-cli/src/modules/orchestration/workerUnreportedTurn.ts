@@ -49,9 +49,22 @@ function summarizeAssistantReply(rawText: string | null | undefined): { summary:
 export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) {
     const reported = new Set<string>();
     const inFlight = new Map<string, Promise<void>>();
+    let explicitReportInTurn = false;
 
     return {
+        /**
+         * Called whenever the worker explicitly invokes `report_task` during the active turn.
+         * Prevents auto-forwarding this turn's final text as a bogus report for unrelated
+         * stale/superseded `dispatched` board entries when the turn completes.
+         */
+        markExplicitReport(): void {
+            explicitReportInTurn = true;
+        },
         async onTurnCompleted(lastAssistantText?: string | null): Promise<boolean> {
+            if (explicitReportInTurn) {
+                explicitReportInTurn = false;
+                return false;
+            }
             const metadata = port.metadata();
             const orchestration = metadata?.orchestration;
             if (orchestration?.role !== 'worker') return false;
