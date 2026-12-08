@@ -39,7 +39,7 @@ describe('workerAutoArchive', () => {
     it('archives worker promptly (15s default) after accepted review and invokes exit callback', async () => {
         expect(DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS).toBe(15_000);
         expect(DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS).toBe(60_000);
-        expect(DEFAULT_WORKER_IDLE_SWEEP_MS).toBe(180_000);
+        expect(DEFAULT_WORKER_IDLE_SWEEP_MS).toBe(300_000);
 
         const session = makeSession({
             orchestration: {

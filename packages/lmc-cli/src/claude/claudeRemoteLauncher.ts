@@ -312,6 +312,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     // Handle messages
     let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
     let notifiedQuestionToolCalls = new Set<string>();
+    let lastAssistantText = '';
 
     function onMessage(message: SDKMessage) {
         const failure = claudeTurnFailure(message);
@@ -330,15 +331,21 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // Write to message log
         formatClaudeMessageForInk(message, messageBuffer);
 
-        // Track active tool calls
+        // Track active tool calls & latest plain-text assistant reply
         if (message.type === 'assistant') {
             let umessage = message as SDKAssistantMessage;
             if (umessage.message.content && Array.isArray(umessage.message.content)) {
+                const textParts: string[] = [];
                 for (let c of umessage.message.content) {
                     if (c.type === 'tool_use') {
                         logger.debug('[remote]: detected tool use ' + c.id! + ' parent: ' + umessage.parent_tool_use_id);
                         ongoingToolCalls.set(c.id!, { parentToolCallId: umessage.parent_tool_use_id ?? null });
+                    } else if (c.type === 'text' && typeof (c as any).text === 'string') {
+                        textParts.push((c as any).text);
                     }
+                }
+                if (textParts.length > 0) {
+                    lastAssistantText = textParts.join('\n').slice(-8000);
                 }
             }
         }
@@ -654,6 +661,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     },
                     onReady: async () => {
                         session.client.closeClaudeSessionTurn('completed');
+                        const finalReply = lastAssistantText;
+                        lastAssistantText = '';
+                        session.onTurnCompleted?.(finalReply);
                         safeIdle = true;
                         // The turn is over, so any task the engine did not mark
                         // backgrounded is over with it — including one whose

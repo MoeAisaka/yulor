@@ -709,4 +709,60 @@ describe('await_report and queued report cleanup', () => {
         expect(res.isError).toBe(false);
         expect(consumed).toEqual([['t1', 1, 'disp-9']]);
     });
+
+    it('auto-wakes an auto-archived bound worker (local or remote) when assign_task runs so mail never strands', async () => {
+        const resumeLocal = vi.fn(async () => ({ success: true, sessionId: 'W-local' }));
+        const localPort = port(
+            {
+                orchestration: {
+                    role: 'hub',
+                    workers: [{ sessionId: 'W-local', boundAt: 1, by: 'auto', machine: 'M1', agent: 'codex', title: '【编码】local' }],
+                },
+            } as unknown as Metadata,
+            {
+                listPeers: async () => [], // W-local is archived (not live)
+                resumeLocal,
+            },
+        );
+        const localRes = await assignTask(localPort, {
+            sessionId: 'W-local',
+            id: 'auto-wake-local',
+            goal: 'fix bug',
+            scope: 'src',
+            acceptance: 'tests pass',
+            model: 'gpt-6-luna',
+            effort: 'high',
+            budget_minutes: 15,
+        });
+        expect(localRes.isError).toBe(false);
+        expect(resumeLocal).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'W-local', engine: 'codex' }));
+        expect(localRes.text).toContain('automatically woken');
+
+        const remotePort = port(
+            {
+                orchestration: {
+                    role: 'hub',
+                    workers: [{ sessionId: 'W-remote', boundAt: 1, by: 'auto', machine: 'Yukina-work', directory: 'C:\\Work', agent: 'agy', title: '【实测】remote' }],
+                },
+            } as unknown as Metadata,
+            {
+                listPeers: async () => [], // W-remote is archived (not live)
+            },
+        );
+        const remoteRes = await assignTask(remotePort, {
+            sessionId: 'W-remote',
+            id: 'auto-wake-remote',
+            goal: 'verify on windows',
+            scope: 'C:\\Work',
+            acceptance: 'e2e pass',
+            model: 'gemini-4-hydrogen',
+            effort: 'high',
+            budget_minutes: 15,
+        });
+        expect(remoteRes.isError).toBe(false);
+        expect(remoteRes.text).toContain('auto-wake request');
+        const orch = remotePort.metadata()?.orchestration;
+        const reqs = orch?.role === 'hub' ? (orch.spawnRequests ?? []) : [];
+        expect(reqs.some((r) => r.resumeSessionId === 'W-remote' && r.machine === 'Yukina-work' && r.state === 'pending')).toBe(true);
+    });
 });

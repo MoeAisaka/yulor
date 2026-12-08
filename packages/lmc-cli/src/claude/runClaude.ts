@@ -59,6 +59,7 @@ import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig'
 import { workerBirthFromEnv } from '@/modules/orchestration/workerBirth';
 import { resolveWorkerPermissionMode } from '@/modules/orchestration/workerPermission';
 import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
+import { createWorkerUnreportedTurnGuard } from '@/modules/orchestration/workerUnreportedTurn';
 import { createTaskMeter } from '@/modules/orchestration/meter';
 import { hubDisallowedTools } from '@/modules/orchestration/hubGuard';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
@@ -663,6 +664,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // A worker refused for quota reports itself to its hub; the model cannot.
     const meter = createTaskMeter();
     const failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
+    const unreportedTurnGuard = createWorkerUnreportedTurnGuard({
+        selfId: session.sessionId,
+        metadata: () => session.getMetadata(),
+        updateMetadata: (u) => session.updateMetadata(u),
+        sendMail: (id, text) => agentMail.mail.send(id, text, 1),
+        hasPendingMessages: () => Boolean(currentSession && currentSession.queue.size() > 0),
+        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
+    });
     // Start Happy MCP server
     const handoffPort = createHandoffPort(session, 'Claude Code', 'claude', () => {
         const id = session.getMetadata()?.claudeSessionId;
@@ -1265,6 +1275,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             });
             sessionInstance.handoff = handoffPort;
             sessionInstance.onTurnFailure = (detail) => { void failures.onFailure(detail); };
+            sessionInstance.onTurnCompleted = (lastAssistantText) => { void unreportedTurnGuard.onTurnCompleted(lastAssistantText); };
             sessionInstance.onTurnUsage = (usage) => meter.add(usage);
             sessionInstance.onTurnTotal = (total) => meter.reconcile(total);
         },

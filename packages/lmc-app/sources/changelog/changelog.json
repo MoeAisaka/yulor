@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.24 — Windows SSH 引导补齐无 sshd / WSUS 降级兜底、能力市场去重、中断按钮柔和暗红与侧边栏列表行距防粘连",
+  "latestTitle": "Yulor 2.2.25 — 根治执行节点与中枢交互卡死（漏调 report_task 自动兜底回传 + 派发已归档节点自动唤醒）",
   "entries": [
+    {
+      "title": "Yulor 2.2.25 — 根治执行节点与中枢交互卡死（漏调 report_task 自动兜底回传 + 派发已归档节点自动唤醒）",
+      "summary": "2026-12-08 · 彻底修复 Hub 中枢与 Worker 执行节点协同的两处核心卡点（Agent 1.2.222）：三引擎（Antigravity / Codex / Claude Code）新增回合结束兜底回传守卫，当执行节点完成回合却漏调 `report_task` 时自动将本轮最终结论封装为标准 `[report …]` 邮件唤醒中枢（同步为 Antigravity 补齐异常崩溃上报）；`assign_task` 派发前自动检测目标节点在线态，若节点已因空闲自动归档则自动触发本地恢复或远端唤醒（并将默认闲置回收阈值放宽至 5 分钟），彻底消灭任务石沉大海。",
+      "markdown": "- **三引擎新增「漏调 `report_task` 自动兜底回传」守卫（`workerUnreportedTurn.ts`，Agent `1.2.222`）**：覆盖 Antigravity、Codex 与 Claude Code 全部执行节点。当绑定 Worker 正常结束回合且看板仍有未汇报的 `dispatched` 任务（同时排除排队消息与活跃定时任务）时，runner 自动提取本轮最终回复正文封装为标准 `[report <id> · attempt <n> · done]` 邮件回传中枢、同步更新看板状态并启动归档倒计时——即使模型把复核/执行结论直接写在正文中漏调 `report_task`，中枢也能在秒级自动唤醒并立即推进。\n- **补齐 Antigravity 执行节点异常失败自动上报中枢**：在 `runAgy.ts` 中补齐 `createWorkerFailureReporter` 挂载，引擎报错或异常退出时与 Codex/Claude 一致自动向中枢发送 `blocked` 报告。\n- **`assign_task` 自动唤醒已归档执行节点，杜绝任务投入死信箱**：当执行节点在 `spawn_worker` 与 `assign_task` 之间已自动归档离线时，`assign_task` 自动调用本地 `resumeLocal` 或为远端主机写入 `resumeSessionId` 唤醒请求，节点恢复后立即拉取信箱任务执行；同时将未使用节点的默认空闲归档超时从 3 分钟放宽至 5 分钟。"
+    },
     {
       "title": "Yulor 2.2.24 — Windows SSH 引导补齐无 sshd / WSUS 降级兜底、能力市场去重、中断按钮柔和暗红与侧边栏列表行距防粘连",
       "summary": "2026-12-08 · 加固 Windows 局域网免密 SSH 一键配置脚本（解决企业 WSUS / 禁用 Windows 更新导致 `Add-WindowsCapability` 未装上 `sshd` 进而报错的问题，新增 `winget` 降级与可选功能/离线 MSI 明确指引并同步至 Agent `1.2.221`）；消除能力市场顶部横幅与已启用栏重复的刷新文案；将中断红色按钮柔和暗化对齐额度卡片红系；增大侧边栏会话列表行距消除相邻点击/选中态图层粘结。",

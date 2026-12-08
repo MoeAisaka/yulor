@@ -158,6 +158,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         }
         schedule();
     };
+    let lastAssistantText = '';
     const scanner = await createSessionScanner({ sessionId: resume ? id : null, workingDirectory: session.path, onTranscriptEvent: session.onNativeTranscriptEvent, hydrateGoalStatus: true,
         onActivity: () => progress.progress(),
         onQueuedMessage: event => {
@@ -185,6 +186,14 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         tasks.observe(raw);
         if (hadTasks && !tasks.active) schedule();
         const content = (raw as any).message?.content;
+        if (raw.type === 'assistant' && Array.isArray(content)) {
+            const parts = content
+                .filter((block: any) => block?.type === 'text' && typeof block.text === 'string')
+                .map((block: any) => block.text as string);
+            if (parts.length > 0) {
+                lastAssistantText = parts.join('\n').slice(-8000);
+            }
+        }
         // Bang commands skip UserPromptSubmit: their exact, fresh transcript
         // input is the receipt. It confirms delivery, not command success or
         // turn completion; Claude still runs the command and answers afterwards.
@@ -295,7 +304,13 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             try {
                 await scanner.flush(); await chain;
                 session.client.closeClaudeSessionTurn(turnStatus);
+                const finishedStatus = turnStatus;
+                const finalReply = lastAssistantText;
+                lastAssistantText = '';
                 phase = 'idle'; session.onThinkingChange(false); progress.setBusy(false); tasks.endTurn();
+                if (finishedStatus === 'completed') {
+                    session.onTurnCompleted?.(finalReply);
+                }
             } finally { finishingTurn = false; }
         }
         // After an uncertain write, leave the native draft available for manual

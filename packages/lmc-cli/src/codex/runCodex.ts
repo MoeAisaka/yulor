@@ -110,6 +110,7 @@ import { AccountModelSelectionError } from './accountModelGuard';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
 import { shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
+import { createWorkerUnreportedTurnGuard } from '@/modules/orchestration/workerUnreportedTurn';
 import { codexTurnUsage, createTaskMeter } from '@/modules/orchestration/meter';
 import { hubCodexPermissionMode, hubCodexApprovalDenied, isHub, HUB_CODEX_DENIAL, hubCodexMcpTools } from '@/modules/orchestration/hubGuard';
 import { resolveWorkerPermissionMode } from '@/modules/orchestration/workerPermission';
@@ -1141,6 +1142,8 @@ export async function runCodex(opts: {
         finally { quotaPolling = false; }
     };
     let quotaTimer: ReturnType<typeof setInterval> | undefined;
+    let lastTurnAssistantText = '';
+    let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
 
     // Event handler: same EventMsg types as the legacy MCP server — no changes needed
     client.setEventHandler((msg) => {
@@ -1150,6 +1153,9 @@ export async function runCodex(opts: {
 
         // Add messages to the ink UI buffer based on message type
         if (msg.type === 'agent_message') {
+            if (!isSubagentScopedEvent && typeof (msg as any).message === 'string') {
+                lastTurnAssistantText = ((msg as any).message as string).slice(-8000);
+            }
             messageBuffer.addMessage((msg as any).message, 'assistant');
         } else if (msg.type === 'agent_reasoning_delta') {
             // Skip reasoning deltas in the UI to reduce noise
@@ -1165,6 +1171,7 @@ export async function runCodex(opts: {
                 'result'
             );
         } else if (msg.type === 'task_started') {
+            if (!isSubagentScopedEvent) lastTurnAssistantText = '';
             messageBuffer.addMessage('Starting task...', 'status');
         } else if (msg.type === 'token_count') {
             session.recordCodexUsage({ ...msg, threadId: (msg as any).threadId ?? (msg as any).thread_id ?? client.threadId }, activeTurnMode?.model ?? remoteModeState.currentModel ?? null, thinking);
@@ -1181,6 +1188,11 @@ export async function runCodex(opts: {
                 session.sendSessionEvent({ type: 'message', message: `Codex error: ${failure}` });
             } else {
                 messageBuffer.addMessage('Task completed', 'status');
+                if (!isSubagentScopedEvent) {
+                    const finalReply = lastTurnAssistantText;
+                    lastTurnAssistantText = '';
+                    void unreportedTurnGuard?.onTurnCompleted(finalReply);
+                }
             }
         } else if (msg.type === 'turn_aborted') {
             const failure = describeCodexFailure(msg);
@@ -1318,6 +1330,15 @@ export async function runCodex(opts: {
     // A worker refused by its engine reports itself to its hub; the model cannot.
     const meter = createTaskMeter();
     const failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
+    unreportedTurnGuard = createWorkerUnreportedTurnGuard({
+        selfId: session.sessionId,
+        metadata: () => session.getMetadata(),
+        updateMetadata: (u) => session.updateMetadata(u),
+        sendMail: (id, text) => agentMail.mail.send(id, text, 1),
+        hasPendingMessages: () => messageQueue.size() > 0,
+        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
+    });
     const handoffPort = createHandoffPort(session, 'Codex', 'codex', () => {
         const id = session.getMetadata()?.codexThreadId;
         return id ? { engine: 'Codex', id } : null;

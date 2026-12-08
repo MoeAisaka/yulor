@@ -74,6 +74,8 @@ import { resolveAgySelection } from './modelSelection';
 import { watchSessionConfiguration, WorkerConfigValidationError } from '@/modules/orchestration/workerConfig';
 import { startAgentMail } from '@/modules/agentMail/agentMailLoop';
 import { createNativeScheduleTracker } from '@/modules/orchestration/workerAutoArchive';
+import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
+import { createWorkerUnreportedTurnGuard } from '@/modules/orchestration/workerUnreportedTurn';
 import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachments';
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
@@ -590,6 +592,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   };
 
   const nativeSchedules = createNativeScheduleTracker();
+  let lastTurnAssistantText = '';
+  let workerFailures: ReturnType<typeof createWorkerFailureReporter> | null = null;
+  let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
 
   const onBackendMessage = (msg: AgentMessage) => {
     if (verbose) {
@@ -680,6 +685,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       lastTurnActivityAt = Date.now();
     }
     if (msg.type === 'model-output' && msg.textDelta) {
+      lastTurnAssistantText = (lastTurnAssistantText + msg.textDelta).slice(-8000);
       messageBuffer.addMessage(msg.textDelta, 'assistant');
     } else if (msg.type === 'status') {
       const nextThinking = msg.status === 'running';
@@ -689,6 +695,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       }
       if (msg.status === 'running' && !turnActive && !autonomousTurnActive) {
         clearIdleAcpHibernateTimer();
+        lastTurnAssistantText = '';
         autonomousTurnActive = true;
         autonomousCancelRequested = false;
         usageTurn = { id: randomUUID(), model: displayedModel, startedAt: Date.now() };
@@ -701,6 +708,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (isEngineAuthError(msg.detail)) {
           void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
         }
+        void workerFailures?.onFailure(msg.detail);
         messageBuffer.addMessage(`Error: ${msg.detail}`, 'status');
         sendEnvelopes(sessionManager.mapMessage({ type: 'model-output', textDelta: `\nAntigravity: ${msg.detail}\n` }));
       }
@@ -714,6 +722,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         autonomousTurnActive = false;
         autonomousCancelRequested = false;
         sendEnvelopes(sessionManager.endTurn(endStatus));
+        if (endStatus === 'completed') {
+          void unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
+        }
         session.sendSessionEvent({ type: 'ready' });
         notifyAutonomousTurnSettled();
         void refresh.drain();
@@ -818,6 +829,22 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }, {
     isBusy: () => turnActive || autonomousTurnActive,
     hasActiveScheduledTask: () => nativeSchedules.hasActiveSchedules(),
+  });
+  workerFailures = createWorkerFailureReporter({
+    selfId: session.sessionId,
+    metadata: () => session.getMetadata(),
+    updateMetadata: (u) => session.updateMetadata(u),
+    sendMail: (id, text) => agentMail.mail.send(id, text, 1),
+  });
+  unreportedTurnGuard = createWorkerUnreportedTurnGuard({
+    selfId: session.sessionId,
+    metadata: () => session.getMetadata(),
+    updateMetadata: (u) => session.updateMetadata(u),
+    sendMail: (id, text) => agentMail.mail.send(id, text, 1),
+    hasPendingMessages: () => messageQueue.size() > 0,
+    hasActiveScheduledTask: () => nativeSchedules.hasActiveSchedules(),
+    onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+    notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
   });
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
     cwd: process.cwd(),
@@ -935,6 +962,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         notifyAutonomousTurnSettled();
       }
       clearIdleAcpHibernateTimer();
+      lastTurnAssistantText = '';
       turnActive = true;
       lastTurnActivityAt = Date.now();
       stallNoticeEmittedForTurn = false;
@@ -984,6 +1012,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
+        await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
       } catch (error) {
         if (isAgyTurnCancelledError(error)) {
           log('Turn cancelled');
@@ -994,6 +1023,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
             void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
           }
           log(`Turn ended: ${msg}`);
+          await workerFailures?.onFailure(msg);
           sendEnvelopes(sessionManager.endTurn('failed'));
         }
       }

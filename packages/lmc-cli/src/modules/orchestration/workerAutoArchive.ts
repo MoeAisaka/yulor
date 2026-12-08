@@ -9,8 +9,8 @@ import { logger } from '@/ui/logger';
 export const DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS = 15_000;
 /** Default idle fallback (60s) after a worker submits any report (`done`/`blocked`/`failed`) without an explicit review. */
 export const DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS = 60_000;
-/** Default general idle timeout (3m) for unused workers with no in-flight task (e.g. spawned-unused or abandoned rework). */
-export const DEFAULT_WORKER_IDLE_SWEEP_MS = 180_000;
+/** Default general idle timeout (5m) for unused workers with no in-flight task (e.g. spawned-unused or abandoned rework). */
+export const DEFAULT_WORKER_IDLE_SWEEP_MS = 300_000;
 /** Periodic interval (30s) for general idle check & post-schedule-disable cleanup. */
 export const DEFAULT_WORKER_IDLE_POLL_MS = 30_000;
 

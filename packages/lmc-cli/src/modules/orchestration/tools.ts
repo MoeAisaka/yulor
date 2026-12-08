@@ -454,7 +454,75 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     const sent = await port.sendMail(args.sessionId, text);
     if (!sent.ok) return fail(`Could not deliver the task: ${sent.error}`);
     await recordOnBoard(port, text, args.sessionId);
-    return ok(`Task ${args.id} (attempt ${attempt}) dispatched to ${args.sessionId} and recorded on the board. The worker's report will arrive as [from your worker …] mail; end your turn once parallel local work is done for automatic wakeup (or call await_report if staying in-turn — never block with native schedule/sleep timers), then review it with review_report.`);
+
+    // If the bound worker already auto-archived between spawn_worker and assign_task,
+    // automatically wake it so the task mail never strands in an offline mailbox.
+    let wakeNote = '';
+    if (port.listPeers) {
+        try {
+            const liveIds = new Set((await port.listPeers()).map((p) => p.sessionId));
+            if (!liveIds.has(args.sessionId)) {
+                const latestMeta = port.metadata();
+                const binding = latestMeta?.orchestration?.role === 'hub'
+                    ? latestMeta.orchestration.workers.find((w) => w.sessionId === args.sessionId)
+                    : undefined;
+                const workerMachine = binding?.machine?.trim();
+                const workerIsLocal = !workerMachine
+                    || workerMachine === port.machineId
+                    || workerMachine.toLowerCase() === port.machineName().toLowerCase();
+                if (workerIsLocal && port.resumeLocal) {
+                    const woken = await port.resumeLocal({
+                        sessionId: args.sessionId,
+                        model: args.model,
+                        effort: args.effort,
+                        permissionMode: args.permission_mode,
+                        engine: binding?.agent,
+                    }).catch(() => ({ success: false as const }));
+                    if (woken.success) {
+                        wakeNote = ` (Worker ${args.sessionId} had auto-archived and was automatically woken to pick up this task.)`;
+                    }
+                } else if (!workerIsLocal && workerMachine) {
+                    const nowMs = port.now?.() ?? Date.now();
+                    const existingWake = latestMeta?.orchestration?.role === 'hub'
+                        ? (latestMeta.orchestration.spawnRequests ?? []).find((r) =>
+                            r.resumeSessionId === args.sessionId
+                            && (r.state === 'pending' || r.state === 'claimed')
+                            && r.requestedAt > nowMs - 120_000,
+                        )
+                        : undefined;
+                    if (existingWake) {
+                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" already has wake request ${existingWake.id} in flight and will pick up this task once online.)`;
+                    } else {
+                        const wakeRequest: SpawnRequest = {
+                            id: randomUUID().slice(0, 8),
+                            machine: workerMachine,
+                            directory: binding?.directory || port.cwd,
+                            agent: binding?.agent ?? 'claude',
+                            model: args.model,
+                            effort: args.effort,
+                            permissionMode: args.permission_mode,
+                            title: binding?.title || `worker-${args.sessionId.slice(0, 8)}`,
+                            resumeSessionId: args.sessionId,
+                            requestedAt: nowMs,
+                            state: 'pending',
+                        };
+                        await port.updateMetadata((m) => {
+                            if (m.orchestration?.role !== 'hub') return m;
+                            const rest = (m.orchestration.spawnRequests ?? [])
+                                .filter((r) => r.state === 'pending' || r.state === 'claimed' || (r.requestedAt > wakeRequest.requestedAt - 24 * 3600_000))
+                                .slice(-19);
+                            return { ...m, orchestration: { ...m.orchestration, spawnRequests: [...rest, wakeRequest] } };
+                        }).catch(() => undefined);
+                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" had auto-archived; auto-wake request ${wakeRequest.id} was queued so it will resume and pick up this task automatically.)`;
+                    }
+                }
+            }
+        } catch {
+            // Best-effort wake check; mail is already queued durably.
+        }
+    }
+
+    return ok(`Task ${args.id} (attempt ${attempt}) dispatched to ${args.sessionId} and recorded on the board.${wakeNote} The worker's report will arrive as [from your worker …] mail; end your turn once parallel local work is done for automatic wakeup (or call await_report if staying in-turn — never block with native schedule/sleep timers), then review it with review_report.`);
 }
 
 // ---------------------------------------------------------------- await_report

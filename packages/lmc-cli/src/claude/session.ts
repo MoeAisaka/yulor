@@ -37,6 +37,8 @@ export class Session {
     handoff: ArmedHandoffPort | null = null;
     /** Set by the runner: told when a turn fails, with the engine's words, so a quota refusal can be reported to a hub. */
     onTurnFailure: ((detail: string) => void) | null = null;
+    /** Set by the runner: told when a turn completes normally, so a worker that forgot report_task auto-forwards to its hub. */
+    onTurnCompleted: ((lastAssistantText?: string) => void) | null = null;
     /** Set by the runner: told what each finished turn used, for the task meter. */
     onTurnUsage: ((usage: { inputTokens: number; outputTokens: number; usd?: number }) => void) | null = null;
     /** Set by the runner: the engine's total for a finished turn, to reconcile the meter. */
