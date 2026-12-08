@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.22 — Static Clean Sidebar Engine Group Headers & Skills/Context Migration Polish",
+  "latestTitle": "Yulor 2.2.23 — Customizable Host Roles (Personal / Work / Shared), Portable Cross-Host SSH Sync & Settings UI Overhaul",
   "entries": [
+    {
+      "title": "Yulor 2.2.23 — Customizable Host Roles (Personal / Work / Shared), Portable Cross-Host SSH Sync & Settings UI Overhaul",
+      "summary": "2026-12-08 · Added customizable host role tags (Personal / Work / Shared) so Work and Shared hosts automatically sync each member's universal SSH keypair, bound personal PCs, and Yulor Companion metadata across hosts with zero re-binding; introduced unified theme-aware Settings design primitives to overhaul Settings tabs and dialogs cleanly (Agent 1.2.220).",
+      "markdown": "- **Customizable Host Device Roles (`Personal` / `Work` / `Shared`)**: Every paired host in **Settings -> Devices & Agent Upgrades** displays a crisp role badge and an inline segmented role switcher when expanded. In **Members & Permissions**, host pickers display role badges and prioritize Work/Shared hosts.\n- **Account-Level Portable SSH & Companion Auto-Sync (Server + Agent `1.2.220`)**: Work and Shared hosts automatically share one encrypted-at-rest account-level SSH keypair, personal PC registry, and Yulor Companion token set. Binding a PC or installing Companion on any Work/Shared host fans out automatically to all other online Work/Shared hosts for that account, and launching a session on a newly assigned host auto-syncs the profile upfront with zero re-binding; existing per-host bindings auto-promote seamlessly on first read.\n- **Cohesive Settings UI Redesign**: Introduced unified theme-aware primitives (`settingsPrimitives` with consistent 14px/9px radii, hairline dividers, calm 28x28 monochrome/semantic row icons, accent-synced controls, and progressive disclosure via `SmoothCollapsible`) across General, Conversation, Appearance, Agents, Account, Devices, About, LAN SSH, and Members dialogs — eliminating patchwork boxes and hardcoded blue accents."
+    },
     {
       "title": "Yulor 2.2.22 — Static Clean Sidebar Engine Group Headers & Skills/Context Migration Polish",
       "summary": "2026-12-08 · Removed the unnecessary interactive hover/press wrapper and grey icon backdrop box from sidebar engine group headers (Antigravity / Claude / Codex) so non-interactive headers stay visually clean, alongside member global rules for migrating prior AI session context & Skills (Agent 1.2.219).",

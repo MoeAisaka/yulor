@@ -11,6 +11,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useFlatSettings } from '@/components/lmc/settings/flatSettings';
 import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
+import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { StopSlider } from '@/components/lmc/StopSlider';
 import {
     getEffortLevelsForModel,
@@ -105,7 +106,7 @@ function PermissionDefaultSliderItem(props: {
                 <StopSlider
                     compact
                     title={props.title}
-                    leadingIcon={<Ionicons name="shield-checkmark-outline" size={20} color="#5856D6" />}
+                    leadingIcon={<SettingsRowIcon name="shield-checkmark-outline" tone="accent" />}
                     valueLabel={activeMode?.name ?? ''}
                     description={activeMode?.description}
                     stepLabels={props.scale.map((mode) => getPermissionModeShortLabel(mode) ?? mode.name)}
@@ -287,7 +288,7 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
             <Item
                 key={`${agent}-${config.field}`}
                 title={config.title}
-                icon={<Ionicons name={config.icon} size={29} color="#5856D6" />}
+                icon={<SettingsRowIcon name={config.icon} />}
                 rightElement={
                     <SettingsSelect
                         value={selected}
@@ -310,7 +311,7 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                         <Item
                             title={t('localFeatures.noMachines')}
                             subtitle={t('localFeatures.connectMachine')}
-                            icon={<Ionicons name="desktop-outline" size={29} color={theme.colors.textSecondary} />}
+                            icon={<SettingsRowIcon name="desktop-outline" />}
                             disabled
                             showChevron={false}
                         />
@@ -329,15 +330,7 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                                 key={choice.id}
                                 title={choice.name}
                                 subtitle={subtitle}
-                                icon={
-                                    <Ionicons
-                                        name="desktop-outline"
-                                        size={29}
-                                        color={choice.online
-                                            ? theme.colors.status.connected
-                                            : theme.colors.status.disconnected}
-                                    />
-                                }
+                                icon={<SettingsRowIcon name="desktop-outline" tone={choice.online ? 'success' : 'neutral'} />}
                                 style={{ opacity: choice.online ? 1 : 0.5 }}
                                 onPress={targetMachine
                                     ? () => {
@@ -359,14 +352,14 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                     <Item
                         title={isZh ? '自定义 CLI 引擎插件' : 'Custom CLI Agent Engines'}
                         subtitle={isZh ? '接入 Qwen Code / Kimi CLI / OpenCode / Gemini CLI 或任意终端 Agent' : 'Plug in Qwen Code, Kimi CLI, OpenCode, Gemini CLI, or custom CLI agents'}
-                        icon={<Ionicons name="extension-puzzle-outline" size={26} color="#2563EB" />}
+                        icon={<SettingsRowIcon name="extension-puzzle-outline" tone="accent" />}
                         onPress={openCustomCliEnginesDialog}
                     />
                     {canManageBotTriggers && (
                         <Item
                             title={isZh ? '外部事件触发器（Webhook / 机器人）' : 'External Event Bot Triggers'}
                             subtitle={isZh ? '钉钉 / 云效 / GitHub 事件自动拉起 Worktree 与 Agent 会话' : 'DingTalk / Yunxiao / GitHub webhooks auto-spawn Worktree + Agent sessions'}
-                            icon={<Ionicons name="git-network-outline" size={26} color="#D97706" />}
+                            icon={<SettingsRowIcon name="git-network-outline" tone="warning" />}
                             onPress={openBotTriggersDialog}
                         />
                     )}
@@ -378,7 +371,7 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                     <Item
                         title={t('localFeatures.clearOverrides')}
                         subtitle={t('localFeatures.clearDescription')}
-                        icon={<Ionicons name="refresh-outline" size={29} color="#FF9500" />}
+                        icon={<SettingsRowIcon name="refresh-outline" tone="neutral" />}
                         onPress={() => { setAgentDefaultOverrides({}); }}
                         disabled={Object.keys(agentDefaultOverrides).length === 0}
                         showChevron={false}

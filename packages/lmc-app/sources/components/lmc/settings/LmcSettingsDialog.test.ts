@@ -266,11 +266,19 @@ vi.mock('@/sync/apiAccounts', () => ({
     getSharing: getSharingMock,
     putSharing: putSharingMock,
     getOnboardingDefaults: vi.fn().mockResolvedValue(null),
+    putOnboardingDefaults: vi.fn().mockResolvedValue(null),
+    putMemberNote: vi.fn().mockResolvedValue({ accountId: 'u-1', adminNote: null }),
     updateOnboardingDefaults: vi.fn().mockResolvedValue(null),
+    fetchMachineRoles: vi.fn().mockResolvedValue({ roles: {} }),
+    updateMachineRole: vi.fn().mockResolvedValue({ machineId: 'm-1', role: 'work' }),
+    fetchPortableSshProfile: vi.fn().mockResolvedValue({ profile: null, hosts: [] }),
     fetchSharedMachines: vi.fn().mockResolvedValue({ machines: [] }),
     fetchMachineLanSshStatus: vi.fn().mockResolvedValue({ publicKey: '', devices: [] }),
     testAndSaveMachineLanSsh: vi.fn().mockResolvedValue({ ok: true, devices: [] }),
     removeMachineLanSsh: vi.fn().mockResolvedValue({ devices: [] }),
+    installMachineLanCompanion: vi.fn().mockResolvedValue({ ok: true, devices: [] }),
+    checkMachineLanCompanionStatus: vi.fn().mockResolvedValue({ ok: true, installed: false, online: false, devices: [] }),
+    uninstallMachineLanCompanion: vi.fn().mockResolvedValue({ ok: true, removed: true, devices: [] }),
 }));
 vi.mock('@/text', () => ({
     SUPPORTED_LANGUAGES: {

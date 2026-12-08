@@ -5,10 +5,12 @@ import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import {
     checkMachineLanCompanionStatus,
     fetchMachineLanSshStatus,
+    fetchPortableSshProfile,
     fetchSharedMachines,
     installMachineLanCompanion,
     removeMachineLanSsh,
@@ -16,15 +18,29 @@ import {
     uninstallMachineLanCompanion,
     type LanSshDeviceEntry,
     type LanSshDeviceOs,
+    type MachineDeviceRole,
     type MachineLanSshStatus,
+    type PortableSshHostSummary,
+    type PortableSshProfile,
     type SharedMachineSummary,
 } from '@/sync/apiAccounts';
 import { useAllMachines } from '@/sync/storage';
 import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from '@/utils/lmc/lanSshScript';
-import { lmcSurfaceBorder } from './elevation';
-import { lmcColors } from './lmcColors';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
+import {
+    SettingsBadge,
+    SettingsBanner,
+    SettingsButton,
+    SettingsCard,
+    SettingsRowIcon,
+    SettingsSegmentedControl,
+    formatMachineRoleLabel,
+    isPortableRole,
+    machineRoleTone,
+    useSettingsTokens,
+} from './settings/settingsPrimitives';
 import { UtilityDialog } from './UtilityDialog';
 
 interface HostOption {
@@ -33,6 +49,9 @@ interface HostOption {
     platform: string;
     active: boolean;
     shared: boolean;
+    deviceRole: MachineDeviceRole;
+    portable: boolean;
+    synced: boolean;
 }
 
 interface LanSshDraftRow {
@@ -81,19 +100,31 @@ function makeDraftRow(alias: string, os: LanSshDeviceOs): LanSshDraftRow {
     };
 }
 
+function osIconName(os: LanSshDeviceOs): keyof typeof Ionicons.glyphMap {
+    if (os === 'windows') return 'desktop-outline';
+    if (os === 'macos') return 'laptop-outline';
+    return 'terminal-outline';
+}
+
 export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
-    const { brandInk } = lmcColors(theme);
+    const tokens = useSettingsTokens();
     const locale = getDateLocale();
     const zh = isChineseLanguage(getCurrentLanguage());
     const ownedMachines = useAllMachines({ includeOffline: true });
 
+    const [portableProfile, setPortableProfile] = React.useState<PortableSshProfile | null>(null);
+    const [portableHosts, setPortableHosts] = React.useState<PortableSshHostSummary[] | null>(null);
     const [sharedMachines, setSharedMachines] = React.useState<SharedMachineSummary[]>([]);
     const [loadingHosts, setLoadingHosts] = React.useState(true);
     const [selectedHostId, setSelectedHostId] = React.useState<string>('');
     const [sshStatus, setSshStatus] = React.useState<MachineLanSshStatus | null>(null);
     const [loadingStatus, setLoadingStatus] = React.useState(false);
     const [statusError, setStatusError] = React.useState('');
+
+    const [addSectionOpen, setAddSectionOpen] = React.useState(true);
+    const autoCollapseDoneRef = React.useRef(false);
+    const [showKeyText, setShowKeyText] = React.useState(false);
 
     const [targetOs, setTargetOs] = React.useState<LanSshDeviceOs>('windows');
     const targetOsRef = React.useRef<LanSshDeviceOs>(targetOs);
@@ -104,7 +135,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
     const [drafts, setDrafts] = React.useState<LanSshDraftRow[]>(() => [makeDraftRow('my-pc', 'windows')]);
     const scrollRef = React.useRef<ScrollView | null>(null);
-    const step3YRef = React.useRef<number>(0);
+    const addSectionYRef = React.useRef<number>(0);
 
     const [testing, setTesting] = React.useState(false);
     const [removingAlias, setRemovingAlias] = React.useState<string | null>(null);
@@ -122,54 +153,140 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         detail?: string;
     } | null>(null);
 
+    const syncDraftAliases = React.useCallback((devices: LanSshDeviceEntry[] | undefined) => {
+        setDrafts((prev) => {
+            const used = new Set((devices ?? []).map((d) => d.alias.trim().toLowerCase()));
+            if (prev.length === 0) {
+                return [makeDraftRow(suggestNextLanAlias(devices), targetOsRef.current)];
+            }
+            const assigned: string[] = [];
+            return prev.map((row) => {
+                const lower = row.alias.trim().toLowerCase();
+                if (!lower || used.has(lower) || assigned.includes(lower)) {
+                    const nextAlias = suggestNextLanAlias(devices, assigned);
+                    assigned.push(nextAlias.toLowerCase());
+                    return { ...row, alias: nextAlias };
+                }
+                assigned.push(lower);
+                return row;
+            });
+        });
+    }, []);
+
+    const refreshPortableProfile = React.useCallback(async () => {
+        try {
+            const res = await fetchPortableSshProfile();
+            setPortableProfile(res.profile);
+            setPortableHosts(res.hosts);
+            if (res.profile) {
+                syncDraftAliases(res.profile.devices);
+                if (!autoCollapseDoneRef.current) {
+                    autoCollapseDoneRef.current = true;
+                    if (res.profile.devices.length > 0) {
+                        setAddSectionOpen(false);
+                    }
+                }
+            }
+            return res;
+        } catch {
+            return null;
+        }
+    }, [syncDraftAliases]);
+
     React.useEffect(() => {
         let active = true;
         setLoadingHosts(true);
-        void fetchSharedMachines()
-            .then((res) => {
-                if (active) setSharedMachines(res.machines.filter((m) => m.canExecute));
+        void Promise.all([
+            refreshPortableProfile(),
+            fetchSharedMachines().catch(() => null),
+        ])
+            .then(([, sharedRes]) => {
+                if (active && sharedRes) {
+                    setSharedMachines(sharedRes.machines.filter((m) => m.canExecute));
+                }
             })
-            .catch(() => {})
             .finally(() => {
                 if (active) setLoadingHosts(false);
             });
         return () => {
             active = false;
         };
-    }, []);
+    }, [refreshPortableProfile]);
 
     const hostOptions = React.useMemo<HostOption[]>(() => {
         const byId = new Map<string, HostOption>();
+        if (portableHosts && portableHosts.length > 0) {
+            for (const h of portableHosts) {
+                byId.set(h.id, {
+                    id: h.id,
+                    label: h.label,
+                    platform: h.platform,
+                    active: h.active,
+                    shared: h.shared,
+                    deviceRole: h.deviceRole,
+                    portable: h.portable,
+                    synced: h.synced,
+                });
+            }
+        }
         for (const m of ownedMachines) {
-            byId.set(m.id, {
-                id: m.id,
-                label: machineDisplayName(m, m.id),
-                platform: m.metadata?.platform ?? '',
-                active: Boolean(m.active),
-                shared: false,
-            });
+            if (!byId.has(m.id)) {
+                byId.set(m.id, {
+                    id: m.id,
+                    label: machineDisplayName(m, m.id),
+                    platform: m.metadata?.platform ?? '',
+                    active: Boolean(m.active),
+                    shared: false,
+                    deviceRole: 'personal',
+                    portable: false,
+                    synced: false,
+                });
+            }
         }
         for (const sm of sharedMachines) {
             if (!byId.has(sm.id)) {
+                const role: MachineDeviceRole = sm.deviceRole ?? 'shared';
                 byId.set(sm.id, {
                     id: sm.id,
                     label: sm.displayName || sm.name || sm.host || sm.id,
                     platform: sm.platform || '',
                     active: Boolean(sm.active),
                     shared: true,
+                    deviceRole: role,
+                    portable: isPortableRole(role),
+                    synced: false,
                 });
             }
         }
-        return Array.from(byId.values()).sort((a, b) => Number(b.active) - Number(a.active) || a.label.localeCompare(b.label));
-    }, [ownedMachines, sharedMachines]);
+        return Array.from(byId.values()).sort((a, b) =>
+            Number(b.portable && b.active) - Number(a.portable && a.active)
+            || Number(b.portable) - Number(a.portable)
+            || Number(b.active) - Number(a.active)
+            || a.label.localeCompare(b.label),
+        );
+    }, [ownedMachines, portableHosts, sharedMachines]);
+
+    const portableHostOptions = React.useMemo(
+        () => hostOptions.filter((h) => h.portable),
+        [hostOptions],
+    );
 
     React.useEffect(() => {
         if (hostOptions.length === 0) return;
         if (!selectedHostId || !hostOptions.some((h) => h.id === selectedHostId)) {
-            const firstOnline = hostOptions.find((h) => h.active) ?? hostOptions[0];
-            setSelectedHostId(firstOnline.id);
+            const preferred = hostOptions.find((h) => h.portable && h.active)
+                ?? hostOptions.find((h) => h.active)
+                ?? hostOptions[0];
+            setSelectedHostId(preferred.id);
         }
     }, [hostOptions, selectedHostId]);
+
+    const selectedHost = React.useMemo(
+        () => hostOptions.find((h) => h.id === selectedHostId) ?? null,
+        [hostOptions, selectedHostId],
+    );
+
+    const isPortableView = Boolean(selectedHost?.portable || (!selectedHost && portableHostOptions.length > 0));
 
     const loadSeqRef = React.useRef(0);
     const loadHostSshStatus = React.useCallback(async (machineId: string) => {
@@ -182,23 +299,16 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             const data = await fetchMachineLanSshStatus(machineId);
             if (seq !== loadSeqRef.current) return;
             setSshStatus(data);
-            setDrafts((prev) => {
-                const used = new Set((data.devices ?? []).map((d) => d.alias.trim().toLowerCase()));
-                if (prev.length === 0) {
-                    return [makeDraftRow(suggestNextLanAlias(data.devices), targetOsRef.current)];
+            syncDraftAliases(data.devices);
+            if (!autoCollapseDoneRef.current) {
+                autoCollapseDoneRef.current = true;
+                if (data.devices.length > 0) {
+                    setAddSectionOpen(false);
                 }
-                const assigned: string[] = [];
-                return prev.map((row) => {
-                    const lower = row.alias.trim().toLowerCase();
-                    if (!lower || used.has(lower) || assigned.includes(lower)) {
-                        const nextAlias = suggestNextLanAlias(data.devices, assigned);
-                        assigned.push(nextAlias.toLowerCase());
-                        return { ...row, alias: nextAlias };
-                    }
-                    assigned.push(lower);
-                    return row;
-                });
-            });
+            }
+            if (typeof data.portableVersion === 'number') {
+                void refreshPortableProfile();
+            }
         } catch (err) {
             if (seq !== loadSeqRef.current) return;
             setSshStatus(null);
@@ -208,21 +318,53 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 setLoadingStatus(false);
             }
         }
-    }, []);
+    }, [refreshPortableProfile, syncDraftAliases]);
 
     React.useEffect(() => {
-        if (selectedHostId) {
-            void loadHostSshStatus(selectedHostId);
+        if (!selectedHostId) return;
+        // If this is a portable host and we already have the canonical portable profile
+        // synced onto it, avoid redundant blocking spinner; otherwise hydrate/sync host.
+        if (selectedHost?.portable && portableProfile && selectedHost.synced) {
+            setStatusError('');
+            return;
         }
-    }, [selectedHostId, loadHostSshStatus]);
+        if (selectedHost && !selectedHost.active && portableProfile && selectedHost.portable) {
+            setStatusError('');
+            return;
+        }
+        void loadHostSshStatus(selectedHostId);
+    }, [selectedHostId, selectedHost?.portable, selectedHost?.synced, selectedHost?.active, Boolean(portableProfile), loadHostSshStatus]);
+
+    const activePublicKey = isPortableView
+        ? (portableProfile?.publicKey || sshStatus?.publicKey || '')
+        : (sshStatus?.publicKey || '');
+    const activeFingerprint = isPortableView
+        ? (portableProfile?.fingerprint || sshStatus?.fingerprint || '')
+        : (sshStatus?.fingerprint || '');
+    const activeDevices: LanSshDeviceEntry[] = React.useMemo(() => {
+        if (isPortableView) {
+            if (portableProfile && portableProfile.devices.length > 0) return portableProfile.devices;
+            if (sshStatus && sshStatus.devices.length > 0) return sshStatus.devices;
+            return portableProfile?.devices ?? sshStatus?.devices ?? [];
+        }
+        return sshStatus?.devices ?? [];
+    }, [isPortableView, portableProfile, sshStatus]);
+
+    const applyUpdatedDevices = React.useCallback((nextDevices: LanSshDeviceEntry[]) => {
+        setSshStatus((prev) => (prev ? { ...prev, devices: nextDevices } : prev));
+        if (isPortableView) {
+            setPortableProfile((prev) => (prev ? { ...prev, devices: nextDevices } : prev));
+            void refreshPortableProfile();
+        }
+    }, [isPortableView, refreshPortableProfile]);
 
     const setupScript = React.useMemo(
-        () => buildLanSshSetupScript(sshStatus?.publicKey ?? '', targetOs),
-        [sshStatus?.publicKey, targetOs],
+        () => buildLanSshSetupScript(activePublicKey, targetOs),
+        [activePublicKey, targetOs],
     );
     const windowsCmdOneLiner = React.useMemo(
-        () => (targetOs === 'windows' ? buildLanSshWindowsCmdCommand(sshStatus?.publicKey ?? '') : ''),
-        [sshStatus?.publicKey, targetOs],
+        () => (targetOs === 'windows' ? buildLanSshWindowsCmdCommand(activePublicKey) : ''),
+        [activePublicKey, targetOs],
     );
 
     const handleCopy = async (text: string, kind: 'key' | 'script' | 'cmd') => {
@@ -246,10 +388,11 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
     const handleAddDraftRow = React.useCallback((fromSavedHeader = false) => {
         setTestFeedback(null);
+        setAddSectionOpen(true);
         setDrafts((prev) => {
             if (
                 fromSavedHeader
-                && (sshStatus?.devices?.length ?? 0) > 0
+                && activeDevices.length > 0
                 && prev.length === 1
                 && !prev[0].host.trim()
                 && !prev[0].username.trim()
@@ -258,15 +401,17 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             }
             if (prev.length >= MAX_DRAFT_ROWS) return prev;
             const nextAlias = suggestNextLanAlias(
-                sshStatus?.devices,
+                activeDevices,
                 prev.map((d) => d.alias),
             );
             return [...prev, makeDraftRow(nextAlias, targetOs)];
         });
         if (fromSavedHeader && scrollRef.current) {
-            scrollRef.current.scrollTo({ y: Math.max(0, step3YRef.current - 12), animated: true });
+            setTimeout(() => {
+                scrollRef.current?.scrollTo({ y: Math.max(0, addSectionYRef.current - 12), animated: true });
+            }, 60);
         }
-    }, [sshStatus?.devices, targetOs]);
+    }, [activeDevices, targetOs]);
 
     const handleUpdateDraft = React.useCallback((id: string, patch: Partial<LanSshDraftRow>) => {
         setDrafts((prev) => prev.map((row) => (
@@ -292,7 +437,6 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     }) => {
         if (!selectedHostId || testing) return;
 
-        // Single-device retest from saved list
         if (override) {
             setTesting(true);
             setTestFeedback(null);
@@ -305,15 +449,18 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                     os: override.os,
                 });
                 if (Array.isArray(res.devices)) {
-                    setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+                    applyUpdatedDevices(res.devices);
                 }
                 if (res.ok) {
+                    const syncNote = isPortableView && (res.syncedHostIds?.length ?? 0) > 1
+                        ? (zh ? ` · 已自动同步至 ${res.syncedHostIds!.length} 台工作/共用机` : ` · synced to ${res.syncedHostIds!.length} hosts`)
+                        : '';
                     setTestFeedback({
                         ok: true,
-                        message: t('lmc.lanSsh.testSuccess', {
+                        message: `${t('lmc.lanSsh.testSuccess', {
                             alias: override.alias.trim(),
                             latency: String(res.latencyMs ?? 0),
-                        }),
+                        })}${syncNote}`,
                     });
                 } else {
                     setTestFeedback({
@@ -333,7 +480,6 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             return;
         }
 
-        // Validate all draft rows before sending sequential requests
         const seenAliases = new Set<string>();
         let hasValidationError = false;
         const validatedRows = drafts.map((row) => {
@@ -356,7 +502,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 return {
                     ...row,
                     status: 'error' as const,
-                    feedback: zh ? `设备别名「${nextAlias}」与上方重复，请使用不同别名` : `Duplicate alias "${nextAlias}". Use a distinct alias per machine.`,
+                    feedback: zh ? `设备别名「${nextAlias}」与上方重复，请使用不同别名` : `Duplicate alias "${nextAlias}".`,
                     detail: undefined,
                 };
             }
@@ -377,10 +523,11 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
         setTesting(true);
         setTestFeedback(null);
-        let latestDevices: LanSshDeviceEntry[] = sshStatus?.devices ?? [];
+        let latestDevices: LanSshDeviceEntry[] = activeDevices;
         const savedAliases: string[] = [];
         const remainingRows: LanSshDraftRow[] = [];
         let lastSuccessLatency = 0;
+        let syncedCount = 0;
 
         try {
             for (const row of validatedRows) {
@@ -395,7 +542,10 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                     });
                     if (Array.isArray(res.devices)) {
                         latestDevices = res.devices;
-                        setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+                        applyUpdatedDevices(res.devices);
+                    }
+                    if (typeof res.syncedHostIds?.length === 'number') {
+                        syncedCount = Math.max(syncedCount, res.syncedHostIds.length);
                     }
                     if (res.ok) {
                         savedAliases.push(row.alias);
@@ -419,11 +569,14 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
             if (remainingRows.length === 0) {
                 setDrafts([makeDraftRow(suggestNextLanAlias(latestDevices), targetOs)]);
+                const syncSuffix = isPortableView && syncedCount > 1
+                    ? (zh ? `，并已自动同步至 ${syncedCount} 台工作/共用机` : `, auto-synced across ${syncedCount} Work/Shared hosts`)
+                    : '';
                 const baseSuccessMsg = savedAliases.length === 1
-                    ? t('lmc.lanSsh.testSuccess', { alias: savedAliases[0], latency: String(lastSuccessLatency) })
+                    ? `${t('lmc.lanSsh.testSuccess', { alias: savedAliases[0], latency: String(lastSuccessLatency) })}${syncSuffix}`
                     : (zh
-                        ? `已成功连通并保存 ${savedAliases.length} 台设备（${savedAliases.map((a) => `ssh ${a}`).join('、')}），下方可继续添加更多机器。`
-                        : `Verified and saved ${savedAliases.length} machines (${savedAliases.map((a) => `ssh ${a}`).join(', ')}).`);
+                        ? `已成功连通并保存 ${savedAliases.length} 台设备（${savedAliases.map((a) => `ssh ${a}`).join('、')}）${syncSuffix}。`
+                        : `Verified and saved ${savedAliases.length} machines (${savedAliases.map((a) => `ssh ${a}`).join(', ')})${syncSuffix}.`);
                 if (autoInstallCompanion && savedAliases.length > 0) {
                     const installedOk: string[] = [];
                     const installedFail: string[] = [];
@@ -437,7 +590,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                             });
                             if (Array.isArray(cRes.devices)) {
                                 latestDevices = cRes.devices;
-                                setSshStatus((prev) => (prev ? { ...prev, devices: cRes.devices } : prev));
+                                applyUpdatedDevices(cRes.devices);
                             }
                             if (cRes.ok) {
                                 installedOk.push(savedAlias);
@@ -455,36 +608,30 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                         setTestFeedback({
                             ok: true,
                             message: zh
-                                ? `${baseSuccessMsg} 已同步一键安装并验证客户机增强组件（Yulor Companion），现可直接进行本机文件读写、本地预览与桌面协作。`
-                                : `${baseSuccessMsg} Yulor Companion installed and verified automatically.`,
+                                ? `${baseSuccessMsg} 已一键安装并验证 Yulor Companion，可直接进行文件读写、本地预览与桌面协作。`
+                                : `${baseSuccessMsg} Yulor Companion installed and verified.`,
                         });
                     } else {
                         setTestFeedback({
                             ok: false,
                             message: zh
-                                ? `SSH 已保存，但部分增强组件自动安装未完成（成功 ${installedOk.length} 台，失败：${installedFail.join('；')}）。可稍后在下方设备卡片中重新点击一键安装。`
-                                : `SSH saved, but Companion auto-install had issues (${installedFail.join('; ')}). You can retry from the saved device card below.`,
+                                ? `SSH 已保存，但增强组件安装未全部完成（成功 ${installedOk.length} 台，失败：${installedFail.join('；')}）。`
+                                : `SSH saved, but Companion install failed (${installedFail.join('; ')}).`,
                             detail: firstFailDetail,
                         });
                     }
                 } else {
-                    setTestFeedback({
-                        ok: true,
-                        message: baseSuccessMsg,
-                    });
+                    setTestFeedback({ ok: true, message: baseSuccessMsg });
                 }
             } else {
                 setDrafts(remainingRows);
                 const firstErr = remainingRows[0];
-                const singleFailureSuffix = remainingRows.length === 1 && firstErr.feedback
-                    ? (zh ? `：${firstErr.feedback}` : `: ${firstErr.feedback}`)
-                    : '';
                 setTestFeedback({
                     ok: false,
                     message: savedAliases.length > 0
                         ? (zh
-                            ? `已保存 ${savedAliases.length} 台（${savedAliases.join('、')}），另有 ${remainingRows.length} 台连通失败${singleFailureSuffix || '，请核对后重试。'}`
-                            : `Saved ${savedAliases.length} (${savedAliases.join(', ')}); ${remainingRows.length} failed${singleFailureSuffix || ' — check highlighted row(s).'}`)
+                            ? `已保存 ${savedAliases.length} 台，另有 ${remainingRows.length} 台连通失败${remainingRows.length === 1 && firstErr.feedback ? `：${firstErr.feedback}` : ''}`
+                            : `Saved ${savedAliases.length}; ${remainingRows.length} failed.`)
                         : (firstErr.feedback || t('lmc.lanSsh.testFailed')),
                     detail: remainingRows.length === 1 ? firstErr.detail : undefined,
                 });
@@ -504,7 +651,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 allowBrowser: true,
             });
             if (Array.isArray(res.devices)) {
-                setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+                applyUpdatedDevices(res.devices);
             }
             if (res.ok) {
                 const portStr = res.device?.companion?.port ? `:${res.device.companion.port}` : '';
@@ -512,8 +659,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                     alias: device.alias,
                     ok: true,
                     message: zh
-                        ? `增强组件已通过 SSH 一键安装并连通（${device.alias}${portStr}，${res.latencyMs}ms）。会话仍运行在宿主机，客户机零 AI 凭证。`
-                        : `Yulor Companion installed & verified over SSH (${device.alias}${portStr}, ${res.latencyMs}ms). Session stays on host with zero AI credentials on PC.`,
+                        ? `增强组件已通过 SSH 一键安装并连通（${device.alias}${portStr}，${res.latencyMs}ms）。`
+                        : `Yulor Companion installed & verified (${device.alias}${portStr}, ${res.latencyMs}ms).`,
                 });
             } else {
                 setCompanionFeedback({
@@ -541,22 +688,19 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         try {
             const res = await checkMachineLanCompanionStatus(selectedHostId, device.alias);
             if (Array.isArray(res.devices)) {
-                setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+                applyUpdatedDevices(res.devices);
             }
             if (res.ok && res.online) {
                 const verStr = res.device?.companion?.version ?? '1.1.0';
                 const transportHint = res.device?.companion?.transport === 'ssh_tunnel'
                     ? (zh ? '加密 SSH 隧道' : 'SSH tunnel')
                     : (zh ? '局域网直连' : 'direct');
-                const upgradeHint = res.updateAvailable && res.latestVersion
-                    ? (zh ? ` · 可点「更新组件」升级至 v${res.latestVersion}` : ` · update available: v${res.latestVersion}`)
-                    : '';
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: true,
                     message: zh
-                        ? `增强组件在线（v${verStr} · ${transportHint}，延迟 ${res.latencyMs}ms，桌面协作：${res.device?.companion?.desktopAvailable ? '可用' : '受限'}）${upgradeHint}`
-                        : `Companion online (v${verStr} · ${transportHint}, ${res.latencyMs}ms, desktop: ${res.device?.companion?.desktopAvailable ? 'ready' : 'limited'})${upgradeHint}`,
+                        ? `增强组件在线（v${verStr} · ${transportHint}，${res.latencyMs}ms，桌面协作：${res.device?.companion?.desktopAvailable ? '可用' : '受限'}）`
+                        : `Companion online (v${verStr} · ${transportHint}, ${res.latencyMs}ms)`,
                 });
             } else if (res.paused) {
                 setCompanionFeedback({
@@ -568,7 +712,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: false,
-                    message: res.error || (zh ? '未能连通客户机增强组件，可点击「重新安装」或检查客户机是否开机在线。' : 'Companion is unreachable.'),
+                    message: res.error || (zh ? '未能连通客户机增强组件，可点击「更新」重新部署。' : 'Companion is unreachable.'),
                 });
             }
         } catch (err) {
@@ -601,13 +745,13 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         try {
             const res = await uninstallMachineLanCompanion(selectedHostId, device.alias);
             if (Array.isArray(res.devices)) {
-                setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+                applyUpdatedDevices(res.devices);
             }
             setCompanionFeedback({
                 alias: device.alias,
                 ok: res.ok,
                 message: res.ok
-                    ? (zh ? `已卸载「${device.alias}」上的增强组件，恢复为纯 SSH 模式。` : `Uninstalled Companion on "${device.alias}"; SSH-only mode remains active.`)
+                    ? (zh ? `已卸载「${device.alias}」上的增强组件，恢复为纯 SSH 模式。` : `Uninstalled Companion on "${device.alias}".`)
                     : (res.error || (zh ? '卸载失败' : 'Uninstall failed')),
                 detail: res.detail,
             });
@@ -637,7 +781,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         setRemovingAlias(device.alias);
         try {
             const res = await removeMachineLanSsh(selectedHostId, device.alias);
-            setSshStatus((prev) => (prev ? { ...prev, devices: res.devices } : prev));
+            applyUpdatedDevices(res.devices);
             setTestFeedback(null);
         } catch (err) {
             setTestFeedback({
@@ -649,19 +793,16 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         }
     };
 
-    const cardStyle = {
-        backgroundColor: theme.colors.surface,
-        borderRadius: 12,
-        ...lmcSurfaceBorder(theme),
-        padding: 14,
-        gap: 10,
-    } as const;
+    const monoFont = Platform.select({
+        web: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        default: 'Menlo',
+    });
 
     const inputStyle = {
-        backgroundColor: theme.colors.surfaceHigh,
-        borderRadius: 8,
+        backgroundColor: tokens.inputBg,
+        borderRadius: tokens.radius.control,
         borderWidth: 1,
-        borderColor: theme.colors.divider,
+        borderColor: tokens.borderStrong,
         color: theme.colors.text,
         paddingHorizontal: 10,
         paddingVertical: 8,
@@ -669,906 +810,662 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     } as const;
 
     const codeBlockStyle = {
-        backgroundColor: theme.colors.surfaceHigh,
-        borderRadius: 8,
+        backgroundColor: tokens.codeBg,
+        borderRadius: tokens.radius.control,
         borderWidth: 1,
-        borderColor: theme.colors.divider,
+        borderColor: tokens.border,
         padding: 10,
-        fontFamily: Platform.select({ web: 'ui-monospace, SFMono-Regular, Menlo, monospace', default: 'Menlo' }),
+        fontFamily: monoFont,
         fontSize: 12,
         lineHeight: 18,
         color: theme.colors.text,
     } as const;
 
-    const renderStepBadge = (num: number, title: string) => (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <View
-                style={{
-                    width: 22,
-                    height: 22,
-                    borderRadius: 11,
-                    backgroundColor: brandInk,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                }}
-            >
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>{num}</Text>
-            </View>
-            <Text style={{ fontSize: 14, fontWeight: '600', color: theme.colors.text, flex: 1 }}>
-                {title}
-            </Text>
-        </View>
-    );
+    const osOptions = React.useMemo(() => ([
+        { value: 'windows' as const, label: 'Windows', icon: 'desktop-outline' as const },
+        { value: 'macos' as const, label: 'macOS', icon: 'laptop-outline' as const },
+        { value: 'linux' as const, label: 'Linux', icon: 'terminal-outline' as const },
+    ]), []);
 
-    const monoFont = Platform.select({
-        web: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-        default: 'Menlo',
-    });
+    const hasIdentity = Boolean(activePublicKey);
 
     return (
         <UtilityDialog
             title={t('lmc.lanSsh.title')}
             onClose={onClose}
-            maxWidth={720}
+            maxWidth={740}
         >
             <ScrollView
                 ref={scrollRef}
                 style={{ flex: 1 }}
-                contentContainerStyle={{ padding: 16, gap: 14 }}
+                contentContainerStyle={{ padding: 18, gap: 16 }}
                 showsVerticalScrollIndicator
             >
-                <Text style={{ fontSize: 13, lineHeight: 19, color: theme.colors.textSecondary }}>
-                    {t('lmc.lanSsh.subtitle')}
-                </Text>
-                {/* Security explanation banner */}
-                <View
-                    style={{
-                        flexDirection: 'row',
-                        alignItems: 'flex-start',
-                        gap: 8,
-                        padding: 10,
-                        borderRadius: 10,
-                        backgroundColor: theme.colors.surfaceHigh,
-                        borderWidth: 1,
-                        borderColor: theme.colors.divider,
-                    }}
-                >
-                    <Ionicons name="shield-checkmark-outline" size={16} color={brandInk} style={{ marginTop: 2 }} />
-                    <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
-                        {t('lmc.lanSsh.securityNote')}
-                    </Text>
-                </View>
+                {/* 1. Account-level Portable SSH Identity & Synced Hosts Card */}
+                <SettingsCard testID="lan-ssh-identity-card" style={{ gap: 12 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 200 }}>
+                            <SettingsRowIcon name="key-outline" tone="accent" />
+                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                    <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {isPortableView
+                                            ? (zh ? '账号通用免密身份' : 'Universal Account SSH Identity')
+                                            : (zh ? '当前宿主机免密身份' : 'Host SSH Identity')}
+                                    </Text>
+                                    {isPortableView ? (
+                                        <SettingsBadge
+                                            label={zh ? '工作/共用机自动通用' : 'Auto-synced across Work/Shared'}
+                                            tone="success"
+                                            icon="sync-outline"
+                                        />
+                                    ) : (
+                                        <SettingsBadge
+                                            label={zh ? '个人机 · 仅本机' : 'Personal · local only'}
+                                            tone="neutral"
+                                        />
+                                    )}
+                                </View>
+                                <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                    {isPortableView
+                                        ? (zh
+                                            ? '一次绑定即可在所有工作机 / 共用机间自动复用，切换分配宿主机无需重新配置；客户机零 AI 凭证。'
+                                            : 'Bind once and reuse across every Work & Shared host automatically. Zero AI credentials on your PC.')
+                                        : t('lmc.lanSsh.securityNote')}
+                                </Text>
+                            </View>
+                        </View>
+                        {hasIdentity && (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <SettingsButton
+                                    size="sm"
+                                    variant="secondary"
+                                    icon={copiedKey ? 'checkmark-outline' : 'copy-outline'}
+                                    label={copiedKey ? t('common.copied') : t('lmc.lanSsh.copyPublicKey')}
+                                    onPress={() => void handleCopy(activePublicKey, 'key')}
+                                />
+                            </View>
+                        )}
+                    </View>
 
-                {/* Step 1: Select Host & Copy Dedicated Public Key */}
-                <View style={cardStyle}>
-                    {renderStepBadge(1, t('lmc.lanSsh.step1Title'))}
+                    {/* Host chips strip (click to select verification host; shows role + sync badge) */}
                     {loadingHosts && hostOptions.length === 0 ? (
-                        <View style={{ paddingVertical: 12, alignItems: 'center' }}>
-                            <ActivityIndicator size="small" color={brandInk} />
+                        <View style={{ paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <ActivityIndicator size="small" color={tokens.accentInk} />
+                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>{t('common.loading')}</Text>
                         </View>
                     ) : hostOptions.length === 0 ? (
-                        <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
-                            {t('lmc.lanSsh.noHosts')}
-                        </Text>
+                        <SettingsBanner
+                            tone="neutral"
+                            icon="desktop-outline"
+                            message={t('lmc.lanSsh.noHosts')}
+                        />
                     ) : (
-                        <>
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={{ gap: 6 }}>
+                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh ? '验证与同步宿主机（点选切换测试出口）' : 'Synced & Verification Hosts'}
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                                 {hostOptions.map((host) => {
                                     const selected = host.id === selectedHostId;
                                     return (
                                         <Pressable
                                             key={host.id}
+                                            testID={`lan-ssh-host-${host.id}`}
                                             onPress={() => setSelectedHostId(host.id)}
                                             style={{
                                                 flexDirection: 'row',
                                                 alignItems: 'center',
                                                 gap: 6,
                                                 paddingHorizontal: 10,
-                                                paddingVertical: 6,
-                                                borderRadius: 8,
+                                                paddingVertical: 5,
+                                                borderRadius: tokens.radius.control,
                                                 borderWidth: 1,
-                                                borderColor: selected ? brandInk : theme.colors.divider,
-                                                backgroundColor: selected ? `${brandInk}18` : theme.colors.surfaceHigh,
+                                                borderColor: selected ? tokens.tones.accent.border : tokens.border,
+                                                backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg,
                                             }}
                                         >
                                             <View
                                                 style={{
-                                                    width: 7,
-                                                    height: 7,
-                                                    borderRadius: 4,
-                                                    backgroundColor: host.active ? '#22C55E' : theme.colors.textSecondary,
+                                                    width: 6,
+                                                    height: 6,
+                                                    borderRadius: 3,
+                                                    backgroundColor: host.active ? tokens.tones.success.fg : theme.colors.textSecondary,
                                                 }}
                                             />
                                             <Text
                                                 style={{
-                                                    fontSize: 13,
-                                                    fontWeight: selected ? '600' : '500',
-                                                    color: selected ? brandInk : theme.colors.text,
+                                                    fontSize: 12.5,
+                                                    color: selected ? tokens.accentInk : theme.colors.text,
+                                                    ...Typography.default(selected ? 'semiBold' : 'regular'),
                                                 }}
                                             >
                                                 {host.label}
                                             </Text>
-                                        </Pressable>
-                                    );
-                                })}
-                            </View>
-
-                            {loadingStatus ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 }}>
-                                    <ActivityIndicator size="small" color={brandInk} />
-                                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
-                                        {t('lmc.lanSsh.loadingKey')}
-                                    </Text>
-                                </View>
-                            ) : statusError ? (
-                                <View
-                                    style={{
-                                        padding: 10,
-                                        borderRadius: 8,
-                                        backgroundColor: 'rgba(239,68,68,0.1)',
-                                        borderWidth: 1,
-                                        borderColor: 'rgba(239,68,68,0.35)',
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        gap: 8,
-                                    }}
-                                >
-                                    <Text style={{ flex: 1, fontSize: 12.5, color: '#DC2626' }}>{statusError}</Text>
-                                    <Pressable
-                                        onPress={() => void loadHostSshStatus(selectedHostId)}
-                                        style={{
-                                            paddingHorizontal: 10,
-                                            paddingVertical: 5,
-                                            borderRadius: 6,
-                                            borderWidth: 1,
-                                            borderColor: 'rgba(239,68,68,0.45)',
-                                        }}
-                                    >
-                                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#DC2626' }}>
-                                            {t('lmc.account.refresh')}
-                                        </Text>
-                                    </Pressable>
-                                </View>
-                            ) : sshStatus ? (
-                                <View style={{ gap: 6 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, flexShrink: 1, minWidth: 0 }}>
-                                            {t('lmc.lanSsh.fingerprintLabel')}: {sshStatus.fingerprint || '—'}
-                                        </Text>
-                                        <Pressable
-                                            onPress={() => void handleCopy(sshStatus.publicKey, 'key')}
-                                            style={{
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                gap: 4,
-                                                paddingHorizontal: 10,
-                                                paddingVertical: 5,
-                                                borderRadius: 7,
-                                                borderWidth: 1,
-                                                borderColor: copiedKey ? '#22C55E' : theme.colors.divider,
-                                                backgroundColor: theme.colors.surfaceHigh,
-                                            }}
-                                        >
-                                            <Ionicons
-                                                name={copiedKey ? 'checkmark-outline' : 'copy-outline'}
-                                                size={13}
-                                                color={copiedKey ? '#16A34A' : theme.colors.text}
+                                            <SettingsBadge
+                                                label={formatMachineRoleLabel(host.deviceRole, zh)}
+                                                tone={machineRoleTone(host.deviceRole)}
                                             />
-                                            <Text style={{ fontSize: 12, fontWeight: '600', color: copiedKey ? '#16A34A' : theme.colors.text }}>
-                                                {copiedKey ? t('common.copied') : t('lmc.lanSsh.copyPublicKey')}
-                                            </Text>
-                                        </Pressable>
-                                    </View>
-                                    <Text selectable style={codeBlockStyle}>
-                                        {sshStatus.publicKey}
-                                    </Text>
-                                </View>
-                            ) : null}
-                        </>
-                    )}
-                </View>
-
-                {/* Step 2: Run One-Click Setup Command on Personal LAN PC */}
-                {sshStatus && (
-                    <View style={cardStyle}>
-                        {renderStepBadge(2, t('lmc.lanSsh.step2Title'))}
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                                {([
-                                    { key: 'windows', label: 'Windows (PowerShell)' },
-                                    { key: 'macos', label: 'macOS' },
-                                    { key: 'linux', label: 'Linux' },
-                                ] as const).map((item) => {
-                                    const activeTab = targetOs === item.key;
-                                    return (
-                                        <Pressable
-                                            key={item.key}
-                                            onPress={() => setTargetOs(item.key)}
-                                            style={{
-                                                paddingHorizontal: 10,
-                                                paddingVertical: 5,
-                                                borderRadius: 7,
-                                                borderWidth: 1,
-                                                borderColor: activeTab ? brandInk : theme.colors.divider,
-                                                backgroundColor: activeTab ? `${brandInk}18` : theme.colors.surfaceHigh,
-                                            }}
-                                        >
-                                            <Text
-                                                style={{
-                                                    fontSize: 12.5,
-                                                    fontWeight: activeTab ? '600' : '500',
-                                                    color: activeTab ? brandInk : theme.colors.text,
-                                                }}
-                                            >
-                                                {item.label}
-                                            </Text>
+                                            {host.portable && host.synced && (
+                                                <Ionicons name="checkmark-circle" size={13} color={tokens.tones.success.fg} />
+                                            )}
                                         </Pressable>
                                     );
                                 })}
                             </View>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
-                                    <Pressable
-                                        onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
-                                        style={{
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            gap: 5,
-                                            paddingHorizontal: 10,
-                                            paddingVertical: 6,
-                                            borderRadius: 7,
-                                            borderWidth: 1,
-                                            borderColor: copiedCmdOneLiner ? '#16A34A' : theme.colors.divider,
-                                            backgroundColor: copiedCmdOneLiner ? '#16A34A' : theme.colors.surfaceHigh,
-                                            flexShrink: 0,
-                                        }}
-                                    >
-                                        <Ionicons
-                                            name={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
-                                            size={14}
-                                            color={copiedCmdOneLiner ? '#FFFFFF' : theme.colors.text}
-                                        />
-                                        <Text
-                                            numberOfLines={1}
-                                            style={{
-                                                fontSize: 12.5,
-                                                fontWeight: '600',
-                                                color: copiedCmdOneLiner ? '#FFFFFF' : theme.colors.text,
-                                                ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
-                                            }}
-                                        >
-                                            {copiedCmdOneLiner ? t('common.copied') : (zh ? 'CMD 通用命令' : 'CMD one-liner')}
-                                        </Text>
-                                    </Pressable>
-                                )}
-                                <Pressable
-                                    onPress={() => void handleCopy(setupScript, 'script')}
-                                    style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 5,
-                                        paddingHorizontal: 11,
-                                        paddingVertical: 6,
-                                        borderRadius: 7,
-                                        backgroundColor: copiedScript ? '#16A34A' : brandInk,
-                                        flexShrink: 0,
-                                    }}
+                        </View>
+                    )}
+
+                    {/* Fingerprint + collapsible public key preview */}
+                    {loadingStatus && !hasIdentity ? (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}>
+                            <ActivityIndicator size="small" color={tokens.accentInk} />
+                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
+                                {t('lmc.lanSsh.loadingKey')}
+                            </Text>
+                        </View>
+                    ) : statusError && !hasIdentity ? (
+                        <SettingsBanner
+                            tone="danger"
+                            icon="alert-circle-outline"
+                            message={statusError}
+                            action={
+                                <SettingsButton
+                                    size="sm"
+                                    variant="secondary"
+                                    label={t('lmc.account.refresh')}
+                                    onPress={() => void loadHostSshStatus(selectedHostId)}
+                                />
+                            }
+                        />
+                    ) : hasIdentity ? (
+                        <View style={{ gap: 6 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                <Text
+                                    numberOfLines={1}
+                                    style={{ fontSize: 11.5, fontFamily: monoFont, color: theme.colors.textSecondary, flex: 1, minWidth: 160 }}
                                 >
-                                    <Ionicons
-                                        name={copiedScript ? 'checkmark-outline' : 'copy-outline'}
-                                        size={14}
-                                        color="#FFFFFF"
-                                    />
-                                    <Text
-                                        numberOfLines={1}
-                                        style={{
-                                            fontSize: 12.5,
-                                            fontWeight: '600',
-                                            color: '#FFFFFF',
-                                            ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
-                                        }}
-                                    >
-                                        {copiedScript ? t('common.copied') : t('lmc.lanSsh.copyCommand')}
+                                    {activeFingerprint || 'ed25519'}
+                                </Text>
+                                <Pressable
+                                    accessibilityRole="button"
+                                    onPress={() => setShowKeyText((v) => !v)}
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                                >
+                                    <Text style={{ fontSize: 11.5, color: tokens.accentInk, ...Typography.default('semiBold') }}>
+                                        {showKeyText ? (zh ? '隐藏公钥全文' : 'Hide key') : (zh ? '查看公钥全文' : 'Show key')}
                                     </Text>
+                                    <SmoothChevron expanded={showKeyText} mode="down-up" size={13} color={tokens.accentInk} />
                                 </Pressable>
                             </View>
-                        </View>
-
-                        {targetOs === 'windows' && (
-                            <View
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'flex-start',
-                                    gap: 7,
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 8,
-                                    borderRadius: 8,
-                                    backgroundColor: theme.dark ? 'rgba(245, 158, 11, 0.14)' : 'rgba(245, 158, 11, 0.10)',
-                                    borderWidth: 1,
-                                    borderColor: theme.dark ? 'rgba(245, 158, 11, 0.35)' : 'rgba(217, 119, 6, 0.30)',
-                                }}
-                            >
-                                <Ionicons
-                                    name="warning-outline"
-                                    size={15}
-                                    color={theme.dark ? '#FBBF24' : '#B45309'}
-                                    style={{ marginTop: 1.5 }}
-                                />
-                                <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: theme.dark ? '#FDE68A' : '#92400E' }}>
-                                    {zh
-                                        ? '请以「管理员身份」打开 PowerShell 粘贴下方多行脚本（不要直接粘贴到 CMD 命令提示符）：右键开始菜单 → 终端(管理员) / Windows PowerShell(管理员)。若使用管理员 CMD，请点上方「CMD 通用命令」一键复制。'
-                                        : 'Run the script below in an Administrator PowerShell (do not paste multi-line PowerShell directly into CMD): Right-click Start -> Terminal (Admin) or Windows PowerShell (Admin). If using Admin CMD, click "CMD one-liner" above instead.'}
+                            <SmoothCollapsible expanded={showKeyText} unmountWhenCollapsed>
+                                <Text selectable style={codeBlockStyle}>
+                                    {activePublicKey}
                                 </Text>
-                            </View>
-                        )}
-
-                        <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, lineHeight: 18 }}>
-                            {targetOs === 'windows'
-                                ? t('lmc.lanSsh.windowsHint')
-                                : targetOs === 'macos'
-                                    ? t('lmc.lanSsh.macosHint')
-                                    : t('lmc.lanSsh.linuxHint')}
-                        </Text>
-
-                        <ScrollView horizontal showsHorizontalScrollIndicator>
-                            <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
-                                {setupScript}
-                            </Text>
-                        </ScrollView>
-                    </View>
-                )}
-
-                {/* Step 3: Fill LAN IP + Username, Test & Save (supports adding multiple machines) */}
-                {sshStatus && (
-                    <View
-                        style={cardStyle}
-                        onLayout={(e) => {
-                            step3YRef.current = e.nativeEvent.layout.y;
-                        }}
-                    >
-                        {renderStepBadge(3, t('lmc.lanSsh.step3Title'))}
-                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, lineHeight: 17 }}>
-                            {zh
-                                ? '支持添加多台自有机器（如办公台式机、笔记本、测试虚拟机、Linux 服务器），可点「+ 再加一台」一次录入多台，或逐台保存后在会话中通过 ssh <别名> 访问。'
-                                : 'Add multiple personal machines (desktop, laptop, test VM, Linux server). Click "+ Add Another" to enter several at once or save one by one, then connect via ssh <alias>.'}
-                        </Text>
-
-                        <View style={{ gap: 10 }}>
-                            {drafts.map((row, idx) => {
-                                const isMulti = drafts.length > 1;
-                                const isRowError = row.status === 'error';
-                                return (
-                                    <View
-                                        key={row.id}
-                                        style={{
-                                            gap: 8,
-                                            ...(isMulti
-                                                ? {
-                                                    padding: 10,
-                                                    borderRadius: 9,
-                                                    backgroundColor: theme.colors.surfaceHigh,
-                                                    borderWidth: 1,
-                                                    borderColor: isRowError ? 'rgba(239,68,68,0.45)' : theme.colors.divider,
-                                                }
-                                                : {}),
-                                        }}
-                                    >
-                                        {isMulti && (
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                                    <Text style={{ fontSize: 12, fontWeight: '700', color: theme.colors.text }}>
-                                                        {zh ? `设备 #${idx + 1}` : `Machine #${idx + 1}`}
-                                                    </Text>
-                                                    {(['windows', 'macos', 'linux'] as const).map((osKey) => {
-                                                        const activeOs = row.os === osKey;
-                                                        return (
-                                                            <Pressable
-                                                                key={osKey}
-                                                                onPress={() => handleUpdateDraft(row.id, { os: osKey, osTouched: true })}
-                                                                disabled={testing}
-                                                                style={{
-                                                                    paddingHorizontal: 7,
-                                                                    paddingVertical: 2,
-                                                                    borderRadius: 5,
-                                                                    borderWidth: 1,
-                                                                    borderColor: activeOs ? brandInk : theme.colors.divider,
-                                                                    backgroundColor: activeOs ? `${brandInk}18` : theme.colors.surface,
-                                                                }}
-                                                            >
-                                                                <Text style={{ fontSize: 11, fontWeight: activeOs ? '600' : '500', color: activeOs ? brandInk : theme.colors.textSecondary }}>
-                                                                    {osKey === 'windows' ? 'Windows' : osKey === 'macos' ? 'macOS' : 'Linux'}
-                                                                </Text>
-                                                            </Pressable>
-                                                        );
-                                                    })}
-                                                    {row.status === 'testing' && (
-                                                        <ActivityIndicator size="small" color={brandInk} />
-                                                    )}
-                                                </View>
-                                                <Pressable
-                                                    onPress={() => handleRemoveDraftRow(row.id)}
-                                                    disabled={testing}
-                                                    accessibilityLabel={zh ? `移除设备 #${idx + 1}` : `Remove machine #${idx + 1}`}
-                                                    style={{
-                                                        paddingHorizontal: 6,
-                                                        paddingVertical: 3,
-                                                        borderRadius: 6,
-                                                        opacity: testing ? 0.5 : 1,
-                                                    }}
-                                                >
-                                                    <Ionicons name="close-outline" size={16} color={theme.colors.textSecondary} />
-                                                </Pressable>
-                                            </View>
-                                        )}
-
-                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                                            <View style={{ flex: 1, minWidth: 140, gap: 4 }}>
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary }}>
-                                                    {t('lmc.lanSsh.aliasLabel')}
-                                                </Text>
-                                                <TextInput
-                                                    value={row.alias}
-                                                    onChangeText={(text) => handleUpdateDraft(row.id, { alias: text })}
-                                                    placeholder="my-pc"
-                                                    placeholderTextColor={theme.colors.textSecondary}
-                                                    autoCapitalize="none"
-                                                    autoCorrect={false}
-                                                    editable={!testing}
-                                                    style={[inputStyle, isMulti ? { backgroundColor: theme.colors.surface } : null]}
-                                                />
-                                            </View>
-                                            <View style={{ flex: 1.4, minWidth: 170, gap: 4 }}>
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary }}>
-                                                    {t('lmc.lanSsh.hostLabel')}
-                                                </Text>
-                                                <TextInput
-                                                    value={row.host}
-                                                    onChangeText={(text) => handleUpdateDraft(row.id, { host: text })}
-                                                    placeholder="192.168.1.100"
-                                                    placeholderTextColor={theme.colors.textSecondary}
-                                                    autoCapitalize="none"
-                                                    autoCorrect={false}
-                                                    editable={!testing}
-                                                    style={[inputStyle, isMulti ? { backgroundColor: theme.colors.surface } : null]}
-                                                />
-                                            </View>
-                                            <View style={{ flex: 1.2, minWidth: 150, gap: 4 }}>
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary }}>
-                                                    {t('lmc.lanSsh.usernameLabel')}
-                                                </Text>
-                                                <TextInput
-                                                    value={row.username}
-                                                    onChangeText={(text) => handleUpdateDraft(row.id, { username: text })}
-                                                    placeholder={t('lmc.lanSsh.usernamePlaceholder')}
-                                                    placeholderTextColor={theme.colors.textSecondary}
-                                                    autoCapitalize="none"
-                                                    autoCorrect={false}
-                                                    editable={!testing}
-                                                    style={[inputStyle, isMulti ? { backgroundColor: theme.colors.surface } : null]}
-                                                />
-                                            </View>
-                                            <View style={{ width: 84, gap: 4 }}>
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary }}>
-                                                    {t('lmc.lanSsh.portLabel')}
-                                                </Text>
-                                                <TextInput
-                                                    value={row.port}
-                                                    onChangeText={(text) => handleUpdateDraft(row.id, { port: text })}
-                                                    placeholder="22"
-                                                    placeholderTextColor={theme.colors.textSecondary}
-                                                    keyboardType="numeric"
-                                                    editable={!testing}
-                                                    style={[inputStyle, isMulti ? { backgroundColor: theme.colors.surface } : null]}
-                                                />
-                                            </View>
-                                        </View>
-
-                                        {isMulti && row.feedback ? (
-                                            <View style={{ gap: 2 }}>
-                                                <Text style={{ fontSize: 12, color: '#DC2626', fontWeight: '600' }}>
-                                                    {row.feedback}
-                                                </Text>
-                                                {row.detail ? (
-                                                    <Text selectable style={{ fontSize: 11, fontFamily: monoFont, color: theme.colors.textSecondary }}>
-                                                        {row.detail}
-                                                    </Text>
-                                                ) : null}
-                                            </View>
-                                        ) : null}
-                                    </View>
-                                );
-                            })}
+                            </SmoothCollapsible>
                         </View>
+                    ) : null}
+                </SettingsCard>
 
-                        {/* Optional one-click Yulor Companion auto-install after SSH succeeds */}
-                        <View
-                            style={{
-                                gap: 8,
-                                padding: 10,
-                                borderRadius: 9,
-                                borderWidth: 1,
-                                borderColor: autoInstallCompanion ? brandInk : theme.colors.divider,
-                                backgroundColor: autoInstallCompanion ? `${brandInk}10` : theme.colors.surfaceHigh,
-                            }}
-                        >
-                            <Pressable
-                                testID="lan-ssh-auto-companion-toggle"
-                                onPress={() => setAutoInstallCompanion((prev) => !prev)}
-                                disabled={testing}
-                                style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 9 }}
-                            >
-                                <Ionicons
-                                    name={autoInstallCompanion ? 'checkbox' : 'square-outline'}
-                                    size={18}
-                                    color={autoInstallCompanion ? brandInk : theme.colors.textSecondary}
-                                    style={{ marginTop: 1 }}
-                                />
-                                <View style={{ flex: 1, gap: 2 }}>
-                                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.text }}>
-                                        {zh
-                                            ? '可选：SSH 连通后自动一键安装客户机增强组件（Yulor Companion）'
-                                            : 'Optional: Auto-install Yulor Companion over SSH after verification'}
-                                    </Text>
-                                    <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
-                                        {zh
-                                            ? '会话仍在宿主机运行 · 客户机零 AI 凭证 · 不涉及反代 · 仅监听本机 127.0.0.1 并走加密 SSH 隧道（零防火墙弹窗、公用 Wi-Fi/Tailscale 均可用），默认完整解锁成员本机文件直读/双向传输/后台长命令/Git、本地预览、交互桌面控制（Computer Use）与本机 Chrome 接管'
-                                            : 'Sessions stay on host · zero AI credentials on PC · zero reverse-proxy · binds 127.0.0.1 over encrypted SSH tunnel (zero firewall ports) · unlocks full native file/edit/sync/async-exec/git, localhost preview, interactive desktop GUI & local Chrome inspection out of the box'}
-                                    </Text>
-                                </View>
-                            </Pressable>
-                        </View>
-
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                            <Pressable
-                                testID="lan-ssh-add-row-button"
-                                onPress={() => handleAddDraftRow(false)}
-                                disabled={testing || drafts.length >= MAX_DRAFT_ROWS}
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 5,
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 8,
-                                    borderRadius: 9,
-                                    borderWidth: 1,
-                                    borderColor: brandInk,
-                                    backgroundColor: `${brandInk}10`,
-                                    opacity: testing || drafts.length >= MAX_DRAFT_ROWS ? 0.5 : 1,
-                                }}
-                            >
-                                <Ionicons name="add-outline" size={16} color={brandInk} />
-                                <Text style={{ fontSize: 12.5, fontWeight: '600', color: brandInk }}>
-                                    {zh ? '再加一台设备' : 'Add Another Machine'}
-                                </Text>
-                            </Pressable>
-
-                            <Pressable
-                                testID="lan-ssh-test-save-button"
-                                onPress={() => void runTestAndSave()}
-                                disabled={testing}
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    paddingHorizontal: 14,
-                                    paddingVertical: 9,
-                                    borderRadius: 9,
-                                    backgroundColor: brandInk,
-                                    opacity: testing ? 0.7 : 1,
-                                }}
-                            >
-                                {testing ? (
-                                    <ActivityIndicator size="small" color="#FFFFFF" />
-                                ) : (
-                                    <Ionicons name="flash-outline" size={15} color="#FFFFFF" />
-                                )}
-                                <Text style={{ fontSize: 13, fontWeight: '600', color: '#FFFFFF' }}>
-                                    {testing
-                                        ? t('lmc.lanSsh.testing')
-                                        : drafts.length > 1
-                                            ? (zh ? `批量测试并保存（${drafts.length} 台）` : `Test & Save All (${drafts.length})`)
-                                            : t('lmc.lanSsh.testAndSave')}
-                                </Text>
-                            </Pressable>
-                        </View>
-
-                        {testFeedback && (
-                            <View
-                                style={{
-                                    padding: 10,
-                                    borderRadius: 8,
-                                    borderWidth: 1,
-                                    borderColor: testFeedback.ok ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)',
-                                    backgroundColor: testFeedback.ok ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
-                                    gap: 4,
-                                }}
-                            >
-                                <Text
-                                    style={{
-                                        fontSize: 12.5,
-                                        lineHeight: 18,
-                                        color: testFeedback.ok ? '#15803D' : '#DC2626',
-                                        fontWeight: '600',
-                                    }}
-                                >
-                                    {testFeedback.message}
-                                </Text>
-                                {testFeedback.detail ? (
-                                    <Text
-                                        selectable
-                                        style={{
-                                            fontSize: 11.5,
-                                            fontFamily: monoFont,
-                                            color: theme.colors.textSecondary,
-                                        }}
-                                    >
-                                        {testFeedback.detail}
-                                    </Text>
-                                ) : null}
-                            </View>
-                        )}
-                    </View>
-                )}
-
-                {/* Saved LAN Devices List */}
-                {sshStatus && (
-                    <View style={cardStyle}>
+                {/* 2. Saved Personal PCs (shown FIRST when devices exist!) */}
+                {hasIdentity && (
+                    <View style={{ gap: 10 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <Text style={{ fontSize: 14, fontWeight: '600', color: theme.colors.text }}>
-                                {t('lmc.lanSsh.savedDevicesTitle', { count: sshStatus.devices.length })}
-                            </Text>
-                            <Pressable
-                                testID="lan-ssh-saved-add-button"
-                                onPress={() => handleAddDraftRow(true)}
-                                disabled={testing || drafts.length >= MAX_DRAFT_ROWS}
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 4,
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 5,
-                                    borderRadius: 7,
-                                    borderWidth: 1,
-                                    borderColor: brandInk,
-                                    backgroundColor: `${brandInk}10`,
-                                    opacity: testing || drafts.length >= MAX_DRAFT_ROWS ? 0.5 : 1,
-                                }}
-                            >
-                                <Ionicons name="add-outline" size={14} color={brandInk} />
-                                <Text style={{ fontSize: 12, fontWeight: '600', color: brandInk }}>
-                                    {zh ? '添加设备' : 'Add Machine'}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {zh ? '已绑定的个人电脑' : 'Bound Personal PCs'}
                                 </Text>
-                            </Pressable>
+                                <SettingsBadge label={String(activeDevices.length)} tone="neutral" />
+                            </View>
+                            <SettingsButton
+                                testID="lan-ssh-saved-add-button"
+                                size="sm"
+                                variant={addSectionOpen ? 'secondary' : 'primary'}
+                                icon={addSectionOpen ? 'chevron-up-outline' : 'add-outline'}
+                                label={addSectionOpen ? (zh ? '收起添加' : 'Hide Form') : (zh ? '添加电脑' : 'Add PC')}
+                                disabled={testing || drafts.length >= MAX_DRAFT_ROWS}
+                                onPress={() => {
+                                    if (addSectionOpen && activeDevices.length > 0) {
+                                        setAddSectionOpen(false);
+                                    } else {
+                                        handleAddDraftRow(true);
+                                    }
+                                }}
+                            />
                         </View>
-                        {sshStatus.devices.length === 0 ? (
-                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
-                                {t('lmc.lanSsh.noSavedDevices')}
-                            </Text>
+
+                        {activeDevices.length === 0 ? (
+                            <SettingsBanner
+                                tone="neutral"
+                                icon="laptop-outline"
+                                message={t('lmc.lanSsh.noSavedDevices')}
+                            />
                         ) : (
-                            <View style={{ gap: 8 }}>
-                                {sshStatus.devices.map((dev) => {
+                            <SettingsCard padded={false}>
+                                {activeDevices.map((dev, idx) => {
                                     const comp = dev.companion;
                                     const compInstalled = Boolean(comp?.installed);
                                     const compOnline = compInstalled && comp?.lastHealthStatus !== 'offline' && comp?.lastHealthStatus !== 'paused';
                                     const isCompBusy = companionBusy?.alias === dev.alias;
                                     const devCompFeedback = companionFeedback?.alias === dev.alias ? companionFeedback : null;
+                                    const compBadgeLabel = compInstalled
+                                        ? (comp?.lastHealthStatus === 'paused'
+                                            ? (zh ? `组件暂停 :${comp.port}` : `Paused :${comp.port}`)
+                                            : comp?.lastHealthStatus === 'offline'
+                                                ? (zh ? `组件离线 :${comp.port}` : `Offline :${comp.port}`)
+                                                : (zh ? `增强组件 v${comp?.version}` : `Companion v${comp?.version}`))
+                                        : (zh ? '仅 SSH' : 'SSH only');
+                                    const compBadgeTone = !compInstalled ? 'neutral' : compOnline ? 'success' : 'warning';
+
                                     return (
-                                    <View
-                                        key={dev.alias}
-                                        style={{
-                                            gap: 8,
-                                            padding: 10,
-                                            borderRadius: 9,
-                                            backgroundColor: theme.colors.surfaceHigh,
-                                            borderWidth: 1,
-                                            borderColor: theme.colors.divider,
-                                        }}
-                                    >
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                                            <View style={{ flex: 1, minWidth: 200, gap: 2 }}>
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                                    <Text style={{ fontSize: 13.5, fontWeight: '700', color: theme.colors.text, fontFamily: monoFont }}>
-                                                        ssh {dev.alias}
-                                                    </Text>
-                                                    <Text
-                                                        style={{
-                                                            fontSize: 11,
-                                                            fontWeight: '600',
-                                                            color: brandInk,
-                                                            paddingHorizontal: 6,
-                                                            paddingVertical: 1,
-                                                            borderRadius: 4,
-                                                            backgroundColor: `${brandInk}18`,
-                                                        }}
-                                                    >
-                                                        {dev.os}
-                                                    </Text>
-                                                    <Text
-                                                        style={{
-                                                            fontSize: 11,
-                                                            fontWeight: '600',
-                                                            color: compInstalled
-                                                                ? (compOnline ? '#15803D' : '#B45309')
-                                                                : theme.colors.textSecondary,
-                                                            paddingHorizontal: 6,
-                                                            paddingVertical: 1,
-                                                            borderRadius: 4,
-                                                            backgroundColor: compInstalled
-                                                                ? (compOnline ? 'rgba(34,197,94,0.14)' : 'rgba(245,158,11,0.15)')
-                                                                : theme.colors.surface,
-                                                        }}
-                                                    >
-                                                        {compInstalled
-                                                            ? (comp?.lastHealthStatus === 'paused'
-                                                                ? (zh ? `增强组件已暂停 :${comp.port}` : `Companion paused :${comp.port}`)
-                                                                : comp?.lastHealthStatus === 'offline'
-                                                                    ? (zh ? `增强组件离线 :${comp.port}` : `Companion offline :${comp.port}`)
-                                                                    : (zh ? `增强组件已就绪 v${comp?.version} :${comp?.port}` : `Companion v${comp?.version} :${comp?.port}`))
-                                                            : (zh ? '仅 SSH' : 'SSH only')}
-                                                    </Text>
-                                                </View>
-                                                <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontFamily: monoFont }}>
-                                                    {dev.username}@{dev.host}:{dev.port}
-                                                </Text>
-                                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
-                                                    {t('lmc.lanSsh.verifiedAt', { time: new Date(dev.verifiedAt).toLocaleString(locale) })}
-                                                </Text>
-                                            </View>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                                {!compInstalled ? (
-                                                    <Pressable
-                                                        testID={`lan-ssh-install-companion-${dev.alias}`}
-                                                        onPress={() => void handleInstallCompanion(dev)}
-                                                        disabled={testing || Boolean(companionBusy)}
-                                                        style={{
-                                                            flexDirection: 'row',
-                                                            alignItems: 'center',
-                                                            gap: 5,
-                                                            paddingHorizontal: 10,
-                                                            paddingVertical: 6,
-                                                            borderRadius: 7,
-                                                            borderWidth: 1,
-                                                            borderColor: brandInk,
-                                                            backgroundColor: `${brandInk}14`,
-                                                            opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
-                                                        }}
-                                                    >
-                                                        {isCompBusy && companionBusy?.action === 'install' ? (
-                                                            <ActivityIndicator size="small" color={brandInk} />
-                                                        ) : (
-                                                            <Ionicons name="sparkles-outline" size={13} color={brandInk} />
-                                                        )}
-                                                        <Text style={{ fontSize: 12, fontWeight: '600', color: brandInk }}>
-                                                            {isCompBusy && companionBusy?.action === 'install'
-                                                                ? (zh ? '安装中…' : 'Installing…')
-                                                                : (zh ? '一键安装增强组件' : 'Install Companion')}
+                                        <View
+                                            key={dev.alias}
+                                            style={{
+                                                padding: 14,
+                                                gap: 10,
+                                                borderTopWidth: idx === 0 ? 0 : 1,
+                                                borderTopColor: tokens.divider,
+                                            }}
+                                        >
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 210 }}>
+                                                    <SettingsRowIcon
+                                                        name={osIconName(dev.os)}
+                                                        tone={compOnline ? 'success' : 'neutral'}
+                                                    />
+                                                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                                            <Text style={{ fontSize: 13.5, fontWeight: '600', fontFamily: monoFont, color: theme.colors.text }}>
+                                                                ssh {dev.alias}
+                                                            </Text>
+                                                            <SettingsBadge label={dev.os} tone="neutral" />
+                                                            <SettingsBadge label={compBadgeLabel} tone={compBadgeTone} />
+                                                        </View>
+                                                        <Text style={{ fontSize: 12, fontFamily: monoFont, color: theme.colors.textSecondary }}>
+                                                            {dev.username}@{dev.host}:{dev.port}
                                                         </Text>
-                                                    </Pressable>
-                                                ) : (
-                                                    <>
-                                                        <Pressable
-                                                            testID={`lan-ssh-check-companion-${dev.alias}`}
-                                                            onPress={() => void handleCheckCompanion(dev)}
+                                                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                                            {t('lmc.lanSsh.verifiedAt', { time: new Date(dev.verifiedAt).toLocaleString(locale) })}
+                                                        </Text>
+                                                    </View>
+                                                </View>
+
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                                    {!compInstalled ? (
+                                                        <SettingsButton
+                                                            testID={`lan-ssh-install-companion-${dev.alias}`}
+                                                            size="sm"
+                                                            variant="secondary"
+                                                            icon="sparkles-outline"
+                                                            loading={isCompBusy && companionBusy?.action === 'install'}
                                                             disabled={testing || Boolean(companionBusy)}
-                                                            style={{
-                                                                paddingHorizontal: 9,
-                                                                paddingVertical: 6,
-                                                                borderRadius: 7,
-                                                                borderWidth: 1,
-                                                                borderColor: theme.colors.divider,
-                                                                backgroundColor: theme.colors.surface,
-                                                                opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
-                                                            }}
-                                                        >
-                                                            <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>
-                                                                {isCompBusy && companionBusy?.action === 'check'
-                                                                    ? (zh ? '检测中…' : 'Checking…')
-                                                                    : (zh ? '检测组件' : 'Check')}
-                                                            </Text>
-                                                        </Pressable>
-                                                        <Pressable
-                                                            testID={`lan-ssh-reinstall-companion-${dev.alias}`}
+                                                            label={zh ? '安装增强组件' : 'Install Companion'}
                                                             onPress={() => void handleInstallCompanion(dev)}
-                                                            disabled={testing || Boolean(companionBusy)}
-                                                            style={{
-                                                                paddingHorizontal: 9,
-                                                                paddingVertical: 6,
-                                                                borderRadius: 7,
-                                                                borderWidth: 1,
-                                                                borderColor: brandInk,
-                                                                backgroundColor: `${brandInk}10`,
-                                                                opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
-                                                            }}
-                                                        >
-                                                            <Text style={{ fontSize: 12, fontWeight: '600', color: brandInk }}>
-                                                                {isCompBusy && companionBusy?.action === 'install'
-                                                                    ? (zh ? '更新中…' : 'Updating…')
-                                                                    : (zh ? '更新/重装' : 'Update')}
-                                                            </Text>
-                                                        </Pressable>
-                                                        <Pressable
-                                                            testID={`lan-ssh-uninstall-companion-${dev.alias}`}
-                                                            onPress={() => void handleUninstallCompanion(dev)}
-                                                            disabled={testing || Boolean(companionBusy)}
-                                                            style={{
-                                                                paddingHorizontal: 9,
-                                                                paddingVertical: 6,
-                                                                borderRadius: 7,
-                                                                borderWidth: 1,
-                                                                borderColor: 'rgba(245,158,11,0.4)',
-                                                                backgroundColor: 'rgba(245,158,11,0.08)',
-                                                                opacity: testing || Boolean(companionBusy) ? 0.6 : 1,
-                                                            }}
-                                                        >
-                                                            <Text style={{ fontSize: 12, fontWeight: '600', color: '#B45309' }}>
-                                                                {isCompBusy && companionBusy?.action === 'uninstall'
-                                                                    ? (zh ? '卸载中…' : 'Removing…')
-                                                                    : (zh ? '卸载组件' : 'Uninstall')}
-                                                            </Text>
-                                                        </Pressable>
-                                                    </>
-                                                )}
-                                                <Pressable
-                                                    onPress={() => void runTestAndSave(dev)}
-                                                    disabled={testing || Boolean(companionBusy)}
-                                                    style={{
-                                                        paddingHorizontal: 10,
-                                                        paddingVertical: 6,
-                                                        borderRadius: 7,
-                                                        borderWidth: 1,
-                                                        borderColor: theme.colors.divider,
-                                                        backgroundColor: theme.colors.surface,
-                                                    }}
-                                                >
-                                                    <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>
-                                                        {t('lmc.lanSsh.retest')}
-                                                    </Text>
-                                                </Pressable>
-                                                <Pressable
-                                                    onPress={() => void handleRemove(dev)}
-                                                    disabled={removingAlias === dev.alias || Boolean(companionBusy)}
-                                                    style={{
-                                                        paddingHorizontal: 10,
-                                                        paddingVertical: 6,
-                                                        borderRadius: 7,
-                                                        borderWidth: 1,
-                                                        borderColor: 'rgba(239,68,68,0.35)',
-                                                        backgroundColor: 'rgba(239,68,68,0.08)',
-                                                    }}
-                                                >
-                                                    <Text style={{ fontSize: 12, fontWeight: '600', color: '#DC2626' }}>
-                                                        {t('lmc.lanSsh.remove')}
-                                                    </Text>
-                                                </Pressable>
+                                                        />
+                                                    ) : (
+                                                        <>
+                                                            <SettingsButton
+                                                                testID={`lan-ssh-check-companion-${dev.alias}`}
+                                                                size="sm"
+                                                                variant="secondary"
+                                                                loading={isCompBusy && companionBusy?.action === 'check'}
+                                                                disabled={testing || Boolean(companionBusy)}
+                                                                label={zh ? '检测' : 'Check'}
+                                                                onPress={() => void handleCheckCompanion(dev)}
+                                                            />
+                                                            <SettingsButton
+                                                                testID={`lan-ssh-reinstall-companion-${dev.alias}`}
+                                                                size="sm"
+                                                                variant="secondary"
+                                                                loading={isCompBusy && companionBusy?.action === 'install'}
+                                                                disabled={testing || Boolean(companionBusy)}
+                                                                label={zh ? '更新' : 'Update'}
+                                                                onPress={() => void handleInstallCompanion(dev)}
+                                                            />
+                                                            <SettingsButton
+                                                                testID={`lan-ssh-uninstall-companion-${dev.alias}`}
+                                                                size="sm"
+                                                                variant="ghost"
+                                                                loading={isCompBusy && companionBusy?.action === 'uninstall'}
+                                                                disabled={testing || Boolean(companionBusy)}
+                                                                label={zh ? '卸载组件' : 'Uninstall'}
+                                                                onPress={() => void handleUninstallCompanion(dev)}
+                                                            />
+                                                        </>
+                                                    )}
+                                                    <SettingsButton
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        disabled={testing || Boolean(companionBusy)}
+                                                        label={t('lmc.lanSsh.retest')}
+                                                        onPress={() => void runTestAndSave(dev)}
+                                                    />
+                                                    <SettingsButton
+                                                        size="sm"
+                                                        variant="danger"
+                                                        disabled={removingAlias === dev.alias || Boolean(companionBusy)}
+                                                        label={t('lmc.lanSsh.remove')}
+                                                        onPress={() => void handleRemove(dev)}
+                                                    />
+                                                </View>
                                             </View>
+
+                                            {devCompFeedback && (
+                                                <SettingsBanner
+                                                    tone={devCompFeedback.ok ? 'success' : 'danger'}
+                                                    icon={devCompFeedback.ok ? 'checkmark-circle-outline' : 'alert-circle-outline'}
+                                                    message={
+                                                        devCompFeedback.detail
+                                                            ? `${devCompFeedback.message}\n${devCompFeedback.detail}`
+                                                            : devCompFeedback.message
+                                                    }
+                                                />
+                                            )}
                                         </View>
-                                        {devCompFeedback && (
-                                            <View
-                                                style={{
-                                                    padding: 8,
-                                                    borderRadius: 7,
-                                                    borderWidth: 1,
-                                                    borderColor: devCompFeedback.ok ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)',
-                                                    backgroundColor: devCompFeedback.ok ? 'rgba(34,197,94,0.09)' : 'rgba(239,68,68,0.09)',
-                                                    gap: 2,
-                                                }}
-                                            >
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: devCompFeedback.ok ? '#15803D' : '#DC2626' }}>
-                                                    {devCompFeedback.message}
-                                                </Text>
-                                                {devCompFeedback.detail ? (
-                                                    <Text selectable style={{ fontSize: 11, fontFamily: monoFont, color: theme.colors.textSecondary }}>
-                                                        {devCompFeedback.detail}
-                                                    </Text>
-                                                ) : null}
-                                            </View>
-                                        )}
-                                    </View>
                                     );
                                 })}
-                            </View>
+                            </SettingsCard>
                         )}
+                    </View>
+                )}
+
+                {/* 3. Add Personal PC (Collapsible once user already has >=1 PC bound) */}
+                {hasIdentity && (
+                    <View
+                        onLayout={(e) => {
+                            addSectionYRef.current = e.nativeEvent.layout.y;
+                        }}
+                    >
+                        <SettingsCard style={{ gap: 12 }}>
+                            <Pressable
+                                accessibilityRole="button"
+                                onPress={() => setAddSectionOpen((v) => !v)}
+                                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+                            >
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                                    <SettingsRowIcon name="add-circle-outline" tone="accent" />
+                                    <View style={{ flex: 1, gap: 2 }}>
+                                        <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                            {zh ? '添加新的个人电脑' : 'Add a Personal PC'}
+                                        </Text>
+                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                            {zh
+                                                ? '在个人电脑执行一次写入脚本，再填写局域网 IP 与用户名即可完成绑定'
+                                                : 'Run the setup command once on your PC, then enter its LAN IP and username'}
+                                        </Text>
+                                    </View>
+                                </View>
+                                <SmoothChevron expanded={addSectionOpen} mode="down-up" size={16} color={theme.colors.textSecondary} />
+                            </Pressable>
+
+                            <SmoothCollapsible expanded={addSectionOpen}>
+                                <View style={{ gap: 14, paddingTop: 4 }}>
+                                    {/* Sub-step A: Target OS Script */}
+                                    <View style={{ gap: 10 }}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                {zh ? '1. 在个人电脑执行免密配置脚本' : '1. Run setup command on your PC'}
+                                            </Text>
+                                            <SettingsSegmentedControl
+                                                value={targetOs}
+                                                options={osOptions}
+                                                onChange={setTargetOs}
+                                                size="sm"
+                                                testIDPrefix="lan-ssh-os"
+                                            />
+                                        </View>
+
+                                        {targetOs === 'windows' && (
+                                            <SettingsBanner
+                                                tone="warning"
+                                                icon="warning-outline"
+                                                message={
+                                                    zh
+                                                        ? '请使用「管理员 PowerShell」粘贴多行脚本（不要直接粘贴到 CMD）；若使用管理员 CMD，请点击「CMD 通用命令」。'
+                                                        : 'Paste the multi-line script into Administrator PowerShell (not CMD). For Admin CMD, copy the "CMD one-liner" button.'
+                                                }
+                                            />
+                                        )}
+
+                                        <ScrollView horizontal showsHorizontalScrollIndicator>
+                                            <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
+                                                {setupScript}
+                                            </Text>
+                                        </ScrollView>
+
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                            <SettingsButton
+                                                size="sm"
+                                                variant="primary"
+                                                icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
+                                                label={copiedScript ? t('common.copied') : t('lmc.lanSsh.copyCommand')}
+                                                onPress={() => void handleCopy(setupScript, 'script')}
+                                            />
+                                            {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
+                                                <SettingsButton
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
+                                                    label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD 通用命令' : 'Copy CMD one-liner')}
+                                                    onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
+                                                />
+                                            )}
+                                        </View>
+                                    </View>
+
+                                    <View style={{ height: 1, backgroundColor: tokens.divider }} />
+
+                                    {/* Sub-step B: Fill LAN IP + Username */}
+                                    <View style={{ gap: 10 }}>
+                                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                            {zh ? '2. 填写局域网连接信息并验证保存' : '2. Enter LAN connection details & verify'}
+                                        </Text>
+
+                                        <View style={{ gap: 10 }}>
+                                            {drafts.map((row, idx) => {
+                                                const isMulti = drafts.length > 1;
+                                                const isRowError = row.status === 'error';
+                                                return (
+                                                    <View
+                                                        key={row.id}
+                                                        style={{
+                                                            gap: 8,
+                                                            ...(isMulti
+                                                                ? {
+                                                                    padding: 11,
+                                                                    borderRadius: tokens.radius.control,
+                                                                    backgroundColor: tokens.cardElevatedBg,
+                                                                    borderWidth: 1,
+                                                                    borderColor: isRowError ? tokens.tones.danger.border : tokens.border,
+                                                                }
+                                                                : {}),
+                                                        }}
+                                                    >
+                                                        {isMulti && (
+                                                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                                                    <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                                        {zh ? `设备 #${idx + 1}` : `PC #${idx + 1}`}
+                                                                    </Text>
+                                                                    <SettingsSegmentedControl
+                                                                        value={row.os}
+                                                                        options={[
+                                                                            { value: 'windows', label: 'Windows' },
+                                                                            { value: 'macos', label: 'macOS' },
+                                                                            { value: 'linux', label: 'Linux' },
+                                                                        ]}
+                                                                        onChange={(nextOs) => handleUpdateDraft(row.id, { os: nextOs, osTouched: true })}
+                                                                        disabled={testing}
+                                                                        size="sm"
+                                                                    />
+                                                                    {row.status === 'testing' && <ActivityIndicator size="small" color={tokens.accentInk} />}
+                                                                </View>
+                                                                <Pressable
+                                                                    onPress={() => handleRemoveDraftRow(row.id)}
+                                                                    disabled={testing}
+                                                                    accessibilityLabel={zh ? `移除设备 #${idx + 1}` : `Remove PC #${idx + 1}`}
+                                                                    style={{ padding: 4, opacity: testing ? 0.5 : 1 }}
+                                                                >
+                                                                    <Ionicons name="close-outline" size={16} color={theme.colors.textSecondary} />
+                                                                </Pressable>
+                                                            </View>
+                                                        )}
+
+                                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                                                            <View style={{ flex: 1, minWidth: 130, gap: 4 }}>
+                                                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                                    {t('lmc.lanSsh.aliasLabel')}
+                                                                </Text>
+                                                                <TextInput
+                                                                    value={row.alias}
+                                                                    onChangeText={(text) => handleUpdateDraft(row.id, { alias: text })}
+                                                                    placeholder="my-pc"
+                                                                    placeholderTextColor={theme.colors.textSecondary}
+                                                                    autoCapitalize="none"
+                                                                    autoCorrect={false}
+                                                                    editable={!testing}
+                                                                    style={inputStyle}
+                                                                />
+                                                            </View>
+                                                            <View style={{ flex: 1.4, minWidth: 160, gap: 4 }}>
+                                                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                                    {t('lmc.lanSsh.hostLabel')}
+                                                                </Text>
+                                                                <TextInput
+                                                                    value={row.host}
+                                                                    onChangeText={(text) => handleUpdateDraft(row.id, { host: text })}
+                                                                    placeholder="192.168.1.100"
+                                                                    placeholderTextColor={theme.colors.textSecondary}
+                                                                    autoCapitalize="none"
+                                                                    autoCorrect={false}
+                                                                    editable={!testing}
+                                                                    style={inputStyle}
+                                                                />
+                                                            </View>
+                                                            <View style={{ flex: 1.2, minWidth: 140, gap: 4 }}>
+                                                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                                    {t('lmc.lanSsh.usernameLabel')}
+                                                                </Text>
+                                                                <TextInput
+                                                                    value={row.username}
+                                                                    onChangeText={(text) => handleUpdateDraft(row.id, { username: text })}
+                                                                    placeholder={t('lmc.lanSsh.usernamePlaceholder')}
+                                                                    placeholderTextColor={theme.colors.textSecondary}
+                                                                    autoCapitalize="none"
+                                                                    autoCorrect={false}
+                                                                    editable={!testing}
+                                                                    style={inputStyle}
+                                                                />
+                                                            </View>
+                                                            <View style={{ width: 82, gap: 4 }}>
+                                                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                                    {t('lmc.lanSsh.portLabel')}
+                                                                </Text>
+                                                                <TextInput
+                                                                    value={row.port}
+                                                                    onChangeText={(text) => handleUpdateDraft(row.id, { port: text })}
+                                                                    placeholder="22"
+                                                                    placeholderTextColor={theme.colors.textSecondary}
+                                                                    keyboardType="numeric"
+                                                                    editable={!testing}
+                                                                    style={inputStyle}
+                                                                />
+                                                            </View>
+                                                        </View>
+
+                                                        {isMulti && row.feedback ? (
+                                                            <Text style={{ fontSize: 12, color: tokens.tones.danger.fg, ...Typography.default('semiBold') }}>
+                                                                {row.feedback}
+                                                            </Text>
+                                                        ) : null}
+                                                    </View>
+                                                );
+                                            })}
+                                        </View>
+
+                                        {/* Optional Companion auto-install toggle */}
+                                        <Pressable
+                                            testID="lan-ssh-auto-companion-toggle"
+                                            accessibilityRole="checkbox"
+                                            accessibilityState={{ checked: autoInstallCompanion }}
+                                            onPress={() => setAutoInstallCompanion((prev) => !prev)}
+                                            disabled={testing}
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'flex-start',
+                                                gap: 9,
+                                                padding: 10,
+                                                borderRadius: tokens.radius.control,
+                                                borderWidth: 1,
+                                                borderColor: autoInstallCompanion ? tokens.tones.accent.border : tokens.border,
+                                                backgroundColor: autoInstallCompanion ? tokens.tones.accent.bg : tokens.cardElevatedBg,
+                                            }}
+                                        >
+                                            <Ionicons
+                                                name={autoInstallCompanion ? 'checkbox' : 'square-outline'}
+                                                size={17}
+                                                color={autoInstallCompanion ? tokens.accentInk : theme.colors.textSecondary}
+                                                style={{ marginTop: 1 }}
+                                            />
+                                            <View style={{ flex: 1, gap: 2 }}>
+                                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                    {zh
+                                                        ? 'SSH 连通后自动安装客户机增强组件（Yulor Companion）'
+                                                        : 'Auto-install Yulor Companion after SSH verification'}
+                                                </Text>
+                                                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                                    {zh
+                                                        ? '仅监听 127.0.0.1 走加密 SSH 隧道（零 AI 凭证、无防火墙弹窗），解锁文件直读、本地预览、桌面控制与本机浏览器接管。'
+                                                        : 'Binds 127.0.0.1 over encrypted SSH tunnel (zero AI credentials, zero firewall ports) for native files, preview, desktop & Chrome control.'}
+                                                </Text>
+                                            </View>
+                                        </Pressable>
+
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                                            <SettingsButton
+                                                testID="lan-ssh-add-row-button"
+                                                size="sm"
+                                                variant="secondary"
+                                                icon="add-outline"
+                                                disabled={testing || drafts.length >= MAX_DRAFT_ROWS}
+                                                label={zh ? '再加一台设备' : 'Add Another PC'}
+                                                onPress={() => handleAddDraftRow(false)}
+                                            />
+                                            <SettingsButton
+                                                testID="lan-ssh-test-save-button"
+                                                size="md"
+                                                variant="primary"
+                                                icon="flash-outline"
+                                                loading={testing}
+                                                disabled={testing || !selectedHost?.active}
+                                                label={
+                                                    testing
+                                                        ? t('lmc.lanSsh.testing')
+                                                        : drafts.length > 1
+                                                            ? (zh ? `批量验证并保存（${drafts.length} 台）` : `Verify & Save (${drafts.length})`)
+                                                            : isPortableView
+                                                                ? (zh ? '测试连通并同步全部工作/共用机' : 'Verify & Sync All Work/Shared Hosts')
+                                                                : t('lmc.lanSsh.testAndSave')
+                                                }
+                                                onPress={() => void runTestAndSave()}
+                                            />
+                                        </View>
+
+                                        {testFeedback && (
+                                            <SettingsBanner
+                                                tone={testFeedback.ok ? 'success' : 'danger'}
+                                                icon={testFeedback.ok ? 'checkmark-circle-outline' : 'alert-circle-outline'}
+                                                message={
+                                                    testFeedback.detail
+                                                        ? `${testFeedback.message}\n${testFeedback.detail}`
+                                                        : testFeedback.message
+                                                }
+                                            />
+                                        )}
+                                    </View>
+                                </View>
+                            </SmoothCollapsible>
+                        </SettingsCard>
                     </View>
                 )}
             </ScrollView>

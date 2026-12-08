@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/Item';
+import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
@@ -15,7 +14,6 @@ const interactiveLabel = (mode: InteractiveAnswersMode) => mode === 'off' ? t('l
 const interactiveDescription = (mode: InteractiveAnswersMode) => mode === 'off' ? t('lmc.interactive.modeOffDescription') : mode === 'ask' ? t('lmc.interactive.modeAskDescription') : t('lmc.interactive.modeAutoDescription');
 
 export default function ConversationSettingsScreen() {
-    const { theme } = useUnistyles();
     const [showLineNumbersInToolViews, setShowLineNumbersInToolViews] = useSettingMutable('showLineNumbersInToolViews');
     const [alwaysShowContextSize, setAlwaysShowContextSize] = useSettingMutable('alwaysShowContextSize');
     const [compactToolCalls, setCompactToolCalls] = useSettingMutable('compactToolCalls');
@@ -31,7 +29,7 @@ export default function ConversationSettingsScreen() {
                     <Item
                         title={t('settingsAppearance.alwaysShowContextSize')}
                         subtitle={t('settingsAppearance.alwaysShowContextSizeDescription')}
-                        icon={<Ionicons name="analytics-outline" size={29} color="#5856D6" />}
+                        icon={<SettingsRowIcon name="analytics-outline" />}
                         rightElement={
                             <Switch
                                 value={alwaysShowContextSize}
@@ -46,7 +44,7 @@ export default function ConversationSettingsScreen() {
                                 subtitle={agentInputEnterToSend
                                     ? t('settingsFeatures.enterToSendEnabled')
                                     : t('settingsFeatures.enterToSendDisabled')}
-                                icon={<Ionicons name="return-down-forward-outline" size={29} color="#0060F0" />}
+                                icon={<SettingsRowIcon name="return-down-forward-outline" />}
                                 rightElement={
                                     <Switch
                                         value={agentInputEnterToSend}
@@ -65,7 +63,7 @@ export default function ConversationSettingsScreen() {
                     <Item
                         title={t('settingsAppearance.groupSessionsByEngine')}
                         subtitle={t('settingsAppearance.groupSessionsByEngineDescription')}
-                        icon={<Ionicons name="git-network-outline" size={29} color="#0060F0" />}
+                        icon={<SettingsRowIcon name="git-network-outline" />}
                         rightElement={
                             <Switch
                                 value={groupSessionsByEngine}
@@ -76,7 +74,7 @@ export default function ConversationSettingsScreen() {
                     <Item
                         title={t('settingsAppearance.compactToolCalls')}
                         subtitle={t('settingsAppearance.compactToolCallsDescription')}
-                        icon={<Ionicons name="contract-outline" size={29} color="#5856D6" />}
+                        icon={<SettingsRowIcon name="contract-outline" />}
                         rightElement={
                             <Switch
                                 value={compactToolCalls}
@@ -87,7 +85,7 @@ export default function ConversationSettingsScreen() {
                     <Item
                         title={t('settingsFeatures.fileDiffsSidebar')}
                         subtitle={t('settingsFeatures.fileDiffsSidebarSubtitle')}
-                        icon={<Ionicons name="git-branch-outline" size={29} color="#0060F0" />}
+                        icon={<SettingsRowIcon name="git-branch-outline" />}
                         rightElement={
                             <Switch
                                 value={fileDiffsSidebar}
@@ -99,7 +97,7 @@ export default function ConversationSettingsScreen() {
                     <Item
                         title={t('settingsFeatures.groupToolCalls')}
                         subtitle={t('settingsFeatures.groupToolCallsSubtitle')}
-                        icon={<Ionicons name="layers-outline" size={29} color="#AF52DE" />}
+                        icon={<SettingsRowIcon name="layers-outline" />}
                         rightElement={
                             <Switch
                                 value={groupToolCalls}
@@ -111,7 +109,7 @@ export default function ConversationSettingsScreen() {
                     <Item
                         title={t('settingsAppearance.showLineNumbersInToolViews')}
                         subtitle={t('settingsAppearance.showLineNumbersInToolViewsDescription')}
-                        icon={<Ionicons name="code-working-outline" size={29} color="#5856D6" />}
+                        icon={<SettingsRowIcon name="code-working-outline" />}
                         rightElement={
                             <Switch
                                 value={showLineNumbersInToolViews}
@@ -124,7 +122,7 @@ export default function ConversationSettingsScreen() {
                 <ItemGroup title={t('lmc.interactive.settingTitle')} footer={t('lmc.interactive.settingFooter')}>
                     <Item
                         title={t('lmc.interactive.settingSubtitle')}
-                        icon={<Ionicons name="color-wand-outline" size={29} color={theme.colors.status.connecting} />}
+                        icon={<SettingsRowIcon name="sparkles-outline" tone="accent" />}
                         rightElement={<SettingsSelect
                             value={interactiveAnswers}
                             options={INTERACTIVE_ANSWERS_MODES.map(mode => ({ value: mode, label: interactiveLabel(mode), description: interactiveDescription(mode) }))}

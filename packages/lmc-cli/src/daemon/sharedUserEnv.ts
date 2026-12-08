@@ -1747,3 +1747,206 @@ export function updateSharedLanDeviceCompanionMeta(opts: {
     }
     return { updated, ...(updatedDevice ? { device: updatedDevice } : {}), devices: nextDevices };
 }
+
+export interface PortableSharedSshProfilePayload {
+    privateKeyPem: string;
+    publicKey: string;
+    fingerprint: string;
+    devices: SharedLanDeviceEntry[];
+}
+
+function isValidPortablePrivateKeyPem(raw: unknown): raw is string {
+    if (typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    if (trimmed.length < 64 || trimmed.length > 8192) return false;
+    return (
+        (trimmed.startsWith('-----BEGIN OPENSSH PRIVATE KEY-----') && trimmed.includes('-----END OPENSSH PRIVATE KEY-----'))
+        || (trimmed.startsWith('-----BEGIN PRIVATE KEY-----') && trimmed.includes('-----END PRIVATE KEY-----'))
+    );
+}
+
+function isValidPortablePublicKey(raw: unknown): raw is string {
+    if (typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    return trimmed.length >= 24 && trimmed.length <= 2048 && /^ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+/.test(trimmed);
+}
+
+function hardenWindowsPrivateKeyAcl(privateKeyPath: string, platform: NodeJS.Platform): void {
+    if (platform !== 'win32') return;
+    try {
+        const user = process.env.USERNAME?.trim();
+        const args = [privateKeyPath, '/inheritance:r'];
+        if (user) args.push('/grant:r', `${user}:F`);
+        args.push('/grant:r', '*S-1-5-18:F');
+        execFileSync('icacls.exe', args, { stdio: 'ignore', windowsHide: true, timeout: 4000 });
+    } catch {
+        // Best-effort ACL hardening on Windows.
+    }
+}
+
+/**
+ * Export this member's full isolated SSH keypair + saved LAN devices (including
+ * Companion auth tokens) over the E2E-encrypted machine RPC channel so the Centre
+ * server can seal & replicate it across all assigned `work` / `shared` hosts.
+ */
+export function exportSharedAccountSshProfile(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    platform?: NodeJS.Platform;
+}): PortableSharedSshProfilePayload | null {
+    const info = ensureSharedAccountSsh(opts);
+    if (!info.publicKey || !existsSync(info.privateKeyPath)) {
+        return null;
+    }
+    const privateKeyPem = readFileSync(info.privateKeyPath, 'utf8');
+    if (!isValidPortablePrivateKeyPem(privateKeyPem) || !isValidPortablePublicKey(info.publicKey)) {
+        return null;
+    }
+    return {
+        privateKeyPem: privateKeyPem.trim() + '\n',
+        publicKey: info.publicKey.trim(),
+        fingerprint: info.fingerprint || computeSshPublicKeyFingerprint(info.publicKey),
+        devices: info.devices,
+    };
+}
+
+/**
+ * Idempotently materialize a member's canonical portable SSH keypair, personal LAN
+ * devices, and Companion metadata onto this host so switching between `work` and
+ * `shared` hosts requires zero re-binding or PC re-configuration.
+ */
+export function syncSharedAccountSshProfile(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    platform?: NodeJS.Platform;
+    version: number;
+    privateKeyPem: string;
+    publicKey: string;
+    fingerprint?: string;
+    devices: unknown[];
+}): {
+    ok: boolean;
+    skipped: boolean;
+    version: number;
+    publicKey: string;
+    fingerprint: string;
+    devices: ReturnType<typeof sanitizeLanDevicesForClient>;
+} {
+    const platform = opts.platform ?? process.platform;
+    if (!isValidPortablePrivateKeyPem(opts.privateKeyPem) || !isValidPortablePublicKey(opts.publicKey)) {
+        throw new Error('Invalid portable SSH keypair payload');
+    }
+    const version = Number.isInteger(opts.version) && opts.version > 0 ? opts.version : 1;
+    const sshInfo = ensureSharedAccountSsh({
+        accountId: opts.accountId,
+        accountUsername: opts.accountUsername,
+        lmcHomeDir: opts.lmcHomeDir,
+        hostHomeDir: opts.hostHomeDir,
+        platform,
+        skipKeygen: true,
+    });
+
+    const metaPath = join(sshInfo.sshDir, 'portable-ssh-meta.json');
+    const normalizedPublicKey = opts.publicKey.trim();
+    const fingerprint = opts.fingerprint?.trim() || computeSshPublicKeyFingerprint(normalizedPublicKey);
+
+    if (existsSync(metaPath) && existsSync(sshInfo.privateKeyPath) && existsSync(sshInfo.publicKeyPath)) {
+        try {
+            const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { version?: number };
+            const currentPub = readFileSync(sshInfo.publicKeyPath, 'utf8').trim();
+            if (meta?.version === version && currentPub === normalizedPublicKey) {
+                return {
+                    ok: true,
+                    skipped: true,
+                    version,
+                    publicKey: normalizedPublicKey,
+                    fingerprint,
+                    devices: sanitizeLanDevicesForClient(sshInfo.devices),
+                };
+            }
+        } catch {
+            // Re-materialize cleanly if meta file is unreadable.
+        }
+    }
+
+    const nextDevices: SharedLanDeviceEntry[] = [];
+    const seen = new Set<string>();
+    for (const raw of Array.isArray(opts.devices) ? opts.devices : []) {
+        if (!isPlainRecord(raw)) continue;
+        const alias = typeof raw.alias === 'string' ? raw.alias.trim() : '';
+        const host = typeof raw.host === 'string' ? raw.host.trim() : '';
+        const username = typeof raw.username === 'string' ? raw.username.trim() : '';
+        const port = typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port >= 1 && raw.port <= 65535 ? raw.port : 22;
+        const devOs: SharedLanDeviceOs = raw.os === 'macos' || raw.os === 'linux' ? raw.os : 'windows';
+        if (!SAFE_ALIAS_RE.test(alias) || !host || host.length > 253 || !SAFE_USERNAME_RE.test(username)) continue;
+        const lower = alias.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        const companion = normalizeCompanionMeta(raw.companion);
+        nextDevices.push({
+            alias,
+            host,
+            port,
+            username,
+            os: devOs,
+            verifiedAt: typeof raw.verifiedAt === 'string' && raw.verifiedAt ? raw.verifiedAt : new Date().toISOString(),
+            lastTestStatus: 'ok',
+            ...(companion ? { companion } : {}),
+        });
+    }
+    nextDevices.sort((a, b) => a.alias.localeCompare(b.alias));
+
+    writeFileSync(sshInfo.privateKeyPath, opts.privateKeyPem.trim() + '\n', { mode: 0o600 });
+    safeChmod(sshInfo.privateKeyPath, 0o600);
+    hardenWindowsPrivateKeyAcl(sshInfo.privateKeyPath, platform);
+
+    writeFileSync(sshInfo.publicKeyPath, normalizedPublicKey + '\n', { mode: 0o644 });
+    safeChmod(sshInfo.publicKeyPath, 0o644);
+
+    writeSharedLanDevices(sshInfo.devicesPath, nextDevices);
+
+    const controlSocketDir = resolvePosixControlSocketDir(opts.accountId, platform);
+    if (controlSocketDir) {
+        mkdirSync(controlSocketDir, { recursive: true, mode: 0o700 });
+        safeChmod(controlSocketDir, 0o700);
+    }
+    writeFileSync(
+        sshInfo.configPath,
+        renderSharedSshConfig({
+            privateKeyPath: sshInfo.privateKeyPath,
+            knownHostsPath: sshInfo.knownHostsPath,
+            devices: nextDevices,
+            controlSocketDir,
+        }),
+        { mode: 0o600 },
+    );
+    safeChmod(sshInfo.configPath, 0o600);
+
+    writeFileSync(
+        metaPath,
+        JSON.stringify({ version, syncedAt: new Date().toISOString() }, null, 2) + '\n',
+        { mode: 0o600 },
+    );
+    safeChmod(metaPath, 0o600);
+
+    syncSharedUserRulesFiles({
+        userRoot: sshInfo.userRoot,
+        spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+        devices: nextDevices,
+        sshConfigPath: sshInfo.configPath,
+        extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),
+    });
+
+    return {
+        ok: true,
+        skipped: false,
+        version,
+        publicKey: normalizedPublicKey,
+        fingerprint,
+        devices: sanitizeLanDevicesForClient(nextDevices),
+    };
+}

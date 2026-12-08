@@ -8,6 +8,7 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { ProfileSection } from '@/components/lmc/settings/ProfileSection';
+import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
 import { openMembers } from '@/components/lmc/MembersDialog';
 import { openResourceSharingList } from '@/components/lmc/ResourceSharingDialog';
@@ -67,22 +68,31 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
                 <Item
                     title={t('lmc.account.mySharing')}
                     subtitle={t('lmc.account.mySharingSubtitle')}
+                    icon={<SettingsRowIcon name="share-social-outline" />}
                     onPress={() => (settingsNav ? settingsNav.openResourceSharingList() : openResourceSharingList())}
                 />
                 {membership.account.role === 'admin' && (
                     <Item
                         title={t('lmc.account.members')}
                         subtitle={t('lmc.account.membersSubtitle')}
+                        icon={<SettingsRowIcon name="people-outline" tone="accent" />}
                         onPress={() => (settingsNav ? settingsNav.openMembers() : openMembers())}
                     />
                 )}
             </ItemGroup>
         )}
         <ItemGroup title={t('lmc.account.selfHosted')} footer={error || t('lmc.account.selfHostedFooter')}>
-            <Item title={t('lmc.account.connectDevice')} subtitle={t('lmc.account.connectDeviceHint')} onPress={connectTerminal} loading={pairing} />
+            <Item
+                title={t('lmc.account.connectDevice')}
+                subtitle={t('lmc.account.connectDeviceHint')}
+                icon={<SettingsRowIcon name="add-circle-outline" tone="accent" />}
+                onPress={connectTerminal}
+                loading={pairing}
+            />
             <Item
                 title={t('lmc.account.quickConnectTitle')}
                 subtitle={`yulor connect ${getServerUrl()}`}
+                icon={<SettingsRowIcon name="terminal-outline" />}
                 onPress={async () => {
                     const cmd = `yulor connect ${getServerUrl()}`;
                     await Clipboard.setStringAsync(cmd);
@@ -92,6 +102,7 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
             <Item
                 title={t('lmc.account.deviceAccess', { count: devices.length })}
                 subtitle={t('lmc.account.deviceAccessFooter')}
+                icon={<SettingsRowIcon name="key-outline" />}
                 showChevron={false}
                 showDivider={devicesExpanded}
                 rightElement={

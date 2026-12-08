@@ -21,12 +21,15 @@ import {
     buildIsolatedSshEnv,
     computeSshPublicKeyFingerprint,
     ensureSharedAccountSsh,
+    exportSharedAccountSshProfile,
     refreshExistingSharedUserSshWrappers,
     removeSharedLanDevice,
     SHARED_LAN_DEVICES_BEGIN,
     SHARED_RULES_BEGIN,
+    syncSharedAccountSshProfile,
     syncSharedUserRulesFiles,
     validateLanSshTarget,
+    writeSharedLanDevices,
 } from './sharedUserEnv';
 
 describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
@@ -449,5 +452,99 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         const cmdWrapper = readFileSync(join(binDir, 'ssh.cmd'), 'utf8');
         expect(cmdWrapper).toContain('ssh-guard.cjs');
         expect(cmdWrapper).toContain('DisableDelayedExpansion');
+    });
+
+    it('exports a portable SSH profile from host A and idempotently materializes identical keys, devices, Companion token, and rules on host B', () => {
+        const root = makeTempDir('lmc-portable-sync-');
+        const lmcHomeA = join(root, 'host-a-lmc');
+        const lmcHomeB = join(root, 'host-b-lmc');
+        const hostHome = join(root, 'host-home');
+        mkdirSync(lmcHomeA, { recursive: true });
+        mkdirSync(lmcHomeB, { recursive: true });
+        mkdirSync(hostHome, { recursive: true });
+
+        const infoA = ensureSharedAccountSsh({
+            accountId: 'acct-portable-1',
+            accountUsername: 'bob',
+            lmcHomeDir: lmcHomeA,
+            hostHomeDir: hostHome,
+        });
+        const compToken = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+        writeSharedLanDevices(infoA.devicesPath, [
+            {
+                alias: 'bob-pc',
+                host: '192.168.10.22',
+                port: 22,
+                username: 'bob',
+                os: 'windows',
+                verifiedAt: '2026-12-08T03:00:00.000Z',
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: '1.1.1',
+                    port: 49321,
+                    transport: 'ssh_tunnel',
+                    authToken: compToken,
+                    installedAt: '2026-12-08T03:00:00.000Z',
+                    desktopAvailable: true,
+                    browserAvailable: true,
+                },
+            },
+        ]);
+
+        const exported = exportSharedAccountSshProfile({
+            accountId: 'acct-portable-1',
+            accountUsername: 'bob',
+            lmcHomeDir: lmcHomeA,
+            hostHomeDir: hostHome,
+        });
+        expect(exported).not.toBeNull();
+        expect(exported?.publicKey).toBe(infoA.publicKey);
+        expect(exported?.devices[0]?.companion?.authToken).toBe(compToken);
+
+        const firstSync = syncSharedAccountSshProfile({
+            accountId: 'acct-portable-1',
+            accountUsername: 'bob',
+            lmcHomeDir: lmcHomeB,
+            hostHomeDir: hostHome,
+            version: 3,
+            privateKeyPem: exported!.privateKeyPem,
+            publicKey: exported!.publicKey,
+            fingerprint: exported!.fingerprint,
+            devices: exported!.devices,
+        });
+        expect(firstSync.ok).toBe(true);
+        expect(firstSync.skipped).toBe(false);
+        expect(firstSync.devices[0]?.alias).toBe('bob-pc');
+        // Returned client view must redact Companion authToken
+        expect((firstSync.devices[0]?.companion as Record<string, unknown> | undefined)?.authToken).toBeUndefined();
+
+        const infoB = ensureSharedAccountSsh({
+            accountId: 'acct-portable-1',
+            accountUsername: 'bob',
+            lmcHomeDir: lmcHomeB,
+            hostHomeDir: hostHome,
+        });
+        // Identical public/private keypair and full Companion token persisted on host B
+        expect(infoB.publicKey).toBe(infoA.publicKey);
+        expect(readFileSync(infoB.privateKeyPath, 'utf8').trim()).toBe(readFileSync(infoA.privateKeyPath, 'utf8').trim());
+        expect(infoB.devices[0]?.companion?.authToken).toBe(compToken);
+        expect(readFileSync(infoB.configPath, 'utf8')).toContain('Host bob-pc');
+        expect(readFileSync(join(infoB.userRoot, 'AGENTS.md'), 'utf8')).toContain('`bob-pc`');
+
+        // Re-syncing same version is an instant idempotent skip
+        const secondSync = syncSharedAccountSshProfile({
+            accountId: 'acct-portable-1',
+            accountUsername: 'bob',
+            lmcHomeDir: lmcHomeB,
+            hostHomeDir: hostHome,
+            version: 3,
+            privateKeyPem: exported!.privateKeyPem,
+            publicKey: exported!.publicKey,
+            fingerprint: exported!.fingerprint,
+            devices: exported!.devices,
+        });
+        expect(secondSync.ok).toBe(true);
+        expect(secondSync.skipped).toBe(true);
     });
 });

@@ -3,8 +3,8 @@ import { useSettingMutable } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { personalizationDefaults } from '@/sync/personalization';
 import { settingsDefaults } from '@/sync/settings';
-import { Ionicons } from '@expo/vector-icons';
 import { Item } from '@/components/Item';
+import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { useUnistyles, UnistylesRuntime } from 'react-native-unistyles';
@@ -97,7 +97,7 @@ export default function AppearanceSettingsScreen() {
         <Item
             title={t('settingsAppearance.userMessageBubbleColor')}
             subtitle={t('settingsAppearance.userMessageBubbleColorDescription')}
-            icon={<Ionicons name="chatbubble-ellipses-outline" size={29} color={resolveUserMessageBubbleColor(displayBubbleColor, theme.dark).indicator} />}
+            icon={<SettingsRowIcon name="chatbubble-ellipses-outline" tone="accent" />}
             rightElement={<SettingsSelect
                 value={displayBubbleColor}
                 options={USER_MESSAGE_BUBBLE_COLORS.map(color => ({ value: color, label: getUserMessageBubbleColorLabel(color), leading: <BubbleColorDot color={color} /> }))}
@@ -113,7 +113,7 @@ export default function AppearanceSettingsScreen() {
                 <ItemGroup>
                     <Item
                         title={t('settings.appearance')}
-                        icon={<Ionicons name="contrast-outline" size={29} color={theme.colors.status.connecting} />}
+                        icon={<SettingsRowIcon name="contrast-outline" tone="accent" />}
                         rightElement={
                             <SettingsSelect
                                 value={themePreference as ThemePreference}

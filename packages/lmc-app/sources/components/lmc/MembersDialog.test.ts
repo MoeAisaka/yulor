@@ -46,6 +46,7 @@ vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
 vi.mock('./SmoothCollapsible', () => ({
     SmoothCollapsible: ({ children, expanded }: any) => (expanded ? React.createElement('SmoothCollapsible', null, children) : null),
+    SmoothChevron: 'SmoothChevron',
 }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), confirm: vi.fn().mockResolvedValue(true) } }));
@@ -196,6 +197,9 @@ describe('accountRequest & MembersDialog', () => {
             }
             if (path === '/v1/lmc/onboarding/defaults' && method === 'GET') {
                 return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+            }
+            if (path === '/v1/lmc/machines/roles' && method === 'GET') {
+                return { ok: true, json: async () => ({ roles: {} }) };
             }
             if (path === '/v1/lmc/invitations' && method === 'GET') {
                 return { ok: true, json: async () => ({ invitations: invitesState }) };
@@ -362,6 +366,9 @@ describe('accountRequest & MembersDialog', () => {
             if (path === '/v1/lmc/onboarding/defaults' && method === 'GET') {
                 return { ok: true, json: async () => ({ preset: savedDefaults, availableExtensions: [] }) };
             }
+            if (path === '/v1/lmc/machines/roles' && method === 'GET') {
+                return { ok: true, json: async () => ({ roles: { 'm-1': 'work' } }) };
+            }
             if (path === '/v1/lmc/onboarding/defaults' && method === 'PUT') {
                 const payload = JSON.parse(String(init?.body ?? '{}'));
                 savedDefaults = payload.preset;
@@ -392,6 +399,11 @@ describe('accountRequest & MembersDialog', () => {
         try {
             await act(async () => {
                 tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+
+            // Expand onboarding defaults panel first (collapsed by default for cleaner layout)
+            await act(async () => {
+                tree.root.findByProps({ testID: 'onboarding-defaults-toggle' }).props.onPress();
             });
 
             // Toggle review -> none, fast mode -> false, effort -> low + medium, and restrict 1 model

@@ -65,7 +65,7 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/workflows\/[A-Za-z0-9._-]{1,64}\/render$/.test(pathname)) return true;
 
     // Shared machines directory (sanitized), plus same-host worker spawn & personal LAN SSH.
-    if (method === 'GET' && pathname === '/v1/lmc/shared-machines') return true;
+    if (method === 'GET' && (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles' || pathname === '/v1/lmc/ssh/profile')) return true;
     if (method === 'POST' && pathname === `/v1/lmc/machines/${mid}/runs`) {
         if (body?.hubSessionId !== undefined && body.hubSessionId !== scope.sessionId) return false;
         return true;

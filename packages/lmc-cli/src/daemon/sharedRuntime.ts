@@ -16,9 +16,11 @@ import {
 } from './concurrencyLimits';
 import {
     ensureSharedAccountSsh,
+    exportSharedAccountSshProfile,
     removeSharedLanDevice,
     sanitizeLanDeviceForClient,
     sanitizeLanDevicesForClient,
+    syncSharedAccountSshProfile,
     testAndSaveSharedLanDevice,
     type SharedLanDeviceOs,
 } from './sharedUserEnv';
@@ -142,6 +144,11 @@ export function sharedSshHandler() {
             os?: unknown;
             allowDesktop?: unknown;
             allowBrowser?: unknown;
+            version?: unknown;
+            privateKeyPem?: unknown;
+            publicKey?: unknown;
+            fingerprint?: unknown;
+            devices?: unknown;
         } | null;
         if (!value || typeof value.accountId !== 'string' || !/^[\w-]{1,191}$/.test(value.accountId)) {
             throw new Error('Invalid shared SSH request');
@@ -150,12 +157,43 @@ export function sharedSshHandler() {
         const accountUsername = typeof value.accountUsername === 'string' ? value.accountUsername : undefined;
         const action = typeof value.action === 'string' ? value.action : 'status';
 
+        const capturePortable = () => exportSharedAccountSshProfile({
+            accountId,
+            accountUsername,
+            lmcHomeDir: configuration.lmcHomeDir,
+        });
+
+        if (action === 'export-profile') {
+            const exported = capturePortable();
+            if (!exported) {
+                throw new Error('Unable to export portable SSH profile on this host');
+            }
+            return exported;
+        }
+
+        if (action === 'sync-profile') {
+            if (typeof value.privateKeyPem !== 'string' || typeof value.publicKey !== 'string') {
+                throw new Error('Invalid portable SSH sync payload');
+            }
+            return syncSharedAccountSshProfile({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                version: typeof value.version === 'number' ? value.version : 1,
+                privateKeyPem: value.privateKeyPem,
+                publicKey: value.publicKey,
+                fingerprint: typeof value.fingerprint === 'string' ? value.fingerprint : undefined,
+                devices: Array.isArray(value.devices) ? value.devices : [],
+            });
+        }
+
         if (action === 'status') {
             const info = ensureSharedAccountSsh({
                 accountId,
                 accountUsername,
                 lmcHomeDir: configuration.lmcHomeDir,
             });
+            const portable = capturePortable();
             return {
                 publicKey: info.publicKey,
                 fingerprint: info.fingerprint,
@@ -164,6 +202,7 @@ export function sharedSshHandler() {
                 hostName: os.hostname(),
                 sshConfigPath: info.configPath,
                 devices: sanitizeLanDevicesForClient(info.devices),
+                ...(portable ? { _portableProfile: portable } : {}),
             };
         }
 
@@ -186,10 +225,12 @@ export function sharedSshHandler() {
                 username: value.username,
                 os: targetOs,
             });
+            const portable = res.ok ? capturePortable() : null;
             return {
                 ...res,
                 ...(res.device ? { device: sanitizeLanDeviceForClient(res.device) } : {}),
                 devices: sanitizeLanDevicesForClient(res.devices),
+                ...(portable ? { _portableProfile: portable } : {}),
             };
         }
 
@@ -203,9 +244,11 @@ export function sharedSshHandler() {
                 lmcHomeDir: configuration.lmcHomeDir,
                 alias: value.alias,
             });
+            const portable = res.removed ? capturePortable() : null;
             return {
                 ...res,
                 devices: sanitizeLanDevicesForClient(res.devices),
+                ...(portable ? { _portableProfile: portable } : {}),
             };
         }
 
@@ -214,7 +257,7 @@ export function sharedSshHandler() {
                 throw new Error('Invalid Companion install payload');
             }
             const port = typeof value.port === 'number' ? value.port : undefined;
-            return installLanCompanionViaSsh({
+            const res = await installLanCompanionViaSsh({
                 accountId,
                 accountUsername,
                 lmcHomeDir: configuration.lmcHomeDir,
@@ -223,30 +266,45 @@ export function sharedSshHandler() {
                 allowDesktop: value.allowDesktop !== false,
                 allowBrowser: value.allowBrowser !== false,
             });
+            const portable = res.ok ? capturePortable() : null;
+            return {
+                ...res,
+                ...(portable ? { _portableProfile: portable } : {}),
+            };
         }
 
         if (action === 'companion-status') {
             if (typeof value.alias !== 'string' || !value.alias.trim()) {
                 throw new Error('Invalid Companion status payload');
             }
-            return checkLanCompanionStatus({
+            const res = await checkLanCompanionStatus({
                 accountId,
                 accountUsername,
                 lmcHomeDir: configuration.lmcHomeDir,
                 alias: value.alias,
             });
+            const portable = res.ok ? capturePortable() : null;
+            return {
+                ...res,
+                ...(portable ? { _portableProfile: portable } : {}),
+            };
         }
 
         if (action === 'uninstall-companion') {
             if (typeof value.alias !== 'string' || !value.alias.trim()) {
                 throw new Error('Invalid Companion uninstall payload');
             }
-            return uninstallLanCompanionViaSsh({
+            const res = await uninstallLanCompanionViaSsh({
                 accountId,
                 accountUsername,
                 lmcHomeDir: configuration.lmcHomeDir,
                 alias: value.alias,
             });
+            const portable = res.removed ? capturePortable() : null;
+            return {
+                ...res,
+                ...(portable ? { _portableProfile: portable } : {}),
+            };
         }
 
         throw new Error('Unsupported shared SSH action');

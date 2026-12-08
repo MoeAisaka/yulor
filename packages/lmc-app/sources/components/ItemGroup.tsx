@@ -67,14 +67,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     flatHeader: { paddingTop: 18, paddingBottom: 7, paddingHorizontal: 22 },
     flatHeaderText: { ...Typography.default('semiBold'), fontSize: 12.5, lineHeight: 17, letterSpacing: 0.15, color: theme.colors.textSecondary, textTransform: 'none', fontWeight: '600' },
-    // Soft grouped rounded card inside the Settings sheet (matching modern iOS grouped cards).
+    // Soft grouped rounded card inside the Settings sheet (unified 14px radius & calm surface).
     flatContent: {
-        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.032)',
+        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.025)',
         marginHorizontal: 14,
         paddingVertical: 2,
-        borderRadius: 16,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.dark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(15, 23, 42, 0.06)',
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.075)',
         overflow: 'hidden',
         shadowOpacity: 0,
         elevation: 0,

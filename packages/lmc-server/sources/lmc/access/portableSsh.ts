@@ -1,0 +1,450 @@
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+const SAFE_ACCOUNT_ID_RE = /^[\w-]{1,191}$/;
+const SAFE_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const SAFE_USER_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/;
+
+export type PortableLanDeviceOs = 'windows' | 'macos' | 'linux';
+
+export interface PortableLanCompanionMeta {
+    installed: true;
+    version: string;
+    port: number;
+    transport?: 'ssh_tunnel' | 'direct';
+    authToken: string;
+    installedAt: string;
+    capabilities?: string[];
+    desktopAvailable?: boolean;
+    browserAvailable?: boolean;
+    lastHealthAt?: string;
+    lastHealthStatus?: 'online' | 'paused' | 'offline';
+}
+
+export interface PortableLanDeviceEntry {
+    alias: string;
+    host: string;
+    port: number;
+    username: string;
+    os: PortableLanDeviceOs;
+    verifiedAt?: string;
+    lastTestStatus?: 'ok' | 'failed';
+    lastLatencyMs?: number;
+    companion?: PortableLanCompanionMeta;
+}
+
+export interface SanitizedPortableLanDeviceEntry {
+    alias: string;
+    host: string;
+    port: number;
+    username: string;
+    os: PortableLanDeviceOs;
+    verifiedAt?: string;
+    lastTestStatus?: 'ok' | 'failed';
+    lastLatencyMs?: number;
+    companion?: Omit<PortableLanCompanionMeta, 'authToken'>;
+}
+
+export interface PortableSshProfile {
+    accountId: string;
+    version: number;
+    updatedAt: string;
+    publicKey: string;
+    fingerprint: string;
+    privateKeyPem: string;
+    devices: PortableLanDeviceEntry[];
+    syncedHostVersions: Record<string, number>;
+}
+
+export interface SanitizedPortableSshProfile {
+    accountId: string;
+    version: number;
+    updatedAt: string;
+    publicKey: string;
+    fingerprint: string;
+    devices: SanitizedPortableLanDeviceEntry[];
+    syncedHostIds: string[];
+}
+
+interface StoredCompanionRecord {
+    installed: true;
+    version: string;
+    port: number;
+    transport?: 'ssh_tunnel' | 'direct';
+    authTokenEnc: string;
+    installedAt: string;
+    capabilities?: string[];
+    desktopAvailable?: boolean;
+    browserAvailable?: boolean;
+    lastHealthAt?: string;
+    lastHealthStatus?: 'online' | 'paused' | 'offline';
+}
+
+interface StoredDeviceRecord {
+    alias: string;
+    host: string;
+    port: number;
+    username: string;
+    os: PortableLanDeviceOs;
+    verifiedAt?: string;
+    lastTestStatus?: 'ok' | 'failed';
+    lastLatencyMs?: number;
+    companion?: StoredCompanionRecord;
+}
+
+interface StoredAccountPortableSsh {
+    version: number;
+    updatedAt: string;
+    publicKey: string;
+    fingerprint: string;
+    privateKeyEnc: string;
+    devices: StoredDeviceRecord[];
+    syncedHostVersions: Record<string, number>;
+}
+
+interface StoredPortableSshFile {
+    schemaVersion: 1;
+    accounts: Record<string, StoredAccountPortableSsh>;
+}
+
+function storePath(): string {
+    const dataDir = process.env.DATA_DIR || './data';
+    return join(dataDir, 'lmc-portable-ssh.json');
+}
+
+function derivePortableSshKey(): Buffer {
+    const raw = process.env.LMC_MASTER_KEY;
+    if (!raw || !/^[a-f0-9]{64}$/i.test(raw)) {
+        throw new Error('LMC_MASTER_KEY must contain 32 random bytes encoded as hex');
+    }
+    const master = Buffer.from(raw, 'hex');
+    try {
+        return Buffer.from(
+            hkdfSync('sha256', master, Buffer.alloc(0), Buffer.from('lmc-portable-ssh-v1'), 32),
+        );
+    } finally {
+        master.fill(0);
+    }
+}
+
+function sealSecret(plaintext: string, aad: string): string {
+    const key = derivePortableSshKey();
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(Buffer.from(aad, 'utf8'));
+    const input = Buffer.from(plaintext, 'utf8');
+    try {
+        return Buffer.concat([
+            Buffer.from([1]),
+            nonce,
+            cipher.update(input),
+            cipher.final(),
+            cipher.getAuthTag(),
+        ]).toString('base64');
+    } finally {
+        key.fill(0);
+        input.fill(0);
+    }
+}
+
+function openSecret(sealed: string, aad: string): string {
+    const raw = Buffer.from(sealed, 'base64');
+    if (raw.length < 30 || raw[0] !== 1) {
+        throw new Error('Invalid sealed portable SSH secret');
+    }
+    const key = derivePortableSshKey();
+    const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(1, 13));
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
+    decipher.setAuthTag(raw.subarray(-16));
+    const plaintext = Buffer.concat([decipher.update(raw.subarray(13, -16)), decipher.final()]);
+    try {
+        return plaintext.toString('utf8');
+    } finally {
+        key.fill(0);
+        plaintext.fill(0);
+    }
+}
+
+function isValidPrivateKeyPem(raw: unknown): raw is string {
+    if (typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    if (trimmed.length < 64 || trimmed.length > 8192) return false;
+    return (
+        (trimmed.startsWith('-----BEGIN OPENSSH PRIVATE KEY-----') && trimmed.includes('-----END OPENSSH PRIVATE KEY-----'))
+        || (trimmed.startsWith('-----BEGIN PRIVATE KEY-----') && trimmed.includes('-----END PRIVATE KEY-----'))
+    );
+}
+
+function isValidPublicKey(raw: unknown): raw is string {
+    if (typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    return trimmed.length >= 24 && trimmed.length <= 2048 && /^ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+/.test(trimmed);
+}
+
+function normalizeDeviceEntry(raw: unknown): PortableLanDeviceEntry | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    const alias = typeof rec.alias === 'string' ? rec.alias.trim() : '';
+    const host = typeof rec.host === 'string' ? rec.host.trim() : '';
+    const username = typeof rec.username === 'string' ? rec.username.trim() : '';
+    const port = typeof rec.port === 'number' && Number.isInteger(rec.port) && rec.port >= 1 && rec.port <= 65535
+        ? rec.port
+        : 22;
+    const os: PortableLanDeviceOs = rec.os === 'macos' || rec.os === 'linux' ? rec.os : 'windows';
+    if (!SAFE_ALIAS_RE.test(alias) || !host || host.length > 253 || !SAFE_USER_RE.test(username)) {
+        return null;
+    }
+    let companion: PortableLanCompanionMeta | undefined;
+    if (rec.companion && typeof rec.companion === 'object' && !Array.isArray(rec.companion)) {
+        const c = rec.companion as Record<string, unknown>;
+        const cPort = typeof c.port === 'number' && Number.isInteger(c.port) && c.port >= 1024 && c.port <= 65535 ? c.port : 0;
+        const token = typeof c.authToken === 'string' ? c.authToken.trim() : '';
+        if (c.installed === true && cPort > 0 && /^[a-fA-F0-9]{32,128}$/.test(token)) {
+            companion = {
+                installed: true,
+                version: typeof c.version === 'string' && c.version.trim() ? c.version.trim().slice(0, 32) : '1.0.0',
+                port: cPort,
+                ...(c.transport === 'ssh_tunnel' || c.transport === 'direct' ? { transport: c.transport } : {}),
+                authToken: token,
+                installedAt: typeof c.installedAt === 'string' && c.installedAt ? c.installedAt : new Date().toISOString(),
+                ...(Array.isArray(c.capabilities)
+                    ? { capabilities: c.capabilities.filter((v): v is string => typeof v === 'string').slice(0, 32) }
+                    : {}),
+                ...(typeof c.desktopAvailable === 'boolean' ? { desktopAvailable: c.desktopAvailable } : {}),
+                ...(typeof c.browserAvailable === 'boolean' ? { browserAvailable: c.browserAvailable } : {}),
+                ...(typeof c.lastHealthAt === 'string' ? { lastHealthAt: c.lastHealthAt } : {}),
+                ...(c.lastHealthStatus === 'online' || c.lastHealthStatus === 'paused' || c.lastHealthStatus === 'offline'
+                    ? { lastHealthStatus: c.lastHealthStatus }
+                    : {}),
+            };
+        }
+    }
+    return {
+        alias,
+        host,
+        port,
+        username,
+        os,
+        ...(typeof rec.verifiedAt === 'string' ? { verifiedAt: rec.verifiedAt } : {}),
+        ...(rec.lastTestStatus === 'ok' || rec.lastTestStatus === 'failed' ? { lastTestStatus: rec.lastTestStatus } : {}),
+        ...(typeof rec.lastLatencyMs === 'number' && Number.isFinite(rec.lastLatencyMs) ? { lastLatencyMs: rec.lastLatencyMs } : {}),
+        ...(companion ? { companion } : {}),
+    };
+}
+
+export function sanitizePortableLanDevice(dev: PortableLanDeviceEntry): SanitizedPortableLanDeviceEntry {
+    const { companion, ...rest } = dev;
+    if (!companion) return rest;
+    const { authToken: _secret, ...safeCompanion } = companion;
+    return { ...rest, companion: safeCompanion };
+}
+
+function readState(): StoredPortableSshFile {
+    const filePath = storePath();
+    if (!existsSync(filePath)) {
+        return { schemaVersion: 1, accounts: {} };
+    }
+    try {
+        const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+        if (!raw || typeof raw !== 'object' || !raw.accounts || typeof raw.accounts !== 'object') {
+            return { schemaVersion: 1, accounts: {} };
+        }
+        return {
+            schemaVersion: 1,
+            accounts: raw.accounts as Record<string, StoredAccountPortableSsh>,
+        };
+    } catch {
+        return { schemaVersion: 1, accounts: {} };
+    }
+}
+
+function writeState(state: StoredPortableSshFile): void {
+    const filePath = storePath();
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, filePath);
+    } finally {
+        if (existsSync(tmp)) {
+            try {
+                unlinkSync(tmp);
+            } catch {
+                // Best-effort cleanup.
+            }
+        }
+    }
+}
+
+function openAccountRecord(accountId: string, stored: StoredAccountPortableSsh): PortableSshProfile | null {
+    try {
+        const privateKeyPem = openSecret(stored.privateKeyEnc, `portable-ssh:${accountId}:private-key`);
+        if (!isValidPrivateKeyPem(privateKeyPem) || !isValidPublicKey(stored.publicKey)) {
+            return null;
+        }
+        const devices: PortableLanDeviceEntry[] = [];
+        for (const item of Array.isArray(stored.devices) ? stored.devices : []) {
+            let companion: PortableLanCompanionMeta | undefined;
+            if (item.companion && typeof item.companion.authTokenEnc === 'string') {
+                try {
+                    const authToken = openSecret(
+                        item.companion.authTokenEnc,
+                        `portable-ssh:${accountId}:companion:${item.alias.toLowerCase()}`,
+                    );
+                    const { authTokenEnc: _enc, ...restComp } = item.companion;
+                    companion = { ...restComp, authToken };
+                } catch {
+                    // Drop corrupted token rather than failing entire profile.
+                }
+            }
+            const normalized = normalizeDeviceEntry({ ...item, companion });
+            if (normalized) devices.push(normalized);
+        }
+        const syncedHostVersions: Record<string, number> = {};
+        if (stored.syncedHostVersions && typeof stored.syncedHostVersions === 'object') {
+            for (const [mid, ver] of Object.entries(stored.syncedHostVersions)) {
+                if (typeof ver === 'number' && Number.isInteger(ver) && ver > 0) {
+                    syncedHostVersions[mid] = ver;
+                }
+            }
+        }
+        return {
+            accountId,
+            version: typeof stored.version === 'number' && stored.version > 0 ? stored.version : 1,
+            updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : new Date(0).toISOString(),
+            publicKey: stored.publicKey.trim(),
+            fingerprint: typeof stored.fingerprint === 'string' ? stored.fingerprint : '',
+            privateKeyPem,
+            devices,
+            syncedHostVersions,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function sealAccountRecord(
+    accountId: string,
+    profile: Omit<PortableSshProfile, 'accountId'>,
+): StoredAccountPortableSsh {
+    const privateKeyEnc = sealSecret(profile.privateKeyPem.trim() + '\n', `portable-ssh:${accountId}:private-key`);
+    const devices: StoredDeviceRecord[] = profile.devices.map((dev) => {
+        const { companion, ...rest } = dev;
+        if (!companion) return rest;
+        const { authToken, ...restComp } = companion;
+        return {
+            ...rest,
+            companion: {
+                ...restComp,
+                authTokenEnc: sealSecret(authToken, `portable-ssh:${accountId}:companion:${dev.alias.toLowerCase()}`),
+            },
+        };
+    });
+    return {
+        version: profile.version,
+        updatedAt: profile.updatedAt,
+        publicKey: profile.publicKey.trim(),
+        fingerprint: profile.fingerprint,
+        privateKeyEnc,
+        devices,
+        syncedHostVersions: { ...profile.syncedHostVersions },
+    };
+}
+
+export const portableSshStore = {
+    getProfile(accountId: string): PortableSshProfile | null {
+        if (!SAFE_ACCOUNT_ID_RE.test(accountId)) return null;
+        const stored = readState().accounts[accountId];
+        if (!stored) return null;
+        return openAccountRecord(accountId, stored);
+    },
+
+    getSanitizedProfile(accountId: string): SanitizedPortableSshProfile | null {
+        const profile = this.getProfile(accountId);
+        if (!profile) return null;
+        const syncedHostIds = Object.entries(profile.syncedHostVersions)
+            .filter(([, ver]) => ver >= profile.version)
+            .map(([mid]) => mid);
+        return {
+            accountId: profile.accountId,
+            version: profile.version,
+            updatedAt: profile.updatedAt,
+            publicKey: profile.publicKey,
+            fingerprint: profile.fingerprint,
+            devices: profile.devices.map(sanitizePortableLanDevice),
+            syncedHostIds,
+        };
+    },
+
+    /**
+     * Save or update a member's canonical portable SSH profile.
+     * Bumps `version` whenever keypair or device list changes so all other work/shared
+     * hosts detect the update and materialize it cleanly.
+     */
+    saveProfileSnapshot(
+        accountId: string,
+        snapshot: {
+            privateKeyPem: string;
+            publicKey: string;
+            fingerprint: string;
+            devices: unknown[];
+        },
+        sourceMachineId?: string,
+    ): PortableSshProfile {
+        if (!SAFE_ACCOUNT_ID_RE.test(accountId)) {
+            throw new Error('Invalid accountId');
+        }
+        if (!isValidPrivateKeyPem(snapshot.privateKeyPem) || !isValidPublicKey(snapshot.publicKey)) {
+            throw new Error('Invalid portable SSH keypair snapshot');
+        }
+        const dedupedDevices: PortableLanDeviceEntry[] = [];
+        const seen = new Set<string>();
+        for (const raw of Array.isArray(snapshot.devices) ? snapshot.devices : []) {
+            const dev = normalizeDeviceEntry(raw);
+            if (!dev) continue;
+            const key = dev.alias.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            dedupedDevices.push(dev);
+        }
+
+        const state = readState();
+        const prev = state.accounts[accountId] ? openAccountRecord(accountId, state.accounts[accountId]) : null;
+        const sameKey = prev !== null && prev.publicKey === snapshot.publicKey.trim() && prev.privateKeyPem.trim() === snapshot.privateKeyPem.trim();
+        const sameDevices = prev !== null && JSON.stringify(prev.devices) === JSON.stringify(dedupedDevices);
+        const nextVersion = prev ? (sameKey && sameDevices ? prev.version : prev.version + 1) : 1;
+        const syncedHostVersions: Record<string, number> = prev && sameKey && sameDevices
+            ? { ...prev.syncedHostVersions }
+            : {};
+        if (sourceMachineId) {
+            syncedHostVersions[sourceMachineId] = nextVersion;
+        }
+        const nextProfile: PortableSshProfile = {
+            accountId,
+            version: nextVersion,
+            updatedAt: new Date().toISOString(),
+            publicKey: snapshot.publicKey.trim(),
+            fingerprint: snapshot.fingerprint.trim(),
+            privateKeyPem: snapshot.privateKeyPem.trim() + '\n',
+            devices: dedupedDevices,
+            syncedHostVersions,
+        };
+        state.accounts[accountId] = sealAccountRecord(accountId, nextProfile);
+        writeState(state);
+        return nextProfile;
+    },
+
+    markHostSynced(accountId: string, machineId: string, version: number): void {
+        if (!SAFE_ACCOUNT_ID_RE.test(accountId) || !machineId) return;
+        const state = readState();
+        const stored = state.accounts[accountId];
+        if (!stored) return;
+        if (!stored.syncedHostVersions || typeof stored.syncedHostVersions !== 'object') {
+            stored.syncedHostVersions = {};
+        }
+        if (stored.syncedHostVersions[machineId] === version) return;
+        stored.syncedHostVersions[machineId] = version;
+        writeState(state);
+    },
+};

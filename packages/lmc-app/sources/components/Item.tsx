@@ -113,7 +113,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     flatContainer: { paddingHorizontal: HOTSPOT_ROW_PADDING_X, minHeight: 56, paddingVertical: 9 },
     flatCenter: { minWidth: 0 },
     flatRight: { flexShrink: 1, maxWidth: '50%', marginLeft: 16 },
-    flatIcon: { width: 24, height: 24, marginRight: 12, transform: [{ scale: 0.8 }] },
+    flatIcon: { width: 28, height: 28, marginRight: 12 },
     flatTitle: { fontSize: 15, lineHeight: 22.5, letterSpacing: 0 },
     flatSubtitle: { fontSize: 13, lineHeight: 19.5, letterSpacing: 0, marginTop: 4 },
     flatDetail: { fontSize: 15, letterSpacing: 0 },

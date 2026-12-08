@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import { Item } from '@/components/Item';
+import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
@@ -41,7 +41,7 @@ export default function GeneralSettingsScreen() {
                     <Item
                         title={t('settingsLanguage.currentLanguage')}
                         subtitle={t('settingsLanguage.needsRestartMessage')}
-                        icon={<Ionicons name="language-outline" size={29} color="#0060F0" />}
+                        icon={<SettingsRowIcon name="language-outline" tone="accent" />}
                         rightElement={
                             <SettingsSelect
                                 value={language}
@@ -59,7 +59,7 @@ export default function GeneralSettingsScreen() {
                             subtitle={commandPaletteEnabled
                                 ? t('settingsFeatures.commandPaletteEnabled')
                                 : t('settingsFeatures.commandPaletteDisabled')}
-                            icon={<Ionicons name="keypad-outline" size={29} color="#0060F0" />}
+                            icon={<SettingsRowIcon name="keypad-outline" />}
                             rightElement={
                                 <Switch
                                     value={commandPaletteEnabled}

@@ -26,6 +26,17 @@ import { sharingChanges } from './resources';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { transferProvenanceStore } from './transferProvenance';
 import { parseRuntimeScope } from './runtimeScope';
+import {
+    isPortableSshHostRole,
+    MachineDeviceRoleSchema,
+    machineRoleStore,
+    resolveEffectiveMachineRole,
+    type MachineDeviceRole,
+} from './machineRoles';
+import {
+    portableSshStore,
+    type PortableSshProfile,
+} from './portableSsh';
 
 const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) });
 const SHARED_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'yolo', 'read-only', 'safe-yolo', 'auto'] as const;
@@ -209,6 +220,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 host?: string;
                 displayName?: string;
                 platform: string;
+                deviceRole: MachineDeviceRole;
                 active: boolean;
                 lastActiveAt: number;
                 canExecute: boolean;
@@ -264,6 +276,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(host ? { host } : {}),
                     ...(displayName ? { displayName } : {}),
                     platform: String(metadata.platform ?? ''),
+                    deviceRole: resolveEffectiveMachineRole(machineRoleStore.getExplicitRole(machine.id), true),
                     active: machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000,
                     lastActiveAt: machine.lastActiveAt.getTime(),
                     canExecute: allowedEngines.length > 0,
@@ -275,6 +288,71 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 });
             }
             return { machines: result };
+        });
+
+        scope.get('/v1/lmc/machines/roles', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const [ownedMachines, sharedPolicies] = await Promise.all([
+                db.machine.findMany({
+                    where: { accountId: actor.userId },
+                    select: { id: true },
+                }),
+                db.lmcResourcePolicy.findMany({
+                    where: { kind: 'machine' },
+                    select: {
+                        resourceId: true,
+                        ownerAccountId: true,
+                        grants: { select: { accountId: true, actions: true } },
+                    },
+                }),
+            ]);
+            const grantedMachineIds = new Set<string>();
+            const accessibleIds = new Set<string>(ownedMachines.map((m) => m.id));
+            for (const pol of sharedPolicies) {
+                const activeGrants = pol.grants.filter((g) => Array.isArray(g.actions) && (g.actions as string[]).includes('read'));
+                if (activeGrants.length > 0) grantedMachineIds.add(pol.resourceId);
+                if (activeGrants.some((g) => g.accountId === actor.userId)) {
+                    accessibleIds.add(pol.resourceId);
+                }
+            }
+            const explicit = machineRoleStore.getAllExplicitRoles();
+            const roles: Record<string, MachineDeviceRole> = {};
+            for (const id of accessibleIds) {
+                roles[id] = resolveEffectiveMachineRole(explicit[id], grantedMachineIds.has(id));
+            }
+            return { roles };
+        });
+
+        scope.put('/v1/lmc/machines/:id/role', { bodyLimit: 1024 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device']);
+            const { id: machineId } = idSchema.parse(req.params);
+            const input = z.object({ role: MachineDeviceRoleSchema }).strict().parse(req.body);
+            const [actorAccount, machine] = await Promise.all([
+                db.account.findUnique({ where: { id: actor.userId }, select: { enabled: true, role: true } }),
+                db.machine.findUnique({ where: { id: machineId }, select: { id: true, accountId: true } }),
+            ]);
+            if (!actorAccount?.enabled) {
+                throw new AccessError(403, 'account_disabled', '当前账号已停用');
+            }
+            if (!machine) {
+                throw new AccessError(404, 'machine_not_found', '设备不存在');
+            }
+            if (machine.accountId !== actor.userId && actorAccount.role !== 'admin') {
+                throw new AccessError(403, 'machine_role_forbidden', '仅设备拥有者或管理员可设置设备用途');
+            }
+            const before = machineRoleStore.getExplicitRole(machineId);
+            const role = machineRoleStore.setRole(machineId, input.role, actor.userId);
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: actor.userId,
+                    kind: 'machine',
+                    targetId: machineId,
+                    action: 'machine.role.update',
+                    before: before ? { role: before } : undefined,
+                    after: { role },
+                },
+            }).catch(() => {});
+            return { machineId, role };
         });
 
         scope.get('/v1/lmc/machines/:id/projects', async req => {
@@ -358,6 +436,248 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return response;
         }
 
+        interface AccessiblePortableHost {
+            id: string;
+            label: string;
+            platform: string;
+            active: boolean;
+            isOwner: boolean;
+            deviceRole: MachineDeviceRole;
+            portable: boolean;
+        }
+
+        async function listAccessiblePortableHosts(actorUserId: string): Promise<AccessiblePortableHost[]> {
+            const [owned, policies] = await Promise.all([
+                db.machine.findMany({
+                    where: { accountId: actorUserId },
+                    select: { id: true, accountId: true, active: true, lastActiveAt: true, metadata: true, dataEncryptionKey: true },
+                }),
+                db.lmcResourcePolicy.findMany({
+                    where: { kind: 'machine' },
+                    include: { grants: true },
+                }),
+            ]);
+            const hasGrantsSet = new Set<string>();
+            const grantedMachineIds: string[] = [];
+            for (const pol of policies) {
+                const readable = pol.grants.filter((g) => Array.isArray(g.actions) && (g.actions as string[]).includes('read'));
+                if (readable.length > 0) hasGrantsSet.add(pol.resourceId);
+                const ownGrant = pol.grants.find((g) => g.accountId === actorUserId);
+                const actions = Array.isArray(ownGrant?.actions) ? (ownGrant.actions as string[]) : [];
+                if (actions.includes('read') && canExecuteMachine(actions)) {
+                    grantedMachineIds.push(pol.resourceId);
+                }
+            }
+            const grantedMachines = grantedMachineIds.length > 0
+                ? await db.machine.findMany({
+                    where: { id: { in: grantedMachineIds } },
+                    select: { id: true, accountId: true, active: true, lastActiveAt: true, metadata: true, dataEncryptionKey: true },
+                })
+                : [];
+            const explicitRoles = machineRoleStore.getAllExplicitRoles();
+            const byId = new Map<string, AccessiblePortableHost>();
+            const allMachines = [...owned, ...grantedMachines];
+            for (const machine of allMachines) {
+                if (byId.has(machine.id)) continue;
+                let label = machine.id.slice(0, 8);
+                let platform = '';
+                if (machine.dataEncryptionKey) {
+                    try {
+                        const metadata = await db.$transaction(tx => lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                            key => decryptResourceJson(key, machine.metadata),
+                        )) as Record<string, unknown> | null;
+                        if (metadata && typeof metadata === 'object') {
+                            const displayName = typeof metadata.displayName === 'string' && metadata.displayName.trim() ? metadata.displayName.trim() : '';
+                            const host = typeof metadata.host === 'string' && metadata.host.trim() ? metadata.host.trim() : '';
+                            label = displayName || host || label;
+                            platform = typeof metadata.platform === 'string' ? metadata.platform : '';
+                        }
+                    } catch {
+                        // Keep fallback label.
+                    }
+                }
+                const deviceRole = resolveEffectiveMachineRole(explicitRoles[machine.id], hasGrantsSet.has(machine.id));
+                byId.set(machine.id, {
+                    id: machine.id,
+                    label,
+                    platform,
+                    active: machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000,
+                    isOwner: machine.accountId === actorUserId,
+                    deviceRole,
+                    portable: isPortableSshHostRole(deviceRole),
+                });
+            }
+            return Array.from(byId.values()).sort((a, b) =>
+                Number(b.portable) - Number(a.portable)
+                || Number(b.active) - Number(a.active)
+                || a.label.localeCompare(b.label),
+            );
+        }
+
+        async function syncPortableProfileToHost(
+            actorUserId: string,
+            machineId: string,
+            profile: PortableSshProfile,
+            timeoutMs = 8_000,
+            actorKind?: 'web' | 'device' | 'session',
+        ): Promise<boolean> {
+            try {
+                const res = await callMachineSharedSshRpc(
+                    actorUserId,
+                    machineId,
+                    {
+                        action: 'sync-profile',
+                        version: profile.version,
+                        privateKeyPem: profile.privateKeyPem,
+                        publicKey: profile.publicKey,
+                        fingerprint: profile.fingerprint,
+                        devices: profile.devices,
+                    },
+                    timeoutMs,
+                    actorKind,
+                );
+                if (res && res.ok === true) {
+                    portableSshStore.markHostSynced(actorUserId, machineId, profile.version);
+                    return true;
+                }
+            } catch {
+                // Best-effort sync for offline or legacy agents.
+            }
+            return false;
+        }
+
+        async function ensureHostSyncedBeforeSshOp(
+            actorUserId: string,
+            machineId: string,
+            actorKind?: 'web' | 'device' | 'session',
+        ): Promise<void> {
+            const profile = portableSshStore.getProfile(actorUserId);
+            if (!profile) return;
+            if ((profile.syncedHostVersions[machineId] ?? 0) >= profile.version) return;
+            await syncPortableProfileToHost(actorUserId, machineId, profile, 8_000, actorKind);
+        }
+
+        async function captureAndFanoutPortableProfile(
+            actorUserId: string,
+            sourceMachineId: string,
+            rpcResponse: Record<string, unknown>,
+            actorKind?: 'web' | 'device' | 'session',
+        ): Promise<void> {
+            const snapshot = rpcResponse._portableProfile as {
+                privateKeyPem?: unknown;
+                publicKey?: unknown;
+                fingerprint?: unknown;
+                devices?: unknown;
+            } | undefined;
+            delete rpcResponse._portableProfile;
+            if (
+                !snapshot
+                || typeof snapshot !== 'object'
+                || typeof snapshot.privateKeyPem !== 'string'
+                || typeof snapshot.publicKey !== 'string'
+            ) {
+                return;
+            }
+            let saved: PortableSshProfile;
+            try {
+                saved = portableSshStore.saveProfileSnapshot(
+                    actorUserId,
+                    {
+                        privateKeyPem: snapshot.privateKeyPem,
+                        publicKey: snapshot.publicKey,
+                        fingerprint: typeof snapshot.fingerprint === 'string' ? snapshot.fingerprint : '',
+                        devices: Array.isArray(snapshot.devices) ? snapshot.devices : [],
+                    },
+                    sourceMachineId,
+                );
+            } catch {
+                return;
+            }
+            const hosts = await listAccessiblePortableHosts(actorUserId).catch(() => [] as AccessiblePortableHost[]);
+            const fanoutTargets = hosts.filter(
+                (h) => h.id !== sourceMachineId && h.active && h.portable && (saved.syncedHostVersions[h.id] ?? 0) < saved.version,
+            );
+            if (fanoutTargets.length > 0) {
+                await Promise.allSettled(
+                    fanoutTargets.map((h) => syncPortableProfileToHost(actorUserId, h.id, saved, 8_000, actorKind === 'session' ? 'web' : actorKind)),
+                );
+            }
+            const latestSafe = portableSshStore.getSanitizedProfile(actorUserId);
+            if (latestSafe) {
+                rpcResponse.portableVersion = latestSafe.version;
+                rpcResponse.syncedHostIds = latestSafe.syncedHostIds;
+            }
+        }
+
+        scope.get('/v1/lmc/ssh/profile', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const hosts = await listAccessiblePortableHosts(actor.userId);
+            let fullProfile = portableSshStore.getProfile(actor.userId);
+            if (!fullProfile) {
+                // Seamless one-time promotion from the member's first online host (preferring work/shared)
+                // so existing personal PC bindings & SSH keys continue working across all hosts with zero re-setup.
+                const probeOrder = hosts.filter((h) => h.active);
+                for (const host of probeOrder) {
+                    try {
+                        const exported = await callMachineSharedSshRpc(
+                            actor.userId,
+                            host.id,
+                            { action: 'export-profile' },
+                            12_000,
+                            actor.kind === 'session' ? 'web' : (actor.kind as 'web' | 'device'),
+                        );
+                        if (typeof exported.privateKeyPem === 'string' && typeof exported.publicKey === 'string') {
+                            fullProfile = portableSshStore.saveProfileSnapshot(
+                                actor.userId,
+                                {
+                                    privateKeyPem: exported.privateKeyPem,
+                                    publicKey: exported.publicKey,
+                                    fingerprint: typeof exported.fingerprint === 'string' ? exported.fingerprint : '',
+                                    devices: Array.isArray(exported.devices) ? exported.devices : [],
+                                },
+                                host.id,
+                            );
+                            break;
+                        }
+                    } catch {
+                        // Try next online host.
+                    }
+                }
+            }
+            if (fullProfile) {
+                const stalePortableHosts = hosts.filter(
+                    (h) => h.active && h.portable && (fullProfile!.syncedHostVersions[h.id] ?? 0) < fullProfile!.version,
+                );
+                if (stalePortableHosts.length > 0) {
+                    await Promise.allSettled(
+                        stalePortableHosts.map((h) => syncPortableProfileToHost(
+                            actor.userId,
+                            h.id,
+                            fullProfile!,
+                            8_000,
+                            actor.kind === 'session' ? 'web' : (actor.kind as 'web' | 'device'),
+                        )),
+                    );
+                }
+            }
+            const safe = portableSshStore.getSanitizedProfile(actor.userId);
+            return {
+                profile: safe,
+                hosts: hosts.map((h) => ({
+                    id: h.id,
+                    label: h.label,
+                    platform: h.platform,
+                    active: h.active,
+                    shared: !h.isOwner,
+                    deviceRole: h.deviceRole,
+                    portable: h.portable,
+                    synced: Boolean(safe && safe.syncedHostIds.includes(h.id)),
+                })),
+            };
+        });
+
         scope.get('/v1/lmc/machines/:id/ssh', async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
             const { id: machineId } = idSchema.parse(req.params);
@@ -367,7 +687,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可访问所属宿主机的个人 SSH 配置');
                 }
             }
-            return callMachineSharedSshRpc(actor.userId, machineId, { action: 'status' }, 15_000, actor.kind as 'web' | 'device' | 'session');
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
+            const response = await callMachineSharedSshRpc(actor.userId, machineId, { action: 'status' }, 15_000, actor.kind as 'web' | 'device' | 'session');
+            await captureAndFanoutPortableProfile(actor.userId, machineId, response, actor.kind as 'web' | 'device' | 'session');
+            return response;
         });
 
         scope.post('/v1/lmc/machines/:id/ssh/test', { bodyLimit: 4096 }, async req => {
@@ -386,6 +709,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 username: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/),
                 os: z.enum(['windows', 'macos', 'linux']).optional(),
             }).strict().parse(req.body);
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
             const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
@@ -393,6 +717,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 25_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
+            await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device' | 'session');
             await db.lmcAccessAudit.create({
                 data: {
                     actorId: actor.userId,
@@ -423,6 +748,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可管理所属宿主机的个人 SSH 设备');
                 }
             }
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
             const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
@@ -430,6 +756,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 15_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
+            await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device' | 'session');
             await db.lmcAccessAudit.create({
                 data: {
                     actorId: actor.userId,
@@ -459,6 +786,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 allowDesktop: z.boolean().optional(),
                 allowBrowser: z.boolean().optional(),
             }).strict().optional().parse(req.body ?? {});
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
             const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
@@ -466,6 +794,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 120_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
+            await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device' | 'session');
             await db.lmcAccessAudit.create({
                 data: {
                     actorId: actor.userId,
@@ -490,13 +819,16 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可查询所属宿主机的个人电脑增强组件状态');
                 }
             }
-            return callMachineSharedSshRpc(
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
+            const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
                 { action: 'companion-status', alias },
                 15_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
+            await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device' | 'session');
+            return result;
         });
 
         scope.delete('/v1/lmc/machines/:id/ssh/:alias/companion', async req => {
@@ -511,6 +843,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可卸载所属宿主机的个人电脑增强组件');
                 }
             }
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
             const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
@@ -518,6 +851,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 40_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
+            await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device' | 'session');
             await db.lmcAccessAudit.create({
                 data: {
                     actorId: actor.userId,
@@ -571,6 +905,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 fastMode: input.fastMode ?? null,
             });
             await sharedMachineTarget(access.machine.accountId, machineId);
+            // Automatically materialize the member's portable SSH keypair, personal PCs, and
+            // Companion config on this host right before spawning a session (idempotent no-op when synced).
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, 'web').catch(() => {});
             const created = await accessTransaction(async tx => {
                 const current = await requireMachineExecution(tx, actor.userId, machineId, input.engine);
                 const parentSessionIdToCheck = input.hubSessionId ?? callerSessionId;

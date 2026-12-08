@@ -198,12 +198,14 @@ export const putOnboardingDefaults = (preset: OnboardingPreset) =>
         method: 'PUT',
         body: JSON.stringify({ preset }),
     });
+export type MachineDeviceRole = 'personal' | 'work' | 'shared';
 export type SharedMachineSummary = {
     id: string;
     name: string;
     host?: string;
     displayName?: string;
     platform: string;
+    deviceRole?: MachineDeviceRole;
     active: boolean;
     lastActiveAt?: number;
     canExecute: boolean;
@@ -249,6 +251,31 @@ export type MachineLanSshStatus = {
     hostName: string;
     sshConfigPath: string;
     devices: LanSshDeviceEntry[];
+    portableVersion?: number;
+    syncedHostIds?: string[];
+};
+export type PortableSshHostSummary = {
+    id: string;
+    label: string;
+    platform: string;
+    active: boolean;
+    shared: boolean;
+    deviceRole: MachineDeviceRole;
+    portable: boolean;
+    synced: boolean;
+};
+export type PortableSshProfile = {
+    accountId: string;
+    version: number;
+    updatedAt: string;
+    publicKey: string;
+    fingerprint: string;
+    devices: LanSshDeviceEntry[];
+    syncedHostIds: string[];
+};
+export type PortableSshProfileResponse = {
+    profile: PortableSshProfile | null;
+    hosts: PortableSshHostSummary[];
 };
 export type MachineLanSshTestResponse = {
     ok: boolean;
@@ -257,9 +284,25 @@ export type MachineLanSshTestResponse = {
     error?: string;
     detail?: string;
     latencyMs: number;
+    portableVersion?: number;
+    syncedHostIds?: string[];
 };
 export const fetchSharedMachines = () =>
     accountRequest<{ machines: SharedMachineSummary[] }>('/v1/lmc/shared-machines');
+export const fetchMachineRoles = () =>
+    accountRequest<{ roles: Record<string, MachineDeviceRole> }>('/v1/lmc/machines/roles');
+export const updateMachineRole = (machineId: string, role: MachineDeviceRole) =>
+    accountRequest<{ machineId: string; role: MachineDeviceRole }>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/role',
+        {
+            method: 'PUT',
+            body: JSON.stringify({ role }),
+        },
+    );
+export const fetchPortableSshProfile = () =>
+    accountRequest<PortableSshProfileResponse>('/v1/lmc/ssh/profile', {
+        signal: AbortSignal.timeout(20_000),
+    });
 export const fetchSharedMachineProjects = (machineId: string) =>
     accountRequest<{ workspaceRoot: string; projects: SharedProjectEntry[] }>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/projects',
