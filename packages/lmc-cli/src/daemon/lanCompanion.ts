@@ -20,7 +20,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export const YULOR_COMPANION_VERSION = '1.1.1';
+export const YULOR_COMPANION_VERSION = '1.1.2';
 const COMPANION_PORT_BASE = 39100;
 const COMPANION_PORT_SPAN = 850; // 39100–39949
 const MAX_SYNC_FILE_BYTES = 16 * 1024 * 1024;
@@ -536,11 +536,23 @@ async function handleGit(body) {
   }
 }
 
+function runWinPowerShell(ps, options = {}) {
+  const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+  return execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    windowsHide: true,
+    ...options,
+  });
+}
+
 function spawnShellCommand(command, cwd) {
   const detached = process.platform !== 'win32';
   if (process.platform === 'win32') {
     const psScript = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ' + command;
-    const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    const psArgs = encoded.length <= 24_000
+      ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
+      : ['-NoProfile', '-NonInteractive', '-Command', psScript];
+    const proc = spawn('powershell.exe', psArgs, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -917,8 +929,8 @@ async function handlePreviewInspect(body) {
 async function handleDesktopWindows(config) {
   if (!config.allowDesktop) return { ok: false, error: 'Desktop control is disabled in companion config' };
   if (process.platform === 'win32') {
-    const ps = 'Get-Process | Where-Object { $_.MainWindowTitle -ne "" } | Select-Object Id, ProcessName, MainWindowTitle | ConvertTo-Json -Compress';
-    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 10_000, windowsHide: true });
+    const ps = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; Get-Process | Where-Object { $_.MainWindowTitle -ne "" } | Select-Object Id, ProcessName, MainWindowTitle | ConvertTo-Json -Compress';
+    const { stdout } = await runWinPowerShell(ps, { timeout: 10_000 });
     const parsed = stdout.trim() ? JSON.parse(stdout.trim()) : [];
     const list = Array.isArray(parsed) ? parsed : [parsed];
     return { ok: true, windows: list.map((w) => ({ pid: w.Id, app: w.ProcessName, title: w.MainWindowTitle })) };
@@ -949,8 +961,9 @@ async function handleDesktopScreenshot(config, body) {
     if (process.platform === 'win32') {
       const ps = [
         '$ErrorActionPreference = "Stop";',
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;',
         'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
-        'Add-Type -MemberDefinition "[DllImport(\\"user32.dll\\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDPIAware(); [DllImport(\\"user32.dll\\")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access); [DllImport(\\"user32.dll\\")] public static extern bool CloseDesktop(IntPtr h);" -Name DpiDesk -Namespace Win;',
+        "Add-Type -MemberDefinition '[DllImport(\\"user32.dll\\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDPIAware(); [DllImport(\\"user32.dll\\")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access); [DllImport(\\"user32.dll\\")] public static extern bool CloseDesktop(IntPtr h);' -Name DpiDesk -Namespace Win;",
         'try { if (-not [Win.DpiDesk]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [Win.DpiDesk]::SetProcessDPIAware() | Out-Null } } catch { try { [Win.DpiDesk]::SetProcessDPIAware() | Out-Null } catch {} }',
         '$hDesk = [Win.DpiDesk]::OpenInputDesktop(0, $false, 0x0100);',
         'if ($hDesk -eq [IntPtr]::Zero) { Write-Output "DESKTOP_LOCKED"; exit 0 }',
@@ -977,8 +990,8 @@ async function handleDesktopScreenshot(config, body) {
           : '$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1; $ep = New-Object System.Drawing.Imaging.EncoderParameters(1); $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]' + quality + '); $outBmp.Save(' + JSON.stringify(tmpImg) + ', $codec, $ep);',
         '$outBmp.Dispose();',
         'Write-Output (ConvertTo-Json -Compress @{ nativeWidth=$b.Width; nativeHeight=$b.Height; virtualLeft=$b.Left; virtualTop=$b.Top; imageWidth=$tw; imageHeight=$th });',
-      ].join(' ');
-      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 15_000, windowsHide: true });
+      ].join('\\n');
+      const { stdout } = await runWinPowerShell(ps, { timeout: 15_000 });
       const trimmed = String(stdout || '').trim();
       if (trimmed.includes('DESKTOP_LOCKED')) {
         return { ok: false, desktopLocked: true, error: 'Client desktop is locked or showing a UAC secure desktop; ask the user to unlock first.' };
@@ -1046,7 +1059,7 @@ async function handleDesktopAction(config, body) {
   if (!config.allowDesktop) return { ok: false, error: 'Desktop control is disabled in companion config' };
   const kind = String(body.kind || '').trim();
   if (process.platform === 'win32') {
-    const dpiPreamble = 'Add-Type -MemberDefinition "[DllImport(\\"user32.dll\\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDPIAware(); [DllImport(\\"user32.dll\\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\\"user32.dll\\")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);" -Name U32 -Namespace Win; try { if (-not [Win.U32]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [Win.U32]::SetProcessDPIAware() | Out-Null } } catch { try { [Win.U32]::SetProcessDPIAware() | Out-Null } catch {} };';
+    const dpiPreamble = "Add-Type -MemberDefinition '[DllImport(\\"user32.dll\\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDPIAware(); [DllImport(\\"user32.dll\\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\\"user32.dll\\")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);' -Name U32 -Namespace Win; try { if (-not [Win.U32]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [Win.U32]::SetProcessDPIAware() | Out-Null } } catch { try { [Win.U32]::SetProcessDPIAware() | Out-Null } catch {} };";
     if (kind === 'click' || kind === 'double_click' || kind === 'right_click' || kind === 'move') {
       const pt = resolveDesktopPoint(body);
       if (!pt) return { ok: false, error: 'Invalid x/y coordinates' };
@@ -1059,7 +1072,7 @@ async function handleDesktopAction(config, body) {
           actions.push('[Win.U32]::mouse_event(' + down + ',0,0,0,[UIntPtr]::Zero); [Win.U32]::mouse_event(' + up + ',0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60;');
         }
       }
-      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', dpiPreamble + ' ' + actions.join(' ')], { timeout: 10_000, windowsHide: true });
+      await runWinPowerShell(dpiPreamble + ' ' + actions.join(' '), { timeout: 10_000 });
       return { ok: true, kind, x: pt.x, y: pt.y };
     }
     if (kind === 'scroll') {
@@ -1069,7 +1082,7 @@ async function handleDesktopAction(config, body) {
       const actions = [];
       if (pt) actions.push('[Win.U32]::SetCursorPos(' + pt.x + ', ' + pt.y + ') | Out-Null;');
       actions.push('[Win.U32]::mouse_event(0x0800, 0, 0, ' + deltaY + ', [UIntPtr]::Zero);');
-      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', dpiPreamble + ' ' + actions.join(' ')], { timeout: 10_000, windowsHide: true });
+      await runWinPowerShell(dpiPreamble + ' ' + actions.join(' '), { timeout: 10_000 });
       return { ok: true, kind, deltaY, ...(pt ? { x: pt.x, y: pt.y } : {}) };
     }
     if (kind === 'type' || kind === 'hotkey' || kind === 'key') {
@@ -1077,7 +1090,7 @@ async function handleDesktopAction(config, body) {
       if (!text) return { ok: false, error: 'Missing text/keys' };
       const b64 = Buffer.from(text, 'utf8').toString('base64');
       const ps = 'Add-Type -AssemblyName System.Windows.Forms; $s = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + b64 + '")); [System.Windows.Forms.SendKeys]::SendWait($s)';
-      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 10_000, windowsHide: true });
+      await runWinPowerShell(ps, { timeout: 10_000 });
       return { ok: true, kind };
     }
     if (kind === 'focus_window') {
@@ -1085,7 +1098,7 @@ async function handleDesktopAction(config, body) {
       if (!title) return { ok: false, error: 'Missing windowTitle' };
       const b64 = Buffer.from(title, 'utf8').toString('base64');
       const ps = '$t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + b64 + '")); $ws = New-Object -ComObject WScript.Shell; $ok = $ws.AppActivate($t); Write-Output $ok';
-      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 10_000, windowsHide: true });
+      const { stdout } = await runWinPowerShell(ps, { timeout: 10_000 });
       return { ok: stdout.trim().toLowerCase() === 'true', kind, windowTitle: title };
     }
     return { ok: false, error: 'Unsupported desktop action kind: ' + kind };
@@ -1113,7 +1126,7 @@ async function handleClipboardRead(config) {
   try {
     if (process.platform === 'win32') {
       const ps = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-Clipboard -Raw -ErrorAction SilentlyContinue; if ($null -ne $t) { [Console]::Out.Write($t) }';
-      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 8000, maxBuffer: 512 * 1024, windowsHide: true });
+      const { stdout } = await runWinPowerShell(ps, { timeout: 8000, maxBuffer: 512 * 1024 });
       const text = String(stdout || '').slice(0, 256 * 1024);
       return { ok: true, text, bytes: Buffer.byteLength(text, 'utf8') };
     }
@@ -1138,9 +1151,11 @@ async function handleClipboardWrite(config, body) {
   }
   try {
     if (process.platform === 'win32') {
-      const b64 = Buffer.from(text, 'utf8').toString('base64');
-      const ps = '$s = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + b64 + '")); Set-Clipboard -Value $s';
-      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 8000, windowsHide: true });
+      const ps = '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $s = [Console]::In.ReadToEnd(); Set-Clipboard -Value $s';
+      const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+      const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      proc.stdin.end(text, 'utf8');
+      await new Promise((res, rej) => { proc.on('exit', (c) => (c === 0 ? res() : rej(new Error('Set-Clipboard exit ' + c)))); proc.on('error', rej); });
       return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };
     }
     if (process.platform === 'darwin') {

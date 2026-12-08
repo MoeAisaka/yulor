@@ -513,4 +513,14 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         const b64 = encodedCmd.split(' ').pop()!;
         expect(Buffer.from(b64, 'base64').toString('utf16le')).toBe('& (Join-Path $env:USERPROFILE ".yulor-companion\\install.ps1")');
     });
+
+    it('uses UTF-16LE -EncodedCommand (runWinPowerShell) and single-quoted C# MemberDefinition in Windows desktop/clipboard handlers', () => {
+        const script = buildYulorCompanionScript();
+        expect(script).toContain('function runWinPowerShell(ps, options = {})');
+        expect(script).toContain("'-EncodedCommand', encoded");
+        expect(script).toContain("Add-Type -MemberDefinition '[DllImport(\\\"user32.dll\\\")]");
+        expect(script).not.toContain('Add-Type -MemberDefinition "[DllImport(');
+        expect(script).toContain('await runWinPowerShell(ps, { timeout: 15_000 })');
+        expect(script).toContain('await runWinPowerShell(dpiPreamble');
+    });
 });

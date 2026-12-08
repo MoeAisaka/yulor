@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.27 — Crisp Task Checklist Row Spacing Without Merging Parallel Active Pills",
+  "latestTitle": "Yulor 2.2.28 — Fix Windows Companion Desktop Screenshot/Action PowerShell Quoting & Live Machine Version Reporting (Agent 1.2.223 / Companion 1.1.2)",
   "entries": [
+    {
+      "title": "Yulor 2.2.28 — Fix Windows Companion Desktop Screenshot/Action PowerShell Quoting & Live Machine Version Reporting (Agent 1.2.223 / Companion 1.1.2)",
+      "summary": "2026-12-08 · Fixed a real-machine Windows PowerShell `-Command` quote-stripping bug in Yulor Companion `desktop_screenshot` and `desktop_action` (`Add-Type -MemberDefinition`) caught by live Yukina-work E2E by upgrading all Windows Companion PowerShell calls to UTF-16LE `-EncodedCommand` and UTF-8 stdin clipboard piping (Companion 1.1.2 / Agent 1.2.223); also preserved live daemon `agentVersion` in `list_machines` after daemon hot upgrades.",
+      "markdown": "- **Windows Companion Desktop & Clipboard Upgraded to UTF-16LE `-EncodedCommand` (Companion `1.1.2` / Agent `1.2.223`)**: Routed `handleDesktopScreenshot`, `handleDesktopAction`, `handleDesktopWindows`, `handleClipboardRead`, and `spawnShellCommand` through `runWinPowerShell` (`-EncodedCommand`) with single-quoted C# `Add-Type -MemberDefinition` blocks, and upgraded `handleClipboardWrite` to UTF-8 stdin streaming so Windows desktop screenshots, mouse/keyboard actions, and large clipboard writes never break from argv quote stripping.\n- **Accurate Live `agentVersion` in `list_machines`**: Preserves the live daemon's newer semver `agentVersion` from KV when a long-lived session merges local capabilities after a daemon soft handoff."
+    },
     {
       "title": "Yulor 2.2.27 — Crisp Task Checklist Row Spacing Without Merging Parallel Active Pills",
       "summary": "2026-12-08 · Added 6px vertical spacing between rows in the inline Task Progress checklist card (LiveStepChecklistBar) so parallel in-progress or failed highlight pills never touch or fuse together, while keeping the left vertical progress spine seamlessly connected.",

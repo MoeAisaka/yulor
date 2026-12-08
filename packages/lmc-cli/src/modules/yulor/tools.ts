@@ -434,9 +434,21 @@ async function resolveMachineCapabilities(
                 ...(local.modelCatalogs.codex ? { codex: local.modelCatalogs.codex } : {}),
                 ...(local.modelCatalogs.agy ? { agy: local.modelCatalogs.agy } : {}),
             };
+            const preferDaemonVersion = (daemonVer?: string, sessionVer?: string): string => {
+                if (!daemonVer) return sessionVer ?? '';
+                if (!sessionVer) return daemonVer;
+                const parse = (v: string) => v.split('.').map((n) => Number.parseInt(n, 10) || 0);
+                const d = parse(daemonVer);
+                const s = parse(sessionVer);
+                for (let i = 0; i < Math.max(d.length, s.length); i++) {
+                    if ((d[i] ?? 0) !== (s[i] ?? 0)) return (d[i] ?? 0) > (s[i] ?? 0) ? daemonVer : sessionVer;
+                }
+                return daemonVer;
+            };
             machines[local.machineId] = {
                 ...existing,
                 ...local,
+                agentVersion: preferDaemonVersion(existing.agentVersion, local.agentVersion),
                 modelCatalogs: mergedCatalogs,
                 ...(local.concurrency ?? existing.concurrency ? { concurrency: local.concurrency ?? existing.concurrency } : {}),
             };

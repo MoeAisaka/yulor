@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.27 — 任务进度列表拉大行距防粘连（保留连续纵向进度轴线）",
+  "latestTitle": "Yulor 2.2.28 — 修复 Windows Companion 桌面截屏/操控 PowerShell 引号解析问题与本机版本快照同步（Agent 1.2.223 / Companion 1.1.2）",
   "entries": [
+    {
+      "title": "Yulor 2.2.28 — 修复 Windows Companion 桌面截屏/操控 PowerShell 引号解析问题与本机版本快照同步（Agent 1.2.223 / Companion 1.1.2）",
+      "summary": "2026-12-08 · 通过 Yukina-work Windows 实机全链路验收捕获并修复了 Yulor Companion 桌面截屏/操控在 Windows PowerShell `-Command` 模式下剥离 `Add-Type` 内层双引号导致的报错，将 Companion 全部 Windows PowerShell 调用升级为无引号歧义的 UTF-16LE `-EncodedCommand`（Companion 1.1.2 / Agent 1.2.223）；同步修复长会话调用 `list_machines` 时本机版本号被旧会话快照覆盖的问题。",
+      "markdown": "- **Windows Yulor Companion 桌面截屏、窗口、操控与剪贴板全面升级 `-EncodedCommand`（Companion `1.1.2` / Agent `1.2.223`）**：将 `handleDesktopScreenshot`、`handleDesktopAction`、`handleDesktopWindows`、`handleClipboardRead` 与 `spawnShellCommand` 统一通过 UTF-16LE Base64 `-EncodedCommand`（`runWinPowerShell`）调用，并将 C# `Add-Type -MemberDefinition` 改为单引号包裹、`handleClipboardWrite` 升级为 UTF-8 `stdin` 管道，彻底消除 Windows 实机下双引号被剥离与超长剪贴板截断问题。\n- **修复 `list_machines` 本机 Agent 版本显示滞后**：长生命周期会话在宿主机守护进程热升级后合并本地能力快照时，优先保留守护进程 KV 中最新的语义化 `agentVersion`，不再被旧会话启动版本号覆盖。"
+    },
     {
       "title": "Yulor 2.2.27 — 任务进度列表拉大行距防粘连（保留连续纵向进度轴线）",
       "summary": "2026-12-08 · 为对话内联「任务进度」卡片（LiveStepChecklistBar）的步骤列表增加 6px 纵向间距，彻底避免多个并行「进行中」或失败步骤高亮底色紧贴粘连，同时精准延展左侧进度连线保持整条时间轴无缝贯通。",
