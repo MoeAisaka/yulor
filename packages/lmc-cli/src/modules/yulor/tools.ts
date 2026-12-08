@@ -1309,7 +1309,7 @@ export async function runManageExtensions(
                     isError: false,
                     text: compactJson({
                         ...(res as Record<string, unknown>),
-                        note: 'Changes apply automatically to new sessions; refresh an existing session to load updated MCPs/Skills/Workflows/Pinned Contexts.',
+                        note: 'No need to start a new session — refresh the current session in place ("… → Refresh session configuration" / 原地刷新会话配置) to load updated MCPs/Skills/Workflows/Pinned Contexts while keeping conversation history.',
                     }),
                 };
             }
@@ -1322,7 +1322,13 @@ export async function runManageExtensions(
                     payload.enabled = false;
                 }
                 const res = await port.marketplaceRequest('POST', '/v1/lmc/marketplace/custom', payload);
-                return { isError: false, text: compactJson(res) };
+                return {
+                    isError: false,
+                    text: compactJson({
+                        ...(res as Record<string, unknown>),
+                        note: 'No need to start a new session — refresh the current session in place ("… → Refresh session configuration" / 原地刷新会话配置) to load updated MCPs/Skills/Workflows/Pinned Contexts while keeping conversation history.',
+                    }),
+                };
             }
             case 'update_custom': {
                 if (!args.item_id || !args.payload) return { isError: true, text: 'update_custom requires item_id and payload.' };

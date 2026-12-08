@@ -11,8 +11,12 @@ const {
     modalConfirmMock,
     modalAlertMock,
     mockWindowWidth,
+    mockSessionsState,
+    refreshSessionCliMock,
 } = vi.hoisted(() => ({
     mockWindowWidth: { current: 1024 },
+    mockSessionsState: { current: {} as Record<string, any> },
+    refreshSessionCliMock: vi.fn().mockResolvedValue(undefined),
     mockMarketplaceState: {
         loaded: true,
         loading: false,
@@ -278,7 +282,10 @@ vi.mock('@/text', () => ({
     t: (k: string) => k,
 }));
 vi.mock('@/sync/storage', () => ({
-    storage: { getState: () => ({ currentViewingSessionId: 'sess-1' }) },
+    storage: { getState: () => ({ currentViewingSessionId: 'sess-1', sessions: mockSessionsState.current }) },
+}));
+vi.mock('@/sync/sessionConfiguration', () => ({
+    refreshSessionCli: refreshSessionCliMock,
 }));
 vi.mock('../workspaceBusStore', () => ({
     useWorkspaceBus: { getState: () => ({ insertIntoComposer: vi.fn() }) },
@@ -463,6 +470,45 @@ describe('MarketplacePane', () => {
         const scrollBody = tree.root.findByProps({ testID: 'marketplace-scroll-body' });
         expect(scrollBody.findAllByProps({ testID: 'marketplace-scroll-controls' })).toHaveLength(1);
 
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('guides in-place session refresh instead of new session and invokes refreshSessionCli on one-click banner', async () => {
+        mockWindowWidth.current = 1024;
+        mockSessionsState.current = {
+            'sess-1': {
+                id: 'sess-1',
+                active: true,
+                metadata: {
+                    marketplaceSummary: { revision: 2 },
+                },
+            },
+        };
+        refreshSessionCliMock.mockClear();
+        const onCloseSettings = vi.fn();
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(MarketplacePane, { onCloseSettings }));
+        });
+
+        const allText = tree.root
+            .findAllByType('Text')
+            .map((n: any) => (Array.isArray(n.props.children) ? n.props.children.join('') : String(n.props.children ?? '')))
+            .join('\n');
+        expect(allText).toContain('原地刷新');
+        expect(allText).not.toContain('新会话自动挂载');
+        expect(allText).not.toContain('新会话自动生效');
+
+        const refreshBtn = tree.root.findByProps({ testID: 'marketplace-refresh-current-session-button' });
+        await act(async () => {
+            await refreshBtn.props.onPress();
+        });
+        expect(refreshSessionCliMock).toHaveBeenCalledWith('sess-1');
+        expect(onCloseSettings).toHaveBeenCalledTimes(1);
+
+        mockSessionsState.current = {};
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

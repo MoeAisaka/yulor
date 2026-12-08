@@ -60,6 +60,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     const presence = usePopoverPresence(open, 145);
     const viewport = useVisualViewportBounds(presence.mounted);
     const [pendingWorkflow, setPendingWorkflow] = React.useState<MarketplaceItemView | null>(null);
+    const [refreshingSession, setRefreshingSession] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
     const [anchorRect, setAnchorRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null);
 
@@ -98,6 +99,33 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     const hasPendingRevision = Boolean(
         sessionSummary && data && data.revision > sessionSummary.revision,
     );
+
+    const handleRefreshInPlace = React.useCallback(async () => {
+        if (refreshingSession) return;
+        setRefreshingSession(true);
+        try {
+            const [{ storage }, { refreshSessionCli }, { Modal }] = await Promise.all([
+                import('@/sync/storage'),
+                import('@/sync/sessionConfiguration'),
+                import('@/modal'),
+            ]);
+            const sid = storage.getState?.()?.currentViewingSessionId;
+            if (!sid) return;
+            await refreshSessionCli(sid);
+            setOpen(false);
+            Modal.alert(t('localFeatures.refreshConfiguration'), t('localFeatures.configQueued'));
+        } catch (err) {
+            try {
+                const { Modal } = await import('@/modal');
+                Modal.alert(
+                    zh ? '刷新失败' : 'Refresh Failed',
+                    err instanceof Error ? err.message : t('localFeatures.configFailed'),
+                );
+            } catch {}
+        } finally {
+            setRefreshingSession(false);
+        }
+    }, [refreshingSession, zh]);
 
     const toggleOpen = () => {
         if (open) {
@@ -220,6 +248,10 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                 {hasPendingRevision ? (
                     <View
                         style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
                             paddingHorizontal: 12,
                             paddingVertical: 7,
                             backgroundColor: 'rgba(217,119,6,0.12)',
@@ -227,9 +259,28 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                             borderBottomColor: theme.colors.divider,
                         }}
                     >
-                        <Text style={{ fontSize: 11.5, color: '#D97706' }}>
-                            {zh ? '能力市场配置已更新，新会话自动生效或安全刷新当前会话加载。' : 'Marketplace updated; start a new session or refresh to apply.'}
+                        <Text style={{ flex: 1, fontSize: 11.5, lineHeight: 16, color: '#D97706' }}>
+                            {zh
+                                ? '能力市场配置已更新，无需新建会话——原地刷新当前会话即可加载（保留上下文）。'
+                                : 'Marketplace updated — refresh this session in place to apply (keeps context).'}
                         </Text>
+                        <Pressable
+                            testID="composer-marketplace-refresh-button"
+                            accessibilityRole="button"
+                            disabled={refreshingSession}
+                            onPress={() => void handleRefreshInPlace()}
+                            style={({ pressed }) => ({
+                                paddingHorizontal: 9,
+                                paddingVertical: 4,
+                                borderRadius: 999,
+                                backgroundColor: '#D97706',
+                                opacity: refreshingSession ? 0.6 : pressed ? 0.8 : 1,
+                            })}
+                        >
+                            <Text style={{ fontSize: 11, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                {refreshingSession ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '原地刷新' : 'Refresh')}
+                            </Text>
+                        </Pressable>
                     </View>
                 ) : null}
 
@@ -422,7 +473,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     };
 
     const pendingSuffix = hasPendingRevision
-        ? (zh ? ' · 配置有更新，新会话生效' : ' · update pending')
+        ? (zh ? ' · 配置有更新，原地刷新会话生效' : ' · refresh session to apply')
         : '';
     const buttonTitle = totalActive > 0
         ? (zh ? `${t('lmc.settings.marketplace')}（已启用 ${totalActive} 项${pendingSuffix}）` : `${t('lmc.settings.marketplace')} (${totalActive} active${pendingSuffix})`)
