@@ -102,8 +102,8 @@ describe('ComposerMarketplacePill', () => {
         const pill = tree.root.findByProps({ testID: 'composer-marketplace-pill' });
         expect(pill.props.accessibilityLabel).toContain('能力市场');
         expect(pill.props.accessibilityLabel).toContain('53');
-        expect(pill.props.accessibilityLabel).toContain('配置有更新');
-        expect(pill.props.accessibilityLabel).toContain('原地刷新会话生效');
+        expect(pill.props.accessibilityLabel).toContain('需刷新会话配置');
+        expect(pill.props.accessibilityLabel).not.toContain('原地刷新');
         expect(pill.props.accessibilityLabel).not.toContain('，新会话生效');
         // No Text labels inside the button (icon-only!)
         expect(pill.findAllByType('Text')).toHaveLength(0);

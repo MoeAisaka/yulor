@@ -19,6 +19,7 @@ import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useProfile } from '@/sync/storage';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
+import { MemberResourceCard } from './MemberResourceCard';
 import { popoverMotionDataSet, usePopoverPresence, type PopoverPhase } from './PopoverPresence';
 
 export interface AccountMenuAnchor {
@@ -154,21 +155,29 @@ export function AccountMenu({
                 {showQuota ? (
                     <AccountMenuQuotaSection />
                 ) : (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 8 }}>
-                        <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                            {avatarUrl
-                                ? <Image source={{ uri: avatarUrl }} style={{ width: 34, height: 34 }} />
-                                : <Text style={{ fontSize: 14, color: '#fff', ...Typography.default('semiBold') }}>{displayName.trim().charAt(0).toUpperCase()}</Text>}
+                    <>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 8 }}>
+                            <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                                {avatarUrl
+                                    ? <Image source={{ uri: avatarUrl }} style={{ width: 34, height: 34 }} />
+                                    : <Text style={{ fontSize: 14, color: '#fff', ...Typography.default('semiBold') }}>{displayName.trim().charAt(0).toUpperCase()}</Text>}
+                            </View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {displayName}
+                                </Text>
+                                <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                    {[currentAccount.username ? `@${currentAccount.username}` : null, currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null].filter(Boolean).join(' · ') || t('lmc.menu.settings')}
+                                </Text>
+                            </View>
                         </View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {displayName}
-                            </Text>
-                            <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                {[currentAccount.username ? `@${currentAccount.username}` : null, currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null].filter(Boolean).join(' · ') || t('lmc.menu.settings')}
-                            </Text>
-                        </View>
-                    </View>
+                        {(currentAccount.role === 'member' || currentAccount.role === 'co_admin') && (
+                            <MemberResourceCard
+                                accountId={currentAccount.accountId ?? currentAccount.username ?? 'me'}
+                                onOpenUsage={go(() => openUsage())}
+                            />
+                        )}
+                    </>
                 )}
                 <View style={styles.divider} />
                 <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />

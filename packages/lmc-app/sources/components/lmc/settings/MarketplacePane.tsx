@@ -152,8 +152,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 warn: activeContextStats.tokens > 4000,
                 testID: 'marketplace-context-budget-strip',
                 text: zh
-                    ? `已开启 ${activeContextStats.count} 项固定上下文 · 约 ~${activeContextStats.tokens.toLocaleString()} tokens · 修改后原地刷新会话即可生效`
-                    : `${activeContextStats.count} active pinned contexts · est. ~${activeContextStats.tokens.toLocaleString()} tokens · Refresh session in place to apply`,
+                    ? `已开启 ${activeContextStats.count} 项 · 约 ~${activeContextStats.tokens.toLocaleString()} tokens · 修改后需刷新会话配置`
+                    : `${activeContextStats.count} pinned · ~${activeContextStats.tokens.toLocaleString()} tokens · Refresh session config to apply`,
             };
         }
         if (kindTab === 'mcp') {
@@ -164,11 +164,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 testID: 'marketplace-kind-summary-strip',
                 text: pendingConfig > 0
                     ? (zh
-                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP 连接器 · ${pendingConfig} 项待补全配置`
-                        : `${enabledCount} of ${totalCount} MCP connectors active · ${pendingConfig} need setup`)
+                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP · ${pendingConfig} 项待补全配置`
+                        : `${enabledCount} / ${totalCount} MCPs active · ${pendingConfig} need setup`)
                     : (zh
-                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP 连接器 · 修改后原地刷新会话即可加载`
-                        : `${enabledCount} of ${totalCount} MCP connectors active · Refresh session in place to apply`),
+                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP · 修改后需刷新会话配置`
+                        : `${enabledCount} / ${totalCount} MCPs active · Refresh session config to apply`),
             };
         }
         if (kindTab === 'skill') {
@@ -177,8 +177,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 warn: false,
                 testID: 'marketplace-kind-summary-strip',
                 text: zh
-                    ? `已开启 ${enabledCount} / ${totalCount} 项 Skills 技能 · 修改后原地刷新会话即可生效`
-                    : `${enabledCount} of ${totalCount} skills active · Refresh session in place to apply`,
+                    ? `已开启 ${enabledCount} / ${totalCount} 项技能 · 修改后需刷新会话配置`
+                    : `${enabledCount} / ${totalCount} skills active · Refresh session config to apply`,
             };
         }
         return {
@@ -186,8 +186,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             warn: false,
             testID: 'marketplace-kind-summary-strip',
             text: zh
-                ? `已开启 ${enabledCount} / ${totalCount} 项快捷工作流 · 输入框键入 / 触发，修改后原地刷新会话生效`
-                : `${enabledCount} of ${totalCount} workflows active · Type / in composer; refresh session in place to apply`,
+                ? `已开启 ${enabledCount} / ${totalCount} 项工作流 · 输入 / 触发 · 修改后需刷新会话配置`
+                : `${enabledCount} / ${totalCount} workflows active · Type / to run · Refresh session config to apply`,
         };
     }, [visibleItemsAllKinds, kindTab, activeContextStats, zh]);
 
@@ -790,7 +790,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     </View>
                 ) : (
                     <Text style={{ fontSize: 12, color: colors.tertiary, ...Typography.default() }}>
-                        {zh ? '跨类别已开启总览 · 修改后原地刷新当前会话即可生效（无需新建）' : 'Enabled across all kinds · Refresh current session in place to apply (no new session needed)'}
+                        {zh ? '修改后点击会话右上角 ··· → 刷新会话配置 即可生效' : 'Apply changes via session ··· → Refresh session configuration'}
                     </Text>
                 )}
             </View>
@@ -1220,26 +1220,49 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 backgroundColor: theme.dark ? 'rgba(217,119,6,0.14)' : 'rgba(254,243,199,0.72)',
                             }}
                         >
-                            <Text
-                                style={{
-                                    flex: 1,
-                                    minWidth: 180,
-                                    fontSize: 12.5,
-                                    lineHeight: 18,
-                                    color: theme.dark ? '#FBBF24' : '#92400E',
-                                    ...Typography.default(),
-                                }}
-                            >
-                                {zh
-                                    ? '能力配置已更新，无需新建会话——原地刷新当前会话即可生效（完整保留上下文）。'
-                                    : 'Marketplace updated — refresh your current session in place to apply while keeping conversation history.'}
-                            </Text>
+                            <View style={{ flex: 1, minWidth: 180, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                <Text
+                                    style={{
+                                        fontSize: 12.5,
+                                        lineHeight: 18,
+                                        color: theme.dark ? '#FBBF24' : '#92400E',
+                                        ...Typography.default('semiBold'),
+                                    }}
+                                >
+                                    {zh ? '配置已更新' : 'Config updated'}
+                                </Text>
+                                <View
+                                    testID="marketplace-refresh-guide-pill"
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        paddingHorizontal: 7,
+                                        paddingVertical: 2,
+                                        borderRadius: 6,
+                                        backgroundColor: theme.dark ? 'rgba(251,191,36,0.16)' : 'rgba(146,64,14,0.09)',
+                                    }}
+                                >
+                                    <Text
+                                        style={{
+                                            fontSize: 11.5,
+                                            color: theme.dark ? '#FDE68A' : '#78350F',
+                                            ...Typography.default(),
+                                        }}
+                                    >
+                                        {zh ? '会话右上角 ··· → 刷新会话配置' : 'Session ··· → Refresh session configuration'}
+                                    </Text>
+                                </View>
+                            </View>
                             <Pressable
                                 testID="marketplace-refresh-current-session-button"
                                 accessibilityRole="button"
                                 disabled={refreshingSession}
                                 onPress={() => void handleRefreshCurrentSession()}
                                 style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
                                     paddingHorizontal: 12,
                                     paddingVertical: 6,
                                     borderRadius: 999,
@@ -1247,10 +1270,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: refreshingSession ? 0.6 : pressed ? 0.8 : 1,
                                 })}
                             >
+                                <YulorIcon name="refresh" size={13} color="#FFFFFF" />
                                 <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
                                     {refreshingSession
-                                        ? (zh ? '正在刷新…' : 'Refreshing…')
-                                        : (zh ? '原地刷新当前会话' : 'Refresh Current Session')}
+                                        ? (zh ? '刷新中…' : 'Refreshing…')
+                                        : (zh ? '刷新会话配置' : 'Refresh Session Config')}
                                 </Text>
                             </Pressable>
                         </View>

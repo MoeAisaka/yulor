@@ -153,6 +153,47 @@ const USAGE_PAGE_SIZE = 5000;
 const COLLECTED_SINCE_TTL_MS = 10 * 60_000;
 const collectedSinceCache = new Map<string, { value: number | null; fetchedAt: number }>();
 
+export interface MemberResourceCardResponse {
+    windowHours: number;
+    range: { start: number; end: number };
+    tokens: {
+        total: number;
+        input: number;
+        output: number;
+        cacheRead: number;
+        cacheWrite: number;
+        requests: number;
+    };
+    concurrency: {
+        running: number;
+        residentSessions: number;
+        onlineSessions: number;
+    };
+    traffic: {
+        totalBytes: number;
+        aiBytes: number;
+        syncBytes: number;
+        attachmentBytes: number;
+        aiSource: 'measured' | 'hybrid' | 'estimated' | 'none';
+    };
+    memory: {
+        liveBytes: number;
+        peakBytes: number;
+    };
+    generatedAt: number;
+    truncated?: boolean;
+}
+
+const ME_RESOURCE_CARD_WINDOW_HOURS = 72;
+const ME_RESOURCE_CARD_CACHE_TTL_MS = 15_000;
+const ME_RESOURCE_CARD_MAX_ROWS = 50_000;
+const meResourceCardCache = new Map<string, { value: MemberResourceCardResponse; fetchedAt: number }>();
+
+export function resetUsageAnalyticsCachesForTests(): void {
+    collectedSinceCache.clear();
+    meResourceCardCache.clear();
+}
+
 /** Fast structural check for already-validated u2 UsageRecord payloads stored in JSON. */
 function fastReadUsageRecord(raw: unknown): UsageRecord | null {
     if (!raw || typeof raw !== 'object') return null;
@@ -640,5 +681,175 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         users.sort((a, b) => (b.totals.totalTokens - a.totals.totalTokens) || (b.totals.requests - a.totals.requests));
         return { users, range: { start, end }, generatedAt: now, truncated };
+    });
+
+    // Self-scoped 72-hour resource snapshot for the authenticated account (strictly request.userId; zero cross-account visibility).
+    app.get('/v2/usage/me-resource-card', {
+        preHandler: app.authenticate,
+        schema: {
+            querystring: z.object({
+                force: z.enum(['0', '1', 'true', 'false']).optional(),
+            }),
+        },
+    }, async (request) => {
+        const accountId = request.userId;
+        const force = request.query.force === '1' || request.query.force === 'true';
+        const now = Date.now();
+        const cached = meResourceCardCache.get(accountId);
+        if (!force && cached && now - cached.fetchedAt < ME_RESOURCE_CARD_CACHE_TTL_MS) {
+            return cached.value;
+        }
+
+        const end = now;
+        const start = end - ME_RESOURCE_CARD_WINDOW_HOURS * 3600_000;
+        const startDate = new Date(start);
+        const endDate = new Date(end);
+
+        const [fileAssets, activeGroups] = await Promise.all([
+            db.fileAsset.findMany({
+                where: { accountId, createdAt: { gte: startDate, lt: endDate } },
+                select: { size: true },
+                take: 5000,
+            }),
+            db.session.groupBy({
+                by: ['accountId'],
+                where: { accountId, active: true },
+                _count: { _all: true },
+            }),
+        ]);
+
+        let attachmentBytes = 0;
+        for (const asset of fileAssets) {
+            const size = Number(asset.size || 0);
+            if (Number.isFinite(size) && size > 0) attachmentBytes += size;
+        }
+        const activeDbSessions = activeGroups[0]?._count._all ?? 0;
+
+        let input = 0;
+        let output = 0;
+        let cacheRead = 0;
+        let cacheWrite = 0;
+        let totalTokens = 0;
+        let requests = 0;
+        const estAiByHour = new Map<number, { up: number; down: number }>();
+
+        let scanned = 0;
+        let truncated = fileAssets.length >= 5000;
+        let cursorCreatedAt: Date | null = null;
+        let cursorId: string | null = null;
+        while (scanned < ME_RESOURCE_CARD_MAX_ROWS) {
+            const remaining = ME_RESOURCE_CARD_MAX_ROWS - scanned;
+            const take = Math.min(USAGE_PAGE_SIZE, remaining) + 1;
+            const where: Record<string, unknown> = cursorCreatedAt && cursorId
+                ? {
+                    accountId,
+                    key: { startsWith: 'u2:' },
+                    sessionId: { not: null },
+                    AND: [
+                        { createdAt: { gte: startDate, lt: endDate } },
+                        {
+                            OR: [
+                                { createdAt: { gt: cursorCreatedAt } },
+                                { createdAt: cursorCreatedAt, id: { gt: cursorId } },
+                            ],
+                        },
+                    ],
+                }
+                : {
+                    accountId,
+                    key: { startsWith: 'u2:' },
+                    sessionId: { not: null },
+                    createdAt: { gte: startDate, lt: endDate },
+                };
+
+            const batch = await db.usageReport.findMany({
+                where: where as any,
+                select: { id: true, data: true, createdAt: true },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                take,
+            });
+            const hasMore = batch.length >= take;
+            const page = hasMore ? batch.slice(0, take - 1) : batch;
+
+            for (const row of page) {
+                const rec = fastReadUsageRecord((row.data as any)?.detail);
+                if (!rec) continue;
+                const tot = usageTotal(rec.tokens);
+                input += rec.tokens.input;
+                output += rec.tokens.output;
+                cacheRead += rec.tokens.cacheRead;
+                cacheWrite += rec.tokens.cacheWrite;
+                totalTokens += tot;
+                requests += 1;
+
+                const absHour = Math.floor(rec.occurredAt / 3600_000);
+                const est = estimateUsageRecordAiBytes(rec);
+                const prev = estAiByHour.get(absHour);
+                if (prev) {
+                    prev.up += est.up;
+                    prev.down += est.down;
+                } else {
+                    estAiByHour.set(absHour, est);
+                }
+            }
+
+            scanned += page.length;
+            if (!hasMore || page.length === 0) break;
+            if (scanned >= ME_RESOURCE_CARD_MAX_ROWS) {
+                truncated = true;
+                break;
+            }
+            const last = page[page.length - 1];
+            if (!last?.createdAt || !last?.id) break;
+            cursorCreatedAt = last.createdAt;
+            cursorId = last.id;
+        }
+
+        const telemetry = getUserTelemetrySnapshot(accountId, now);
+        const rangeTraffic = queryAccountTrafficRange(accountId, start, end);
+        let estimatedAiBytes = 0;
+        for (const [absHour, est] of estAiByHour) {
+            if (rangeTraffic.measuredAiHours.has(absHour)) continue;
+            estimatedAiBytes += est.up + est.down;
+        }
+        const aiBytes = rangeTraffic.aiTotalBytes + estimatedAiBytes;
+        const syncBytes = rangeTraffic.syncRxBytes + rangeTraffic.syncTxBytes;
+        const aiSource: MemberResourceCardResponse['traffic']['aiSource'] = rangeTraffic.aiTotalBytes > 0
+            ? (estimatedAiBytes > 0 ? 'hybrid' : 'measured')
+            : (estimatedAiBytes > 0 ? 'estimated' : 'none');
+
+        const response: MemberResourceCardResponse = {
+            windowHours: ME_RESOURCE_CARD_WINDOW_HOURS,
+            range: { start, end },
+            tokens: {
+                total: totalTokens,
+                input,
+                output,
+                cacheRead,
+                cacheWrite,
+                requests: Math.max(requests, rangeTraffic.requests),
+            },
+            concurrency: {
+                running: telemetry.runningConcurrency,
+                residentSessions: Math.max(activeDbSessions, telemetry.onlineSessionCount, telemetry.activeSessionCount),
+                onlineSessions: telemetry.onlineSessionCount,
+            },
+            traffic: {
+                totalBytes: aiBytes + syncBytes,
+                aiBytes,
+                syncBytes,
+                attachmentBytes,
+                aiSource,
+            },
+            memory: {
+                liveBytes: telemetry.liveMemoryBytes,
+                peakBytes: telemetry.peakMemoryBytes,
+            },
+            generatedAt: now,
+            ...(truncated ? { truncated: true } : {}),
+        };
+
+        meResourceCardCache.set(accountId, { value: response, fetchedAt: now });
+        return response;
     });
 }

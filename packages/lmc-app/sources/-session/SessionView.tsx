@@ -8,6 +8,7 @@ import { useQueueReceiptRecovery } from '@/hooks/useQueueReceiptRecovery';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/StyledText';
 import { resolveTurnElapsed } from '@/utils/turnElapsed';
+import { findWorkingHubWorkers, resolveHubTurnElapsed } from '@/utils/lmc/hubWorkerActivity';
 import { pendingQueuePrompts, visibleTranscriptMessages } from '@/sync/queuedMessageVisibility';
 import { useAllSessions, useMachine, useSharedMachines } from '@/sync/storage';
 import { evaluateMachineConcurrency } from '@/utils/lmc/sessionConcurrency';
@@ -1779,11 +1780,27 @@ export function SessionViewLoaded({
             : undefined
     ), [queueSupported, queuedPrompts, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueModeChange]);
 
+    const workingHubWorkers = React.useMemo(
+        () => findWorkingHubWorkers(session, allSessionsForConcurrency),
+        [session, allSessionsForConcurrency],
+    );
+    const hasWorkingHubWorkers = workingHubWorkers.length > 0;
+
     const handleAbort = React.useCallback(() => {
         // Stop cancels only the active turn. Permission, model, and effort are
         // session choices and must remain sticky for the next message.
-        sessionAbort(sessionId);
-    }, [sessionId]);
+        const hubBusy = sessionStatus.state === 'thinking'
+            || sessionStatus.state === 'permission_required'
+            || sessionStatus.state === 'input_required';
+        if (hubBusy || workingHubWorkers.length === 0) {
+            sessionAbort(sessionId);
+        }
+        for (const worker of workingHubWorkers) {
+            if (worker.session) {
+                void sessionAbort(worker.sessionId);
+            }
+        }
+    }, [sessionId, sessionStatus.state, workingHubWorkers]);
 
     const handleFileViewerPress = React.useCallback(() => {
         openSessionFiles(sessionId);
@@ -1797,16 +1814,21 @@ export function SessionViewLoaded({
         text: sessionStatus.statusText,
         color: sessionStatus.statusColor,
         dotColor: sessionStatus.statusDotColor,
-        isPulsing: sessionStatus.isPulsing,
-    }), [sessionStatus.statusText, sessionStatus.statusColor, sessionStatus.statusDotColor, sessionStatus.isPulsing]);
+        isPulsing: sessionStatus.isPulsing || (hasWorkingHubWorkers && sessionStatus.isConnected),
+    }), [sessionStatus.statusText, sessionStatus.statusColor, sessionStatus.statusDotColor, sessionStatus.isPulsing, sessionStatus.isConnected, hasWorkingHubWorkers]);
 
     const transcriptMessages = React.useMemo(
         () => visibleTranscriptMessages(messages, session.agentState?.queue),
         [messages, session.agentState?.queue],
     );
-    const turnElapsed = React.useMemo(() => resolveTurnElapsed(transcriptMessages, session.turnLifecycle,
-        session.active && (session.thinking || Object.keys(session.agentState?.requests ?? {}).length > 0)),
-    [transcriptMessages, session.turnLifecycle, session.active, session.thinking, session.agentState?.requests]);
+    const turnElapsed = React.useMemo(() => {
+        const base = resolveTurnElapsed(
+            transcriptMessages,
+            session.turnLifecycle,
+            session.active && (session.thinking || Object.keys(session.agentState?.requests ?? {}).length > 0),
+        );
+        return resolveHubTurnElapsed(base, session.turnLifecycle, workingHubWorkers);
+    }, [transcriptMessages, session.turnLifecycle, session.active, session.thinking, session.agentState?.requests, workingHubWorkers]);
 
     const usageData = React.useMemo(() => {
         const source = sessionUsage ?? session.latestUsage;
@@ -1964,6 +1986,7 @@ export function SessionViewLoaded({
                 onAbort={isDisconnected || !sharedCanStop || !rigCanAbort(session.metadata) ? undefined : handleAbort}
                 showAbortButton={sharedCanStop && rigCanAbort(session.metadata) && (
                     sessionStatus.state === 'thinking'
+                    || hasWorkingHubWorkers
                     // A pending selection or permission request parks the agent inside
                     // a tool call. Keep Stop reachable on every platform while either
                     // kind of user action is outstanding.
@@ -1986,7 +2009,7 @@ export function SessionViewLoaded({
                 showStatusDetails={showBottomDockDetails}
                 sessionStatusGitBranch={statusBarGitBranch ?? 'main'}
                 sessionStatusGitChanges={statusBarGitChanges}
-                agentWorking={sessionStatus.state === 'thinking'}
+                agentWorking={sessionStatus.state === 'thinking' || hasWorkingHubWorkers}
                 onActionAreaOffsetChange={usesFloatingMobileDock ? handleComposerCardOffsetChange : undefined}
                 onBottomSpacingChange={!embedded && usesFloatingMobileDock ? setComposerBottomSpacing : undefined}
             />

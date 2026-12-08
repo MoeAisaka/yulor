@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     applyOnboardingExtensions,
+    hasCustomOnboardingPolicy,
+    isPresetEmpty,
     listAvailableOnboardingExtensions,
     onboardingStore,
     registerOnboardingExtension,
@@ -53,6 +55,46 @@ describe('onboarding presets & account routes', () => {
 
         onboardingStore.deleteInvitationPreset('inv-1');
         expect(onboardingStore.getInvitationPreset('inv-1')).toBeNull();
+    });
+
+    it('persists full governance policy (review, fast mode, efforts, models) in onboarding defaults and policy-only invitations', () => {
+        const policyOnly = {
+            machines: [],
+            extensions: [],
+            policy: {
+                promptReviewLevel: 'none' as const,
+                modelPolicy: {
+                    allowFastMode: false,
+                    allowedEffortLevels: ['low', 'medium', 'low'] as Array<'low' | 'medium'>,
+                    allowedModels: { agy: [' gemini-4-neon ', 'gemini-4-neon'], codex: [] },
+                },
+            },
+        };
+        expect(hasCustomOnboardingPolicy(policyOnly.policy)).toBe(true);
+        expect(isPresetEmpty(policyOnly)).toBe(false);
+        expect(isPresetEmpty({
+            machines: [],
+            extensions: [],
+            policy: { promptReviewLevel: 'strict', modelPolicy: { allowFastMode: true } },
+        })).toBe(true);
+
+        const saved = onboardingStore.setDefaultPreset(policyOnly);
+        expect(saved).toEqual({
+            machines: [],
+            extensions: [],
+            policy: {
+                promptReviewLevel: 'none',
+                modelPolicy: {
+                    allowFastMode: false,
+                    allowedEffortLevels: ['low', 'medium'],
+                    allowedModels: { agy: ['gemini-4-neon'] },
+                },
+            },
+        });
+        expect(onboardingStore.getDefaultPreset()).toEqual(saved);
+
+        onboardingStore.setInvitationPreset('inv-policy', policyOnly);
+        expect(onboardingStore.getInvitationPreset('inv-policy')).toEqual(saved);
     });
 
     it('registers and invokes generic onboarding extensions without hardcoding host modules', async () => {

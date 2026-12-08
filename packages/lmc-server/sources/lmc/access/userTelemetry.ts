@@ -21,9 +21,18 @@ export interface LiveSessionMemorySample {
     updatedAt: number;
 }
 
+export interface LiveSessionActivitySample {
+    sessionId: string;
+    accountId: string;
+    thinking: boolean;
+    updatedAt: number;
+}
+
 export interface UserTelemetrySnapshot {
     accountId: string;
     activeSessionCount: number;
+    onlineSessionCount: number;
+    runningConcurrency: number;
     liveMemoryBytes: number;
     peakMemoryBytes: number;
     rxBytes: number;
@@ -75,6 +84,7 @@ interface AccountTelemetryBucket {
 }
 
 const sessionMemory = new Map<string, LiveSessionMemorySample>();
+const sessionActivity = new Map<string, LiveSessionActivitySample>();
 const accountBuckets = new Map<string, AccountTelemetryBucket>();
 const hourlyLedger = new Map<string, Map<number, HourlyAccountTrafficBucket>>();
 
@@ -267,6 +277,34 @@ function pruneStaleMemory(now: number): void {
             sessionMemory.delete(sid);
         }
     }
+    for (const [sid, sample] of sessionActivity) {
+        if (now - sample.updatedAt > SESSION_MEMORY_TTL_MS) {
+            sessionActivity.delete(sid);
+        }
+    }
+}
+
+export function recordSessionActivitySample(input: {
+    sessionId: string;
+    accountId: string;
+    thinking: boolean;
+    now?: number;
+}): void {
+    if (!input.sessionId || !input.accountId) return;
+    const now = input.now ?? Date.now();
+    sessionActivity.set(input.sessionId, {
+        sessionId: input.sessionId,
+        accountId: input.accountId,
+        thinking: Boolean(input.thinking),
+        updatedAt: now,
+    });
+    pruneStaleMemory(now);
+}
+
+export function clearSessionTelemetrySample(sessionId: string): void {
+    if (!sessionId) return;
+    sessionMemory.delete(sessionId);
+    sessionActivity.delete(sessionId);
 }
 
 export function recordSessionMemorySample(input: {
@@ -431,17 +469,31 @@ export function getUserTelemetrySnapshot(accountId: string, now = Date.now()): U
     pruneStaleMemory(now);
     let activeSessionCount = 0;
     let liveMemoryBytes = 0;
+    const onlineSessionIds = new Set<string>();
+    let runningConcurrency = 0;
     for (const sample of sessionMemory.values()) {
         if (sample.accountId === accountId) {
             activeSessionCount += 1;
             liveMemoryBytes += sample.rssBytes;
+            onlineSessionIds.add(sample.sessionId);
         }
     }
+    for (const sample of sessionActivity.values()) {
+        if (sample.accountId === accountId) {
+            onlineSessionIds.add(sample.sessionId);
+            if (sample.thinking) {
+                runningConcurrency += 1;
+            }
+        }
+    }
+    const onlineSessionCount = onlineSessionIds.size;
     const bucket = accountBuckets.get(accountId);
     if (!bucket) {
         return {
             accountId,
             activeSessionCount,
+            onlineSessionCount,
+            runningConcurrency,
             liveMemoryBytes,
             peakMemoryBytes: liveMemoryBytes,
             rxBytes: 0,
@@ -470,6 +522,8 @@ export function getUserTelemetrySnapshot(accountId: string, now = Date.now()): U
     return {
         accountId,
         activeSessionCount,
+        onlineSessionCount,
+        runningConcurrency,
         liveMemoryBytes,
         peakMemoryBytes: Math.max(bucket.peakMemoryBytes, liveMemoryBytes),
         rxBytes: bucket.rxBytes,
@@ -486,6 +540,7 @@ export function resetUserTelemetryForTests(): void {
         flushTimer = null;
     }
     sessionMemory.clear();
+    sessionActivity.clear();
     accountBuckets.clear();
     hourlyLedger.clear();
     loadedLedgerPath = null;

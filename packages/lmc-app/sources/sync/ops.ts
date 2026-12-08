@@ -1041,6 +1041,20 @@ export async function sessionSetAgentMail(sessionId: string, enabled: boolean): 
     await sessionUpdateMetadata(sessionId, (metadata) => ({ ...metadata, agentMail: enabled }));
 }
 
+export async function sessionRenameMetadata(sessionId: string, name: string): Promise<void> {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    await sessionUpdateMetadata(sessionId, (metadata) => ({
+        ...metadata,
+        name: trimmed,
+        summary: {
+            ...(metadata.summary && typeof metadata.summary === 'object' ? (metadata.summary as Record<string, unknown>) : {}),
+            text: trimmed,
+            updatedAt: Date.now(),
+        },
+    }));
+}
+
 async function sessionUpdateAgentModesMetadata(
     sessionId: string,
     patch: SessionAgentModesPatch,

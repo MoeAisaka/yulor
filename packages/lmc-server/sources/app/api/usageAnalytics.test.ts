@@ -15,10 +15,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/storage/db', () => ({ db: mocks }));
 vi.mock('@/storage/inTx', () => ({ inTx: (fn: any) => fn(mocks) }));
 vi.mock('@/lmc/access/memberPolicies', () => ({ memberPolicyStore: { listAdminNotes: mocks.listAdminNotes } }));
-import { resetUserTelemetryForTests } from '@/lmc/access/userTelemetry';
-import { mergeUsage, usageAnalyticsHandler, usageAnalyticsRoutes } from './usageAnalytics';
+import {
+    recordAccountAiTraffic,
+    recordAccountTraffic,
+    recordSessionActivitySample,
+    recordSessionMemorySample,
+    resetUserTelemetryForTests,
+} from '@/lmc/access/userTelemetry';
+import { mergeUsage, resetUsageAnalyticsCachesForTests, usageAnalyticsHandler, usageAnalyticsRoutes } from './usageAnalytics';
 const record: UsageRecord = { key: 'u2:claude:one', sessionId: 's1', machineId: 'm1', engine: 'claude', model: 'claude', occurredAt: 1791158400000, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 } };
-beforeEach(() => { vi.resetAllMocks(); resetUserTelemetryForTests(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); });
+beforeEach(() => { vi.resetAllMocks(); resetUserTelemetryForTests(); resetUsageAnalyticsCachesForTests(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); });
 describe('usage storage contract', () => {
     it('merges Claude fragments monotonically, keeps original time and never mutates Codex deltas', () => {
         const newer = { ...record, occurredAt: record.occurredAt + 1000, tokens: { ...record.tokens, output: 80, input: 0 } };
@@ -209,6 +215,92 @@ describe('usage storage contract', () => {
             aiSource: 'none',
             attachmentBytes: 170_000_000,
         });
+        await app.close();
+    });
+
+    it('returns a strictly self-scoped 72h resource card for GET /v2/usage/me-resource-card with cache + force refresh', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'member-self'; });
+        usageAnalyticsRoutes(app as any);
+
+        const now = Date.now();
+        const sameHourTs = Math.floor(now / 3600_000) * 3600_000 + 1_000;
+        recordSessionActivitySample({ accountId: 'member-self', sessionId: 's-run', thinking: true, now });
+        recordSessionActivitySample({ accountId: 'member-self', sessionId: 's-idle', thinking: false, now });
+        recordSessionMemorySample({ accountId: 'member-self', sessionId: 's-run', rssBytes: 256 * 1024 * 1024, now });
+        recordAccountAiTraffic({ accountId: 'member-self', provider: 'claude', upBytes: 2_000_000, downBytes: 500_000, occurredAt: sameHourTs });
+        recordAccountTraffic({ accountId: 'member-self', rxBytes: 100_000, txBytes: 50_000, countRequest: true, now: sameHourTs });
+
+        // Foreign account telemetry must NEVER leak into member-self's card
+        recordSessionActivitySample({ accountId: 'other-user', sessionId: 's-other', thinking: true, now });
+        recordSessionMemorySample({ accountId: 'other-user', sessionId: 's-other', rssBytes: 900 * 1024 * 1024, now });
+        recordAccountAiTraffic({ accountId: 'other-user', provider: 'openai', upBytes: 99_000_000, downBytes: 99_000_000, occurredAt: sameHourTs });
+
+        mocks.fileAsset.findMany.mockResolvedValueOnce([{ size: 5_000_000 }]);
+        mocks.session.groupBy.mockResolvedValueOnce([{ accountId: 'member-self', _count: { _all: 4 } }]);
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            {
+                id: 'r-self-1',
+                createdAt: new Date(sameHourTs),
+                data: {
+                    detail: {
+                        key: 'u2:claude:self-1',
+                        sessionId: 's-run',
+                        machineId: 'm-1',
+                        engine: 'claude',
+                        model: 'claude-sonnet',
+                        occurredAt: sameHourTs,
+                        tokens: { input: 10_000, output: 2_000, cacheRead: 30_000, cacheWrite: 5_000 },
+                    },
+                },
+            },
+        ]);
+
+        const res = await app.inject({ method: 'GET', url: '/v2/usage/me-resource-card' });
+        expect(res.statusCode).toBe(200);
+        const body = res.json();
+        expect(body.windowHours).toBe(72);
+        expect(body.tokens).toMatchObject({
+            total: 47_000,
+            input: 10_000,
+            output: 2_000,
+            cacheRead: 30_000,
+            cacheWrite: 5_000,
+            requests: 1,
+        });
+        expect(body.concurrency).toEqual({
+            running: 1,
+            residentSessions: 4,
+            onlineSessions: 2,
+        });
+        expect(body.traffic).toMatchObject({
+            aiBytes: 2_500_000,
+            syncBytes: 150_000,
+            totalBytes: 2_650_000,
+            attachmentBytes: 5_000_000,
+            aiSource: 'measured',
+        });
+        expect(body.memory).toEqual({
+            liveBytes: 256 * 1024 * 1024,
+            peakBytes: 256 * 1024 * 1024,
+        });
+        // Queries strictly filtered by request.userId
+        expect(mocks.usageReport.findMany.mock.calls[0][0].where).toMatchObject({ accountId: 'member-self' });
+        expect(mocks.fileAsset.findMany.mock.calls[0][0].where).toMatchObject({ accountId: 'member-self' });
+        expect(mocks.session.groupBy.mock.calls[0][0].where).toMatchObject({ accountId: 'member-self', active: true });
+
+        // Cached within 15s (does not hit DB again)
+        const cachedRes = await app.inject({ method: 'GET', url: '/v2/usage/me-resource-card' });
+        expect(cachedRes.statusCode).toBe(200);
+        expect(mocks.usageReport.findMany).toHaveBeenCalledTimes(1);
+
+        // force=1 bypasses cache
+        mocks.fileAsset.findMany.mockResolvedValueOnce([]);
+        mocks.session.groupBy.mockResolvedValueOnce([]);
+        mocks.usageReport.findMany.mockResolvedValueOnce([]);
+        const forcedRes = await app.inject({ method: 'GET', url: '/v2/usage/me-resource-card?force=1' });
+        expect(forcedRes.statusCode).toBe(200);
+        expect(mocks.usageReport.findMany).toHaveBeenCalledTimes(2);
         await app.close();
     });
 });

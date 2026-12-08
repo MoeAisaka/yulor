@@ -201,3 +201,40 @@ export async function fetchTeamUsageBreakdown(
         }),
     });
 }
+
+export interface MemberResourceCardResponse {
+    windowHours: number;
+    range: { start: number; end: number };
+    tokens: {
+        total: number;
+        input: number;
+        output: number;
+        cacheRead: number;
+        cacheWrite: number;
+        requests: number;
+    };
+    concurrency: {
+        running: number;
+        residentSessions: number;
+        onlineSessions: number;
+    };
+    traffic: {
+        totalBytes: number;
+        aiBytes: number;
+        syncBytes: number;
+        attachmentBytes: number;
+        aiSource: 'measured' | 'hybrid' | 'estimated' | 'none';
+    };
+    memory: {
+        liveBytes: number;
+        peakBytes: number;
+    };
+    generatedAt: number;
+    truncated?: boolean;
+}
+
+export async function fetchMyResourceCard(force = false): Promise<MemberResourceCardResponse> {
+    return accountRequest<MemberResourceCardResponse>(
+        force ? '/v2/usage/me-resource-card?force=1' : '/v2/usage/me-resource-card',
+    );
+}

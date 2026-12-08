@@ -1309,7 +1309,7 @@ export async function runManageExtensions(
                     isError: false,
                     text: compactJson({
                         ...(res as Record<string, unknown>),
-                        note: 'No need to start a new session — refresh the current session in place ("… → Refresh session configuration" / 原地刷新会话配置) to load updated MCPs/Skills/Workflows/Pinned Contexts while keeping conversation history.',
+                        note: 'Config updated. Use "··· → 刷新会话配置" (Refresh session configuration) to apply without starting a new session.',
                     }),
                 };
             }
@@ -1326,7 +1326,7 @@ export async function runManageExtensions(
                     isError: false,
                     text: compactJson({
                         ...(res as Record<string, unknown>),
-                        note: 'No need to start a new session — refresh the current session in place ("… → Refresh session configuration" / 原地刷新会话配置) to load updated MCPs/Skills/Workflows/Pinned Contexts while keeping conversation history.',
+                        note: 'Config updated. Use "··· → 刷新会话配置" (Refresh session configuration) to apply without starting a new session.',
                     }),
                 };
             }

@@ -401,7 +401,8 @@ describe('MarketplacePane', () => {
         });
         expect(tree.root.findAllByProps({ testID: 'marketplace-kind-summary-strip' })).toHaveLength(1);
         expect(allText()).toContain('/daily-recap');
-        expect(allText()).toContain('快捷工作流');
+        expect(allText()).toContain('项工作流');
+        expect(allText()).toContain('刷新会话配置');
 
         // Switch to Contexts tab and verify Pinned Context + token estimate renders cleanly
         await act(async () => {
@@ -497,7 +498,9 @@ describe('MarketplacePane', () => {
             .findAllByType('Text')
             .map((n: any) => (Array.isArray(n.props.children) ? n.props.children.join('') : String(n.props.children ?? '')))
             .join('\n');
-        expect(allText).toContain('原地刷新');
+        expect(allText).toContain('刷新会话配置');
+        expect(allText).toContain('会话右上角 ··· → 刷新会话配置');
+        expect(allText).not.toContain('原地刷新');
         expect(allText).not.toContain('新会话自动挂载');
         expect(allText).not.toContain('新会话自动生效');
 

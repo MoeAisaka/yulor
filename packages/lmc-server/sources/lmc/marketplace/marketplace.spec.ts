@@ -101,11 +101,11 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         }
         // Built-in skills, workflows, and optional preset pinned contexts across all 4 roles
         expect(body.items.some((i: any) => i.kind === 'skill' && i.locked)).toBe(true);
-        for (const skillId of ['skill-office-deliverables', 'skill-ops-analytics', 'skill-qa-testing', 'skill-api-contract']) {
+        for (const skillId of ['skill-office-deliverables', 'skill-ops-analytics', 'skill-qa-testing', 'skill-api-contract', 'skill-workplace-report-coach']) {
             expect(byId.get(skillId)).toMatchObject({ kind: 'skill', enabled: false });
         }
         expect(body.items.some((i: any) => i.kind === 'workflow' && i.workflow?.slashCommand === 'daily-recap')).toBe(true);
-        for (const wfId of ['wf-prd-review', 'wf-competitor-research', 'wf-ops-weekly-report', 'wf-campaign-retro', 'wf-prd-to-testcases', 'wf-e2e-browser-smoke']) {
+        for (const wfId of ['wf-prd-review', 'wf-competitor-research', 'wf-ops-weekly-report', 'wf-campaign-retro', 'wf-prd-to-testcases', 'wf-e2e-browser-smoke', 'wf-report-polish']) {
             expect(byId.get(wfId)).toMatchObject({ kind: 'workflow', enabled: false });
         }
         for (const ctxId of ['ctx-qa-release-spec', 'ctx-ops-brand-copy-spec']) {

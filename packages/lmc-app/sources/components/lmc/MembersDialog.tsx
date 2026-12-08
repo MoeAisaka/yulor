@@ -22,8 +22,11 @@ import {
     putOnboardingDefaults,
     type LmcAccount,
     type AccountInvitation,
+    type EffortLevelName,
     type OnboardingExtensionOption,
     type OnboardingPreset,
+    type PolicyEngine,
+    type PromptReviewLevel,
 } from '@/sync/apiAccounts';
 import { useAllMachines } from '@/sync/storage';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
@@ -40,6 +43,11 @@ import { t, getDateLocale, getCurrentLanguage, isChineseLanguage } from '@/text'
 import { openResourceSharingList } from './ResourceSharingDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from './ConcurrencySettingsDialog';
 import { MemberGovernanceEditor } from './MemberGovernanceEditor';
+import {
+    MemberPolicyFields,
+    buildMemberGovernancePolicyPatch,
+    summarizeOnboardingPolicyBadges,
+} from './MemberPolicyFields';
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 
@@ -58,6 +66,14 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [machinePresetActions, setMachinePresetActions] = React.useState<Record<string, OnboardingMachineAction[]>>({});
     const [selectedExtensionIds, setSelectedExtensionIds] = React.useState<string[]>([]);
     const [availableExtensions, setAvailableExtensions] = React.useState<OnboardingExtensionOption[]>([]);
+    const [presetPromptReviewLevel, setPresetPromptReviewLevel] = React.useState<PromptReviewLevel>('strict');
+    const [presetAllowFastMode, setPresetAllowFastMode] = React.useState<boolean>(true);
+    const [presetAllowedEffortLevels, setPresetAllowedEffortLevels] = React.useState<EffortLevelName[]>([]);
+    const [presetAllowedModelsByEngine, setPresetAllowedModelsByEngine] = React.useState<Record<PolicyEngine, string[]>>({
+        claude: [],
+        codex: [],
+        agy: [],
+    });
     const [defaultsSavedNotice, setDefaultsSavedNotice] = React.useState(false);
     const [onboardingSupported, setOnboardingSupported] = React.useState(false);
     const [error, setError] = React.useState('');
@@ -69,6 +85,23 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [noteDraft, setNoteDraft] = React.useState('');
     const active = React.useRef(true);
     const working = React.useRef(false);
+
+    const applyOnboardingPresetToState = React.useCallback((preset: OnboardingPreset) => {
+        const nextActions: Record<string, OnboardingMachineAction[]> = {};
+        for (const item of preset.machines) {
+            nextActions[item.machineId] = item.actions.length > 0 ? item.actions : ['read', 'execute'];
+        }
+        setMachinePresetActions(nextActions);
+        setSelectedExtensionIds(preset.extensions);
+        setPresetPromptReviewLevel(preset.policy?.promptReviewLevel ?? 'strict');
+        setPresetAllowFastMode(preset.policy?.modelPolicy?.allowFastMode !== false);
+        setPresetAllowedEffortLevels(preset.policy?.modelPolicy?.allowedEffortLevels ?? []);
+        setPresetAllowedModelsByEngine({
+            claude: preset.policy?.modelPolicy?.allowedModels?.claude ?? [],
+            codex: preset.policy?.modelPolicy?.allowedModels?.codex ?? [],
+            agy: preset.policy?.modelPolicy?.allowedModels?.agy ?? [],
+        });
+    }, []);
 
     const load = async () => {
         const [self, list, invitations, defaults] = await Promise.all([
@@ -83,12 +116,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             setInvites(invitations.invitations);
             if (defaults) {
                 setOnboardingSupported(true);
-                const nextActions: Record<string, OnboardingMachineAction[]> = {};
-                for (const item of defaults.preset.machines) {
-                    nextActions[item.machineId] = item.actions.length > 0 ? item.actions : ['read', 'execute'];
-                }
-                setMachinePresetActions(nextActions);
-                setSelectedExtensionIds(defaults.preset.extensions);
+                applyOnboardingPresetToState(defaults.preset);
                 setAvailableExtensions(defaults.availableExtensions);
             }
         }
@@ -98,8 +126,21 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         () => ({
             machines: Object.entries(machinePresetActions).map(([machineId, actions]) => ({ machineId, actions })),
             extensions: selectedExtensionIds,
+            policy: buildMemberGovernancePolicyPatch({
+                promptReviewLevel: presetPromptReviewLevel,
+                allowFastMode: presetAllowFastMode,
+                allowedEffortLevels: presetAllowedEffortLevels,
+                allowedModelsByEngine: presetAllowedModelsByEngine,
+            }),
         }),
-        [machinePresetActions, selectedExtensionIds],
+        [
+            machinePresetActions,
+            selectedExtensionIds,
+            presetPromptReviewLevel,
+            presetAllowFastMode,
+            presetAllowedEffortLevels,
+            presetAllowedModelsByEngine,
+        ],
     );
 
     const toggleMachinePreset = (machineId: string) => {
@@ -457,6 +498,32 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     </View>
                                 )}
                             </View>
+                            <View style={{ height: 1, backgroundColor: theme.colors.divider }} />
+                            <MemberPolicyFields
+                                promptReviewLevel={presetPromptReviewLevel}
+                                onChangePromptReviewLevel={(level) => {
+                                    setDefaultsSavedNotice(false);
+                                    setPresetPromptReviewLevel(level);
+                                }}
+                                allowFastMode={presetAllowFastMode}
+                                onChangeAllowFastMode={(allowed) => {
+                                    setDefaultsSavedNotice(false);
+                                    setPresetAllowFastMode(allowed);
+                                }}
+                                allowedEffortLevels={presetAllowedEffortLevels}
+                                onChangeAllowedEffortLevels={(levels) => {
+                                    setDefaultsSavedNotice(false);
+                                    setPresetAllowedEffortLevels(levels);
+                                }}
+                                allowedModelsByEngine={presetAllowedModelsByEngine}
+                                onChangeAllowedModelsByEngine={(next) => {
+                                    setDefaultsSavedNotice(false);
+                                    setPresetAllowedModelsByEngine(next);
+                                }}
+                                machines={machines}
+                                disabled={busy}
+                                testIDPrefix="onboarding-policy"
+                            />
                             {availableExtensions.length > 0 && (
                                 <View style={{ gap: 6 }}>
                                     <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary }}>
@@ -525,12 +592,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     void run(async () => {
                                         const saved = await putOnboardingDefaults(currentPreset);
                                         if (active.current) {
-                                            const nextActions: Record<string, OnboardingMachineAction[]> = {};
-                                            for (const item of saved.preset.machines) {
-                                                nextActions[item.machineId] = item.actions.length > 0 ? item.actions : ['read', 'execute'];
-                                            }
-                                            setMachinePresetActions(nextActions);
-                                            setSelectedExtensionIds(saved.preset.extensions);
+                                            applyOnboardingPresetToState(saved.preset);
                                             setAvailableExtensions(saved.availableExtensions);
                                             setDefaultsSavedNotice(true);
                                         }
@@ -948,6 +1010,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         {invite.preset && invite.preset.extensions.length > 0
                                             ? renderBadge(t('lmc.sharing.onboardingInviteSummaryExtensions', { count: invite.preset.extensions.length }), 'neutral')
                                             : null}
+                                        {summarizeOnboardingPolicyBadges(invite.preset?.policy, zh).map((badge) => (
+                                            <React.Fragment key={badge}>{renderBadge(badge, 'neutral')}</React.Fragment>
+                                        ))}
                                         <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: theme.colors.textSecondary }}>
                                             {new Date(invite.expiresAt).toLocaleString(locale)}
                                         </Text>

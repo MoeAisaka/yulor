@@ -82,13 +82,13 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             return deps.accounts.setMemberMachineGrants(actorId, id, body.grants);
         });
         scope.get('/v1/lmc/onboarding/defaults', async req => deps.accounts.getOnboardingDefaults(await user(req)));
-        scope.put('/v1/lmc/onboarding/defaults', { bodyLimit: 16 * 1024 }, async req => {
+        scope.put('/v1/lmc/onboarding/defaults', { bodyLimit: 32 * 1024 }, async req => {
             const actorId = await user(req);
             const body = parse(z.object({ preset: OnboardingPresetSchema }).strict(), req.body);
             return deps.accounts.setOnboardingDefaults(actorId, body.preset);
         });
         scope.get('/v1/lmc/invitations', async req => ({ invitations: await deps.accounts.invitations(await user(req)) }));
-        scope.post('/v1/lmc/invitations', { bodyLimit: 16 * 1024 }, async req => {
+        scope.post('/v1/lmc/invitations', { bodyLimit: 32 * 1024 }, async req => {
             const actorId = await user(req);
             if (req.body === undefined) return deps.accounts.invite(actorId);
             const body = parse(z.object({ preset: OnboardingPresetSchema.optional() }).strict(), req.body);

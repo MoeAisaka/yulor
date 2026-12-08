@@ -5,13 +5,22 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { openLmcSettings, openUsage, openChangelog, openMembers, openResourceSharingList, accountMe } = vi.hoisted(() => ({
+const { openLmcSettings, openUsage, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
     openLmcSettings: vi.fn(),
     openUsage: vi.fn(),
     openChangelog: vi.fn(),
     openMembers: vi.fn(),
     openResourceSharingList: vi.fn(),
     accountMe: vi.fn(),
+    mockCurrentAccount: {
+        current: {
+            accountId: null as string | null,
+            username: null as string | null,
+            role: null as 'admin' | 'co_admin' | 'member' | null,
+            showQuota: false,
+            isAdmin: false,
+        },
+    },
 }));
 
 vi.mock('react-native', () => ({
@@ -104,6 +113,10 @@ vi.mock('@/components/lmc/ChangelogDialog', () => ({ openChangelog }));
 vi.mock('./elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings }));
 vi.mock('./AccountQuotaCards', () => ({ AccountQuotaCards: 'AccountQuotaCards' }));
+vi.mock('./MemberResourceCard', () => ({ MemberResourceCard: 'MemberResourceCard' }));
+vi.mock('@/sync/adminSharingOverview', () => ({
+    useCurrentLmcAccount: () => mockCurrentAccount.current,
+}));
 vi.mock('@/sync/useAccountQuota', () => ({ useAccountQuota: () => ({ providers: [], loading: false, error: false, refresh: vi.fn() }) }));
 vi.mock('@/sync/apiAccounts', () => ({ accountMe }));
 vi.mock('@/components/lmc/MembersDialog', () => ({ openMembers }));
@@ -171,7 +184,26 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(labels).not.toContain('成员与权限');
         expect(labels).not.toContain('更新日志');
         expect(accountMe).not.toHaveBeenCalled();
+        expect(tree.root.findAllByType('MemberResourceCard')).toHaveLength(0);
         await act(async () => tree.unmount());
+
+        // Member account without quota cards renders MemberResourceCard in the top slot
+        mockCurrentAccount.current = {
+            accountId: 'member-42',
+            username: 'xiaohua',
+            role: 'member',
+            showQuota: false,
+            isAdmin: false,
+        };
+        let memberMenuTree: any;
+        await act(async () => {
+            memberMenuTree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+        });
+        const resourceCards = memberMenuTree.root.findAllByType('MemberResourceCard');
+        expect(resourceCards).toHaveLength(1);
+        expect(resourceCards[0].props.accountId).toBe('member-42');
+        await act(async () => memberMenuTree.unmount());
+        mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
         vi.unstubAllGlobals();
     });
 

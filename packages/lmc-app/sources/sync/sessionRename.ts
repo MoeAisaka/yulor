@@ -1,5 +1,6 @@
 import { Modal } from '@/modal';
 import { sync } from './sync';
+import { sessionRenameMetadata } from './ops';
 import type { Session } from './storageTypes';
 import { getSessionName } from '@/utils/sessionUtils';
 import { t } from '@/text';
@@ -15,4 +16,13 @@ export async function promptSessionRename(session: Session): Promise<void> {
         return;
     }
     sync.applySettings({ sessionNameOverrides: { [session.id]: name } });
+    // Sync the canonical title into session metadata for owned sessions so
+    // admins and collaborators viewing this shared session see the rename in real time.
+    if (!session.shared) {
+        try {
+            await sessionRenameMetadata(session.id, name);
+        } catch {
+            // Best-effort sync; local override is already persisted.
+        }
+    }
 }

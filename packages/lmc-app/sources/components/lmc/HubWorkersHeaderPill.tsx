@@ -14,6 +14,7 @@ import { isSessionArchived } from '@/sync/sessionArchive';
 import { sessionAbort } from '@/sync/ops';
 import { getSessionName } from '@/utils/sessionUtils';
 import { engineKeyForSession } from '@/utils/lmc/deviceEngineGroups';
+import { isHubWorkerWorking } from '@/utils/lmc/hubWorkerActivity';
 import { isChineseLanguage } from '@/text';
 import { UtilityDialog } from './UtilityDialog';
 import { showToast } from './Toast';
@@ -30,17 +31,7 @@ interface WorkerRowModel {
     lastTaskState?: string;
 }
 
-export function isHubWorkerWorking(
-    session: Pick<Session, 'thinking' | 'presence'> | undefined,
-    latestTask: { state?: string; updatedAt: number } | undefined,
-    archived: boolean,
-    now: number = Date.now(),
-): boolean {
-    return !archived && (
-        Boolean(session?.thinking)
-        || (latestTask?.state === 'dispatched' && now - latestTask.updatedAt < 10 * 60_000 && Boolean(session?.presence === 'online'))
-    );
-}
+export { isHubWorkerWorking };
 
 function useHubWorkersSummary(hubSessionId: string): { workers: WorkerRowModel[]; workingCount: number } {
     const hub = useSession(hubSessionId);

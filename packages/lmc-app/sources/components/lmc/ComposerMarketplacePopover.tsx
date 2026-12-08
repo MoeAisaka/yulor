@@ -259,26 +259,33 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                             borderBottomColor: theme.colors.divider,
                         }}
                     >
-                        <Text style={{ flex: 1, fontSize: 11.5, lineHeight: 16, color: '#D97706' }}>
-                            {zh
-                                ? '能力市场配置已更新，无需新建会话——原地刷新当前会话即可加载（保留上下文）。'
-                                : 'Marketplace updated — refresh this session in place to apply (keeps context).'}
-                        </Text>
+                        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                            <Text style={{ fontSize: 11.5, lineHeight: 16, color: '#D97706', ...Typography.default('semiBold') }}>
+                                {zh ? '配置已更新' : 'Config updated'}
+                            </Text>
+                            <Text numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, color: theme.colors.textSecondary }}>
+                                {zh ? '会话右上角 ··· → 刷新会话配置' : 'Session ··· → Refresh session config'}
+                            </Text>
+                        </View>
                         <Pressable
                             testID="composer-marketplace-refresh-button"
                             accessibilityRole="button"
                             disabled={refreshingSession}
                             onPress={() => void handleRefreshInPlace()}
                             style={({ pressed }) => ({
-                                paddingHorizontal: 9,
-                                paddingVertical: 4,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
                                 borderRadius: 999,
                                 backgroundColor: '#D97706',
                                 opacity: refreshingSession ? 0.6 : pressed ? 0.8 : 1,
                             })}
                         >
+                            <Ionicons name="refresh-outline" size={12} color="#FFFFFF" />
                             <Text style={{ fontSize: 11, color: '#FFFFFF', ...Typography.default('semiBold') }}>
-                                {refreshingSession ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '原地刷新' : 'Refresh')}
+                                {refreshingSession ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新会话配置' : 'Refresh Config')}
                             </Text>
                         </Pressable>
                     </View>
@@ -473,7 +480,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     };
 
     const pendingSuffix = hasPendingRevision
-        ? (zh ? ' · 配置有更新，原地刷新会话生效' : ' · refresh session to apply')
+        ? (zh ? ' · 需刷新会话配置' : ' · refresh session config')
         : '';
     const buttonTitle = totalActive > 0
         ? (zh ? `${t('lmc.settings.marketplace')}（已启用 ${totalActive} 项${pendingSuffix}）` : `${t('lmc.settings.marketplace')} (${totalActive} active${pendingSuffix})`)

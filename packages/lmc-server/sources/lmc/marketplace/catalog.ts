@@ -858,6 +858,43 @@ description: Verify API request/response contracts, error codes, auth headers, a
 3. Verify concrete status codes (200/400/401/403/404/409/429) and generate contract regression assertions for QA.`,
         },
     },
+    {
+        id: 'skill-workplace-report-coach',
+        kind: 'skill',
+        name: '高阶职场汇报与述职表达',
+        nameEn: 'Executive Reporting & Pitch Coach',
+        description: '按需开启：用「开场抓人→背景→数据论证→案例佐证→金句升华」五步骨架与“现象升华方法论”心法，把流水账打磨为高信息密度汇报、述职与方案。',
+        descriptionEn: 'Transform raw activity logs into executive-ready updates, pitches, and reviews using a 5-step narrative spine and strict anti-fluff guardrails.',
+        category: 'product',
+        icon: 'megaphone-outline',
+        defaultPolicy: 'optional',
+        skill: {
+            slug: 'workplace-report-coach',
+            tags: ['reporting', 'presentation', 'review', 'communication'],
+            content: `---
+name: workplace-report-coach
+description: Turn raw work logs, project updates, or review drafts into crisp executive reports, pitches, and annual reviews with structured narrative and zero fabricated data.
+---
+
+# 高阶职场汇报与述职表达
+
+## 核心心法
+- **从“做了什么”跃迁到“沉淀出什么规律”**：不写流水账，先提炼结果背后的因果与可复用方法论，帮听众快速看到业务价值与下一步决策点。
+- **以终为始**：每一页、每一段都围绕“希望听众记住什么结论 / 拍什么板”展开，删除与目标无关的过程细节。
+
+## 五步高阶汇报骨架
+1. **开场抓人（先给结论与反差）**：第一屏直接亮出核心结果、关键变化或直击业务的痛点，不绕弯子。
+2. **问题背景（说明为什么值得做）**：用 2–3 句话交代当时面临的业务卡点、机会窗口或成本压力，让听众迅速代入。
+3. **数据量化论证（附体感换算）**：给出核心指标的前后对比与口径；将抽象数字换成有体感的具体参照（例如“单次排查从 40 分钟降到 3 分钟”）。
+4. **典型案例佐证（讲清转折动作）**：挑 1–2 个代表性场景，交代“遇到什么卡点 → 做了什么关键取舍 → 产生什么结果”，让结论立住。
+5. **金句升华与下一步（沉淀可复制经验）**：把本次经验浓缩为 1–2 条可推广到团队/后续项目的原则或 SOP，并列出明确的后续节奏与所需支持。
+
+## 三条反注水硬约束
+1. **先问后写定对象与场景**：如果用户未说明汇报对象（直属上级 / 跨部门 / 高管 / 晋升评委）或汇报目标（同步进度 / 申请资源 / 复盘述职），先用 1–3 个简短问题对齐再动笔。
+2. **事实与预估硬隔离**：严禁编造数据、虚构指标或夸大个人归因；原始素材缺失的数据一律用 \`[待补充：具体指标/口径]\` 显式占位，区分「已验证事实」与「预期估算」。
+3. **去黑话、讲人话**：禁用空泛堆砌词（如“赋能/抓手/闭环/组合拳/全面提升/降维打击”），改用具体动作、客观数据与克制结论；按需同时提供「完整汇报稿 + 3 分钟口播提纲 + PPT 分页骨架」。`,
+        },
+    },
 
     // ── Curated Workflows (Slash-invocable multi-step playbooks) ─────────────
     {
@@ -1279,6 +1316,60 @@ description: Verify API request/response contracts, error codes, auth headers, a
    - 无预期外的 HTTP 4xx / 5xx 接口错误与网络失败；
    - 标记超过阈值的慢接口。
 3. 汇总 PASS / FAIL 实证报告（附失败请求状态码、耗时与关键截图），如存在阻断缺陷通过 \`post_review_item\` 投递至审阅队列并提示是否提报云效缺陷。`,
+        },
+    },
+
+    {
+        id: 'wf-report-polish',
+        kind: 'workflow',
+        name: '汇报 / 述职一键打磨',
+        nameEn: 'Executive Report Polish',
+        description: '按需开启：将工作流水账、周报或述职草稿重构为五步高阶汇报稿，附待补数据清单、3 分钟口播提纲与 PPT 分页建议。',
+        descriptionEn: 'Restructure raw updates or review drafts into a 5-step executive narrative with missing-data placeholders, a 3-minute spoken outline, and slide skeleton.',
+        category: 'product',
+        icon: 'sparkles-outline',
+        defaultPolicy: 'optional',
+        workflow: {
+            slug: 'report-polish',
+            slashCommand: 'report-polish',
+            requiredMcps: [],
+            requiredSkills: ['workplace-report-coach'],
+            inputs: [
+                {
+                    key: 'audience',
+                    label: '汇报对象',
+                    labelEn: 'Audience',
+                    defaultValue: '直属上级',
+                    placeholder: '例如：直属上级 / 部门负责人 / 跨团队评审 / 晋升评委',
+                    required: false,
+                },
+                {
+                    key: 'scene',
+                    label: '汇报场景',
+                    labelEn: 'Occasion',
+                    defaultValue: '项目复盘与进展同步',
+                    placeholder: '例如：周报/月报、项目复盘、资源立项、年中/年终述职',
+                    required: false,
+                },
+                {
+                    key: 'draft',
+                    label: '原始工作要点 / 草稿 / 素材',
+                    labelEn: 'Raw Notes / Draft',
+                    placeholder: '粘贴你的流水账要点、已有数据或草稿内容',
+                    required: true,
+                },
+            ],
+            content: `请执行「汇报 / 述职一键打磨」工作流（遵循 \`workplace-report-coach\` 规范）：
+- **汇报对象**：{{audience}}
+- **汇报场景**：{{scene}}
+- **原始素材**：
+{{draft}}
+
+请按以下步骤输出，**严禁编造任何未提供的数字或夸大归因**：
+1. **原稿诊断（3 条以内）**：一针见血指出当前素材最容易显得“流水账”或重点散焦的地方，以及汇报对象最关心的决策点。
+2. **五步高阶汇报正文**：按「① 一句话结论开场 → ② 问题与业务背景 → ③ 量化结果与体感换算 → ④ 关键案例与取舍动作 → ⑤ 可复用方法论沉淀与下一步」改写；素材中缺失的数据统一标注 \`[待补充：指标/口径]\`，区分已验证事实与预期估算，全文去除空泛黑话。
+3. **3 分钟电梯口播版**：提炼可直接脱稿讲述的精简口播脉络（300–450 字）。
+4. **PPT 分页骨架与待补数据清单**：给出 4–6 页核心标题与每页建议配图/数据项，最后单独列出需要用户补充核实的 \`[待补充]\` 清单。`,
         },
     },
 

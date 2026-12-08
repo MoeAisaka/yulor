@@ -79,6 +79,7 @@ function formatSessionShareTag(label: SessionShareLabel | undefined): string | n
     }
 }
 import { describeLmcSessionStatus } from '@/utils/lmc/sessionStatusLine';
+import { collectWorkingHubIds } from '@/utils/lmc/hubWorkerActivity';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { SESSION_ROW_MENU_STYLE, useSessionRowMenu } from '@/hooks/useSessionRowMenu';
 import { SessionActionsPopover } from '@/components/SessionActionsPopover';
@@ -317,7 +318,7 @@ type RowMeta = {
  * grouping above it does not already say: device, engine, model, and for a
  * worker how many tasks it has.
  */
-const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge = false, suffix, alert = false, meta, indent = 24 }: { session: Session; selected: boolean; now: number; onNavigate?: () => void; engineBadge?: boolean; suffix?: string | null; /** One of this worker's tasks is waiting on a person. Shown by the task rows, never by the session's own mark. */ alert?: boolean; meta?: RowMeta | null; indent?: number }) => {
+const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge = false, suffix, alert = false, hasWorkingWorker = false, meta, indent = 24 }: { session: Session; selected: boolean; now: number; onNavigate?: () => void; engineBadge?: boolean; suffix?: string | null; /** One of this worker's tasks is waiting on a person. Shown by the task rows, never by the session's own mark. */ alert?: boolean; /** True when this Hub session currently has at least one bound worker running. */ hasWorkingWorker?: boolean; meta?: RowMeta | null; indent?: number }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const navigate = useNavigateToSession();
@@ -331,7 +332,10 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     // failed keeps its own mark on its task row — it is not the session asking
     // for a person, and painting the row orange for it made an idle node look
     // like it was sitting on an approval it had never requested.
-    const tone = resolveSessionRowTone({ lineTone: line.tone, unread, taskAttention: alert });
+    // For a Hub with active bound workers running, keep the blue running ring live
+    // unless the Hub itself requires immediate user attention.
+    const effectiveLineTone = line.tone === 'attention' ? 'attention' : hasWorkingWorker ? 'working' : line.tone;
+    const tone = resolveSessionRowTone({ lineTone: effectiveLineTone, unread, taskAttention: alert });
     const background = tone === 'attention' ? colors.attentionSoft : selected ? colors.rowSelected : undefined;
     // The status mark is the row's only trailing element now, so it stays put
     // instead of stepping aside for a hover button.
@@ -599,6 +603,7 @@ const AccountSessionsSection = React.memo(({
     now,
     onNavigate,
     shareLabelBySessionId,
+    workingHubIds,
     forceExpanded = false,
 }: {
     sectionId: string;
@@ -615,6 +620,7 @@ const AccountSessionsSection = React.memo(({
     now: number;
     onNavigate?: () => void;
     shareLabelBySessionId: Record<string, SessionShareLabel>;
+    workingHubIds: ReadonlySet<string>;
     forceExpanded?: boolean;
 }) => {
     const { theme } = useUnistyles();
@@ -717,6 +723,7 @@ const AccountSessionsSection = React.memo(({
                                                 selected={session.id === selectedSessionId}
                                                 now={now}
                                                 onNavigate={onNavigate}
+                                                hasWorkingWorker={workingHubIds.has(session.id)}
                                                 indent={24}
                                                 meta={buildRowMeta(session, false)}
                                             />
@@ -730,6 +737,7 @@ const AccountSessionsSection = React.memo(({
                                             selected={session.id === selectedSessionId}
                                             now={now}
                                             onNavigate={onNavigate}
+                                            hasWorkingWorker={workingHubIds.has(session.id)}
                                             indent={24}
                                             meta={buildRowMeta(session, false)}
                                         />
@@ -753,6 +761,7 @@ const AccountSessionsSection = React.memo(({
                                             selected={session.id === selectedSessionId}
                                             now={now}
                                             onNavigate={onNavigate}
+                                            hasWorkingWorker={workingHubIds.has(session.id)}
                                             indent={24}
                                             meta={buildRowMeta(session, true)}
                                         />
@@ -766,6 +775,7 @@ const AccountSessionsSection = React.memo(({
                                         selected={session.id === selectedSessionId}
                                         now={now}
                                         onNavigate={onNavigate}
+                                        hasWorkingWorker={workingHubIds.has(session.id)}
                                         indent={24}
                                         meta={buildRowMeta(session, true)}
                                     />
@@ -849,8 +859,19 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         || null;
     const showSelfSection = ownSessions.length > 0 || ownArchived.length > 0;
 
-    const anyWorking = React.useMemo(() => sessions.some((s) => s.thinking && s.presence === 'online'), [sessions]);
+    const anyWorking = React.useMemo(
+        () => sessions.some((s) => (
+            (s.thinking && s.presence === 'online')
+            || (s.active && s.metadata?.orchestration?.role === 'hub' && (s.metadata.orchestration.board?.some((entry) => entry.state === 'dispatched') ?? false))
+        )),
+        [sessions],
+    );
     const now = useTicker(anyWorking);
+    const workingNowBucket = Math.floor(now / 15_000) * 15_000;
+    const workingHubIds = React.useMemo(
+        () => collectWorkingHubIds(sessions, workingNowBucket),
+        [sessions, workingNowBucket],
+    );
     const [scrollEdgeFade, setScrollEdgeFade] = React.useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false });
     const scrollMetricsRef = React.useRef({ scrollTop: 0, clientHeight: 0, scrollHeight: 0 });
     const syncScrollEdgeFade = React.useCallback(() => {
@@ -937,6 +958,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         now={now}
                         onNavigate={onNavigate}
                         shareLabelBySessionId={shareLabelBySessionId}
+                        workingHubIds={workingHubIds}
                         forceExpanded={Boolean(query.trim())}
                     />
                 )}
@@ -954,6 +976,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         now={now}
                         onNavigate={onNavigate}
                         shareLabelBySessionId={shareLabelBySessionId}
+                        workingHubIds={workingHubIds}
                         forceExpanded={Boolean(query.trim())}
                     />
                 )}
@@ -973,6 +996,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         now={now}
                         onNavigate={onNavigate}
                         shareLabelBySessionId={shareLabelBySessionId}
+                        workingHubIds={workingHubIds}
                         forceExpanded={Boolean(query.trim())}
                     />
                 ))}
@@ -1038,6 +1062,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                                     selected={session.id === selectedSessionId}
                                     now={now}
                                     onNavigate={onNavigate}
+                                    hasWorkingWorker={workingHubIds.has(session.id)}
                                     engineBadge
                                 />
                             ))}

@@ -47,7 +47,11 @@ export type LmcAccount = {
 };
 export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device' } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
-export type OnboardingPreset = { machines: OnboardingMachineGrantPreset[]; extensions: string[] };
+export type OnboardingPreset = {
+    machines: OnboardingMachineGrantPreset[];
+    extensions: string[];
+    policy?: MemberGovernancePolicyPatch;
+};
 export type OnboardingExtensionOption = { id: string; title: string };
 export type OnboardingDefaultsResponse = { preset: OnboardingPreset; availableExtensions: OnboardingExtensionOption[] };
 export type AccountInvitation = { id: string; createdById: string; expiresAt: string; consumedAt: string | null; revokedAt: string | null; token?: string; preset?: OnboardingPreset };

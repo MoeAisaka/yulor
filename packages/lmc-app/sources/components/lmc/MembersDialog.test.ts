@@ -3,9 +3,10 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { openResourceSharingList, clipboardSetString } = vi.hoisted(() => ({
+const { openResourceSharingList, clipboardSetString, mockMachines } = vi.hoisted(() => ({
     openResourceSharingList: vi.fn(),
     clipboardSetString: vi.fn().mockResolvedValue(true),
+    mockMachines: { current: [] as any[] },
 }));
 
 vi.mock('react-native', () => ({
@@ -52,7 +53,7 @@ vi.mock('@/sync/sync', () => ({
     sync: { getCredentials: () => ({ token: 'web-token-123', secret: 's' }) },
 }));
 vi.mock('@/sync/storage', () => ({
-    useAllMachines: () => [],
+    useAllMachines: () => mockMachines.current,
 }));
 vi.mock('@/sync/serverConfig', () => ({
     getServerUrl: () => 'https://yulor.example.com/',
@@ -301,6 +302,159 @@ describe('accountRequest & MembersDialog', () => {
             });
             expect(textContent()).toContain('candidate-web-check（小铁）');
         } finally {
+            if (tree) await act(async () => tree.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('configures and saves full new-member default governance policy (review, fast mode, efforts, models) in onboarding defaults and invitations', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockMachines.current = [
+            {
+                id: 'm-1',
+                active: true,
+                metadata: {
+                    host: 'Yukina-work',
+                    modelCatalogs: {
+                        agy: {
+                            models: [
+                                { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                                { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+                            ],
+                        },
+                    },
+                },
+            },
+        ];
+        let savedDefaults: any = {
+            machines: [],
+            extensions: [],
+            policy: {
+                promptReviewLevel: 'strict',
+                modelPolicy: { allowFastMode: true },
+            },
+        };
+        let lastInviteBody: any = null;
+        let invitesState: any[] = [];
+
+        const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+            const url = String(input);
+            const path = url.replace('https://yulor.example.com/', '');
+            const method = (init?.method ?? 'GET').toUpperCase();
+
+            if (path === '/v1/lmc/accounts/me') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        account: { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 },
+                        capabilities: { version: 1, fileSharing: true, sessionSharing: true, sharedExecution: true },
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/accounts' && method === 'GET') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        accounts: [{ id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 }],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/onboarding/defaults' && method === 'GET') {
+                return { ok: true, json: async () => ({ preset: savedDefaults, availableExtensions: [] }) };
+            }
+            if (path === '/v1/lmc/onboarding/defaults' && method === 'PUT') {
+                const payload = JSON.parse(String(init?.body ?? '{}'));
+                savedDefaults = payload.preset;
+                return { ok: true, json: async () => ({ preset: savedDefaults, availableExtensions: [] }) };
+            }
+            if (path === '/v1/lmc/invitations' && method === 'GET') {
+                return { ok: true, json: async () => ({ invitations: invitesState }) };
+            }
+            if (path === '/v1/lmc/invitations' && method === 'POST') {
+                lastInviteBody = JSON.parse(String(init?.body ?? '{}'));
+                const created = {
+                    id: 'inv-policy-1',
+                    createdById: 'u-admin',
+                    expiresAt: '2099-01-01T00:00:00.000Z',
+                    consumedAt: null,
+                    revokedAt: null,
+                    token: 'invite_policy_token_43chars',
+                    preset: lastInviteBody.preset,
+                };
+                invitesState = [created];
+                return { ok: true, json: async () => created };
+            }
+            throw new Error(`Unexpected request: ${method} ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        let tree: any;
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+
+            // Toggle review -> none, fast mode -> false, effort -> low + medium, and restrict 1 model
+            await act(async () => {
+                tree.root.findByProps({ testID: 'onboarding-policy-review-none' }).props.onPress();
+            });
+            await act(async () => {
+                tree.root.findByProps({ testID: 'onboarding-policy-fast-mode' }).props.onPress();
+            });
+            await act(async () => {
+                tree.root.findByProps({ testID: 'onboarding-policy-effort-low' }).props.onPress();
+                tree.root.findByProps({ testID: 'onboarding-policy-effort-medium' }).props.onPress();
+            });
+            const modelButtons = tree.root
+                .findAllByType('Pressable')
+                .filter((p: any) => typeof p.props.testID === 'string' && p.props.testID.startsWith('onboarding-policy-model-agy-'));
+            expect(modelButtons.length).toBeGreaterThan(0);
+            const firstModelKey = String(modelButtons[0]!.props.testID).replace('onboarding-policy-model-agy-', '');
+            await act(async () => {
+                modelButtons[0]!.props.onPress();
+            });
+
+            const findButton = (label: string) =>
+                tree.root.findAllByType('Pressable').find((b: any) =>
+                    b.findAllByType('Text').some((tNode: any) => tNode.children.join('') === label),
+                );
+
+            await act(async () => {
+                await findButton('lmc.sharing.onboardingSaveDefaults')!.props.onPress();
+            });
+
+            expect(savedDefaults.policy).toEqual({
+                promptReviewLevel: 'none',
+                modelPolicy: {
+                    allowFastMode: false,
+                    allowedEffortLevels: ['low', 'medium'],
+                    allowedModels: { agy: [firstModelKey] },
+                },
+            });
+
+            await act(async () => {
+                await findButton('邀请成员')!.props.onPress();
+            });
+
+            expect(lastInviteBody?.preset?.policy).toEqual({
+                promptReviewLevel: 'none',
+                modelPolicy: {
+                    allowFastMode: false,
+                    allowedEffortLevels: ['low', 'medium'],
+                    allowedModels: { agy: [firstModelKey] },
+                },
+            });
+
+            const textContent = tree.root
+                .findAllByType('Text')
+                .map((n: any) => n.children.join(''))
+                .join(' | ');
+            expect(textContent).toContain('免审查');
+            expect(textContent).toContain('禁 Fast');
+            expect(textContent).toContain('思考:low/medium');
+            expect(textContent).toContain('限 1 模型');
+        } finally {
+            mockMachines.current = [];
             if (tree) await act(async () => tree.unmount());
             vi.unstubAllGlobals();
         }

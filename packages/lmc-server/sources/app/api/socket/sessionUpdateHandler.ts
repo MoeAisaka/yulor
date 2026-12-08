@@ -14,7 +14,7 @@ import { decryptResourceJson } from "@/lmc/access/resourceCrypto";
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from "@/lmc/access/memberPolicies";
 import { enforceEncryptedUserMessageGovernance } from "@/lmc/access/messageGovernance";
 import { AccessError } from "@/lmc/access/policy";
-import { recordAccountTraffic, recordSessionMemorySample } from "@/lmc/access/userTelemetry";
+import { clearSessionTelemetrySample, recordAccountTraffic, recordSessionActivitySample, recordSessionMemorySample } from "@/lmc/access/userTelemetry";
 
 export function sessionUpdateHandler(userId: string, socket: Socket, connection: ClientConnection) {
     const labels = getMetricsLabelsFromSocket(socket);
@@ -260,6 +260,7 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
 
             // Queue database update (will only update if time difference is significant)
             activityCache.queueSessionUpdate(sid, t);
+            recordSessionActivitySample({ sessionId: sid, accountId: userId, thinking: Boolean(thinking) });
             if (typeof data.rssBytes === 'number' && Number.isFinite(data.rssBytes) && data.rssBytes > 0) {
                 recordSessionMemorySample({ sessionId: sid, accountId: userId, rssBytes: data.rssBytes });
             }
@@ -392,6 +393,7 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
             }
 
             activityCache.clearSessionUpdates(sid);
+            clearSessionTelemetrySample(sid);
 
             // Update last active at
             await db.session.update({

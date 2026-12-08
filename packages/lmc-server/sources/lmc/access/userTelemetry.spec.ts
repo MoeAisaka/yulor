@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+    clearSessionTelemetrySample,
     flushUserTrafficLedger,
     getUserTelemetrySnapshot,
     queryAccountTrafficRange,
     recordAccountAiTraffic,
     recordAccountTraffic,
+    recordSessionActivitySample,
     recordSessionMemorySample,
     resetUserTelemetryForTests,
 } from './userTelemetry';
@@ -42,6 +44,30 @@ describe('userTelemetry', () => {
         expect(expiredSnap.activeSessionCount).toBe(0);
         expect(expiredSnap.liveMemoryBytes).toBe(0);
         expect(expiredSnap.peakMemoryBytes).toBe(200 * 1024 * 1024);
+    });
+
+    it('tracks live running concurrency and clears ended sessions cleanly', () => {
+        const now = Date.now();
+        recordSessionActivitySample({ accountId: 'acct_m1', sessionId: 's1', thinking: true, now });
+        recordSessionActivitySample({ accountId: 'acct_m1', sessionId: 's2', thinking: false, now });
+        recordSessionActivitySample({ accountId: 'acct_m2', sessionId: 's3', thinking: true, now });
+        recordSessionMemorySample({ accountId: 'acct_m1', sessionId: 's1', rssBytes: 150 * 1024 * 1024, now });
+
+        const snap1 = getUserTelemetrySnapshot('acct_m1', now + 1000);
+        expect(snap1.runningConcurrency).toBe(1);
+        expect(snap1.onlineSessionCount).toBe(2);
+        expect(snap1.liveMemoryBytes).toBe(150 * 1024 * 1024);
+
+        // Ending s1 drops both running concurrency and live memory immediately while keeping s2 online
+        clearSessionTelemetrySample('s1');
+        const snapAfterEnd = getUserTelemetrySnapshot('acct_m1', now + 2000);
+        expect(snapAfterEnd.runningConcurrency).toBe(0);
+        expect(snapAfterEnd.onlineSessionCount).toBe(1);
+        expect(snapAfterEnd.liveMemoryBytes).toBe(0);
+        expect(snapAfterEnd.peakMemoryBytes).toBe(150 * 1024 * 1024);
+
+        // Other account remains isolated
+        expect(getUserTelemetrySnapshot('acct_m2', now + 2000).runningConcurrency).toBe(1);
     });
 
     it('persists hourly AI outbound & sync traffic to disk across restarts and filters strictly by time range', () => {

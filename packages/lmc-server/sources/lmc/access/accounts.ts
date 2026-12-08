@@ -9,6 +9,7 @@ import { sharingChanges } from './resources';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import {
     applyOnboardingExtensions,
+    hasCustomOnboardingPolicy,
     isPresetEmpty,
     listAvailableOnboardingExtensions,
     normalizeOnboardingPreset,
@@ -339,6 +340,7 @@ export const accountsService = {
             preset: {
                 machines: stored.machines.filter((m) => existingMachineIds.has(m.machineId)),
                 extensions: stored.extensions.filter((id) => availableSet.has(id)),
+                ...(stored.policy ? { policy: stored.policy } : {}),
             },
             availableExtensions,
         };
@@ -405,6 +407,7 @@ export const accountsService = {
                     const candidate: OnboardingPreset = {
                         machines: validMachines,
                         extensions: defaults.extensions.filter((id) => availableSet.has(id)),
+                        ...(defaults.policy ? { policy: defaults.policy } : {}),
                     };
                     if (!isPresetEmpty(candidate)) frozen = candidate;
                 }
@@ -513,11 +516,34 @@ export const accountsService = {
                     inviterId: inviter.id,
                     appliedMachines,
                     extensionIds: preset?.extensions ?? [],
+                    policy: preset?.policy ?? null,
                 };
             });
 
             for (const change of committed.appliedMachines) {
                 sharingChanges.emit('change', { kind: 'machine', resourceId: change.machineId, accountIds: change.affected });
+            }
+            if (committed.policy && hasCustomOnboardingPolicy(committed.policy)) {
+                try {
+                    const savedPolicy = memberPolicyStore.set(committed.id, committed.policy, committed.inviterId);
+                    const effective = resolveEffectiveMemberPolicy(committed.id, 'member', savedPolicy);
+                    await db.lmcAccessAudit.create({
+                        data: {
+                            actorId: committed.inviterId,
+                            targetId: committed.id,
+                            kind: 'account',
+                            action: 'onboarding.policy_grant',
+                            after: { policy: effective, invitationId: committed.invitationId } as unknown as Prisma.InputJsonValue,
+                        },
+                    });
+                    sharingChanges.emit('change', {
+                        kind: 'account',
+                        resourceId: committed.id,
+                        accountIds: [committed.inviterId, committed.id],
+                    });
+                } catch {
+                    // Non-fatal: account creation and machine grants already committed cleanly.
+                }
             }
             if (committed.extensionIds.length > 0) {
                 try {

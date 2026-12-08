@@ -30,13 +30,10 @@ import {
     type OnboardingMachineAction,
     type SharedMachineEngine,
 } from '@/utils/lmc/machineEngineGrants';
-import { collectCatalogModelsForEngine } from '@/utils/lmc/memberModelPolicy';
 import { lmcColors } from './lmcColors';
 import { MemberManagedSecretsSection } from './MemberManagedSecretsSection';
+import { MemberPolicyFields, buildMemberGovernancePolicyPatch } from './MemberPolicyFields';
 import { t } from '@/text';
-
-const EFFORT_LEVELS: readonly EffortLevelName[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const POLICY_ENGINES: readonly PolicyEngine[] = ['agy', 'codex', 'claude'];
 
 export function MemberGovernanceEditor({
     member,
@@ -75,7 +72,6 @@ export function MemberGovernanceEditor({
         codex: member.effectivePolicy?.modelPolicy.allowedModels.codex ?? [],
         agy: member.effectivePolicy?.modelPolicy.allowedModels.agy ?? [],
     });
-    const [activeModelEngine, setActiveModelEngine] = React.useState<PolicyEngine>('agy');
 
     // Member cross-machine migration state
     const [migrateOpen, setMigrateOpen] = React.useState(false);
@@ -87,12 +83,6 @@ export function MemberGovernanceEditor({
     const [migrateRevokeSource, setMigrateRevokeSource] = React.useState(true);
     const [migrating, setMigrating] = React.useState(false);
     const [migrationReceipt, setMigrationReceipt] = React.useState<MemberMachineMigrationResult | null>(null);
-
-    const catalogModelsByEngine = React.useMemo(() => ({
-        agy: collectCatalogModelsForEngine(machines, 'agy', t),
-        codex: collectCatalogModelsForEngine(machines, 'codex', t),
-        claude: collectCatalogModelsForEngine(machines, 'claude', t),
-    }), [machines]);
 
     React.useEffect(() => {
         let alive = true;
@@ -160,22 +150,6 @@ export function MemberGovernanceEditor({
         });
     };
 
-    const toggleEffort = (level: EffortLevelName) => {
-        setAllowedEffortLevels((prev) =>
-            prev.includes(level) ? prev.filter((item) => item !== level) : [...prev, level],
-        );
-    };
-
-    const toggleModel = (engine: PolicyEngine, modelKey: string) => {
-        setAllowedModelsByEngine((prev) => {
-            const list = prev[engine] ?? [];
-            const nextList = list.includes(modelKey)
-                ? list.filter((k) => k !== modelKey)
-                : [...list, modelKey];
-            return { ...prev, [engine]: nextList };
-        });
-    };
-
     const handleMigrateMachine = async () => {
         if (migrating || !migrateSourceId || !migrateTargetId || migrateSourceId === migrateTargetId) return;
         const srcMachine = machines.find((m) => m.id === migrateSourceId);
@@ -232,21 +206,16 @@ export function MemberGovernanceEditor({
         setSaving(true);
         setError('');
         try {
-            const allowedModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
-            for (const eng of POLICY_ENGINES) {
-                if (allowedModelsByEngine[eng].length > 0) {
-                    allowedModelsPayload[eng] = allowedModelsByEngine[eng];
-                }
-            }
             const tasks: Array<Promise<unknown>> = [
-                putMemberPolicy(member.id, {
-                    promptReviewLevel,
-                    modelPolicy: {
-                        ...(Object.keys(allowedModelsPayload).length > 0 ? { allowedModels: allowedModelsPayload } : {}),
-                        ...(allowedEffortLevels.length > 0 ? { allowedEffortLevels } : {}),
+                putMemberPolicy(
+                    member.id,
+                    buildMemberGovernancePolicyPatch({
+                        promptReviewLevel,
                         allowFastMode,
-                    },
-                }),
+                        allowedEffortLevels,
+                        allowedModelsByEngine,
+                    }),
+                ),
             ];
             if (!isSelf) {
                 const grants = Object.entries(machineActions).map(([machineId, actions]) => ({
@@ -302,9 +271,6 @@ export function MemberGovernanceEditor({
             </View>
         );
     }
-
-    const activeModels = catalogModelsByEngine[activeModelEngine];
-    const selectedModelsForActive = allowedModelsByEngine[activeModelEngine];
 
     return (
         <View
@@ -604,182 +570,19 @@ export function MemberGovernanceEditor({
                 </View>
             )}
 
-            {/* 2. Prompt Compliance Guardrails */}
-            <View style={{ gap: 7 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Ionicons name="shield-checkmark-outline" size={14} color={brandInk} />
-                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.text }}>
-                        {t('lmc.sharing.promptReviewTitle')}
-                    </Text>
-                </View>
-                <Text style={{ fontSize: 11.5, lineHeight: 17, color: theme.colors.textSecondary }}>
-                    {t('lmc.sharing.promptReviewHint')}
-                </Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                    {(['strict', 'none'] as const).map((level) => {
-                        const selected = promptReviewLevel === level;
-                        return (
-                            <Pressable
-                                key={level}
-                                accessibilityRole="radio"
-                                accessibilityState={{ selected }}
-                                disabled={saving}
-                                onPress={() => setPromptReviewLevel(level)}
-                                style={chipStyle(selected)}
-                            >
-                                <Ionicons
-                                    name={selected ? 'radio-button-on' : 'radio-button-off'}
-                                    size={13}
-                                    color={selected ? brandInk : theme.colors.textSecondary}
-                                />
-                                <Text style={{ fontSize: 12, fontWeight: selected ? '600' : '500', color: selected ? brandInk : theme.colors.text }}>
-                                    {level === 'strict'
-                                        ? t('lmc.sharing.promptReviewStrict')
-                                        : t('lmc.sharing.promptReviewNone')}
-                                </Text>
-                            </Pressable>
-                        );
-                    })}
-                </View>
-            </View>
-
-            {/* 3. Model Permissions (Models, Thinking Effort, Fast Mode) */}
-            <View style={{ gap: 10 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Ionicons name="options-outline" size={14} color={brandInk} />
-                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.text }}>
-                        {t('lmc.sharing.modelPolicyTitle')}
-                    </Text>
-                </View>
-
-                {/* Fast Mode */}
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
-                        {t('lmc.sharing.allowFastModeLabel')}
-                    </Text>
-                    <Pressable
-                        accessibilityRole="switch"
-                        accessibilityState={{ checked: allowFastMode }}
-                        disabled={saving}
-                        onPress={() => setAllowFastMode((v) => !v)}
-                        style={chipStyle(allowFastMode)}
-                    >
-                        <Ionicons
-                            name={allowFastMode ? 'flash' : 'flash-off-outline'}
-                            size={12}
-                            color={allowFastMode ? brandInk : theme.colors.textSecondary}
-                        />
-                        <Text style={{ fontSize: 11.5, fontWeight: '600', color: allowFastMode ? brandInk : theme.colors.textSecondary }}>
-                            {allowFastMode ? t('lmc.sharing.policyAllowed') : t('lmc.sharing.policyBlocked')}
-                        </Text>
-                    </Pressable>
-                </View>
-
-                {/* Effort Levels */}
-                <View style={{ gap: 6 }}>
-                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
-                        {t('lmc.sharing.allowedEffortsLabel')}
-                    </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                        <Pressable
-                            accessibilityRole="button"
-                            disabled={saving}
-                            onPress={() => setAllowedEffortLevels([])}
-                            style={chipStyle(allowedEffortLevels.length === 0)}
-                        >
-                            <Text style={{ fontSize: 11.5, fontWeight: allowedEffortLevels.length === 0 ? '600' : '500', color: allowedEffortLevels.length === 0 ? brandInk : theme.colors.textSecondary }}>
-                                {t('lmc.sharing.policyAllowAll')}
-                            </Text>
-                        </Pressable>
-                        {EFFORT_LEVELS.map((level) => {
-                            const selected = allowedEffortLevels.includes(level);
-                            return (
-                                <Pressable
-                                    key={level}
-                                    accessibilityRole="checkbox"
-                                    accessibilityState={{ checked: selected }}
-                                    disabled={saving}
-                                    onPress={() => toggleEffort(level)}
-                                    style={chipStyle(selected)}
-                                >
-                                    <Text style={{ fontSize: 11.5, fontWeight: selected ? '600' : '500', color: selected ? brandInk : theme.colors.textSecondary }}>
-                                        {level}
-                                    </Text>
-                                </Pressable>
-                            );
-                        })}
-                    </View>
-                </View>
-
-                {/* Per-Engine Allowed Models */}
-                <View style={{ gap: 7 }}>
-                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
-                        {t('lmc.sharing.allowedModelsLabel')}
-                    </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                        {POLICY_ENGINES.map((eng) => {
-                            const active = activeModelEngine === eng;
-                            const count = allowedModelsByEngine[eng].length;
-                            return (
-                                <Pressable
-                                    key={eng}
-                                    accessibilityRole="tab"
-                                    accessibilityState={{ selected: active }}
-                                    onPress={() => setActiveModelEngine(eng)}
-                                    style={{
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 4,
-                                        borderRadius: 8,
-                                        borderWidth: 1,
-                                        borderColor: active ? brandInk : theme.colors.divider,
-                                        backgroundColor: active
-                                            ? (theme.dark ? 'rgba(0,96,240,0.20)' : 'rgba(0,96,240,0.08)')
-                                            : 'transparent',
-                                    }}
-                                >
-                                    <Text style={{ fontSize: 11.5, fontWeight: active ? '600' : '500', color: active ? brandInk : theme.colors.textSecondary }}>
-                                        {SHARED_ENGINE_LABELS[eng]}{count > 0 ? ` (${count})` : ''}
-                                    </Text>
-                                </Pressable>
-                            );
-                        })}
-                    </View>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                        <Pressable
-                            accessibilityRole="button"
-                            disabled={saving}
-                            onPress={() => setAllowedModelsByEngine((prev) => ({ ...prev, [activeModelEngine]: [] }))}
-                            style={chipStyle(selectedModelsForActive.length === 0)}
-                        >
-                            <Text style={{ fontSize: 11.5, fontWeight: selectedModelsForActive.length === 0 ? '600' : '500', color: selectedModelsForActive.length === 0 ? brandInk : theme.colors.textSecondary }}>
-                                {t('lmc.sharing.policyAllowAll')}
-                            </Text>
-                        </Pressable>
-                        {activeModels.map((model) => {
-                            const selected = selectedModelsForActive.includes(model.key);
-                            return (
-                                <Pressable
-                                    key={model.key}
-                                    accessibilityRole="checkbox"
-                                    accessibilityState={{ checked: selected }}
-                                    disabled={saving}
-                                    onPress={() => toggleModel(activeModelEngine, model.key)}
-                                    style={chipStyle(selected)}
-                                >
-                                    <Ionicons
-                                        name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-                                        size={12}
-                                        color={selected ? brandInk : theme.colors.textSecondary}
-                                    />
-                                    <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: selected ? '600' : '500', color: selected ? brandInk : theme.colors.textSecondary }}>
-                                        {model.name}
-                                    </Text>
-                                </Pressable>
-                            );
-                        })}
-                    </View>
-                </View>
-            </View>
+            {/* 2 & 3. Prompt Compliance Guardrails & Model Permissions */}
+            <MemberPolicyFields
+                promptReviewLevel={promptReviewLevel}
+                onChangePromptReviewLevel={setPromptReviewLevel}
+                allowFastMode={allowFastMode}
+                onChangeAllowFastMode={setAllowFastMode}
+                allowedEffortLevels={allowedEffortLevels}
+                onChangeAllowedEffortLevels={setAllowedEffortLevels}
+                allowedModelsByEngine={allowedModelsByEngine}
+                onChangeAllowedModelsByEngine={setAllowedModelsByEngine}
+                machines={machines}
+                disabled={saving}
+            />
 
             {/* Managed Secrets & Capability Provisioning */}
             <MemberManagedSecretsSection

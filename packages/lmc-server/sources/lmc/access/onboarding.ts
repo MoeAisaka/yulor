@@ -2,6 +2,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import {
+    MemberGovernancePolicyPatchSchema,
+    POLICY_ENGINES,
+    type MemberGovernancePolicyPatch,
+    type PolicyEngine,
+} from './memberPolicies';
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,191}$/;
 
@@ -28,6 +34,7 @@ export const OnboardingPresetSchema = z
     .object({
         machines: z.array(OnboardingMachineGrantPresetSchema).max(50).default([]),
         extensions: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).max(32).default([]),
+        policy: MemberGovernancePolicyPatchSchema.optional(),
     })
     .strict()
     .refine(
@@ -97,19 +104,65 @@ export async function applyOnboardingExtensions(input: {
     }
 }
 
+function normalizeOnboardingPolicy(raw?: MemberGovernancePolicyPatch): MemberGovernancePolicyPatch | undefined {
+    if (!raw) return undefined;
+    const out: MemberGovernancePolicyPatch = {};
+    if (raw.promptReviewLevel !== undefined) {
+        out.promptReviewLevel = raw.promptReviewLevel;
+    }
+    if (raw.modelPolicy !== undefined) {
+        const allowedModels: Partial<Record<PolicyEngine, string[]>> = {};
+        if (raw.modelPolicy.allowedModels) {
+            for (const eng of POLICY_ENGINES) {
+                const list = raw.modelPolicy.allowedModels[eng];
+                if (Array.isArray(list) && list.length > 0) {
+                    const cleaned = Array.from(new Set(list.map((s) => s.trim()).filter(Boolean)));
+                    if (cleaned.length > 0) allowedModels[eng] = cleaned;
+                }
+            }
+        }
+        const allowedEffortLevels = Array.isArray(raw.modelPolicy.allowedEffortLevels) && raw.modelPolicy.allowedEffortLevels.length > 0
+            ? Array.from(new Set(raw.modelPolicy.allowedEffortLevels))
+            : undefined;
+        out.modelPolicy = {
+            ...(Object.keys(allowedModels).length > 0 ? { allowedModels } : {}),
+            ...(allowedEffortLevels ? { allowedEffortLevels } : {}),
+            allowFastMode: raw.modelPolicy.allowFastMode !== false,
+        };
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function hasCustomOnboardingPolicy(policy: MemberGovernancePolicyPatch | null | undefined): boolean {
+    if (!policy) return false;
+    if (policy.promptReviewLevel === 'none') return true;
+    const mp = policy.modelPolicy;
+    if (!mp) return false;
+    if (mp.allowFastMode === false) return true;
+    if (Array.isArray(mp.allowedEffortLevels) && mp.allowedEffortLevels.length > 0) return true;
+    if (mp.allowedModels) {
+        for (const eng of POLICY_ENGINES) {
+            if ((mp.allowedModels[eng]?.length ?? 0) > 0) return true;
+        }
+    }
+    return false;
+}
+
 export function normalizeOnboardingPreset(raw: unknown): OnboardingPreset {
     const parsed = OnboardingPresetSchema.parse(raw ?? EMPTY_PRESET);
+    const policy = normalizeOnboardingPolicy(parsed.policy);
     return {
         machines: parsed.machines.map((m) => ({
             machineId: m.machineId,
             actions: [...m.actions],
         })),
         extensions: [...parsed.extensions],
+        ...(policy ? { policy } : {}),
     };
 }
 
 export function isPresetEmpty(preset: OnboardingPreset | null | undefined): boolean {
-    return !preset || (preset.machines.length === 0 && preset.extensions.length === 0);
+    return !preset || (preset.machines.length === 0 && preset.extensions.length === 0 && !hasCustomOnboardingPolicy(preset.policy));
 }
 
 function storePath(): string {
