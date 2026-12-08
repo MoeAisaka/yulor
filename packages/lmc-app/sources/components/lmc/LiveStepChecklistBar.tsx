@@ -244,7 +244,8 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     <View
                         style={{
                             width: 1.5,
-                            height: isInProgress || isFailed ? 8 : 6,
+                            marginTop: hasPrev ? -3 : 0,
+                            height: (isInProgress || isFailed ? 8 : 6) + (hasPrev ? 3 : 0),
                             backgroundColor: hasPrev ? topSpineColor : 'transparent',
                         }}
                     />
@@ -343,7 +344,8 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                         style={{
                             flex: 1,
                             width: 1.5,
-                            minHeight: isInProgress || isFailed ? 8 : 6,
+                            marginBottom: hasNext ? -3 : 0,
+                            minHeight: (isInProgress || isFailed ? 8 : 6) + (hasNext ? 3 : 0),
                             backgroundColor: hasNext ? bottomSpineColor : 'transparent',
                         }}
                     />
@@ -530,10 +532,12 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     }}
                 />
                 <View
+                    testID="live-step-checklist-rows"
                     style={{
                         paddingHorizontal: 8,
-                        paddingTop: 6,
+                        paddingTop: 8,
                         paddingBottom: 10,
+                        gap: 6,
                     }}
                 >
                     {steps.map(renderStepRow)}

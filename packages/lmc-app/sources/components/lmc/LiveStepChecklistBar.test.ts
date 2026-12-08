@@ -78,6 +78,8 @@ describe('LiveStepChecklistBar', () => {
         expect(tree.root.findAllByProps({ testID: 'live-step-row-0' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'live-step-row-1' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'live-step-row-2' })).toHaveLength(1);
+        const rowsContainer = tree.root.findByProps({ testID: 'live-step-checklist-rows' });
+        expect(rowsContainer.props.style.gap).toBe(6);
 
         const allText = () => tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
         expect(allText()).toContain('任务进度');

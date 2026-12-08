@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.26 — Distinct User Message Bubbles in Long Chats (Tinted Blue Default, Crisp 1px Borders & Right-Aligned 88% Max Width)",
+  "latestTitle": "Yulor 2.2.27 — Crisp Task Checklist Row Spacing Without Merging Parallel Active Pills",
   "entries": [
+    {
+      "title": "Yulor 2.2.27 — Crisp Task Checklist Row Spacing Without Merging Parallel Active Pills",
+      "summary": "2026-12-08 · Added 6px vertical spacing between rows in the inline Task Progress checklist card (LiveStepChecklistBar) so parallel in-progress or failed highlight pills never touch or fuse together, while keeping the left vertical progress spine seamlessly connected.",
+      "markdown": "- **Crisp Task Checklist Row Separation (`LiveStepChecklistBar`)**: Added a `6px` vertical gap between step rows so consecutive parallel `in_progress` highlight pills remain distinct and never visually merge, while extending the top/bottom spine segments across the gap to preserve a continuous vertical timeline and exact icon-to-text alignment."
+    },
     {
       "title": "Yulor 2.2.26 — Distinct User Message Bubbles in Long Chats (Tinted Blue Default, Crisp 1px Borders & Right-Aligned 88% Max Width)",
       "summary": "2026-12-08 · Improved visual separation between user messages and AI replies/code blocks in long chats: switched the default user bubble preset from charcoal gray to calm blue, enabled crisp 1px borders on Web for all presets (including a lifted dark cool-slate gray), and constrained user bubbles to 88% right-aligned max width so scrolling back makes your prompts unmistakable at a glance.",
