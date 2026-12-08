@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.19 — Fix Session Agent Companion Install 403 & Windows install.ps1 Parser Error",
+  "latestTitle": "Yulor 2.2.20 — AI Product Session Migration Guidance in Member Rules & Cross-Shell Windows Companion Hardening",
   "entries": [
+    {
+      "title": "Yulor 2.2.20 — AI Product Session Migration Guidance in Member Rules & Cross-Shell Windows Companion Hardening",
+      "summary": "2026-12-08 · Added proactive session-migration guidance in shared-member global rules so members moving from other AI tools on their own PC can let Yulor connect to their machine and distill prior context seamlessly; hardened Windows Companion remote install/uninstall over SSH using shell-agnostic PowerShell `-EncodedCommand` (Agent 1.2.218).",
+      "markdown": "- **Proactive Migration & Session Continuity Guidance in Member Global Rules (Agent `1.2.218`)**: Updated `ALL_MEMBER_GLOBAL_RULES_MD` and `YULOR-LAN-DEVICES` across all three engines so whenever a member previously used another AI product on their own PC (e.g., Cursor, Windsurf, Trae, Cline/Roo Code, Claude Code, Codex CLI, Antigravity, Cherry Studio, or desktop/web chats), Yulor proactively offers to connect to their personal PC via `manage_lan_ssh` + optional `Yulor Companion` (`lan_companion`), inspect only the user-confirmed project rules/session history/open chat context (strictly never copying API keys, OAuth tokens, cookies, or unrelated personal chats), and distill it into the Yulor workspace, Pinned Context, or dedicated Nowledge Mem Space for seamless continuation.\n- **Shell-Agnostic Windows Companion SSH Provisioning**: Upgraded Windows remote directory creation, `install.ps1` execution, and `uninstall.ps1` execution/cleanup to UTF-16LE Base64 PowerShell `-EncodedCommand`, eliminating `$env:USERPROFILE` expansion and `; Remove-Item` failures on default `cmd.exe` OpenSSH shells and spaces/non-ASCII paths, plus a 300ms handle-release wait before uninstall directory cleanup."
+    },
     {
       "title": "Yulor 2.2.19 — Fix Session Agent Companion Install 403 & Windows install.ps1 Parser Error",
       "summary": "2026-12-08 · Fixed HTTP 403 rejections when a session Agent invokes Yulor Companion install/status/uninstall on its own host by allowlisting the three same-host routes in server `runtimeScope`, and fixed a PowerShell quoting syntax error in Windows `install.ps1` when generating `run-companion.vbs` along with stale PID cleanup and UTF-8 diagnostics (Agent 1.2.217).",

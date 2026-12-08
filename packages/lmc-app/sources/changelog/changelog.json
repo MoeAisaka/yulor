@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.19 — 修复会话 Agent 代装增强组件 403 权限拦截与 Windows 安装脚本语法报错",
+  "latestTitle": "Yulor 2.2.20 — 成员全局规则新增原 AI 产品上下文迁移接续引导与 Windows 增强组件跨 Shell 加固",
   "entries": [
+    {
+      "title": "Yulor 2.2.20 — 成员全局规则新增原 AI 产品上下文迁移接续引导与 Windows 增强组件跨 Shell 加固",
+      "summary": "2026-12-08 · 在共享成员三引擎全局规则中新增「自有机原 AI 产品上下文迁移接续」引导，帮助曾在本机使用其他 AI 工具的成员通过 Yulor 接管个人电脑无缝迁移并接续历史会话；同步将 Windows 增强组件远程安装/卸载升级为跨 `cmd.exe`/`PowerShell` 无转义 `-EncodedCommand` 执行并加固卸载目录清理（Agent 1.2.218）。",
+      "markdown": "- **共享成员全局规则新增「原 AI 产品会话上下文迁移接续」引导（Agent `1.2.218`）**：在 `ALL_MEMBER_GLOBAL_RULES_MD` 与 `YULOR-LAN-DEVICES` 中明确引导 Agent：当成员原本在自己电脑上使用其他 AI 产品（如 Cursor、Windsurf、Trae、Cline/Roo Code、Claude Code、Codex CLI、Antigravity、Cherry Studio 或网页/桌面端 AI 对话）时，主动建议通过 `manage_lan_ssh` 与可选 `Yulor Companion`（`lan_companion`）接管成员自有机，在用户确认范围内读取目标项目的规则与历史会话上下文并提炼至 Yulor 工作区、固定上下文或个人记忆空间中无缝接续（严禁复制任何 API 密钥、OAuth 凭据、Cookie 或无关个人聊天）。\n- **Windows 客户机增强组件远程调用升级为跨 Shell `-EncodedCommand`**：将安装建目录、执行 `install.ps1` 与执行并清理 `yulor-companion-uninstall.ps1` 统一升级为 UTF-16LE Base64 `-EncodedCommand`，彻底消除默认 `cmd.exe` OpenSSH Shell 下 `$env:USERPROFILE` 未展开与 `; Remove-Item` 语法不兼容问题，并在卸载停进程后增加 300ms 缓冲避免目录句柄竞争。"
+    },
     {
       "title": "Yulor 2.2.19 — 修复会话 Agent 代装增强组件 403 权限拦截与 Windows 安装脚本语法报错",
       "summary": "2026-12-08 · 修复成员在会话内让 Agent 代为安装/检测/卸载 Yulor Companion 时服务端会话白名单漏配导致的 HTTP 403 拦截，同时修复 Windows 客户机 `install.ps1` 生成 `run-companion.vbs` 时多重引号引发的 PowerShell 语法解析失败、旧 PID 残留及中文编码乱码问题（Agent 1.2.217）。",

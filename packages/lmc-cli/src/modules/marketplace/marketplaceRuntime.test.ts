@@ -559,6 +559,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('multiple');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Hub Session + Worker Units');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('proactively ask first whether they want you to enable or configure it for them directly');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Proactive Migration & Session Continuity from Prior AI Products');
     });
 
     it('omits nowledge-mem MCP, agyCapture plugin, and NMEM_SPACE when a member disables default_on nowledge-mem in Marketplace', async () => {

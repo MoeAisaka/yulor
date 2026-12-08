@@ -1359,6 +1359,11 @@ export function buildWindowsInstallPs1(): string {
     ].join('\r\n');
 }
 
+export function buildWindowsEncodedPsCommand(psBody: string): string {
+    const encoded = Buffer.from(psBody, 'utf16le').toString('base64');
+    return `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`;
+}
+
 export function buildWindowsUninstallPs1(): string {
     return [
         '$ErrorActionPreference = "SilentlyContinue"',
@@ -1370,7 +1375,10 @@ export function buildWindowsUninstallPs1(): string {
         'if (Test-Path $pidFile) {',
         '  $oldPidRaw = (Get-Content $pidFile | Select-Object -First 1)',
         '  $oldPid = if ($oldPidRaw) { $oldPidRaw.ToString().Trim() } else { "" }',
-        '  if ($oldPid -match "^\\d+$") { Stop-Process -Id ([int]$oldPid) -Force }',
+        '  if ($oldPid -match "^\\d+$") {',
+        '    Stop-Process -Id ([int]$oldPid) -Force',
+        '    Start-Sleep -Milliseconds 300',
+        '  }',
         '}',
         'Remove-NetFirewallRule -Name "Yulor-Companion-In-TCP"',
         'if (Test-Path $base) { Remove-Item -Recurse -Force $base }',
@@ -1811,10 +1819,16 @@ export async function installLanCompanionViaSsh(opts: {
         if (targetOs === 'windows') {
             const installPs1 = join(stagingDir, 'install.ps1');
             writeFileSync(installPs1, buildWindowsInstallPs1(), { mode: 0o600 });
-            // 1. Ensure remote directory exists
+            // 1. Ensure remote directory exists (EncodedCommand works identically under cmd.exe and PowerShell default SSH shells)
             await execFileAsync(
                 sshBin,
-                [...baseArgs, '-p', String(device.port), remoteTarget, 'powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE \'.yulor-companion\') | Out-Null"'],
+                [
+                    ...baseArgs,
+                    '-p',
+                    String(device.port),
+                    remoteTarget,
+                    buildWindowsEncodedPsCommand('New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ".yulor-companion") | Out-Null'),
+                ],
                 { timeout: 20_000, env, windowsHide: true },
             );
             // 2. Copy script, config, and installer via scp (zero stdin piping deadlock)
@@ -1823,10 +1837,16 @@ export async function installLanCompanionViaSsh(opts: {
                 [...baseArgs, '-P', String(device.port), scriptFile, configFile, installPs1, `${remoteTarget}:.yulor-companion/`],
                 { timeout: 30_000, env, windowsHide: true },
             );
-            // 3. Execute installer script
+            // 3. Execute installer script via shell-agnostic EncodedCommand
             const { stdout, stderr } = await execFileAsync(
                 sshBin,
-                [...baseArgs, '-p', String(device.port), remoteTarget, 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.yulor-companion\\install.ps1"'],
+                [
+                    ...baseArgs,
+                    '-p',
+                    String(device.port),
+                    remoteTarget,
+                    buildWindowsEncodedPsCommand('& (Join-Path $env:USERPROFILE ".yulor-companion\\install.ps1")'),
+                ],
                 { timeout: 90_000, maxBuffer: 512 * 1024, env, windowsHide: true },
             );
             if (!String(stdout).includes('YULOR_COMPANION_INSTALLED')) {
@@ -2118,7 +2138,13 @@ export async function uninstallLanCompanionViaSsh(opts: {
             );
             await execFileAsync(
                 sshBin,
-                [...baseArgs, '-p', String(device.port), remoteTarget, 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\yulor-companion-uninstall.ps1"; Remove-Item -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\\yulor-companion-uninstall.ps1"'],
+                [
+                    ...baseArgs,
+                    '-p',
+                    String(device.port),
+                    remoteTarget,
+                    buildWindowsEncodedPsCommand('$u = Join-Path $env:USERPROFILE "yulor-companion-uninstall.ps1"; & $u; Remove-Item -Force -ErrorAction SilentlyContinue $u'),
+                ],
                 { timeout: 30_000, env, windowsHide: true },
             );
         } else {

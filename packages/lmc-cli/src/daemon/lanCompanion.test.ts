@@ -7,6 +7,7 @@ import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import { join } from 'node:path';
 import {
+    buildWindowsEncodedPsCommand,
     buildWindowsInstallPs1,
     buildWindowsUninstallPs1,
     buildYulorCompanionScript,
@@ -504,6 +505,12 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
 
         const uninstallPs1 = buildWindowsUninstallPs1();
         expect(uninstallPs1).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8');
+        expect(uninstallPs1).toContain('Start-Sleep -Milliseconds 300');
         expect(uninstallPs1).toContain('YULOR_COMPANION_UNINSTALLED');
+
+        const encodedCmd = buildWindowsEncodedPsCommand('& (Join-Path $env:USERPROFILE ".yulor-companion\\install.ps1")');
+        expect(encodedCmd).toMatch(/^powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand [A-Za-z0-9+/=]+$/);
+        const b64 = encodedCmd.split(' ').pop()!;
+        expect(Buffer.from(b64, 'base64').toString('utf16le')).toBe('& (Join-Path $env:USERPROFILE ".yulor-companion\\install.ps1")');
     });
 });
