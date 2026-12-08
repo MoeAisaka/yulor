@@ -50,13 +50,13 @@ type NativeQuestionState =
     | { status: 'answered'; answers: NativeQuestionAnswers };
 
 /** Antigravity can replay the answered form as the first activity of the
- * reply turn, with a new call ID. Compare the full form against the call
- * explicitly referenced by the durable answer. Messages are newest first.
+ * reply turn, with a new call ID — whether the user clicked the card's
+ * Submit button (`meta.nativeQuestionAnswer`) or typed a manual text reply.
+ * Compare the full normalized form against the explicitly answered call or the
+ * immediately preceding unanswered `ask_question`.
  */
 export function getReplayedNativeQuestionIds(messages: readonly Message[]): Set<string> {
     const replayed = new Set<string>();
-    if (!messages.some(message => message.kind === 'user-text' && message.meta?.nativeQuestionAnswer)) return replayed;
-
     const calls = new Map<string, { input: unknown; seq: number }>();
     for (const message of messages) {
         if (message.kind === 'tool-call' && message.tool.name === 'ask_question'
@@ -64,26 +64,50 @@ export function getReplayedNativeQuestionIds(messages: readonly Message[]): Set<
             calls.set(message.tool.callId, { input: message.tool.input, seq: message.serverSeq });
         }
     }
+    if (calls.size === 0) return replayed;
+
+    const ordered = messages
+        .filter((message) => message.serverSeq !== undefined)
+        .sort((a, b) => (a.serverSeq! - b.serverSeq!) || (a.createdAt - b.createdAt));
+
+    let lastPendingQuestion: { callId: string; form: string } | null = null;
     let expected: { callId: string; form: string } | null = null;
-    for (let index = messages.length - 1; index >= 0; index--) {
-        const message = messages[index];
-        if (message.serverSeq === undefined) continue;
+
+    for (const message of ordered) {
         if (message.kind === 'user-text') {
             expected = null;
             const answer = message.meta?.nativeQuestionAnswer;
-            if (!answer) continue;
-            const original = calls.get(answer.toolCallId);
-            if (original && original.seq < message.serverSeq) {
-                const questions = normalizeNativeQuestions(answer.toolCallId, original.input);
-                if (questions.length) expected = { callId: answer.toolCallId, form: JSON.stringify(questions) };
+            if (answer) {
+                const original = calls.get(answer.toolCallId);
+                if (original && original.seq < message.serverSeq!) {
+                    const questions = normalizeNativeQuestions(answer.toolCallId, original.input);
+                    if (questions.length) expected = { callId: answer.toolCallId, form: JSON.stringify(questions) };
+                }
+            } else if (lastPendingQuestion) {
+                expected = lastPendingQuestion;
             }
+            lastPendingQuestion = null;
             continue;
         }
-        if (!expected || (message.kind === 'agent-event' && message.event.type === 'queue-released')) continue;
-        if (message.kind === 'tool-call' && message.tool.name === 'ask_question'
-            && message.tool.callId && message.tool.callId !== expected.callId
-            && JSON.stringify(normalizeNativeQuestions(expected.callId, message.tool.input)) === expected.form) {
-            replayed.add(message.id);
+        if (message.kind === 'agent-event'
+            && (message.event.type === 'queue-released' || message.event.type === 'ready' || message.event.type === 'engine-switch-cancelled')) {
+            continue;
+        }
+        if (message.kind === 'agent-text' && (message.isThinking || message.text.trim().length === 0)) {
+            continue;
+        }
+        if (message.kind === 'tool-call' && message.tool.name === 'ask_question' && message.tool.callId) {
+            if (expected
+                && message.tool.callId !== expected.callId
+                && JSON.stringify(normalizeNativeQuestions(expected.callId, message.tool.input)) === expected.form) {
+                replayed.add(message.id);
+                continue;
+            }
+            const questions = normalizeNativeQuestions(message.tool.callId, message.tool.input);
+            lastPendingQuestion = questions.length
+                ? { callId: message.tool.callId, form: JSON.stringify(questions) }
+                : null;
+            expected = null;
             continue;
         }
         expected = null;

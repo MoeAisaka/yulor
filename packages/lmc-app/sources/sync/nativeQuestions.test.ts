@@ -73,6 +73,20 @@ describe('native ask_question replies', () => {
         expect(getNativeQuestionState(messages, 'fresh-id').status).toBe('superseded');
     });
 
+    it('hides the replayed question card when the user answers manually in the composer', () => {
+        const original = question();
+        const manualReply = user(17);
+        const thinking: Message = {
+            kind: 'agent-text', id: 'think', localId: null, createdAt: 180, serverSeq: 18, text: 'analyzing...', isThinking: true,
+        };
+        const replay = question('fresh-id', 20);
+        const output: Message = { kind: 'agent-text', id: 'output', localId: null, createdAt: 201, serverSeq: 22, text: '收到。' };
+        const messages = [output, replay, thinking, manualReply, original];
+        expect(visibleTranscriptMessages(messages).map(message => message.id)).toEqual(['output', 'think', 'reply', 'q1']);
+        expect(getNativeQuestionState(messages, 'q1').status).toBe('superseded');
+        expect(getNativeQuestionState(messages, 'fresh-id').status).toBe('superseded');
+    });
+
     it('retains new questions, even with the same wording after substantive output or a different reply', () => {
         const original = question();
         const answer: Message = {
@@ -86,8 +100,15 @@ describe('native ask_question replies', () => {
         };
         const nextUser = { ...user(19), id: 'next-user' };
         const output: Message = { kind: 'agent-text', id: 'output', localId: null, createdAt: 201, serverSeq: 19, text: '需要重新确认。' };
-        for (const history of [[changed, answer, original], [fresh, output, answer, original],
-            [fresh, nextUser, answer, original], [fresh, user(17), original], [fresh, answer]]) {
+        for (const history of [
+            [changed, answer, original],
+            [changed, user(17), original],
+            [fresh, output, answer, original],
+            [fresh, output, user(17), original],
+            [fresh, nextUser, answer, original],
+            [fresh, nextUser, user(17), original],
+            [fresh, answer],
+        ]) {
             const sorted = history.sort(compareDisplayMessages);
             expect(visibleTranscriptMessages(sorted)).toEqual(sorted);
             const card = sorted.find(m => m.kind === 'tool-call' && m.id !== original.id)!;

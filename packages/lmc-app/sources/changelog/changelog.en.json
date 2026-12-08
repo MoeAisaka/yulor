@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.47 — Admin Active Session Governance (One-Click Stale-Session Batch Refresh & Idle Archiving) & Cross-Account Routine Controls",
+  "latestTitle": "Yulor 2.2.48 — Fix Duplicate Replayed Question Card After Manual Text Reply",
   "entries": [
+    {
+      "title": "Yulor 2.2.48 — Fix Duplicate Replayed Question Card After Manual Text Reply",
+      "summary": "2026-12-09 · Fixed a bug where replying manually via the chat composer (instead of clicking Submit on an Antigravity `ask_question` card) caused Antigravity's turn-start replayed question form to bypass deduplication and appear as a brand-new duplicate question card below the user's message.",
+      "markdown": "- **Deduplicate Replayed Native Question Cards After Manual Replies (`nativeQuestions.ts`)**: Updated `getReplayedNativeQuestionIds` to track the immediately preceding pending `ask_question` form chronologically by `serverSeq` for both button-submitted (`meta.nativeQuestionAnswer`) and plain manual text replies, suppressing identical turn-start replays (across thinking chunks and queue-release events) while preserving genuine follow-up questions with new wording/options or after substantive assistant output."
+    },
     {
       "title": "Yulor 2.2.47 — Admin Active Session Governance (One-Click Stale-Session Batch Refresh & Idle Archiving) & Cross-Account Routine Controls",
       "summary": "2026-12-08 · Completed the audited server-side administrator operations control plane (zero member private keys exposed to clients, zero private transcript access): added per-machine active session governance with one-click safe batch refresh for stale sessions across owner and shared members (automatically skipping busy thinking turns), single-session refresh and idle archiving to reclaim RAM/concurrency slots, and direct admin toggle/delete controls in the All-Members Scheduled Routines view.",
