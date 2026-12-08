@@ -265,8 +265,9 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(agentsText).toContain('严禁反代 Yulor');
         expect(agentsText).toContain('Yulor Companion');
         expect(agentsText).toContain('install_companion');
-        expect(agentsText).toContain('Prior AI Products');
-        expect(agentsText).toContain('迁移接续');
+        expect(agentsText).toContain('Personalized Capabilities');
+        expect(agentsText).toContain('Skills 等个性化能力迁移接续');
+        expect(agentsText).toContain('manage_extensions');
         expect(agentsText).toContain('Dual-Delivery File Card Rule');
         expect(agentsText).toContain('publish_file');
         expect(agentsText).toContain(SHARED_LAN_DEVICES_BEGIN);

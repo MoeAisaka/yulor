@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.20 — AI Product Session Migration Guidance in Member Rules & Cross-Shell Windows Companion Hardening",
+  "latestTitle": "Yulor 2.2.21 — Expand Member Global Rules with Skills, Rules, Workflows & MCP Migration Guidance",
   "entries": [
+    {
+      "title": "Yulor 2.2.21 — Expand Member Global Rules with Skills, Rules, Workflows & MCP Migration Guidance",
+      "summary": "2026-12-08 · Expanded member global rules beyond prior session context migration to proactively guide migrating existing Skills, custom rules, slash workflows, and non-secret MCP definitions from a member's own PC directly into Yulor Capability Marketplace via `manage_extensions` with in-place session config refresh (Agent 1.2.219).",
+      "markdown": "- **Proactive Skills & Personalized Capabilities Migration in Member Global Rules (Agent `1.2.219`)**: Extended `ALL_MEMBER_GLOBAL_RULES_MD` and `YULOR-LAN-DEVICES` so that when members move from prior AI tools on their own PC (Cursor, Windsurf, Trae, Cline/Roo Code, Claude Code, Codex CLI, Antigravity, Cherry Studio, etc.), Yulor proactively offers to inspect only confirmed Skills (`~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`, `~/.cursor/skills`), custom rules (`.cursorrules`, `.windsurfrules`, `CLAUDE.md`, `AGENTS.md`), slash workflows, and non-secret MCP definitions over personal PC takeover, import them directly into Yulor Capability Marketplace via `manage_extensions`, and prompt an in-place **Refresh session configuration** — while strictly never copying API keys, OAuth tokens, or browser cookies."
+    },
     {
       "title": "Yulor 2.2.20 — AI Product Session Migration Guidance in Member Rules & Cross-Shell Windows Companion Hardening",
       "summary": "2026-12-08 · Added proactive session-migration guidance in shared-member global rules so members moving from other AI tools on their own PC can let Yulor connect to their machine and distill prior context seamlessly; hardened Windows Companion remote install/uninstall over SSH using shell-agnostic PowerShell `-EncodedCommand` (Agent 1.2.218).",

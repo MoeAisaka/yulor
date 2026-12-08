@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.20 — 成员全局规则新增原 AI 产品上下文迁移接续引导与 Windows 增强组件跨 Shell 加固",
+  "latestTitle": "Yulor 2.2.21 — 成员全局规则扩展至 Skills/规则/Workflow/MCP 个性化能力一键迁移引导",
   "entries": [
+    {
+      "title": "Yulor 2.2.21 — 成员全局规则扩展至 Skills/规则/Workflow/MCP 个性化能力一键迁移引导",
+      "summary": "2026-12-08 · 在成员全局规则「自有机原 AI 产品上下文迁移接续」基础上，进一步扩展支持主动引导迁移成员自有电脑上已有的 Skills、自定义规则、快捷指令/Workflow 与非涉密 MCP 配置，并由 Agent 通过 `manage_extensions` 直接导入能力市场后原地「刷新会话配置」生效（Agent 1.2.219）。",
+      "markdown": "- **成员全局规则新增「Skills 等个性化能力迁移」主动引导（Agent `1.2.219`）**：在 `ALL_MEMBER_GLOBAL_RULES_MD` 与 `YULOR-LAN-DEVICES` 中将自有机迁移范围从历史会话上下文扩展至个人 AI 资产——当成员曾在本机使用 Cursor、Windsurf、Trae、Cline/Roo Code、Claude Code、Codex CLI、Antigravity、Cherry Studio 等工具时，Agent 主动建议在接管其自有机后，一并读取经确认的 Skills（如 `~/.claude/skills`、`~/.codex/skills`、`~/.agents/skills`、`~/.cursor/skills`）、项目规则（`.cursorrules` / `.windsurfrules` / `CLAUDE.md` / `AGENTS.md`）、自定义快捷指令与非涉密 MCP 配置，直接调用 `manage_extensions` 导入 Yulor 能力市场并引导点击「刷新会话配置」原地生效；严守绝不复制任何 API 密钥、OAuth Token 或 Cookie 的安全红线。"
+    },
     {
       "title": "Yulor 2.2.20 — 成员全局规则新增原 AI 产品上下文迁移接续引导与 Windows 增强组件跨 Shell 加固",
       "summary": "2026-12-08 · 在共享成员三引擎全局规则中新增「自有机原 AI 产品上下文迁移接续」引导，帮助曾在本机使用其他 AI 工具的成员通过 Yulor 接管个人电脑无缝迁移并接续历史会话；同步将 Windows 增强组件远程安装/卸载升级为跨 `cmd.exe`/`PowerShell` 无转义 `-EncodedCommand` 执行并加固卸载目录清理（Agent 1.2.218）。",
