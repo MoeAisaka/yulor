@@ -231,9 +231,19 @@ describe('v3 mail handover in the common Claude/Codex loop', () => {
         expect(session.sendUserTextMessage).not.toHaveBeenCalled();
         expect((loop.mail as any).acknowledge).not.toHaveBeenCalled();
     });
-    it('skips polling entirely under shared-device runtime', async () => {
+    it('publishes directory and polls mail under valid shared-device runtime', async () => {
         vi.useFakeTimers();
         mockGetSharedRuntime.mockReturnValue({ sessionId: 's1', accountId: 'member-1' });
+        const session = sessionWith({});
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'agy', title: 't' }));
+        await loop.pollNow();
+        expect((loop.mail as any).publish).toHaveBeenCalledWith({ machine: 'm', engine: 'agy', title: 't' });
+        expect((loop.mail as any).receive).toHaveBeenCalled();
+        loop.stop();
+    });
+    it('fails closed when shared-device runtime identity throws', async () => {
+        vi.useFakeTimers();
+        mockGetSharedRuntime.mockImplementation(() => { throw new Error('invalid runtime'); });
         const session = sessionWith({});
         const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'agy', title: 't' }));
         await loop.pollNow();

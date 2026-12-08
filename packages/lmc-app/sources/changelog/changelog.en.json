@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.39 — Fix HTTP 403 on Shared-Member Cross-Session `read_session_transcript` (Strict Same-Account Read-Only Scope)",
+  "latestTitle": "Yulor 2.2.40 / Agent 1.2.229 — Enable Same-Account Cross-Session Agent Mail & Worker Auto-Archive for Shared Members",
   "entries": [
+    {
+      "title": "Yulor 2.2.40 / Agent 1.2.229 — Enable Same-Account Cross-Session Agent Mail & Worker Auto-Archive for Shared Members",
+      "summary": "2026-12-08 · Removed the legacy shared-runtime bypass in CLI `agentMailLoop` and whitelisted own-session `POST /v1/sessions/:sid/archive` in server `runtimeScope`: newly started shared-member sessions now publish to their same-account session directory (`list_sessions` / `search_sessions`), send and receive cross-session `send_to_session` and Hub/Worker orchestration mail (`assign_task`, `report_task`, `review_report`), and auto-archive idle workers cleanly within strict same-account and session-bound boundaries.",
+      "markdown": "- **Enable Shared-Member Same-Account Agent Mail (`agentMailLoop.ts`, Agent `1.2.229`)**: Removed the legacy early-return that disabled directory publishing and mail polling whenever `getSharedRuntime()` returned a valid shared runtime (retaining fail-closed behavior only when shared runtime identity throws). Shared-member sessions now discover peers and receive cross-session and orchestration mail normally.\n- **Allow Own-Session Self-Archive in `runtimeScope.ts`**: Whitelisted `POST /v1/sessions/:selfSessionId/archive` (while continuing to deny cross-session archive requests with `403`) so idle shared-member workers can auto-archive cleanly."
+    },
     {
       "title": "Yulor 2.2.39 — Fix HTTP 403 on Shared-Member Cross-Session `read_session_transcript` (Strict Same-Account Read-Only Scope)",
       "summary": "2026-12-08 · Fixed shared-member sessions receiving HTTP 403 when calling `read_session_transcript` or `recall_interactive_block` on another session owned by the same member account: server `runtimeScope` now permits read-only `GET /v3/sessions/:id/messages` strictly when the target session belongs to the authenticated caller's own `accountId`, while keeping cross-account reads and cross-session writes (`POST`) denied.",

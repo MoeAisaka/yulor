@@ -65,6 +65,8 @@ describe('scoped runtime socket boundary', () => {
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/agent/mail/ack', { sessionId: 'session-other' })).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/sessions/session-one/push-event')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/sessions/session-other/push-event')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/sessions/session-one/archive')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/sessions/session-other/archive')).toBe(false);
 
         // Whitelisted own-account KV keys, aggregate usage query, and own runtime published-files metadata
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/kv/lmc%3Aroutines%3Av1')).toBe(true);

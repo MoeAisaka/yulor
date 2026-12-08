@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.39 — 修复共享成员跨会话调用 read_session_transcript 报 403 问题（严格同账号只读隔离）",
+  "latestTitle": "Yulor 2.2.40 / Agent 1.2.229 — 启用共享成员同账号跨会话 Agent Mail 与执行单元自动归档",
   "entries": [
+    {
+      "title": "Yulor 2.2.40 / Agent 1.2.229 — 启用共享成员同账号跨会话 Agent Mail 与执行单元自动归档",
+      "summary": "2026-12-08 · 移除 CLI 侧 `agentMailLoop` 中对合法共享成员会话的早期禁用守卫，并同步在服务端 `runtimeScope` 放行本会话自身的 `/v1/sessions/:sid/archive`：共享成员新发起的会话现可正常上报同账号会话目录（`list_sessions` / `search_sessions`）、实时收发跨会话 `send_to_session` 与中枢/执行单元编排通信（`assign_task` / `report_task` / `review_report`），并自动回收空闲执行单元；全部通信仍严格限定在同账号与本会话边界内。",
+      "markdown": "- **启用共享成员同账号跨会话 Agent Mail（`agentMailLoop.ts` + Agent `1.2.229`）**：移除了此前在 `isSharedRuntime` 下直接跳过目录上报与收信轮询的早期防御逻辑（仅在运行身份异常抛错时保持关闭），共享成员会话现可正常发布自身目录并轮询接收同账号跨会话消息与编排汇报。\n- **放行共享执行单元自身归档接口（`runtimeScope.ts`）**：允许会话级作用域令牌调用本会话自身的 `POST /v1/sessions/:selfSessionId/archive`（仍严格拒绝跨会话归档），确保共享成员执行单元空闲后可无报错完成自动归档。"
+    },
     {
       "title": "Yulor 2.2.39 — 修复共享成员跨会话调用 read_session_transcript 报 403 问题（严格同账号只读隔离）",
       "summary": "2026-12-08 · 修复共享成员在会话内调用 `read_session_transcript` / `recall_interactive_block` 读取自己同账号另一个会话历史时返回 `403` 的问题：服务端 `runtimeScope` 现支持放行同账号其它会话的只读 `GET /v3/sessions/:id/messages`（实时校验目标会话 `accountId === 当前认证账号`），同时严格拒绝所有跨账号会话读取与所有跨会话写入（`POST`）。",

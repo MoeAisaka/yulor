@@ -38,14 +38,14 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         stop: () => {},
         pendingKind: () => null,
     };
-    let isSharedRuntime = false;
+    let invalidSharedRuntime = false;
     try {
-        isSharedRuntime = Boolean(getSharedRuntime());
+        getSharedRuntime();
     } catch {
-        isSharedRuntime = true;
+        invalidSharedRuntime = true;
     }
-    if (isSharedRuntime) {
-        logger.debug('[agent-mail] Disabled for shared-device session runtime');
+    if (invalidSharedRuntime) {
+        logger.debug('[agent-mail] Disabled due to invalid shared-device session runtime');
         return {
             mail,
             autoArchive: noopAutoArchive,

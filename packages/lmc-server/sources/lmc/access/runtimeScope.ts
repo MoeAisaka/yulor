@@ -39,6 +39,7 @@ export async function allowsRuntimeHttp(
         return row?.accountId === accountId;
     }
     if (method === 'POST' && pathname === `/v1/sessions/${sid}/push-event`) return true;
+    if (method === 'POST' && pathname === `/v1/sessions/${sid}/archive`) return true;
     if (method === 'POST' && [`/v1/lmc/runtime/${sid}/start`, `/v1/lmc/runtime/${sid}/authorize`, `/v1/lmc/sessions/${sid}/commands/claim`].includes(pathname)) return true;
     if (method === 'GET' && pathname === `/v1/lmc/sessions/${sid}/commands/pending`) return true;
     if (method === 'GET' && pathname === `/v1/sessions/${sid}/file-deliveries`) return true;
