@@ -13,7 +13,7 @@ export interface WorkerUnreportedTurnPort {
     /** Skip auto-forwarding while the worker holds an active timer/cron waiting to fire. */
     hasActiveScheduledTask?: () => boolean | Promise<boolean>;
     /** Arm the worker auto-archive fallback timer after an auto-forwarded report succeeds. */
-    onReportDone?: () => void;
+    onReportDone?: (taskId?: string) => void;
     /** Optional visible event in the worker transcript explaining the automatic handoff. */
     notifySession?: (message: string) => void;
     now?: () => number;
@@ -112,7 +112,7 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
                     if (update) {
                         await port.updateMetadata(update).catch(() => undefined);
                     }
-                    port.onReportDone?.();
+                    port.onReportDone?.(entry.id);
                     port.notifySession?.(
                         `[orchestration] Worker completed turn without calling report_task; auto-forwarded final response to hub for task ${entry.id}.`,
                     );

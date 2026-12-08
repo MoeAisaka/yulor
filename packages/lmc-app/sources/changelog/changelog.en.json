@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.28 — Fix Windows Companion Desktop Screenshot/Action PowerShell Quoting & Live Machine Version Reporting (Agent 1.2.223 / Companion 1.1.2)",
+  "latestTitle": "Yulor 2.2.29 — Prevent Woken Workers from Auto-Archiving on Stale Pre-Boot Accepted Reviews (Agent 1.2.224)",
   "entries": [
+    {
+      "title": "Yulor 2.2.29 — Prevent Woken Workers from Auto-Archiving on Stale Pre-Boot Accepted Reviews (Agent 1.2.224)",
+      "summary": "2026-12-08 · Fixed a race where an archived worker woken for a new task could receive an undelivered `[review ... · accepted]` mail from a prior boot and immediately trigger the 15-second auto-archive timer before the new assignment arrived (Agent 1.2.224).",
+      "markdown": "- **Stale Pre-Boot `review-accepted` Auto-Archive Guard (Agent `1.2.224`)**: Tracks tasks reported during the current worker process lifetime and loop start timestamp across `agentMailLoop` and `reliableInbox`. When a freshly woken worker receives a leftover `[review ... · accepted]` mail from an earlier boot (or for a task not reported in this boot, or while another `dispatched` task is in-flight), it still updates the board state and acknowledges the mail cleanly without arming the 15-second auto-archive timer."
+    },
     {
       "title": "Yulor 2.2.28 — Fix Windows Companion Desktop Screenshot/Action PowerShell Quoting & Live Machine Version Reporting (Agent 1.2.223 / Companion 1.1.2)",
       "summary": "2026-12-08 · Fixed a real-machine Windows PowerShell `-Command` quote-stripping bug in Yulor Companion `desktop_screenshot` and `desktop_action` (`Add-Type -MemberDefinition`) caught by live Yukina-work E2E by upgrading all Windows Companion PowerShell calls to UTF-16LE `-EncodedCommand` and UTF-8 stdin clipboard piping (Companion 1.1.2 / Agent 1.2.223); also preserved live daemon `agentVersion` in `list_machines` after daemon hot upgrades.",

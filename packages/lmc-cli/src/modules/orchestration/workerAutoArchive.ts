@@ -123,7 +123,7 @@ export interface WorkerAutoArchiveController {
     /** Arm short grace archive (default 15s) after hub review accepts the task. */
     scheduleAfterAccepted: () => void;
     /** Arm fallback idle archive (default 60s) after worker delivers a report (`done`/`blocked`/`failed`). */
-    scheduleAfterReportDone: () => void;
+    scheduleAfterReportDone: (taskId?: string) => void;
     /** Reset the general idle timestamp (e.g. when a task, config, or user prompt arrives). */
     touchActivity: () => void;
     /** Cancel any pending auto-archive timer (e.g. new task, rework, or user message arrived). */

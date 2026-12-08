@@ -1,6 +1,6 @@
 {
   "name": "link-my-cli",
-  "version": "1.2.223",
+  "version": "1.2.224",
   "description": "Yulor device agent for Claude Code, Codex and Antigravity (formerly LMC)",
   "author": "Kirill Dubovitskiy",
   "license": "MIT",

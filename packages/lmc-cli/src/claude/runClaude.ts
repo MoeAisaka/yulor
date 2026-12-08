@@ -670,7 +670,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         updateMetadata: (u) => session.updateMetadata(u),
         sendMail: (id, text) => agentMail.mail.send(id, text, 1),
         hasPendingMessages: () => Boolean(currentSession && currentSession.queue.size() > 0),
-        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
         notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
     });
     // Start Happy MCP server
@@ -688,7 +688,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport: (id, attempt, dispatchId) => consumeQueuedReport?.(id, attempt, dispatchId),
-        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,

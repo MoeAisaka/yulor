@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.28 — 修复 Windows Companion 桌面截屏/操控 PowerShell 引号解析问题与本机版本快照同步（Agent 1.2.223 / Companion 1.1.2）",
+  "latestTitle": "Yulor 2.2.29 — 修复唤醒归档执行节点收到旧验收回执误触发 15 秒自动归档的问题（Agent 1.2.224）",
   "entries": [
+    {
+      "title": "Yulor 2.2.29 — 修复唤醒归档执行节点收到旧验收回执误触发 15 秒自动归档的问题（Agent 1.2.224）",
+      "summary": "2026-12-08 · 修复已归档执行节点（Worker）被重新唤醒接新任务时，若信箱中残留中枢在其休眠后发送的旧 `[review … · accepted]` 回执，首轮拉信会误触发 15 秒自动归档导致刚唤醒就休眠的问题（Agent 1.2.224）。",
+      "markdown": "- **唤醒执行节点忽略旧启动周期的 `[review accepted]` 自动归档触发（Agent `1.2.224`）**：在 `agentMailLoop` 与 `reliableInbox` 投递链路中追踪当前进程生命周期已回报的任务集合与启动时间戳——当刚唤醒的 Worker 收到此前休眠周期遗留的 `[review … · accepted]` 邮件时，依然正常更新看板状态并 ACK 消费该邮件，但不再触发 15 秒自动归档；同时若看板上已有其他 `dispatched` 进行中任务，也会自动延后归档，彻底消除「刚唤醒等派单就被旧回执 15 秒休眠」的竞态。"
+    },
     {
       "title": "Yulor 2.2.28 — 修复 Windows Companion 桌面截屏/操控 PowerShell 引号解析问题与本机版本快照同步（Agent 1.2.223 / Companion 1.1.2）",
       "summary": "2026-12-08 · 通过 Yukina-work Windows 实机全链路验收捕获并修复了 Yulor Companion 桌面截屏/操控在 Windows PowerShell `-Command` 模式下剥离 `Add-Type` 内层双引号导致的报错，将 Companion 全部 Windows PowerShell 调用升级为无引号歧义的 UTF-16LE `-EncodedCommand`（Companion 1.1.2 / Agent 1.2.223）；同步修复长会话调用 `list_machines` 时本机版本号被旧会话快照覆盖的问题。",

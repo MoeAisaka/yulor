@@ -59,7 +59,7 @@ export interface OrchestrationPort {
     /** Optional same-machine resume hook to wake an auto-archived bound worker with its native context intact. */
     resumeLocal?: (options: ResumeLocalOptions) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
     /** Called on a worker after report_task(done) succeeds so its idle auto-archive fallback timer arms. */
-    onReportDone?: () => void;
+    onReportDone?: (taskId?: string) => void;
     sendMail: (sessionId: string, text: string) => Promise<{ ok: true } | { ok: false; error: string }>;
     transcript: (opts: { limit: number }) => Promise<{ entries: TranscriptEntry[] }>;
     /** The live sessions on the account, to tell a standing worker from a dead one. */
@@ -654,7 +654,7 @@ export async function reportTask(port: OrchestrationPort, args: ReportTaskArgs):
     if (!sent.ok) return fail(`Could not deliver the report to your hub: ${sent.error}`);
     await recordOnBoard(port, text, hubId);
     if (status === 'done' || status === 'blocked' || status === 'failed') {
-        port.onReportDone?.();
+        port.onReportDone?.(args.id);
     }
     return ok(`Report for ${args.id} (attempt ${attempt}, ${status}) delivered to your hub${evidence ? ' with transcript evidence attached' : ''}. Wait for its verdict or its next task; do not start further work on this task unasked.`);
 }

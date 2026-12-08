@@ -378,7 +378,7 @@ export interface OrchestrationHost {
     meter?: TaskMeter;
     pollMail?: () => Promise<void>;
     consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => void;
-    onReportDone?: () => void;
+    onReportDone?: (taskId?: string) => void;
     sharedTerminalEnv?: Record<string, string>;
     actorRole?: YulorActorRole;
     sharedProject?: string;

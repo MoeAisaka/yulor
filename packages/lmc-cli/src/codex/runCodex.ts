@@ -1336,7 +1336,7 @@ export async function runCodex(opts: {
         updateMetadata: (u) => session.updateMetadata(u),
         sendMail: (id, text) => agentMail.mail.send(id, text, 1),
         hasPendingMessages: () => messageQueue.size() > 0,
-        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
         notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
     });
     const handoffPort = createHandoffPort(session, 'Codex', 'codex', () => {
@@ -1372,7 +1372,7 @@ export async function runCodex(opts: {
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport,
-        onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+        onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: policyAccountId ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,

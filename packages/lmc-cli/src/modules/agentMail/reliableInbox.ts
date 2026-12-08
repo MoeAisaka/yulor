@@ -50,12 +50,16 @@ function rejectionReport(message: AgentMailMessage, rejection: string): string {
  * boundary reuses the same identity; it cannot repeat config, board or a turn.
  */
 export type ReliableMailLifecycleEvent = 'task' | 'review-accepted' | 'review-rejected' | 'user';
+export interface ReliableMailLifecycleMeta {
+    createdAt?: number;
+    taskId?: string;
+}
 
 export async function processReliableMail(
     session: InboxSession, mail: InboxMail, message: AgentMailMessage,
     validateConfig?: (config: WorkerConfig, metadata: Metadata) => Promise<void>,
     active: () => boolean = () => true,
-    onLifecycleEvent?: (event: ReliableMailLifecycleEvent) => void,
+    onLifecycleEvent?: (event: ReliableMailLifecycleEvent, meta?: ReliableMailLifecycleMeta) => void,
 ): Promise<void> {
     let receipt = inboxOf(session.getMetadata())[message.id];
     if (receipt?.phase === 'processed' || receipt?.phase === 'acked' || !active()) return;
@@ -106,14 +110,17 @@ export async function processReliableMail(
             : receipt.rejection ? '[configuration] ' + receipt.rejection + ' 原设置保留，本条指令未启动模型回合。' : message.text;
         await session.sendSessionEvent({ type: 'message', message: text }, localId, { localId });
         if (!receipt.invalid && !receipt.rejection && receipt.relation === 'hub' && envelope?.kind === 'review') {
-            onLifecycleEvent?.(envelope.status === 'accepted' ? 'review-accepted' : 'review-rejected');
+            onLifecycleEvent?.(envelope.status === 'accepted' ? 'review-accepted' : 'review-rejected', {
+                createdAt: message.createdAt,
+                taskId: envelope.id,
+            });
         }
     } else {
         await session.sendUserTextMessage(formatIncomingMail(message, receipt.relation), undefined, { localId });
         if (receipt.relation === 'hub' && envelope?.kind === 'task') {
-            onLifecycleEvent?.('task');
+            onLifecycleEvent?.('task', { createdAt: message.createdAt, taskId: envelope.id });
         } else {
-            onLifecycleEvent?.('user');
+            onLifecycleEvent?.('user', { createdAt: message.createdAt });
         }
     }
     if (!active()) return;

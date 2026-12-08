@@ -244,3 +244,146 @@ describe('v3 mail handover in the common Claude/Codex loop', () => {
         loop.stop();
     });
 });
+
+describe('stale pre-boot review-accepted auto-archive guard', () => {
+    it.each([true, false])('ignores stale pre-boot [review accepted] mail on a freshly woken worker without arming 15s auto-archive (reliable=%s)', async (reliable) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T05:00:00.000Z'));
+        const session = sessionWith({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'H', by: 'auto', boundAt: 1 },
+                board: [{ id: 'old-task', attempt: 1, state: 'done', counterpart: 'H', title: 'prior task', firstAt: 1, updatedAt: 2 }],
+            },
+        });
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'agy', title: 'worker' }));
+        (loop.mail as any).supportsReceipts.mockResolvedValue(reliable);
+        (loop.mail as any).receive.mockResolvedValueOnce([{
+            id: 'stale-review',
+            fromSessionId: 'H',
+            text: '[review old-task · attempt 1 · accepted]\nsummary  accepted while archived',
+            hop: 1,
+            createdAt: Date.now() - 30 * 60_000,
+        }]);
+        await vi.advanceTimersByTimeAsync(1000);
+        // Mail & board update are still processed cleanly, but 15s archive is NOT armed.
+        expect(session.getMetadata().orchestration.board[0].state).toBe('accepted');
+        if (reliable) expect((loop.mail as any).acknowledge).toHaveBeenCalledWith(['stale-review']);
+        expect(loop.autoArchive.pendingKind()).toBeNull();
+        loop.stop();
+    });
+
+    it('does not arm accepted archive when a stale prior-task review arrives after reporting a new task', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T05:00:00.000Z'));
+        const session = sessionWith({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'H', by: 'auto', boundAt: 1 },
+                board: [
+                    { id: 'old-task', attempt: 1, state: 'done', counterpart: 'H', title: 'old', firstAt: 1, updatedAt: 2 },
+                    { id: 'new-task', attempt: 1, state: 'done', counterpart: 'H', title: 'new', firstAt: 3, updatedAt: 4 },
+                ],
+            },
+        });
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'codex', title: 'worker' }));
+        (loop.mail as any).supportsReceipts.mockResolvedValue(true);
+        loop.autoArchive.scheduleAfterReportDone('new-task');
+        expect(loop.autoArchive.pendingKind()).toBe('report-idle');
+
+        // Stale acceptance for old-task must NOT shorten new-task's 60s report-idle window to 15s.
+        (loop.mail as any).receive.mockResolvedValueOnce([{
+            id: 'stale-old-review',
+            fromSessionId: 'H',
+            text: '[review old-task · attempt 1 · accepted]\nsummary  old review',
+            hop: 1,
+            createdAt: Date.now() - 60_000,
+        }]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(loop.autoArchive.pendingKind()).toBe('report-idle');
+
+        // Acceptance for new-task reported in this boot DOES arm the 15s accepted grace window (even with slight clock skew).
+        (loop.mail as any).receive.mockResolvedValueOnce([{
+            id: 'fresh-new-review',
+            fromSessionId: 'H',
+            text: '[review new-task · attempt 1 · accepted]\nsummary  verified',
+            hop: 1,
+            createdAt: Date.now() - 5_000,
+        }]);
+        await loop.pollNow();
+        expect(loop.autoArchive.pendingKind()).toBe('accepted');
+        loop.stop();
+    });
+
+    it('defers review-accepted auto-archive while another dispatched task is in-flight on the board', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T05:00:00.000Z'));
+        const session = sessionWith({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'H', by: 'auto', boundAt: 1 },
+                board: [
+                    { id: 't1', attempt: 1, state: 'done', counterpart: 'H', title: 'first', firstAt: 1, updatedAt: 2 },
+                    { id: 't2', attempt: 1, state: 'dispatched', counterpart: 'H', title: 'second', firstAt: 3, updatedAt: 4 },
+                ],
+            },
+        });
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'claude', title: 'worker' }));
+        (loop.mail as any).supportsReceipts.mockResolvedValue(true);
+        loop.autoArchive.scheduleAfterReportDone('t1');
+        loop.autoArchive.cancel('task');
+        expect(loop.autoArchive.pendingKind()).toBeNull();
+
+        (loop.mail as any).receive.mockResolvedValueOnce([{
+            id: 'rev-t1',
+            fromSessionId: 'H',
+            text: '[review t1 · attempt 1 · accepted]\nsummary  ok',
+            hop: 1,
+            createdAt: Date.now() + 500,
+        }]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(session.getMetadata().orchestration.board[0].state).toBe('accepted');
+        expect(loop.autoArchive.pendingKind()).toBeNull();
+        loop.stop();
+    });
+
+    it('falls back to pre-boot createdAt guard when scheduleAfterReportDone is called without a taskId', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T05:00:00.000Z'));
+        const bootAt = Date.now();
+        const session = sessionWith({
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'H', by: 'auto', boundAt: 1 },
+                board: [{ id: 'legacy-task', attempt: 1, state: 'done', counterpart: 'H', title: 'legacy', firstAt: 1, updatedAt: 2 }],
+            },
+        });
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'codex', title: 'worker' }));
+        (loop.mail as any).supportsReceipts.mockResolvedValue(true);
+        loop.autoArchive.scheduleAfterReportDone();
+        expect(loop.autoArchive.pendingKind()).toBe('report-idle');
+
+        // Pre-boot mail is ignored
+        (loop.mail as any).receive.mockResolvedValueOnce([{
+            id: 'pre-boot',
+            fromSessionId: 'H',
+            text: '[review legacy-task · attempt 1 · accepted]\nsummary  stale',
+            hop: 1,
+            createdAt: bootAt - 10_000,
+        }]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(loop.autoArchive.pendingKind()).toBe('report-idle');
+
+        // Post-boot mail arms accepted grace
+        (loop.mail as any).receive.mockResolvedValueOnce([{
+            id: 'post-boot',
+            fromSessionId: 'H',
+            text: '[review legacy-task · attempt 1 · accepted]\nsummary  fresh',
+            hop: 1,
+            createdAt: bootAt + 2_000,
+        }]);
+        await loop.pollNow();
+        expect(loop.autoArchive.pendingKind()).toBe('accepted');
+        loop.stop();
+    });
+});

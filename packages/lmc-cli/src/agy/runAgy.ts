@@ -843,7 +843,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     sendMail: (id, text) => agentMail.mail.send(id, text, 1),
     hasPendingMessages: () => messageQueue.size() > 0,
     hasActiveScheduledTask: () => nativeSchedules.hasActiveSchedules(),
-    onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+    onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
     notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
   });
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
@@ -851,7 +851,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     machineId: settings.machineId,
     pollMail: () => agentMail.pollNow(),
     consumeQueuedReport,
-    onReportDone: () => agentMail.autoArchive.scheduleAfterReportDone(),
+    onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
     sharedTerminalEnv: sharedPolicyRuntime?.env,
     actorRole: policyAccountId ? 'member' : 'admin',
     sharedProject: sharedRuntime?.project,

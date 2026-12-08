@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { AgentMailClient, formatIncomingMail, type AgentDescriptor } from './agentMail';
 import { relationTo } from '@/modules/orchestration/roles';
-import { boardUpdate } from '@/modules/orchestration/board';
+import { boardOf, boardUpdate } from '@/modules/orchestration/board';
 import { formatReportEnvelope, parseEnvelope } from '@/modules/orchestration/envelope';
 import { applyWorkerConfig, configDirectives, hasConfig, isConfigMail, WorkerConfigValidationError, type WorkerConfig } from '@/modules/orchestration/workerConfig';
 import type { Metadata } from '@/api/types';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
-import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecycleEvent } from './reliableInbox';
+import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecycleEvent, type ReliableMailLifecycleMeta } from './reliableInbox';
 import { createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
 import { configuration } from '@/configuration';
 
@@ -53,7 +53,10 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
             stop: () => {},
         };
     }
-    const autoArchive = createWorkerAutoArchive({
+    const loopStartedAt = Date.now();
+    let reportedInBoot = false;
+    const reportedTaskIds = new Set<string>();
+    const rawAutoArchive = createWorkerAutoArchive({
         session,
         token,
         serverUrl: configuration.serverUrl,
@@ -61,11 +64,45 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         hasActiveScheduledTask: autoArchiveOptions?.hasActiveScheduledTask,
         onArchiveExit: autoArchiveOptions?.onArchiveExit,
     });
-    const handleLifecycleEvent = (event: ReliableMailLifecycleEvent) => {
-        if (event === 'review-accepted') autoArchive.scheduleAfterAccepted();
-        else {
-            autoArchive.touchActivity();
-            autoArchive.cancel(event);
+    const autoArchive: WorkerAutoArchiveController = {
+        ...rawAutoArchive,
+        scheduleAfterReportDone: (taskId?: string) => {
+            reportedInBoot = true;
+            if (taskId) {
+                reportedTaskIds.add(taskId);
+                if (reportedTaskIds.size > 128) {
+                    reportedTaskIds.delete(reportedTaskIds.values().next().value!);
+                }
+            }
+            rawAutoArchive.scheduleAfterReportDone(taskId);
+        },
+    };
+    const handleLifecycleEvent = (event: ReliableMailLifecycleEvent, meta?: ReliableMailLifecycleMeta) => {
+        if (event === 'review-accepted') {
+            // A freshly woken worker can receive an undelivered [review accepted] mail from a
+            // previous boot (hub accepted the prior task after the worker had already archived).
+            // Consume the mail & board update, but never arm the 15s auto-archive timer unless
+            // this boot actually reported the accepted task and no newer task is in-flight.
+            if (!reportedInBoot) {
+                logger.debug(`[agent-mail] Ignoring stale review-accepted auto-archive trigger for ${session.sessionId} (${meta?.taskId ?? 'unknown'}): no task reported in current boot`);
+                return;
+            }
+            if (reportedTaskIds.size > 0 && meta?.taskId && !reportedTaskIds.has(meta.taskId)) {
+                logger.debug(`[agent-mail] Ignoring stale review-accepted auto-archive trigger for ${session.sessionId} (${meta.taskId}): task was not reported in current boot`);
+                return;
+            }
+            if (reportedTaskIds.size === 0 && typeof meta?.createdAt === 'number' && meta.createdAt > 0 && meta.createdAt < loopStartedAt) {
+                logger.debug(`[agent-mail] Ignoring pre-boot review-accepted auto-archive trigger for ${session.sessionId} (createdAt=${meta.createdAt} < loopStartedAt=${loopStartedAt})`);
+                return;
+            }
+            if (boardOf(session.getMetadata()?.orchestration).some((entry) => entry.state === 'dispatched')) {
+                logger.debug(`[agent-mail] Deferring review-accepted auto-archive trigger for ${session.sessionId}: another task is currently dispatched`);
+                return;
+            }
+            rawAutoArchive.scheduleAfterAccepted();
+        } else {
+            rawAutoArchive.touchActivity();
+            rawAutoArchive.cancel(event);
         }
     };
     let stopped = false;
@@ -182,11 +219,17 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                         // fresh assignment and must not bill another model turn.
                         session.sendSessionEvent({ type: 'message', message: message.text });
                         if (envelope?.kind === 'review') {
-                            handleLifecycleEvent(envelope.status === 'accepted' ? 'review-accepted' : 'review-rejected');
+                            handleLifecycleEvent(envelope.status === 'accepted' ? 'review-accepted' : 'review-rejected', {
+                                createdAt: message.createdAt,
+                                taskId: envelope.id,
+                            });
                         }
                     } else {
                         session.sendUserTextMessage(formatIncomingMail(message, relation), undefined);
-                        handleLifecycleEvent(relation === 'hub' && envelope?.kind === 'task' ? 'task' : 'user');
+                        handleLifecycleEvent(relation === 'hub' && envelope?.kind === 'task' ? 'task' : 'user', {
+                            createdAt: message.createdAt,
+                            taskId: envelope?.kind === 'task' ? envelope.id : undefined,
+                        });
                     }
                     if (projectionError) throw projectionError;
                     } catch (error) {
