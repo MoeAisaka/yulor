@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.43 — Deduplicated Tabbed Usage Analytics Redesign & Subtle Stopped-by-User Transcript Footer",
+  "latestTitle": "Yulor 2.2.44 — Live Concurrency, Hourly Concurrency Chart, Active/Total Sessions & AI Traffic in Usage Overview",
   "entries": [
+    {
+      "title": "Yulor 2.2.44 — Live Concurrency, Hourly Concurrency Chart, Active/Total Sessions & AI Traffic in Usage Overview",
+      "summary": "2026-12-08 · Added the lightweight `POST /v2/usage/overview-metrics` endpoint (strictly scope-gated for Team vs Personal views) and upgraded the Usage Analytics header KPIs to a balanced 6-card grid (2x3 mobile / 3x2 desktop) featuring live running concurrency, active vs total sessions, hourly concurrency peak/average, and AI outbound traffic with up/down split, plus an interactive Hourly Concurrency bar chart inside the Overview tab.",
+      "markdown": "- **Fast Overview Metrics Endpoint (`POST /v2/usage/overview-metrics`)**: Returns live running concurrency, active/online sessions, total sessions, and measured AI outbound traffic (with measured hour epochs so the client fills only unmeasured historical hours with matching estimates) strictly scoped to `team` (active `admin` / `co_admin` only; `403` for non-admin callers) or `mine`.\n- **Balanced 6-Card Overview KPIs & Hourly Concurrency Chart (`UsageDashboard`, `usageAnalytics`)**: Added a `Concurrency & sessions` KPI card (live running pill, active / total session counts, and hourly peak/avg) and an `AI outbound traffic` KPI card (total + up/down split + Measured/Hybrid/Estimated badge), plus an interactive `Hourly concurrency` bar chart in Overview (chronological hours on Today/5h, 24-hour peak profile on 7d/30d/Month)."
+    },
     {
       "title": "Yulor 2.2.43 — Deduplicated Tabbed Usage Analytics Redesign & Subtle Stopped-by-User Transcript Footer",
       "summary": "2026-12-08 · Streamlined and deduplicated Usage Analytics into a single-screen KPI overview paired with four clean sub-tabs (Overview, Members, Details, Traffic & Efficiency) with unified engine accent colors across every chart, and added a subtle localized gray footer notice at the bottom of the transcript whenever a turn is manually stopped by the user across Claude Code, Codex, and Antigravity.",

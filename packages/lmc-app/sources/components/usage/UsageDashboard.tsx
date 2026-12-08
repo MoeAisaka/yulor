@@ -10,8 +10,19 @@ import { Text } from '@/components/StyledText';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
-import { compactTokens as fmt, fiveHourUsageRange, summarizeUsage, type UsageBucket, type UsagePeriod } from '@/sync/usageAnalytics';
+import {
+    compactTokens as fmt,
+    computeHourlyConcurrency,
+    fiveHourUsageRange,
+    resolveOverviewAiTraffic,
+    summarizeUsage,
+    type HourlyConcurrencyBar,
+    type UsageBucket,
+    type UsagePeriod,
+} from '@/sync/usageAnalytics';
 import type { UsageAnalyticsState, UsageQueryScope } from '@/sync/useUsageAnalytics';
+import type { UsageOverviewMetricsResponse } from '@/sync/apiUsage';
+import { formatTraffic } from '@/utils/lmc/aiTraffic';
 import { emptyUsage, usageTotal, type AccountQuotaSnapshot } from 'lmc-wire';
 import { UsageSessionDetails } from './UsageSessionDetails';
 import { AiTrafficCard, type AiTrafficMachine } from './AiTrafficCard';
@@ -208,6 +219,110 @@ function MiniPulseSparkline({ buckets, activeColor, emptyColor }: { buckets: Usa
     );
 }
 
+/** Interactive bar chart of per-hour concurrent active sessions. */
+function HourlyConcurrencyChart({
+    bars,
+    selectedIndex,
+    onSelect,
+    emptyLabel,
+}: {
+    bars: HourlyConcurrencyBar[];
+    selectedIndex: number | null;
+    onSelect: (index: number) => void;
+    emptyLabel?: string;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const [width, setWidth] = React.useState(760);
+    const height = 116, top = 16, bottom = 22;
+    const max = Math.max(1, ...bars.map(b => b.sessions));
+    if (!bars.some(b => b.sessions > 0)) {
+        return (
+            <View testID="usage-hourly-concurrency-empty" style={{ minHeight: 72, alignItems: 'center', justifyContent: 'center' }}>
+                <Caption>{emptyLabel ?? t('lmc.usage.hourlyConcurrencyEmpty')}</Caption>
+            </View>
+        );
+    }
+    const count = Math.max(1, bars.length);
+    const slotW = width / count;
+    const barW = Math.max(4, Math.min(24, slotW * 0.62));
+    const plotH = height - top - bottom;
+    const labelStep = Math.max(1, Math.ceil(count / Math.max(4, Math.min(8, Math.floor(width / 64)))));
+    const peakVal = Math.max(...bars.map(b => b.sessions));
+
+    return (
+        <View onLayout={e => setWidth(Math.max(1, e.nativeEvent.layout.width))} style={{ height, width: '100%', flexShrink: 0 }}>
+            <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" accessible={false}>
+                {[0, 0.5, 1].map(f => {
+                    const yy = top + plotH * (1 - f);
+                    const tickVal = Math.round(max * f);
+                    return (
+                        <React.Fragment key={f}>
+                            <Line x1={0} y1={yy} x2={width} y2={yy} stroke={colors.border} strokeDasharray="3 5" />
+                            {f > 0 && (
+                                <SvgText x={2} y={yy - 4} fill={theme.colors.textSecondary} fontSize={10.5}>
+                                    {tickVal}
+                                </SvgText>
+                            )}
+                        </React.Fragment>
+                    );
+                })}
+                {bars.map((bar, i) => {
+                    const cx = i * slotW + slotW / 2;
+                    const bh = bar.sessions > 0 ? Math.max(4, Math.round((bar.sessions / max) * plotH)) : 2;
+                    const y = top + plotH - bh;
+                    const isPeak = bar.sessions === peakVal && peakVal > 0;
+                    const isSelected = selectedIndex === i;
+                    const fill = bar.sessions <= 0
+                        ? colors.border
+                        : isSelected || isPeak
+                            ? palette.cacheRead
+                            : palette.input;
+                    return (
+                        <React.Fragment key={bar.key}>
+                            <Rect
+                                x={cx - barW / 2}
+                                y={y}
+                                width={barW}
+                                height={bh}
+                                rx={Math.min(4, barW / 2)}
+                                fill={fill}
+                                fillOpacity={bar.sessions <= 0 ? 0.35 : isSelected ? 1 : 0.82}
+                            />
+                            {(i % labelStep === 0 || i === count - 1) && (
+                                <SvgText
+                                    x={cx}
+                                    y={height - 4}
+                                    fill={theme.colors.textSecondary}
+                                    fontSize={10.5}
+                                    textAnchor={i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle'}
+                                >
+                                    {`${String(bar.hourOfDay).padStart(2, '0')}:00`}
+                                </SvgText>
+                            )}
+                        </React.Fragment>
+                    );
+                })}
+            </Svg>
+            <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom, flexDirection: 'row' }}>
+                {bars.map((bar, i) => (
+                    <Pressable
+                        key={bar.key}
+                        style={{ flex: 1 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('lmc.usage.hourlyConcurrencyBarCaption', {
+                            hour: `${String(bar.hourOfDay).padStart(2, '0')}:00`,
+                            sessions: bar.sessions,
+                            requests: bar.requests,
+                        })}
+                        onPress={() => onSelect(i)}
+                    />
+                ))}
+            </View>
+        </View>
+    );
+}
+
 function Trend({ buckets, daily, emptyLabel, onSelect, selected }: {
     buckets: UsageBucket[]; daily?: boolean; emptyLabel?: string;
     onSelect?: (index: number) => void; selected?: number | null;
@@ -276,6 +391,7 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     period: UsagePeriod; onPeriod: (period: UsagePeriod) => void; onRefresh: () => void;
     viewScope?: UsageQueryScope; onViewScope?: (scope: UsageQueryScope) => void;
     activeTab?: UsageDashboardTab; onActiveTab?: (tab: UsageDashboardTab) => void;
+    overviewMetrics?: UsageOverviewMetricsResponse | null;
     monthOffset?: number; onMonth?: (offset: number) => void; quotaSnapshot?: AccountQuotaSnapshot | null;
     sessionNames: Record<string, string>; machineNames: Record<string, string>;
     sessionOwners?: Record<string, string>;
@@ -298,6 +414,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const [machineId, setMachine] = React.useState('');
     const [sessionId, setSession] = React.useState('');
     const [selectedAt, setSelectedAt] = React.useState<number | null>(null);
+    const [selectedConcIdx, setSelectedConcIdx] = React.useState<number | null>(null);
     const [showAllModels, setShowAllModels] = React.useState(false);
     const [internalTab, setInternalTab] = React.useState<UsageDashboardTab>('overview');
 
@@ -329,8 +446,38 @@ export function UsageDashboard(props: UsageDashboardProps) {
         [props.records, props.period, props.now, engine, machineId, sessionId, monthOffset, window, summary],
     );
 
-    React.useEffect(() => { setSelectedAt(null); }, [engine, machineId, sessionId, props.period, monthOffset, props.viewScope]);
+    React.useEffect(() => { setSelectedAt(null); setSelectedConcIdx(null); }, [engine, machineId, sessionId, props.period, monthOffset, props.viewScope]);
     React.useEffect(() => { setSession(''); setShowAllModels(false); }, [props.viewScope]);
+
+    const hourlyConcurrency = React.useMemo(
+        () => computeHourlyConcurrency(summary.records, props.period, props.now, summary.range, props.sessionAccounts),
+        [summary.records, props.period, props.now, summary.range, props.sessionAccounts],
+    );
+    const overviewAiTraffic = React.useMemo(
+        () => resolveOverviewAiTraffic(
+            !engine && !machineId && !sessionId ? props.overviewMetrics?.traffic : null,
+            summary.records,
+        ),
+        [props.overviewMetrics?.traffic, summary.records, engine, machineId, sessionId],
+    );
+    const trafficSourceLabel = overviewAiTraffic.source === 'measured'
+        ? t('lmc.usage.aiTrafficSourceMeasured')
+        : overviewAiTraffic.source === 'hybrid'
+            ? t('lmc.usage.aiTrafficSourceHybrid')
+            : overviewAiTraffic.source === 'estimated'
+                ? t('lmc.usage.aiTrafficSourceEstimated')
+                : null;
+    const inspectedConcBar = React.useMemo(() => {
+        if (selectedConcIdx !== null && hourlyConcurrency.bars[selectedConcIdx]) {
+            return hourlyConcurrency.bars[selectedConcIdx];
+        }
+        if (hourlyConcurrency.peakSessions <= 0) return null;
+        return hourlyConcurrency.bars.find(b => b.sessions === hourlyConcurrency.peakSessions) ?? null;
+    }, [selectedConcIdx, hourlyConcurrency]);
+    const kpiCardWidth = phone ? '47%' : '31%';
+    const runningNow = props.overviewMetrics?.concurrency.running ?? null;
+    const activeSessionsNow = props.overviewMetrics?.concurrency.activeSessions ?? null;
+    const totalSessionsAll = props.overviewMetrics?.concurrency.totalSessions ?? null;
 
     const viewScopeBadge = props.viewScope
         ? (props.viewScope === 'team' ? t('lmc.usage.viewScopeTeamBadge') : t('lmc.usage.viewScopeMineBadge'))
@@ -503,9 +650,9 @@ export function UsageDashboard(props: UsageDashboardProps) {
                     </View>
                 )}
 
-                {/* 2. 4-Card Consolidated KPI Strip (with inline 30m pulse sparkline + cache read/write) */}
+                {/* 2. Symmetrical 6-Card Consolidated KPI Grid (2x3 mobile / 3x2 desktop) */}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                    <DashboardCard testID="usage-total-card" style={[styles.kpiCard, { width: phone ? '47%' : '23%', flexGrow: 1 }]}>
+                    <DashboardCard testID="usage-total-card" style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
                         <View style={styles.spread}>
                             <Caption>{t('lmc.usage.totalTokens')}</Caption>
                             {viewScopeBadge && <Caption>{viewScopeBadge}</Caption>}
@@ -516,8 +663,74 @@ export function UsageDashboard(props: UsageDashboardProps) {
                         </Caption>
                     </DashboardCard>
 
-                    {!(props.period === 'month' && monthOffset < 0) && (
-                        <DashboardCard testID="usage-live-card" style={[styles.kpiCard, { width: phone ? '47%' : '23%', flexGrow: 1 }]}>
+                    <DashboardCard testID="usage-concurrency-card" style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
+                        <View style={styles.spread}>
+                            <Caption>{t('lmc.usage.concurrencyCardTitle')}</Caption>
+                            <View style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                paddingHorizontal: 6,
+                                paddingVertical: 1.5,
+                                borderRadius: 999,
+                                backgroundColor: runningNow && runningNow > 0
+                                    ? (theme.dark ? 'rgba(77,156,120,0.22)' : 'rgba(77,156,120,0.12)')
+                                    : colors.subtle,
+                            }}>
+                                <View style={{
+                                    width: 6,
+                                    height: 6,
+                                    borderRadius: 3,
+                                    backgroundColor: runningNow && runningNow > 0 ? palette.cacheRead : theme.colors.textSecondary,
+                                }} />
+                                <Text style={{
+                                    fontSize: 10.5,
+                                    fontWeight: '600',
+                                    color: runningNow && runningNow > 0 ? palette.cacheRead : theme.colors.textSecondary,
+                                    fontVariant: ['tabular-nums'],
+                                }}>
+                                    {t('lmc.usage.concurrencyRunningPill', { count: runningNow ?? 0 })}
+                                </Text>
+                            </View>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+                            <Text testID="usage-active-sessions" style={styles.number}>
+                                {activeSessionsNow !== null ? activeSessionsNow.toLocaleString() : ready ? summary.sessions.length.toLocaleString() : '—'}
+                            </Text>
+                            {totalSessionsAll !== null && (
+                                <Text style={[styles.muted, { fontSize: 13.5, fontWeight: '500', fontVariant: ['tabular-nums'] }]}>
+                                    / {totalSessionsAll.toLocaleString()}
+                                </Text>
+                            )}
+                        </View>
+                        <Caption>
+                            {activeSessionsNow !== null && totalSessionsAll !== null
+                                ? `${t('lmc.usage.concurrencySessionsCaption', { active: activeSessionsNow, total: totalSessionsAll })} · ${t('lmc.usage.concurrencyHourlySummary', { peak: hourlyConcurrency.peakSessions, avg: hourlyConcurrency.avgSessions })}`
+                                : t('lmc.usage.concurrencyHourlySummary', { peak: hourlyConcurrency.peakSessions, avg: hourlyConcurrency.avgSessions })}
+                        </Caption>
+                    </DashboardCard>
+
+                    <DashboardCard testID="usage-ai-traffic-kpi-card" style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
+                        <View style={styles.spread}>
+                            <Caption>{t('lmc.usage.aiTrafficCardTitle')}</Caption>
+                            {trafficSourceLabel && <Caption>{trafficSourceLabel}</Caption>}
+                        </View>
+                        <Text testID="usage-ai-traffic-total" style={styles.number}>
+                            {!ready && !props.overviewMetrics
+                                ? '—'
+                                : overviewAiTraffic.source === 'estimated'
+                                    ? `~${formatTraffic(overviewAiTraffic.totalBytes)}`
+                                    : formatTraffic(overviewAiTraffic.totalBytes)}
+                        </Text>
+                        <Caption>
+                            {!ready && !props.overviewMetrics
+                                ? '—'
+                                : `↑ ${formatTraffic(overviewAiTraffic.upBytes)} · ↓ ${formatTraffic(overviewAiTraffic.downBytes)}`}
+                        </Caption>
+                    </DashboardCard>
+
+                    {!(props.period === 'month' && monthOffset < 0) ? (
+                        <DashboardCard testID="usage-live-card" style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
                             <View style={styles.spread}>
                                 <Caption>{t('lmc.usage.ratePerMinTitle')}</Caption>
                                 <Caption>{t('lmc.usage.last10m')}</Caption>
@@ -528,9 +741,15 @@ export function UsageDashboard(props: UsageDashboardProps) {
                             </View>
                             <MiniPulseSparkline buckets={summary.pulse} activeColor={palette.input} emptyColor={colors.border} />
                         </DashboardCard>
+                    ) : (
+                        <DashboardCard testID="usage-live-card" style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
+                            <Caption>{t('lmc.usage.hourlyConcurrencyTitle')}</Caption>
+                            <Text style={styles.number}>{ready ? `${hourlyConcurrency.peakSessions}/h` : '—'}</Text>
+                            <Caption>{t('lmc.usage.concurrencyHourlySummary', { peak: hourlyConcurrency.peakSessions, avg: hourlyConcurrency.avgSessions })}</Caption>
+                        </DashboardCard>
                     )}
 
-                    <DashboardCard style={[styles.kpiCard, { width: phone ? '47%' : '23%', flexGrow: 1 }]}>
+                    <DashboardCard style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
                         <Caption>{t('lmc.usage.cacheHitRate')}</Caption>
                         <Text style={styles.number}>
                             {summary.cacheRate === null || !ready ? '—' : `${(summary.cacheRate * 100).toFixed(1)}%`}
@@ -543,7 +762,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                         </Caption>
                     </DashboardCard>
 
-                    <DashboardCard style={[styles.kpiCard, { width: phone ? '47%' : '23%', flexGrow: 1 }]}>
+                    <DashboardCard style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
                         <Caption>{t('lmc.usage.inputOutput')}</Caption>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: 4 }}>
                             {[display(summary.total.input), '/', display(summary.total.output)].map((value, index) => (
@@ -729,6 +948,41 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 <Caption>{t('lmc.usage.noCostEstimateNote')}</Caption>
                             </DashboardCard>
                         </View>
+
+                        {/* Hourly Concurrency Distribution Card */}
+                        <DashboardCard testID="usage-hourly-concurrency-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
+                            <View style={styles.spread}>
+                                <View style={styles.row}>
+                                    <Text style={styles.title}>{t('lmc.usage.hourlyConcurrencyTitle')}</Text>
+                                    <Caption>
+                                        {props.period === 'today' || props.period === '5hours'
+                                            ? t('lmc.usage.hourlyConcurrencySubSingle')
+                                            : t('lmc.usage.hourlyConcurrencySubMulti')}
+                                    </Caption>
+                                </View>
+                                <Caption>
+                                    {t('lmc.usage.concurrencyHourlySummary', {
+                                        peak: hourlyConcurrency.peakSessions,
+                                        avg: hourlyConcurrency.avgSessions,
+                                    })}
+                                </Caption>
+                            </View>
+                            <HourlyConcurrencyChart
+                                bars={hourlyConcurrency.bars}
+                                selectedIndex={selectedConcIdx}
+                                onSelect={idx => setSelectedConcIdx(prev => (prev === idx ? null : idx))}
+                                emptyLabel={emptyChartLabel}
+                            />
+                            {inspectedConcBar && (
+                                <Caption>
+                                    {t('lmc.usage.hourlyConcurrencyBarCaption', {
+                                        hour: `${String(inspectedConcBar.hourOfDay).padStart(2, '0')}:00`,
+                                        sessions: inspectedConcBar.sessions,
+                                        requests: inspectedConcBar.requests,
+                                    })}
+                                </Caption>
+                            )}
+                        </DashboardCard>
                     </View>
                 )}
 

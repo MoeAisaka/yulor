@@ -238,3 +238,40 @@ export async function fetchMyResourceCard(force = false): Promise<MemberResource
         force ? '/v2/usage/me-resource-card?force=1' : '/v2/usage/me-resource-card',
     );
 }
+
+export interface UsageOverviewMetricsResponse {
+    scope: 'mine' | 'team';
+    range: { start: number; end: number };
+    concurrency: {
+        running: number;
+        activeSessions: number;
+        totalSessions: number;
+        onlineSessions: number;
+    };
+    memory: {
+        liveBytes: number;
+    };
+    traffic: {
+        aiUpBytes: number;
+        aiDownBytes: number;
+        aiTotalBytes: number;
+        syncBytes: number;
+        measuredAiHours: number[];
+    };
+    generatedAt: number;
+}
+
+export async function fetchUsageOverviewMetrics(
+    start: number,
+    end: number,
+    scope: 'mine' | 'team' = 'mine',
+): Promise<UsageOverviewMetricsResponse> {
+    return accountRequest<UsageOverviewMetricsResponse>('/v2/usage/overview-metrics', {
+        method: 'POST',
+        body: JSON.stringify({
+            start,
+            end,
+            ...(scope === 'team' ? { scope: 'team' } : {}),
+        }),
+    });
+}

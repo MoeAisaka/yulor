@@ -125,3 +125,172 @@ export function compactTokens(value: number, lang: SupportedLanguage = getCurren
     return safe >= 1e9 ? `${(safe / 1e9).toFixed(2)}B` : safe >= 1e6 ? `${(safe / 1e6).toFixed(2)}M`
         : safe >= 1e3 ? `${(safe / 1e3).toFixed(1)}K` : Math.round(safe).toLocaleString('en-US');
 }
+
+export interface HourlyConcurrencyBar {
+    key: string;
+    /** Chronological hour epoch start for today/5hours; null for multi-day 24h profile. */
+    at: number | null;
+    hourOfDay: number;
+    /** Distinct concurrent active sessions in this hour (peak across days for multi-day periods). */
+    sessions: number;
+    /** Average concurrent sessions across active days (same as sessions for single-day periods). */
+    avgSessions: number;
+    accounts: number;
+    requests: number;
+    isChronological: boolean;
+}
+
+export interface HourlyConcurrencySummary {
+    peakSessions: number;
+    peakHourAt: number | null;
+    peakAccounts: number;
+    avgSessions: number;
+    currentHourSessions: number;
+    activeHours: number;
+    bars: HourlyConcurrencyBar[];
+}
+
+/** Compute per-hour concurrent active sessions (and accounts/requests) strictly within `range`. */
+export function computeHourlyConcurrency(
+    records: readonly UsageRecord[],
+    period: UsagePeriod,
+    now: number,
+    range: UsageTimeRange,
+    sessionAccounts?: Record<string, string>,
+): HourlyConcurrencySummary {
+    const absMap = new Map<number, { sessions: Set<string>; accounts: Set<string>; requests: number }>();
+    for (const r of records) {
+        if (r.occurredAt < range.start || r.occurredAt >= range.end) continue;
+        const hourAt = Math.floor(r.occurredAt / 3600_000) * 3600_000;
+        let slot = absMap.get(hourAt);
+        if (!slot) {
+            slot = { sessions: new Set(), accounts: new Set(), requests: 0 };
+            absMap.set(hourAt, slot);
+        }
+        slot.sessions.add(r.sessionId);
+        const aid = sessionAccounts?.[r.sessionId];
+        if (aid) slot.accounts.add(aid);
+        slot.requests += 1;
+    }
+
+    let peakSessions = 0;
+    let peakHourAt: number | null = null;
+    let peakAccounts = 0;
+    let sumSessions = 0;
+    let activeHours = 0;
+    for (const [hourAt, slot] of absMap) {
+        const count = slot.sessions.size;
+        if (count <= 0) continue;
+        activeHours += 1;
+        sumSessions += count;
+        if (count > peakSessions || (count === peakSessions && (peakHourAt === null || hourAt > peakHourAt))) {
+            peakSessions = count;
+            peakHourAt = hourAt;
+            peakAccounts = slot.accounts.size;
+        }
+    }
+
+    const currentHourAt = Math.floor(now / 3600_000) * 3600_000;
+    const currentHourSessions = absMap.get(currentHourAt)?.sessions.size ?? 0;
+    const avgSessions = activeHours > 0 ? Math.round((sumSessions / activeHours) * 10) / 10 : 0;
+
+    const bars: HourlyConcurrencyBar[] = [];
+    if (period === 'today' || period === '5hours') {
+        const startHourAt = Math.floor(range.start / 3600_000) * 3600_000;
+        const endHourAt = Math.floor(Math.max(range.start, Math.min(now, range.end - 1)) / 3600_000) * 3600_000;
+        for (let at = startHourAt; at <= endHourAt; at += 3600_000) {
+            const slot = absMap.get(at);
+            const sessCount = slot?.sessions.size ?? 0;
+            bars.push({
+                key: String(at),
+                at,
+                hourOfDay: new Date(at).getHours(),
+                sessions: sessCount,
+                avgSessions: sessCount,
+                accounts: slot?.accounts.size ?? 0,
+                requests: slot?.requests ?? 0,
+                isChronological: true,
+            });
+        }
+    } else {
+        const byHourOfDay = Array.from({ length: 24 }, () => ({
+            peakSessions: 0,
+            peakAccounts: 0,
+            sumSessions: 0,
+            daysWithActivity: 0,
+            requests: 0,
+        }));
+        for (const [hourAt, slot] of absMap) {
+            const hod = new Date(hourAt).getHours();
+            const agg = byHourOfDay[hod];
+            const c = slot.sessions.size;
+            if (c > 0) {
+                agg.daysWithActivity += 1;
+                agg.sumSessions += c;
+                if (c > agg.peakSessions) {
+                    agg.peakSessions = c;
+                    agg.peakAccounts = slot.accounts.size;
+                }
+            }
+            agg.requests += slot.requests;
+        }
+        for (let hod = 0; hod < 24; hod++) {
+            const agg = byHourOfDay[hod];
+            bars.push({
+                key: `hod-${hod}`,
+                at: null,
+                hourOfDay: hod,
+                sessions: agg.peakSessions,
+                avgSessions: agg.daysWithActivity > 0 ? Math.round((agg.sumSessions / agg.daysWithActivity) * 10) / 10 : 0,
+                accounts: agg.peakAccounts,
+                requests: agg.requests,
+                isChronological: false,
+            });
+        }
+    }
+
+    return { peakSessions, peakHourAt, peakAccounts, avgSessions, currentHourSessions, activeHours, bars };
+}
+
+export interface ResolvedOverviewAiTraffic {
+    upBytes: number;
+    downBytes: number;
+    totalBytes: number;
+    measuredBytes: number;
+    estimatedBytes: number;
+    source: 'measured' | 'hybrid' | 'estimated' | 'none';
+}
+
+/** Combine server-measured AI traffic with token-calibrated estimates strictly for unmeasured historical hours. */
+export function resolveOverviewAiTraffic(
+    traffic: { aiUpBytes: number; aiDownBytes: number; aiTotalBytes: number; measuredAiHours: readonly number[] } | null | undefined,
+    records: readonly UsageRecord[],
+): ResolvedOverviewAiTraffic {
+    const measuredUp = traffic?.aiUpBytes ?? 0;
+    const measuredDown = traffic?.aiDownBytes ?? 0;
+    const measuredTotal = traffic?.aiTotalBytes ?? (measuredUp + measuredDown);
+    const measuredHours = new Set(traffic?.measuredAiHours ?? []);
+
+    let estUp = 0;
+    let estDown = 0;
+    for (const r of records) {
+        const absHour = Math.floor(r.occurredAt / 3600_000);
+        if (measuredHours.has(absHour)) continue;
+        const t = r.tokens;
+        const upTokens = r.engine === 'codex'
+            ? (t.input + t.cacheWrite + t.cacheRead * 0.5)
+            : (t.input + t.cacheWrite + t.cacheRead);
+        estUp += Math.round(upTokens * 3.8 + 2048);
+        estDown += Math.round(t.output * 6 + 1024);
+    }
+
+    const estimatedBytes = estUp + estDown;
+    const upBytes = measuredUp + estUp;
+    const downBytes = measuredDown + estDown;
+    const totalBytes = upBytes + downBytes;
+    const source: ResolvedOverviewAiTraffic['source'] = measuredTotal > 0
+        ? (estimatedBytes > 0 ? 'hybrid' : 'measured')
+        : (estimatedBytes > 0 ? 'estimated' : 'none');
+
+    return { upBytes, downBytes, totalBytes, measuredBytes: measuredTotal, estimatedBytes, source };
+}

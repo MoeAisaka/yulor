@@ -4,7 +4,7 @@ import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod
 import { UsageRecordSchema, type UsageRecord } from 'lmc-wire';
 const mocks = vi.hoisted(() => ({
     account: { findUnique: vi.fn(), findMany: vi.fn() },
-    session: { findFirst: vi.fn(), findMany: vi.fn(), groupBy: vi.fn() },
+    session: { findFirst: vi.fn(), findMany: vi.fn(), groupBy: vi.fn(), count: vi.fn() },
     machine: { findFirst: vi.fn() },
     lmcDeviceRun: { findFirst: vi.fn(), findMany: vi.fn() },
     lmcResourcePolicy: { findUnique: vi.fn() },
@@ -352,6 +352,64 @@ describe('usage storage contract', () => {
         expect(mineRes.json().collectedSince).toBe(start);
         expect(mineRes.json().sessionAccounts).toBeUndefined();
         expect(mocks.usageReport.findMany.mock.calls[1][0].where).toMatchObject({ accountId: 'coadmin-1' });
+        await app.close();
+    });
+
+    it('returns live concurrency, active/total sessions, and measured AI traffic from POST /v2/usage/overview-metrics with strict scope gating', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        let currentActorId = 'member-1';
+        app.decorate('authenticate', async (req: any) => { req.userId = currentActorId; });
+        usageAnalyticsRoutes(app as any);
+
+        const now = Date.now();
+        const sameHourTs = Math.floor(now / 3600_000) * 3600_000 + 2_000;
+        const start = sameHourTs - 3600_000;
+        const end = now + 1_000;
+
+        recordSessionActivitySample({ accountId: 'admin-1', sessionId: 's-a1', thinking: true, now });
+        recordSessionActivitySample({ accountId: 'member-1', sessionId: 's-m1', thinking: true, now });
+        recordSessionActivitySample({ accountId: 'member-1', sessionId: 's-m2', thinking: false, now });
+        recordSessionMemorySample({ accountId: 'admin-1', sessionId: 's-a1', rssBytes: 120_000_000, now });
+        recordSessionMemorySample({ accountId: 'member-1', sessionId: 's-m1', rssBytes: 80_000_000, now });
+        recordAccountAiTraffic({ accountId: 'admin-1', provider: 'antigravity', upBytes: 3_000_000, downBytes: 200_000, occurredAt: sameHourTs });
+        recordAccountAiTraffic({ accountId: 'member-1', provider: 'antigravity', upBytes: 1_500_000, downBytes: 100_000, occurredAt: sameHourTs });
+
+        // Regular member blocked from scope='team'
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'member', enabled: true });
+        const denied = await app.inject({ method: 'POST', url: '/v2/usage/overview-metrics', payload: { start, end, scope: 'team' } });
+        expect(denied.statusCode).toBe(403);
+
+        // Regular member succeeds for scope='mine' (strictly isolated)
+        mocks.session.count.mockResolvedValueOnce(12);
+        mocks.session.groupBy.mockResolvedValueOnce([{ accountId: 'member-1', _count: { _all: 3 } }]);
+        const mineRes = await app.inject({ method: 'POST', url: '/v2/usage/overview-metrics', payload: { start, end, scope: 'mine' } });
+        expect(mineRes.statusCode).toBe(200);
+        expect(mineRes.json()).toMatchObject({
+            scope: 'mine',
+            concurrency: { running: 1, activeSessions: 3, totalSessions: 12, onlineSessions: 2 },
+            memory: { liveBytes: 80_000_000 },
+            traffic: { aiUpBytes: 1_500_000, aiDownBytes: 100_000, aiTotalBytes: 1_600_000 },
+        });
+        expect(mocks.session.count.mock.calls[0][0].where).toEqual({ accountId: 'member-1' });
+
+        // Admin succeeds for scope='team' (aggregates both accounts)
+        currentActorId = 'admin-1';
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.account.findMany.mockResolvedValueOnce([{ id: 'admin-1' }, { id: 'member-1' }]);
+        mocks.session.count.mockResolvedValueOnce(48);
+        mocks.session.groupBy.mockResolvedValueOnce([
+            { accountId: 'admin-1', _count: { _all: 5 } },
+            { accountId: 'member-1', _count: { _all: 3 } },
+        ]);
+        const teamRes = await app.inject({ method: 'POST', url: '/v2/usage/overview-metrics', payload: { start, end, scope: 'team' } });
+        expect(teamRes.statusCode).toBe(200);
+        expect(teamRes.json()).toMatchObject({
+            scope: 'team',
+            concurrency: { running: 2, activeSessions: 8, totalSessions: 48, onlineSessions: 3 },
+            memory: { liveBytes: 200_000_000 },
+            traffic: { aiUpBytes: 4_500_000, aiDownBytes: 300_000, aiTotalBytes: 4_800_000 },
+        });
+        expect(teamRes.json().traffic.measuredAiHours).toEqual([Math.floor(sameHourTs / 3600_000)]);
         await app.close();
     });
 });

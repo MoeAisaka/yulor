@@ -702,6 +702,97 @@ export function usageAnalyticsRoutes(app: Fastify) {
         return { users, range: { start, end }, generatedAt: now, truncated };
     });
 
+    // Fast overview snapshot: live running concurrency, active/total sessions, and measured AI traffic in [start, end).
+    // Strictly enforces admin/co_admin gate for scope='team'; regular members are always isolated to request.userId.
+    app.post('/v2/usage/overview-metrics', {
+        preHandler: app.authenticate,
+        schema: {
+            body: z.object({
+                start: z.number().int().positive(),
+                end: z.number().int().positive(),
+                scope: z.enum(['mine', 'team']).optional(),
+            }),
+        },
+    }, async (request, reply) => {
+        const { start, end } = request.body;
+        const scope = request.body.scope ?? 'mine';
+        if (scope === 'team') {
+            const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
+            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+                return reply.code(403).send({ error: '需要管理员或协管员权限' });
+            }
+        }
+        if (end <= start || end - start > 32 * 86400_000) {
+            return reply.code(400).send({ error: 'Invalid time range' });
+        }
+
+        const now = Date.now();
+        const sessionWhere = scope === 'team' ? {} : { accountId: request.userId };
+        const [accounts, totalSessions, activeGroups] = await Promise.all([
+            scope === 'team'
+                ? db.account.findMany({ select: { id: true }, take: 500 })
+                : Promise.resolve([{ id: request.userId }]),
+            db.session.count({ where: sessionWhere }),
+            db.session.groupBy({
+                by: ['accountId'],
+                where: { ...sessionWhere, active: true },
+                _count: { _all: true },
+            }),
+        ]);
+
+        const activeDbByAccount = new Map<string, number>();
+        for (const row of activeGroups) {
+            activeDbByAccount.set(row.accountId, row._count._all);
+        }
+
+        let running = 0;
+        let activeSessions = 0;
+        let onlineSessions = 0;
+        let liveMemoryBytes = 0;
+        let aiUpBytes = 0;
+        let aiDownBytes = 0;
+        let syncBytes = 0;
+        const measuredAiHoursSet = new Set<number>();
+
+        for (const acc of accounts) {
+            const telemetry = getUserTelemetrySnapshot(acc.id, now);
+            const traffic = queryAccountTrafficRange(acc.id, start, end);
+            const dbActive = activeDbByAccount.get(acc.id) ?? 0;
+            running += telemetry.runningConcurrency;
+            activeSessions += Math.max(dbActive, telemetry.onlineSessionCount, telemetry.activeSessionCount);
+            onlineSessions += telemetry.onlineSessionCount;
+            liveMemoryBytes += telemetry.liveMemoryBytes;
+            aiUpBytes += traffic.aiUpBytes;
+            aiDownBytes += traffic.aiDownBytes;
+            syncBytes += traffic.syncRxBytes + traffic.syncTxBytes;
+            for (const h of traffic.measuredAiHours) {
+                measuredAiHoursSet.add(h);
+            }
+        }
+
+        return {
+            scope,
+            range: { start, end },
+            concurrency: {
+                running,
+                activeSessions,
+                totalSessions,
+                onlineSessions,
+            },
+            memory: {
+                liveBytes: liveMemoryBytes,
+            },
+            traffic: {
+                aiUpBytes,
+                aiDownBytes,
+                aiTotalBytes: aiUpBytes + aiDownBytes,
+                syncBytes,
+                measuredAiHours: Array.from(measuredAiHoursSet).sort((a, b) => a - b),
+            },
+            generatedAt: now,
+        };
+    });
+
     // Self-scoped 72-hour resource snapshot for the authenticated account (strictly request.userId; zero cross-account visibility).
     app.get('/v2/usage/me-resource-card', {
         preHandler: app.authenticate,

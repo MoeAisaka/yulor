@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { UsageDashboard, type UsageDashboardTab } from '@/components/usage/UsageDashboard';
 import { TeamUserAnalyticsSection } from '@/components/usage/TeamUserAnalyticsSection';
 import { useUsageAnalytics, type UsageQueryScope } from '@/sync/useUsageAnalytics';
+import { fetchUsageOverviewMetrics, type UsageOverviewMetricsResponse } from '@/sync/apiUsage';
 import { usageRange, type UsagePeriod } from '@/sync/usageAnalytics';
 import { useAllMachines, useAllSessions } from '@/sync/storage';
 import { getSessionName } from '@/utils/sessionUtils';
@@ -81,10 +82,25 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         () => usageRange(period, data.now, period === 'month' ? monthOffset : 0),
         [period, data.now, monthOffset],
     );
+    const [overviewMetrics, setOverviewMetrics] = React.useState<UsageOverviewMetricsResponse | null>(null);
+    React.useEffect(() => {
+        let alive = true;
+        void fetchUsageOverviewMetrics(teamRange.start, teamRange.end, effectiveScope)
+            .then((res) => {
+                if (alive) setOverviewMetrics(res);
+            })
+            .catch(() => {
+                // Keep previous snapshot cleanly on transient errors or older servers.
+            });
+        return () => {
+            alive = false;
+        };
+    }, [teamRange.start, teamRange.end, effectiveScope, data.updatedAt]);
     return <UsageDashboard {...data} period={period} onPeriod={setPeriod} onRefresh={data.refresh}
         activeTab={activeTab} onActiveTab={setActiveTab}
         viewScope={currentAccount.canViewTeamUsage ? effectiveScope : undefined}
         onViewScope={currentAccount.canViewTeamUsage ? handleViewScope : undefined}
+        overviewMetrics={overviewMetrics?.scope === effectiveScope ? overviewMetrics : null}
         monthOffset={monthOffset} onMonth={setMonthOffset} quotaSnapshot={showQuota ? quota.snapshot : null}
         sessionNames={sessionNames}
         sessionOwners={sessionOwners}

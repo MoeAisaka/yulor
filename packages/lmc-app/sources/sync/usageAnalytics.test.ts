@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
-import { compactTokens, fiveHourUsageRange, summarizeUsage, usageCalendar, usageQueryRange, usageRange } from './usageAnalytics';
+import { compactTokens, computeHourlyConcurrency, fiveHourUsageRange, resolveOverviewAiTraffic, summarizeUsage, usageCalendar, usageQueryRange, usageRange } from './usageAnalytics';
 import { usageTotal, type AccountQuotaSnapshot, type UsageRecord } from 'lmc-wire';
 const now = new Date(2026, 9, 5, 12).getTime();
 const make = (overrides: Partial<UsageRecord> = {}): UsageRecord => ({ key: 'u2:claude:one', sessionId: 's1', machineId: 'm1', engine: 'claude', model: 'model', occurredAt: now - 60_000, tokens: { input: 10, output: 20, cacheRead: 60, cacheWrite: 10 }, ...overrides });
@@ -154,5 +154,77 @@ describe('compactTokens unit formatting', () => {
         expect(compactTokens(1_500, 'de')).toBe('1.5K');
         expect(compactTokens(1_500, 'es')).toBe('1.5K');
         expect(compactTokens(1_500, 'ru')).toBe('1.5K');
+    });
+
+    it('computes hourly concurrency peak, average, and chronological bars for today vs 24h profile for multi-day', () => {
+        const baseDay = new Date(2026, 11, 8, 0, 0, 0, 0).getTime();
+        const h10 = baseDay + 10 * 3600_000;
+        const h16 = baseDay + 16 * 3600_000;
+        const now = h16 + 1800_000;
+        const mk = (id: string, sid: string, at: number): UsageRecord => ({
+            key: `u2:agy:${id}`,
+            sessionId: sid,
+            machineId: 'm1',
+            engine: 'agy',
+            model: 'gemini-4-neon-high',
+            occurredAt: at,
+            tokens: { input: 1000, output: 100, cacheRead: 9000, cacheWrite: 0 },
+        });
+        const recs = [
+            mk('1', 's1', h10 + 1000),
+            mk('2', 's2', h10 + 2000),
+            mk('3', 's1', h16 + 1000),
+            mk('4', 's2', h16 + 2000),
+            mk('5', 's3', h16 + 3000),
+            mk('6', 's3', h16 + 4000), // duplicate session in same hour -> still 3 concurrent sessions
+        ];
+        const today = computeHourlyConcurrency(
+            recs,
+            'today',
+            now,
+            { start: baseDay, end: now + 1 },
+            { s1: 'u1', s2: 'u2', s3: 'u2' },
+        );
+        expect(today.peakSessions).toBe(3);
+        expect(today.peakHourAt).toBe(h16);
+        expect(today.peakAccounts).toBe(2);
+        expect(today.avgSessions).toBe(2.5);
+        expect(today.currentHourSessions).toBe(3);
+        expect(today.activeHours).toBe(2);
+        expect(today.bars.length).toBe(17); // 00:00 .. 16:00 inclusive
+        expect(today.bars[16]).toMatchObject({ hourOfDay: 16, sessions: 3, accounts: 2, requests: 4, isChronological: true });
+
+        const week = computeHourlyConcurrency(
+            recs,
+            '7days',
+            now,
+            { start: baseDay - 6 * 86400_000, end: now + 1 },
+        );
+        expect(week.bars).toHaveLength(24);
+        expect(week.bars[16]).toMatchObject({ hourOfDay: 16, sessions: 3, isChronological: false });
+    });
+
+    it('merges measured AI traffic with historical estimates only for unmeasured hours', () => {
+        const h1 = Math.floor(Date.now() / 3600_000) * 3600_000;
+        const h0 = h1 - 3600_000;
+        const recs: UsageRecord[] = [
+            { key: 'u2:agy:a', sessionId: 's1', machineId: 'm1', engine: 'agy', model: 'm', occurredAt: h1 + 500, tokens: { input: 100_000, output: 10_000, cacheRead: 900_000, cacheWrite: 0 } },
+            { key: 'u2:agy:b', sessionId: 's1', machineId: 'm1', engine: 'agy', model: 'm', occurredAt: h0 + 500, tokens: { input: 100_000, output: 10_000, cacheRead: 900_000, cacheWrite: 0 } },
+        ];
+        // Both hours measured -> purely measured, no double counting
+        const measuredOnly = resolveOverviewAiTraffic(
+            { aiUpBytes: 5_000_000, aiDownBytes: 500_000, aiTotalBytes: 5_500_000, measuredAiHours: [Math.floor(h1 / 3600_000), Math.floor(h0 / 3600_000)] },
+            recs,
+        );
+        expect(measuredOnly).toMatchObject({ totalBytes: 5_500_000, measuredBytes: 5_500_000, estimatedBytes: 0, source: 'measured' });
+
+        // Only h1 measured -> h0 estimated and combined as hybrid
+        const hybrid = resolveOverviewAiTraffic(
+            { aiUpBytes: 5_000_000, aiDownBytes: 500_000, aiTotalBytes: 5_500_000, measuredAiHours: [Math.floor(h1 / 3600_000)] },
+            recs,
+        );
+        expect(hybrid.source).toBe('hybrid');
+        expect(hybrid.estimatedBytes).toBeGreaterThan(3_800_000);
+        expect(hybrid.totalBytes).toBe(5_500_000 + hybrid.estimatedBytes);
     });
 });
