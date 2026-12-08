@@ -500,6 +500,7 @@ describe('MarketplacePane', () => {
             .join('\n');
         expect(allText).toContain('刷新会话配置');
         expect(allText).toContain('会话右上角 ··· → 刷新会话配置');
+        expect(allText).not.toContain('修改后点击会话右上角 ··· → 刷新会话配置 即可生效');
         expect(allText).not.toContain('原地刷新');
         expect(allText).not.toContain('新会话自动挂载');
         expect(allText).not.toContain('新会话自动生效');

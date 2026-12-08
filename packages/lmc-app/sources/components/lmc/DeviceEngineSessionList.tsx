@@ -344,7 +344,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     const secondLine = meta && (meta.device || meta.engine || (meta.extras && meta.extras.length) || meta.toggle);
     const hasNestedToggle = Platform.OS === 'web' && !!meta?.toggle;
     return (
-        <View {...outerProps} style={{ width: '100%', minWidth: 0 }}>
+        <View {...outerProps} style={{ width: '100%', minWidth: 0, paddingVertical: 2 }}>
             <Pressable
                 {...(Platform.OS === 'web' && selected ? { dataSet: { lmcTourAnchor: 'active-session-row' } } : {})}
                 accessibilityRole="button"

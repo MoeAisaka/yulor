@@ -4,15 +4,19 @@ import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from './lanSshSc
 describe('buildLanSshSetupScript', () => {
     const sampleKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyBlob1234567890 yulor-alice';
 
-    it('builds Windows PowerShell script supporting both admin and standard authorized_keys with locale-safe icacls SIDs', () => {
+    it('builds Windows PowerShell script supporting missing sshd WSUS/winget fallback, admin/standard keys, and locale-safe icacls SIDs', () => {
         const script = buildLanSshSetupScript(sampleKey, 'windows');
         expect(script).toContain('OpenSSH.Server~~~~0.0.1.0');
+        expect(script).toContain('Microsoft.OpenSSH.Beta');
+        expect(script).toContain('Win32-OpenSSH/releases');
         expect(script).toContain('administrators_authorized_keys');
         expect(script).toContain('icacls.exe');
         expect(script).toContain('*S-1-5-32-544:F');
         expect(script).toContain('*S-1-5-18:F');
         expect(script).toContain(sampleKey);
         expect(script).toContain('$env:USERNAME');
+        // Keep encoded CMD one-liner well inside Windows cmd.exe 8191-char limit
+        expect(buildLanSshWindowsCmdCommand(sampleKey).length).toBeLessThan(7000);
     });
 
     it('wraps Windows script into a CMD/PowerShell-safe single-line EncodedCommand', () => {

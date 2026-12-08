@@ -328,7 +328,7 @@ export function SortableSessionRows<T extends {id:string}>({groupId,sessions,ren
                 style={{'--sort-hover':theme.colors.surfaceHighest,display:'flex',alignItems:'stretch',position:'relative',userSelect:'none',WebkitUserSelect:'none',WebkitTouchCallout:'none',pointerEvents:selected&&drag?.phase==='drag'?'none':undefined,zIndex:selected?2:0,transform:`translateY(${shift}px)`,transition:!drag||(selected&&drag.phase==='drag')?'box-shadow 150ms ease':'transform 180ms cubic-bezier(.2,.8,.2,1), box-shadow 180ms ease',} as React.CSSProperties}>
                 {/* The lifted-row card is inset to the row's own left edge, so it
                     never reaches back over the group's guide line. */}
-                {(selected||held===session.id)&&<div aria-hidden="true" style={{position:'absolute',left:highlightInset,right:0,top:0,bottom:0,borderRadius:12,background:theme.colors.surface,boxShadow:'0 8px 24px #0002, 0 0 0 1px #0060F040',pointerEvents:'none'}}/>}
+                {(selected||held===session.id)&&<div aria-hidden="true" style={{position:'absolute',left:highlightInset,right:0,top:2,bottom:2,borderRadius:12,background:theme.colors.surface,boxShadow:'0 8px 24px #0002, 0 0 0 1px #0060F040',pointerEvents:'none'}}/>}
                 <div style={{flex:1,minWidth:0,position:'relative'}}>{renderRow(session,index)}</div>
             </div>;
         })}

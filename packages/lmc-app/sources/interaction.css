@@ -266,16 +266,16 @@ html[data-lmc-motion="gentle"] [data-yulor-popover="true"][data-state="closing"]
     position: absolute;
     inset: -1px;
     border-radius: 999px;
-    border: 1.5px solid rgba(229, 72, 77, 0.52);
+    border: 1.5px solid rgba(200, 68, 72, 0.42);
     pointer-events: none;
     animation: yulor-stop-halo 2.1s cubic-bezier(.16, .8, .3, 1) infinite;
 }
 html.dark [data-yulor-stop-pulse="true"]::before {
-    border-color: rgba(255, 85, 78, 0.68);
+    border-color: rgba(184, 68, 72, 0.48);
 }
 @media (prefers-color-scheme: dark) {
     html:not(.light) [data-yulor-stop-pulse="true"]::before {
-        border-color: rgba(255, 85, 78, 0.68);
+        border-color: rgba(184, 68, 72, 0.48);
     }
 }
 @keyframes yulor-stop-halo {

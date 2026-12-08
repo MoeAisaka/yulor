@@ -1383,23 +1383,35 @@ export function buildLanSshSetupScript(publicKey: string, targetOs: 'windows' | 
     if (targetOs === 'windows') {
         return [
             `$pubKey = '${safeKey}'`,
-            'if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {',
-            '  Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0',
-            '}',
-            'Start-Service sshd',
-            'Set-Service -Name sshd -StartupType Automatic',
-            "if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {",
-            "  New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null",
-            '}',
             '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
-            '$keyFile = if ($isAdmin) { "$env:ProgramData\\ssh\\administrators_authorized_keys" } else { "$env:USERPROFILE\\.ssh\\authorized_keys" }',
-            'New-Item -ItemType Directory -Force -Path (Split-Path $keyFile) | Out-Null',
-            'if (-not (Test-Path $keyFile) -or -not ((Get-Content $keyFile -Raw -ErrorAction SilentlyContinue) -like "*$pubKey*")) {',
-            '  Add-Content -Path $keyFile -Value $pubKey -Encoding ascii',
+            '$s = Get-Service sshd -EA 0',
+            "if (-not $isAdmin -and (-not $s -or $s.Status -ne 'Running')) { Write-Host '[!] Run PowerShell as Administrator and retry.' -ForegroundColor Red; return }",
+            'if (-not $s) {',
+            '  try { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 -EA Stop | Out-Null } catch { Write-Host ("Add-WindowsCapability failed: " + $_.Exception.Message) -ForegroundColor Yellow }',
+            '  $s = Get-Service sshd -EA 0',
+            '}',
+            'if (-not $s) {',
+            "  $inst = 'C:\\Program Files\\OpenSSH\\install-sshd.ps1'",
+            '  if (Test-Path $inst) { & $inst } elseif (Get-Command winget -EA 0) {',
+            '    winget install --id Microsoft.OpenSSH.Beta -e --accept-source-agreements --accept-package-agreements',
+            '    if (Test-Path $inst) { & $inst }',
+            '  }',
+            '  $s = Get-Service sshd -EA 0',
+            '}',
+            'if (-not $s) {',
+            "  Write-Host '[!] sshd not installed (Windows Update/WSUS blocked or offline).' -ForegroundColor Red",
+            "  Write-Host 'Fix 1: Settings -> System -> Optional features -> Add OpenSSH Server, then re-run.' -ForegroundColor Yellow",
+            "  Write-Host 'Fix 2: Install OpenSSH-Win64-*.msi from https://github.com/PowerShell/Win32-OpenSSH/releases, then re-run.' -ForegroundColor Yellow",
+            '  return',
             '}',
             'if ($isAdmin) {',
-            '  icacls.exe $keyFile /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null',
+            '  Start-Service sshd; Set-Service -Name sshd -StartupType Automatic',
+            "  if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -EA 0)) { New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null }",
             '}',
+            '$f = if ($isAdmin) { "$env:ProgramData\\ssh\\administrators_authorized_keys" } else { "$env:USERPROFILE\\.ssh\\authorized_keys" }',
+            'New-Item -ItemType Directory -Force -Path (Split-Path $f) | Out-Null',
+            'if (-not (Test-Path $f) -or -not ((Get-Content $f -Raw -EA 0) -like "*$pubKey*")) { Add-Content -Path $f -Value $pubKey -Encoding ascii }',
+            'if ($isAdmin) { icacls.exe $f /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" | Out-Null }',
             "$ips = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.InterfaceAlias -notlike '*Loopback*' } | Select-Object -ExpandProperty IPAddress) -join ', '",
             'Write-Host "`nDone! Username: $env:USERNAME | LAN IP(s): $ips" -ForegroundColor Green',
         ].join('\n');
@@ -1486,7 +1498,7 @@ export async function runManageLanSsh(
                 }
                 const devices = Array.isArray(status?.devices) ? status.devices : [];
                 const instructions = targetOs === 'windows'
-                    ? 'Ask the user to open PowerShell as Administrator on their Windows computer, paste and run this command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion") for native file/preview/desktop control.'
+                    ? 'Ask the user to open PowerShell as Administrator on their Windows computer, paste and run this command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). The script automatically checks admin privileges, installs OpenSSH Server via Add-WindowsCapability with winget (Microsoft.OpenSSH.Beta) fallback if WSUS/Windows Update blocks optional features, and prints exact GUI Optional Features / Win32-OpenSSH MSI steps if sshd cannot be installed offline. After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion") for native file/preview/desktop control.'
                     : targetOs === 'macos'
                         ? 'Ask the user to enable System Settings -> General -> Sharing -> Remote Login on their Mac, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").'
                         : 'Ask the user to ensure openssh-server is running on their Linux computer, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").';

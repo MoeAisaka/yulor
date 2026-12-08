@@ -788,11 +788,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Text>
                         </Pressable>
                     </View>
-                ) : (
+                ) : !showRefreshCurrentBanner ? (
                     <Text style={{ fontSize: 12, color: colors.tertiary, ...Typography.default() }}>
                         {zh ? '修改后点击会话右上角 ··· → 刷新会话配置 即可生效' : 'Apply changes via session ··· → Refresh session configuration'}
                     </Text>
-                )}
+                ) : null}
             </View>
 
             <ScrollView

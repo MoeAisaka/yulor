@@ -1221,8 +1221,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                 icon="warning-outline"
                                                 message={
                                                     zh
-                                                        ? '请使用「管理员 PowerShell」粘贴多行脚本（不要直接粘贴到 CMD）；若使用管理员 CMD，请点击「CMD 通用命令」。'
-                                                        : 'Paste the multi-line script into Administrator PowerShell (not CMD). For Admin CMD, copy the "CMD one-liner" button.'
+                                                        ? '请使用「管理员 PowerShell」粘贴脚本（使用管理员 CMD 请点下方「复制 CMD 通用命令」）。脚本会自动安装 OpenSSH 服务器（若企业策略屏蔽 Windows 更新会自动尝试 winget 降级）；若仍提示未安装 sshd，请前往 Windows 设置 → 系统 → 可选功能安装「OpenSSH 服务器」或安装 Win32-OpenSSH MSI 后重试。'
+                                                        : 'Paste into Administrator PowerShell (or copy "CMD one-liner" for Admin CMD). Auto-installs OpenSSH Server with winget fallback when Windows Update/WSUS is blocked; if sshd is still unavailable offline, install OpenSSH Server via Optional Features or Win32-OpenSSH MSI and re-run.'
                                                 }
                                             />
                                         )}

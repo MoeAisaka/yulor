@@ -250,6 +250,8 @@ describe('Yulor Agent MCP tools', () => {
         expect(setupWin.isError).toBe(false);
         const winData = JSON.parse(setupWin.text);
         expect(winData.command).toContain('administrators_authorized_keys');
+        expect(winData.command).toContain('Microsoft.OpenSSH.Beta');
+        expect(winData.command).toContain('*S-1-5-32-544:F');
         expect(winData.command).toContain('ssh-ed25519 AAAAC3Nza');
 
         const saved = await runManageLanSsh(memberPort, {

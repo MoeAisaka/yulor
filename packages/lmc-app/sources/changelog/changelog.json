@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.23 — 设备用途自定义（个人机 / 工作机 / 共用）、成员 SSH 跨机通用自动同步与设置中心视觉重塑",
+  "latestTitle": "Yulor 2.2.24 — Windows SSH 引导补齐无 sshd / WSUS 降级兜底、能力市场去重、中断按钮柔和暗红与侧边栏列表行距防粘连",
   "entries": [
+    {
+      "title": "Yulor 2.2.24 — Windows SSH 引导补齐无 sshd / WSUS 降级兜底、能力市场去重、中断按钮柔和暗红与侧边栏列表行距防粘连",
+      "summary": "2026-12-08 · 加固 Windows 局域网免密 SSH 一键配置脚本（解决企业 WSUS / 禁用 Windows 更新导致 `Add-WindowsCapability` 未装上 `sshd` 进而报错的问题，新增 `winget` 降级与可选功能/离线 MSI 明确指引并同步至 Agent `1.2.221`）；消除能力市场顶部横幅与已启用栏重复的刷新文案；将中断红色按钮柔和暗化对齐额度卡片红系；增大侧边栏会话列表行距消除相邻点击/选中态图层粘结。",
+      "markdown": "- **Windows SSH 引导加固（Web + Agent `1.2.221`）**：在 `buildLanSshSetupScript` 与 `manage_lan_ssh(get_setup_command)` 的 Windows PowerShell 脚本中补齐 `sshd` 服务存在性校验与多级兜底——当 `Add-WindowsCapability` 因企业 WSUS 策略或关闭 Windows 更新失败时，自动检查本地 `install-sshd.ps1` 或通过 `winget install Microsoft.OpenSSH.Beta` 降级安装；若离线仍无法自动安装则清晰提示 Windows「可选功能」或官方 Win32-OpenSSH MSI 安装步骤并提前退出，不再直接抛出 `Start-Service` / `Set-Service` 找不到 `sshd` 的红字报错；同步统一 CLI 侧 `icacls.exe` 使用中英文系统通用的 SID（`*S-1-5-32-544:F` / `*S-1-5-18:F`）。\n- **能力市场移除重复刷新提示**：当顶部「配置已更新 · 刷新会话配置」提醒横幅展示时，自动隐藏紧邻下方「已启用」行右侧的重复文案，避免上下并排重复。\n- **中断按钮改为柔和暗红**：对齐额度卡片的克制红系（深色 `#B84448`、浅色 `#C84448` 并同步柔化脉冲光环），彻底消除深色模式下 `#FF453A` 刺眼荧光感。\n- **侧边栏会话列表拉大行距防粘连**：为会话行外层增加 `4px` 纵向间距（同步校准拖拽浮卡内缩），避免相邻选中态与悬停态圆角背景边贴边视觉粘结。"
+    },
     {
       "title": "Yulor 2.2.23 — 设备用途自定义（个人机 / 工作机 / 共用）、成员 SSH 跨机通用自动同步与设置中心视觉重塑",
       "summary": "2026-12-08 · 新增宿主机用途自定义标签（个人机 / 工作机 / 共用），设为工作机或共用的宿主机支持成员分配且自动跨机同步成员的账号级通用 SSH 密钥与个人电脑/增强组件绑定（换机零重配）；同步引入统一设置设计原语全面重构设置中心与核心弹窗视觉，消除杂乱拼接感与硬编码蓝底色（Agent 1.2.220）。",
