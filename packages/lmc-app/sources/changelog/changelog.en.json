@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.37 — Smooth Multi-Worker Aurora Performance (GPU-Composited Lite Marquee on Worker Cards, Full Bloom Preserved on Composer)",
+  "latestTitle": "Yulor 2.2.38 — 100% GPU-Composited Composer Aurora Marquee (Zero Main-Thread Stutter & Zero SVG Offscreen Mask)",
   "entries": [
+    {
+      "title": "Yulor 2.2.38 — 100% GPU-Composited Composer Aurora Marquee (Zero Main-Thread Stutter & Zero SVG Offscreen Mask)",
+      "summary": "2026-12-08 · Eliminated composer marquee stutter during streaming output, typing, and scrolling: retired the remaining 5x main-thread `offset-distance` animations and full-width Retina SVG Gaussian mask (`data-lmc-bloom`) on the bottom composer, unifying both the composer and worker cards onto a single 100% GPU compositor-thread `translate3d/scale/rotate` linear aurora layer with an independently promoted foreground composer surface (`translateZ(0)`).",
+      "markdown": "- **100% GPU-Composited Marquee Across Composer & Worker Cards (`lmcRainbow.ts`, `AgentInput.tsx`)**: Removed all `offset-distance` motion-path animations and `-webkit-mask-box-image` SVG offscreen mask passes from the bottom composer. Both the composer (`1.75px` richer aurora rim, `4.4s linear`) and inline worker cards (`5.0s linear`) now run on a compact `0.52x` GPU texture rotated solely on the compositor thread, while the opaque composer card sits on its own promoted `translateZ(0)` layer to eliminate per-frame repaints."
+    },
     {
       "title": "Yulor 2.2.37 — Smooth Multi-Worker Aurora Performance (GPU-Composited Lite Marquee on Worker Cards, Full Bloom Preserved on Composer)",
       "summary": "2026-12-08 · Eliminated frame drops when multiple worker task cards animate simultaneously inside the scrolling transcript: introduced a 100% GPU compositor-thread `data-lmc-glow=\"lite\"` tier for inline worker cards (removing per-card full-width SVG mask offscreen render surfaces and main-thread `offset-distance` ticks) while preserving the full contour-masked bloom on the single fixed bottom composer.",

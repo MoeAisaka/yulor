@@ -13,21 +13,24 @@ const legacyBlurIdleConst = ['WINDOW_BLUR', 'IDLE_MS'].join('_');
 const legacyWebHiddenHelper = ['isWebDocument', 'Hidden'].join('');
 
 describe('Web GPU / CPU performance guards without background/blur freeze', () => {
-    it('keeps composer working rainbow perimeter-tracking, contour-masked bloom blur-free, uncapped on wide displays, and never paused on blur/hide', () => {
+    it('keeps composer and worker working marquees 100% GPU-composited without offset-distance, SVG masks, blur, or blur/hide freeze', () => {
         const rainbowCss = stripComments(src('utils/lmcRainbow.ts'));
         expect(rainbowCss).not.toContain('100vmax');
         expect(rainbowCss).not.toContain('min(1024px');
         expect(rainbowCss).not.toMatch(/filter:\s*blur\(/);
         expect(rainbowCss).not.toContain('box-shadow');
-        expect(rainbowCss).toContain('offset-path: inset(12px round 20px)');
-        expect(rainbowCss).toContain('offset-path: inset(0 round 21.5px)');
-        expect(rainbowCss).toContain('offset-rotate: 0deg');
-        expect(rainbowCss).toContain('circle closest-side');
-        expect(rainbowCss).toContain('-webkit-mask-box-image-slice: 36 fill');
-        expect(rainbowCss).toContain('@keyframes lmc-rainbow-orbit');
-        expect(rainbowCss).toContain('@keyframes lmc-rainbow-breathe');
-        expect(rainbowCss).toContain('data-lmc-bloom="true"');
+        expect(rainbowCss).not.toContain('offset-path');
+        expect(rainbowCss).not.toContain('offset-distance');
+        expect(rainbowCss).not.toContain('-webkit-mask-box-image');
+        expect(rainbowCss).not.toContain('mask-border');
+        expect(rainbowCss).not.toContain('feGaussianBlur');
+        expect(rainbowCss).toContain('@keyframes lmc-rainbow-spin-lite');
+        expect(rainbowCss).toContain('translate3d(-50%, -50%, 0) scale(2.8)');
+        expect(rainbowCss).toContain('will-change: transform;');
+        expect(rainbowCss).toContain('[data-lmc-glow="true"]');
+        expect(rainbowCss).toContain('[data-lmc-glow="lite"]');
         expect(rainbowCss).toContain('data-lmc-motion="off"');
+        expect(rainbowCss).toContain('prefers-reduced-motion: reduce');
         expect(rainbowCss).not.toContain(legacyPageHiddenAttr);
         expect(rainbowCss).not.toContain(legacyWindowIdleAttr);
         expect(rainbowCss).not.toContain('animation-play-state: paused');
@@ -35,16 +38,16 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         const agentInput = src('components/AgentInput.tsx');
         const rainbowMounts = agentInput.match(/lmcRainbow:\s*'true'/g) ?? [];
         expect(rainbowMounts.length).toBe(1);
-        expect(agentInput).toContain("lmcBloom: 'true'");
-        expect(agentInput).toContain('left: 4, right: 4, top: -12, bottom: -12');
+        expect(agentInput).not.toContain("lmcBloom: 'true'");
+        expect(agentInput).toContain("lmcGlow: 'true'");
+        expect(agentInput).toContain("overflow: 'clip' as any");
+        expect(agentInput).toContain("transform: 'translateZ(0)'");
 
-        // Keep orbiting glow/bloom orbs strictly clipped and painted inside their bounds, and
+        // Keep glow layers strictly clipped and painted inside their bounds, and
         // ensure non-scrolling chat/worker/checklist wrappers use overflow: clip on Web so
         // dragging/swiping in blank space can never scroll a card out of its own box.
         expect(rainbowCss).toContain('overflow: clip;');
         expect(rainbowCss).toContain('contain: layout paint;');
-        expect(rainbowCss).toContain('[data-lmc-glow="lite"]');
-        expect(rainbowCss).toContain('@keyframes lmc-rainbow-spin-lite');
         const orchCards = src('components/lmc/OrchestrationCards.tsx');
         expect(orchCards).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
         expect(orchCards).toContain("lmcGlow: 'lite'");
