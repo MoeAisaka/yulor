@@ -1,7 +1,7 @@
 import React from 'react';
 import { Platform } from 'react-native';
 import { useRouter } from 'expo-router';
-import { UsageDashboard } from '@/components/usage/UsageDashboard';
+import { UsageDashboard, type UsageDashboardTab } from '@/components/usage/UsageDashboard';
 import { TeamUserAnalyticsSection } from '@/components/usage/TeamUserAnalyticsSection';
 import { useUsageAnalytics, type UsageQueryScope } from '@/sync/useUsageAnalytics';
 import { usageRange, type UsagePeriod } from '@/sync/usageAnalytics';
@@ -32,6 +32,7 @@ function readInitialUsageScope(): UsageQueryScope {
 export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => void; renderQuota?: (quota: ReturnType<typeof useAccountQuota>) => React.ReactNode } = {}) {
     const [period, setPeriod] = React.useState<UsagePeriod>('today');
     const [monthOffset, setMonthOffset] = React.useState(0);
+    const [activeTab, setActiveTab] = React.useState<UsageDashboardTab>('overview');
     const [preferredScope, setPreferredScope] = React.useState<UsageQueryScope>(readInitialUsageScope);
     const currentAccount = useCurrentLmcAccount();
     const sharingOverview = useAdminSharingOverview(0);
@@ -46,6 +47,10 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
             }
         }
     }, []);
+    const handleSwitchToTeamOverview = React.useCallback(() => {
+        handleViewScope('team');
+        setActiveTab('overview');
+    }, [handleViewScope]);
     const data = useUsageAnalytics(period, period === 'month' ? monthOffset : 0, effectiveScope);
     const sessions = useAllSessions(), machines = useAllMachines({ includeOffline: true });
     const roles = React.useMemo(() => usageSessionRoles(sessions), [sessions]);
@@ -77,6 +82,7 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         [period, data.now, monthOffset],
     );
     return <UsageDashboard {...data} period={period} onPeriod={setPeriod} onRefresh={data.refresh}
+        activeTab={activeTab} onActiveTab={setActiveTab}
         viewScope={currentAccount.canViewTeamUsage ? effectiveScope : undefined}
         onViewScope={currentAccount.canViewTeamUsage ? handleViewScope : undefined}
         monthOffset={monthOffset} onMonth={setMonthOffset} quotaSnapshot={showQuota ? quota.snapshot : null}
@@ -85,8 +91,15 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         ownedSessionIds={ownedSessionIds}
         sessionRoles={roles}
         machineNames={Object.fromEntries(machines.map(m => [m.id, machineDisplayName(m, m.id.slice(-6))]))}
-        aiTraffic={showQuota ? machines.map(m => ({ id: m.id, name: machineDisplayName(m, m.id.slice(-6)), traffic: aiTrafficOf(m) })) : []}
-        teamBreakdown={currentAccount.canViewTeamUsage ? <TeamUserAnalyticsSection range={teamRange} refreshTick={data.updatedAt ?? 0} /> : undefined}
+        aiTraffic={showQuota ? machines.map(m => ({ id: m.id, name: machineDisplayName(m, m.id.slice(-6)), traffic: aiTrafficOf(m) })) : undefined}
+        teamBreakdown={currentAccount.canViewTeamUsage ? (
+            <TeamUserAnalyticsSection
+                range={teamRange}
+                refreshTick={data.updatedAt ?? 0}
+                viewScope={effectiveScope}
+                onSwitchToTeamOverview={handleSwitchToTeamOverview}
+            />
+        ) : undefined}
         onSession={id => {
             if (!ownedSessionIds.has(id)) return;
             onClose?.();

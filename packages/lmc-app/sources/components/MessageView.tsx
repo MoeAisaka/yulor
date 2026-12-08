@@ -13,6 +13,7 @@ import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@/s
 import { Metadata } from "@/sync/storageTypes";
 import { ToolView } from "./tools/ToolView";
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
+import { isAbortedByUserEventMessage } from '@/utils/stoppedByUserNotice';
 import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
 import { useSetting } from '@/sync/storage';
@@ -476,9 +477,12 @@ function AgentEventBlock(props: {
     );
   }
   if (props.event.type === 'message') {
+    const text = isAbortedByUserEventMessage(props.event.message)
+      ? t('message.stoppedByUser')
+      : props.event.message;
     return (
       <View style={styles.agentEventContainer}>
-        <Text style={styles.agentEventText}>{props.event.message}</Text>
+        <Text style={styles.agentEventText}>{text}</Text>
       </View>
     );
   }

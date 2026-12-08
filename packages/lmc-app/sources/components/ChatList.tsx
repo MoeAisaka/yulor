@@ -32,6 +32,7 @@ import { ChatSearchBar } from './lmc/ChatSearchBar';
 import { buildHubWorkerCardIndex, HubWorkerCardIndexProvider } from './lmc/hubWorkerCardIndex';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
 import { findMatchingDisplayItemIndices } from '@/utils/lmc/chatSearch';
+import { shouldShowStoppedByUserFooter } from '@/utils/stoppedByUserNotice';
 
 const SCROLL_THRESHOLD = 300;
 const DOCK_DETAILS_SHOW_OFFSET = 16;
@@ -102,7 +103,7 @@ const ListHeader = React.memo((props: { isLoadingOlder: boolean; topContentInset
     );
 });
 
-const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?: boolean }) => {
+const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?: boolean; stoppedByUser?: boolean }) => {
     const session = useSession(props.sessionId)!;
     const { theme } = useUnistyles();
     const chatWidth = useChatMaxWidth();
@@ -137,7 +138,10 @@ const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?
                     ))}
                 </View>
             )}
-            <ChatFooter controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)} />
+            <ChatFooter
+                controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)}
+                stoppedByUser={props.stoppedByUser}
+            />
         </View>
     )
 });
@@ -695,6 +699,11 @@ const ChatListInternal = React.memo((props: {
                             && !hasPendingPermission
                             && (displayItems.length === 0 || (displayItems[0]?.type === 'message' && displayItems[0].message.kind === 'user-text')),
                         )}
+                        stoppedByUser={shouldShowStoppedByUserFooter({
+                            isCurrentTurnRunning,
+                            turnLifecycle: session?.turnLifecycle,
+                            latestItem: displayItems[0],
+                        })}
                     />
                 )}
                 ListFooterComponent={(

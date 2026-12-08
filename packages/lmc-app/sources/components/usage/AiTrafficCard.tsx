@@ -8,7 +8,9 @@ import { formatTraffic, providerSum, summarizeAiTraffic, trafficSum, type AiTraf
 import { t } from '@/text';
 
 export type AiTrafficMachine = { id: string; name: string; traffic: AiTraffic | null };
-const CLAUDE = '#D97757';
+const CLAUDE = '#DE7358';
+const OPENAI = '#0060F0';
+const ANTIGRAVITY = '#4D9C78';
 
 const styles = StyleSheet.create(theme => ({
     title: { color: theme.colors.text, fontSize: 15, fontWeight: '600', lineHeight: 22 },
@@ -39,11 +41,10 @@ export function AiTrafficCard(props: { machines: AiTrafficMachine[]; period: Tra
     const { theme } = useUnistyles();
     const summary = React.useMemo(() => summarizeAiTraffic(props.machines, props.period, props.now, props.machineId), [props.machines, props.period, props.now, props.machineId]);
     const period = props.period === 'today' ? t('lmc.usage.trafficPeriodToday') : props.period === '7days' ? t('lmc.usage.trafficPeriod7d') : t('lmc.usage.trafficPeriod30d');
-    const openaiColor = theme.colors.text, antigravityColor = theme.dark ? '#4C92FF' : '#257EFB';
     const providerMeta: Record<AiTrafficProvider, { label: string; color: string }> = {
         claude: { label: 'Claude', color: CLAUDE },
-        openai: { label: 'OpenAI', color: openaiColor },
-        antigravity: { label: 'Antigravity', color: antigravityColor },
+        openai: { label: 'OpenAI', color: OPENAI },
+        antigravity: { label: 'Antigravity', color: ANTIGRAVITY },
     };
     const total = {
         up: summary.total.claude.up + summary.total.openai.up + summary.total.antigravity.up,
@@ -73,13 +74,20 @@ export function AiTrafficCard(props: { machines: AiTrafficMachine[]; period: Tra
     };
     const projection = summary.projection;
     return <>
-        <View style={styles.head}><Text style={styles.title}>{t('lmc.usage.trafficTitle')}</Text><Text style={[styles.muted, { flex: 1, minWidth: 160 }]}>{t('lmc.usage.trafficSubtitle')}</Text><Text style={styles.muted}>{period}</Text></View>
+        <View style={styles.head}>
+            <Text style={styles.title}>{t('lmc.usage.trafficTitle')}</Text>
+            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: lmcColors(theme).subtle, borderWidth: 1, borderColor: lmcColors(theme).border }}>
+                <Text style={{ fontSize: 11, fontWeight: '600', color: theme.colors.textSecondary }}>{t('lmc.usage.trafficScopeByDevice')}</Text>
+            </View>
+            <Text style={[styles.muted, { flex: 1, minWidth: 140 }]}>{t('lmc.usage.trafficSubtitle')}</Text>
+            <Text style={styles.muted}>{period}</Text>
+        </View>
         {!summary.reporting ? <Text testID="ai-traffic-empty" style={styles.muted}>{t('lmc.usage.trafficEmpty')}</Text> : <>
             <View style={styles.stats}>
                 {stat('total', t('lmc.usage.trafficTotalPeriod', { period }), formatTraffic(trafficSum(total)), split(total))}
                 {stat('claude', `Claude · ${period}`, formatTraffic(trafficSum(summary.total.claude)), split(summary.total.claude), CLAUDE)}
-                {stat('openai', `OpenAI · ${period}`, formatTraffic(trafficSum(summary.total.openai)), split(summary.total.openai), openaiColor)}
-                {stat('antigravity', `Antigravity · ${period}`, formatTraffic(trafficSum(summary.total.antigravity)), split(summary.total.antigravity), antigravityColor)}
+                {stat('openai', `OpenAI · ${period}`, formatTraffic(trafficSum(summary.total.openai)), split(summary.total.openai), OPENAI)}
+                {stat('antigravity', `Antigravity · ${period}`, formatTraffic(trafficSum(summary.total.antigravity)), split(summary.total.antigravity), ANTIGRAVITY)}
                 {stat('projection', t('lmc.usage.trafficProjectionTitle'), projection ? `≈ ${formatTraffic(projection.monthlyBytes)}` : '—',
                     projection ? t('lmc.usage.trafficProjectionSub', { days: projection.days, daily: formatTraffic(projection.dailyBytes) }) : t('lmc.usage.trafficProjectionWaiting'))}
             </View>

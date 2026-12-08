@@ -4,13 +4,13 @@ import { Platform, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { usageTotal, type UsageTokens } from 'lmc-wire';
+import { usageTotal, type UsageRecord, type UsageTokens } from 'lmc-wire';
 import { Text } from '@/components/StyledText';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { compactTokens as fmt, type UsageGroup } from '@/sync/usageAnalytics';
 import { groupUsageByHub, type UsageSessionRole } from '@/sync/usageSessionGroups';
-import { t } from '@/text';
+import { getDateLocale, t } from '@/text';
 
 const styles = StyleSheet.create(theme => ({
     root: { gap: 12, minWidth: 0, flexShrink: 0 },
@@ -38,13 +38,14 @@ function Breakdown({ tokens }: { tokens: UsageTokens }) {
     ] as const).map(([key, label]) => <Text key={key} style={styles.muted} accessibilityLabel={`${label} ${tokens[key].toLocaleString()} Token`}>{label} {fmt(tokens[key])}</Text>)}</View>;
 }
 
-export function UsageSessionDetails({ sessions, roles = {}, names, sessionOwners, ownedSessionIds, total, ready, scopeKey, onSession, onFilterSession }: {
-    sessions: UsageGroup[]; roles?: Record<string, UsageSessionRole>; names: Record<string, string>;
+export function UsageSessionDetails({ sessions, records = [], roles = {}, names, sessionOwners, ownedSessionIds, total, ready, scopeKey, onSession, onFilterSession }: {
+    sessions: UsageGroup[]; records?: UsageRecord[]; roles?: Record<string, UsageSessionRole>; names: Record<string, string>;
     sessionOwners?: Record<string, string>; ownedSessionIds?: ReadonlySet<string>;
     total: number; ready: boolean; scopeKey: string; onSession: (id: string) => void; onFilterSession: (id: string) => void;
 }) {
     const { theme } = useUnistyles();
-    const [mode, setMode] = React.useState<'sessions' | 'hubs'>('sessions');
+    const locale = getDateLocale();
+    const [mode, setMode] = React.useState<'sessions' | 'hubs' | 'records'>('sessions');
     const [search, setSearch] = React.useState('');
     const [page, setPage] = React.useState(1);
     const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
@@ -59,7 +60,14 @@ export function UsageSessionDetails({ sessions, roles = {}, names, sessionOwners
     const matches = (id: string) => name(id).toLocaleLowerCase().includes(query) || id.toLowerCase().includes(query);
     const rows = sessions.filter(s => matches(s.id));
     const groups = grouped.groups.filter(g => (g.hubId ? matches(g.hubId) : otherTitle.toLocaleLowerCase().includes(query)) || g.sessions.some(s => matches(s.id)));
-    const count = mode === 'sessions' ? rows.length : groups.length;
+    const filteredRecords = React.useMemo(
+        () => (query
+            ? records.filter(r => matches(r.sessionId) || r.engine.toLowerCase().includes(query) || (r.model ?? '').toLowerCase().includes(query))
+            : records),
+        [records, query, names],
+    );
+    const pageSize = mode === 'records' ? 15 : 10;
+    const count = mode === 'sessions' ? rows.length : mode === 'hubs' ? groups.length : filteredRecords.length;
     const roleLabel = (id: string) => {
         if (!isOwned(id) && sessionOwners?.[id]) {
             return t('lmc.usage.memberSessionOwner', { owner: sessionOwners[id] });
@@ -94,24 +102,52 @@ export function UsageSessionDetails({ sessions, roles = {}, names, sessionOwners
         <View style={styles.row}><Text style={styles.heading}>{t('lmc.usage.sessionUsageTitle')}</Text>
             <TextInput accessibilityLabel={t('lmc.usage.searchSessionOrHub')} placeholder={t('lmc.usage.searchSessionOrHubPlaceholder')} placeholderTextColor={theme.colors.textSecondary} value={search} onChangeText={setSearch} style={styles.input} />
         </View>
-        <View style={styles.row}>{([['sessions', t('lmc.usage.bySession')], ['hubs', t('lmc.usage.byHub')]] as const).map(([value, label]) => <Pressable key={value} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: mode === value }}
+        <View style={styles.row}>{([
+            ['sessions', t('lmc.usage.bySession')],
+            ['hubs', t('lmc.usage.byHub')],
+            ['records', `${t('lmc.usage.tabRecords')} (${filteredRecords.length.toLocaleString()})`],
+        ] as const).map(([value, label]) => <Pressable key={value} testID={`usage-details-mode-${value}`} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: mode === value }}
             onPress={() => setMode(value)} style={({ pressed }) => [styles.choice, mode === value && styles.selected, pressed && { opacity: .75 }]}>
             <Text style={[styles.muted, mode === value && { color: '#FFFFFF' }]}>{label}</Text>
         </Pressable>)}</View>
-        <Text style={styles.muted}>{t('lmc.usage.sessionSortCaption')}</Text>
+        {mode !== 'records' && <Text style={styles.muted}>{t('lmc.usage.sessionSortCaption')}</Text>}
         {mode === 'hubs' && <>
             <View style={styles.row}>{([['hubs', t('lmc.usage.roleHubSelf')], ['workers', t('lmc.usage.roleWorkers')], ['other', otherTitle]] as const).map(([key, label]) => <DashboardCard key={key} testID={`usage-role-${key}`} style={styles.total}>
                 <Text style={styles.muted}>{label}</Text><Text style={styles.heading} accessibilityLabel={`${label} ${ready ? usageTotal(grouped.totals[key]).toLocaleString() + ' Token' : t('lmc.usage.noData')}`}>{ready ? fmt(usageTotal(grouped.totals[key])) : '—'}</Text><Text style={styles.muted}>Token</Text>
             </DashboardCard>)}</View>
             <Text style={styles.muted}>{t('lmc.usage.hubGroupingNote')}</Text>
         </>}
-        {mode === 'sessions' ? rows.slice(0, page * 10).map(renderSession) : groups.slice(0, page * 10).map(group => {
+        {mode === 'sessions'
+            ? rows.slice(0, page * pageSize).map(renderSession)
+            : mode === 'records'
+                ? filteredRecords.slice(0, page * pageSize).map(r => (
+                    <View key={`${r.sessionId}:${r.key}`} style={styles.entry}>
+                        <View style={styles.between}>
+                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                <Text numberOfLines={1} style={styles.text}>{name(r.sessionId)}</Text>
+                                <Text style={styles.muted}>
+                                    {new Date(r.occurredAt).toLocaleString(locale)} · {r.engine} · {r.model ?? t('lmc.usage.unreportedModel')}
+                                </Text>
+                            </View>
+                            <Text style={styles.amount}>{fmt(usageTotal(r.tokens))}</Text>
+                        </View>
+                        <Text style={styles.muted}>
+                            {t('lmc.usage.recordTokenSplit', {
+                                input: fmt(r.tokens.input),
+                                output: fmt(r.tokens.output),
+                                read: fmt(r.tokens.cacheRead),
+                                write: fmt(r.tokens.cacheWrite),
+                            })}
+                        </Text>
+                    </View>
+                ))
+                : groups.slice(0, page * pageSize).map(group => {
             const title = group.hubId ? name(group.hubId) : otherTitle;
             const open = expanded[group.id] ?? (!!query && group.sessions.some(s => matches(s.id)));
             const memberLimit = (memberPages[group.id] ?? 1) * 10;
             return <View key={group.id} testID={`usage-hub-group-${group.hubId ?? 'other'}`} style={styles.group}>
                 <View style={styles.between}>
-                    {group.hubId ? <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.openHubA11y', { title })} onPress={() => onSession(group.hubId!)} style={[{ borderRadius: 8 }, styles.title]}><Text numberOfLines={2} style={styles.heading}>{title}</Text></Pressable>
+                    {group.hubId ? <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.openHubA11y', { title })} onPress={() => (isOwned(group.hubId!) ? onSession(group.hubId!) : onFilterSession(group.hubId!))} style={[{ borderRadius: 8 }, styles.title]}><Text numberOfLines={2} style={styles.heading}>{title}</Text></Pressable>
                         : <Text style={[styles.heading, { flex: 1 }]}>{title}</Text>}
                     <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.toggleGroupA11y', { open, title })} accessibilityHint={t('lmc.usage.groupTotalHint', { tokens: usageTotal(group.tokens).toLocaleString() })} accessibilityState={{ expanded: open }} onPress={() => setExpanded(current => ({ ...current, [group.id]: !open }))} style={[{ borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, marginRight: -8 }, styles.row, { flexShrink: 0 }]}>
                         <View style={{ alignItems: 'flex-end', gap: 2 }}><Text style={styles.amount}>{fmt(usageTotal(group.tokens))}</Text><Text style={styles.muted}>{t('lmc.usage.tokensAndSessions', { count: group.sessions.length })}</Text></View>
@@ -130,6 +166,6 @@ export function UsageSessionDetails({ sessions, roles = {}, names, sessionOwners
             </View>;
         })}
         {!count && <Text style={styles.muted}>{!ready ? t('lmc.usage.emptyNotReady') : query ? t('lmc.usage.emptyNoMatch') : t('lmc.usage.emptyFiltered')}</Text>}
-        {count > page * 10 && <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.showMoreGroupsA11y')} onPress={() => setPage(p => p + 1)} style={styles.choice}><Text style={styles.muted}>{t('lmc.usage.showMoreCount', { count: count - page * 10 })}</Text></Pressable>}
+        {count > page * pageSize && <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.usage.showMoreGroupsA11y')} onPress={() => setPage(p => p + 1)} style={styles.choice}><Text style={styles.muted}>{t('lmc.usage.showMoreCount', { count: count - page * pageSize })}</Text></Pressable>}
     </View>;
 }
