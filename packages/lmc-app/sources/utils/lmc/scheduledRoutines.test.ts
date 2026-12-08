@@ -5,6 +5,9 @@ import {
     computeRoutineBucket,
     detectSessionSchedules,
     evaluateRoutineDueBucket,
+    findNextCronRunMs,
+    formatRoutineScheduleSummary,
+    parseCronExpression,
 } from './scheduledRoutines';
 
 function makeRoutine(overrides: Partial<ScheduledRoutine> = {}): ScheduledRoutine {
@@ -92,5 +95,31 @@ describe('scheduledRoutines', () => {
 
         const prompt = buildAgentSchedulePrompt(makeRoutine({ scheduleKind: 'weekdays', timeOfDay: '09:00' }));
         expect(prompt).toContain('0 9 * * 1-5');
+        expect(prompt).toContain('manage_routines');
+    });
+
+    it('parses 5-field cron expressions, evaluates zoned buckets, finds next run, and honors maxRuns', () => {
+        expect(parseCronExpression('0 8 * * 1-5')).not.toBeNull();
+        expect(parseCronExpression('0 22 * * 0-4')).not.toBeNull();
+        expect(parseCronExpression('bad cron')).toBeNull();
+
+        const routine = makeRoutine({
+            scheduleKind: 'cron',
+            cronExpression: '30 13 * * 1-5',
+            timezone: 'UTC',
+            maxRuns: 1,
+            runCount: 0,
+            createdAt: Date.UTC(2026, 11, 8, 13, 0, 0),
+        });
+        // 2026-12-08 is Tuesday
+        const due = evaluateRoutineDueBucket(routine, Date.UTC(2026, 11, 8, 13, 32, 0));
+        expect(due).toBe('cron:2026-12-08T13:30@UTC');
+        // Once maxRuns is reached, never due again
+        expect(evaluateRoutineDueBucket({ ...routine, runCount: 1 }, Date.UTC(2026, 11, 9, 13, 30, 0))).toBeNull();
+        // Next run from Friday 14:00 UTC skips weekend to Monday 13:30 UTC
+        const nextMs = findNextCronRunMs('30 13 * * 1-5', Date.UTC(2026, 11, 11, 14, 0, 0), 'UTC');
+        expect(nextMs).toBe(Date.UTC(2026, 11, 14, 13, 30, 0));
+        expect(formatRoutineScheduleSummary(routine)).toContain('Cron 30 13 * * 1-5 (UTC)');
+        expect(formatRoutineScheduleSummary(routine)).toContain('一次性');
     });
 });

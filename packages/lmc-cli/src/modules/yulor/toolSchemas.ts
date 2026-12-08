@@ -226,21 +226,27 @@ export const listPublishedFilesSchema = {
 
 export const manageRoutinesSchema = {
     action: z.enum(['list', 'upsert', 'toggle', 'delete', 'run_now'])
-        .describe('Action to perform on Yulor 24/7 scheduled routines synced across daemon and Web UI.'),
+        .describe('Manage persistent Yulor 24/7 scheduled routines stored in server KV and executed by the device daemon (survives CLI/agy/Agent/NAS/host restarts, unlike volatile in-memory CLI schedule timers). Prefer this for all recurring crons and scheduled alerts.'),
     id: z.string().min(1).max(64).optional()
         .describe('Routine id (required for toggle/delete/run_now; optional for upsert to update an existing routine).'),
     title: z.string().min(1).max(120).optional()
         .describe('Human-readable routine title (required when creating via upsert).'),
     session_id: z.string().min(1).max(128).optional()
         .describe('Target session id to receive the scheduled prompt (defaults to current session on create).'),
-    prompt: z.string().min(1).max(4000).optional()
-        .describe('Prompt text sent to the target session on each trigger (required when creating via upsert).'),
-    schedule_kind: z.enum(['interval', 'daily', 'weekdays']).optional()
-        .describe('Schedule recurrence type: interval, daily, or weekdays (default: daily on create).'),
+    prompt: z.string().min(1).max(8000).optional()
+        .describe('Prompt text sent to the target session on each trigger (required when creating via upsert; up to 8000 chars).'),
+    schedule_kind: z.enum(['interval', 'daily', 'weekdays', 'cron']).optional()
+        .describe('Schedule recurrence type: interval, daily, weekdays, or cron (5-field cron expression; auto-selected when cron_expression is provided; default daily on create).'),
     interval_minutes: z.number().int().min(5).max(1440).optional()
         .describe('Interval in minutes (5–1440) when schedule_kind is interval.'),
     time_of_day: z.string().regex(/^\d{2}:\d{2}$/).optional()
         .describe('Local 24-hour HH:MM trigger time when schedule_kind is daily or weekdays (e.g. "09:00").'),
+    cron_expression: z.string().min(5).max(120).optional()
+        .describe('Standard 5-field cron expression ("min hour dom month dow", e.g. "0 8 * * 1-5" or "0 18 9 12 *") when schedule_kind is cron.'),
+    timezone: z.string().min(1).max(64).optional()
+        .describe('Optional IANA timezone for cron evaluation (e.g. "UTC", "Asia/Shanghai"). Defaults to the host local timezone.'),
+    max_runs: z.number().int().min(1).max(10000).nullable().optional()
+        .describe('Optional maximum number of triggers before auto-disabling (pass 1 for a one-shot scheduled alert; null/omit for unlimited).'),
     enabled: z.boolean().optional()
         .describe('Enable or disable the routine (for upsert/toggle).'),
 };
@@ -320,8 +326,8 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         inputSchema: listPublishedFilesSchema,
     },
     manage_routines: {
-        title: 'Manage 24/7 Scheduled Routines',
-        description: 'List, create/update, enable/disable, delete, or immediately trigger Yulor 24/7 scheduled routines stored in account KV and synced bidirectionally with the Web Scheduled Routines Hub. Active daemons evaluate and fire due routines even when all browsers are closed.',
+        title: 'Manage 24/7 Persistent Scheduled Routines',
+        description: 'List, create/update, enable/disable, delete, or immediately trigger persistent Yulor 24/7 scheduled routines (supports interval, daily, weekdays, 5-field cron_expression + IANA timezone + optional max_runs one-shot limit) stored in account KV and executed by active daemons even when browsers close or CLI/agy processes restart. Prefer this over volatile in-memory CLI schedule timers for all durable recurring crons and scheduled alerts.',
         inputSchema: manageRoutinesSchema,
     },
 };

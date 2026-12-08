@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { AgyBackend, type SpawnFn } from './AgyBackend';
+import { isBackgroundTaskHandoffOutput, isScheduleBackgroundToolName } from './AgyAcpSession';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 import { isTransientAgyStreamError } from './stream';
 
@@ -121,5 +122,14 @@ describe('Antigravity structured protocol', () => {
     expect(detail).not.toContain('accounts.google.com');
     expect(detail).not.toContain('secret123');
     expect(detail).not.toContain('ya29.');
+  });
+
+  it('detects Antigravity background task handoff outputs and schedule tool names for clean settlement', () => {
+    expect(isBackgroundTaskHandoffOutput('Created At: 2026-12-08T13:57:34Z\nTool is running as a background task with task id: conv/task-73043')).toBe(true);
+    expect(isBackgroundTaskHandoffOutput({ output: 'Tool is running as a background task with task id: conv/task-1' })).toBe(true);
+    expect(isBackgroundTaskHandoffOutput('Command still running...')).toBe(false);
+    expect(isScheduleBackgroundToolName('schedule')).toBe(true);
+    expect(isScheduleBackgroundToolName('default_api__schedule')).toBe(true);
+    expect(isScheduleBackgroundToolName('run_command')).toBe(false);
   });
 });

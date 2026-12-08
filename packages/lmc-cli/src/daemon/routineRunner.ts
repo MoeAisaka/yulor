@@ -56,8 +56,12 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
             const freshBucket = evaluateRoutineDueBucket(r, nowMs);
             if (!freshBucket || freshBucket !== candidate.bucket) return r;
             actuallyClaimed.push({ routine: r, bucket: freshBucket, local: candidate.local });
+            const nextRunCount = (r.runCount ?? 0) + 1;
+            const exhausted = typeof r.maxRuns === 'number' && r.maxRuns > 0 && nextRunCount >= r.maxRuns;
             return {
                 ...r,
+                runCount: nextRunCount,
+                enabled: exhausted ? false : r.enabled,
                 lastRunAt: nowMs,
                 lastBucket: freshBucket,
                 lastStatus: 'ok' as const,
@@ -80,7 +84,8 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
                 dispatched++;
             } else {
                 errors++;
-                const errText = (res.error || 'Dispatch failed').slice(0, 300);
+                const rawErr = res.error ?? ('reason' in res ? (res as { reason?: string }).reason : undefined);
+                const errText = (rawErr || 'Dispatch failed').slice(0, 300);
                 await markRoutineError(deps.kv, item.routine.id, errText);
                 await deps.notifyError?.(item.routine, errText);
             }
@@ -164,7 +169,7 @@ export function startDaemonRoutineRunner(opts: {
 
     const initialTimer = setTimeout(() => { void tick(); }, 8_000);
     initialTimer.unref?.();
-    const interval = setInterval(() => { void tick(); }, 30_000);
+    const interval = setInterval(() => { void tick(); }, 15_000);
     interval.unref?.();
 
     return () => {

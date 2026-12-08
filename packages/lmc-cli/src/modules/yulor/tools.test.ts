@@ -186,6 +186,32 @@ describe('Yulor Agent MCP tools', () => {
 
         const listed = JSON.parse((await runManageRoutines(port, { action: 'list' })).text);
         expect(listed.count).toBe(0);
+
+        const badCron = await runManageRoutines(port, {
+            action: 'upsert',
+            title: 'Bad Cron',
+            prompt: 'ping',
+            cron_expression: 'not-a-cron',
+        });
+        expect(badCron.isError).toBe(true);
+
+        const createdCron = JSON.parse((await runManageRoutines(port, {
+            action: 'upsert',
+            id: 'rt-cron-alert',
+            title: 'Scheduled Alert',
+            prompt: 'Run scheduled health check',
+            cron_expression: '0 18 9 12 *',
+            timezone: 'UTC',
+            max_runs: 1,
+        })).text);
+        expect(createdCron.mode).toBe('created');
+        expect(createdCron.routine).toMatchObject({
+            scheduleKind: 'cron',
+            cronExpression: '0 18 9 12 *',
+            timezone: 'UTC',
+            maxRuns: 1,
+            runCount: 0,
+        });
     });
 
     it('Tier 2 daemon runner claims due bucket exactly once via CAS even under concurrent ticks', async () => {

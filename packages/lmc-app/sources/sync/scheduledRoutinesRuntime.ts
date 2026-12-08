@@ -8,7 +8,7 @@ import {
     writeRoutinesToServerKv,
 } from '@/sync/scheduledRoutinesKv';
 
-const TICK_INTERVAL_MS = 30_000;
+const TICK_INTERVAL_MS = 15_000;
 
 /**
  * Bidirectional KV sync + browser fallback routine runner.
@@ -65,7 +65,18 @@ export function useScheduledRoutinesRuntime(): void {
                 let claimed: typeof candidates = candidates;
                 let updatedRoutines = routines.map((routine) => {
                     const hit = candidateMap.get(routine.id);
-                    return hit ? { ...routine, lastRunAt: now, lastBucket: hit.bucket, lastStatus: 'ok' as const, lastError: null } : routine;
+                    if (!hit) return routine;
+                    const nextRunCount = (routine.runCount ?? 0) + 1;
+                    const exhausted = typeof routine.maxRuns === 'number' && routine.maxRuns > 0 && nextRunCount >= routine.maxRuns;
+                    return {
+                        ...routine,
+                        runCount: nextRunCount,
+                        enabled: exhausted ? false : routine.enabled,
+                        lastRunAt: now,
+                        lastBucket: hit.bucket,
+                        lastStatus: 'ok' as const,
+                        lastError: null,
+                    };
                 });
 
                 if (kvState) {
@@ -77,7 +88,17 @@ export function useScheduledRoutinesRuntime(): void {
                             const freshBucket = evaluateRoutineDueBucket(routine, now);
                             if (!freshBucket || freshBucket !== hit.bucket) return routine;
                             won.push(hit);
-                            return { ...routine, lastRunAt: now, lastBucket: freshBucket, lastStatus: 'ok' as const, lastError: null };
+                            const nextRunCount = (routine.runCount ?? 0) + 1;
+                            const exhausted = typeof routine.maxRuns === 'number' && routine.maxRuns > 0 && nextRunCount >= routine.maxRuns;
+                            return {
+                                ...routine,
+                                runCount: nextRunCount,
+                                enabled: exhausted ? false : routine.enabled,
+                                lastRunAt: now,
+                                lastBucket: freshBucket,
+                                lastStatus: 'ok' as const,
+                                lastError: null,
+                            };
                         });
                         return { next, result: won, changed: won.length > 0 };
                     }).catch(() => null);

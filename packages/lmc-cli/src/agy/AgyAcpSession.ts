@@ -359,6 +359,7 @@ interface ActiveTurnState {
   emittedToolCalls: Set<string>;
   completedToolCalls: Set<string>;
   toolNames: Map<string, string>;
+  toolLastOutput: Map<string, unknown>;
   sqlTokens: TokenCounterTriple;
   emittedStepCount: number;
   prePromptSnap: AgyConversationStateSnapshot | null;
@@ -614,6 +615,27 @@ function extractToolArgs(update: Record<string, any>): Record<string, unknown> {
     return update.rawInput as Record<string, unknown>;
   }
   return {};
+}
+
+const BACKGROUND_TASK_HANDOFF_RE = /Tool is running as a background task with task id:/i;
+
+export function isBackgroundTaskHandoffOutput(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return BACKGROUND_TASK_HANDOFF_RE.test(value);
+  }
+  if (isPlainObject(value)) {
+    for (const key of ['output', 'text', 'message']) {
+      if (typeof value[key] === 'string' && BACKGROUND_TASK_HANDOFF_RE.test(value[key] as string)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isScheduleBackgroundToolName(toolName: string): boolean {
+  const lower = toolName.trim().toLowerCase();
+  return lower === 'schedule' || lower.endsWith('__schedule');
 }
 
 function extractToolResultValue(update: Record<string, any>): unknown {
@@ -989,6 +1011,7 @@ export class AgyAcpSession {
       emittedToolCalls: new Set<string>(),
       completedToolCalls: new Set<string>(),
       toolNames: new Map<string, string>(),
+      toolLastOutput: new Map<string, unknown>(),
       sqlTokens: { input: 0, output: 0, cacheRead: 0 },
       emittedStepCount: 0,
       prePromptSnap: null,
@@ -1200,6 +1223,10 @@ export class AgyAcpSession {
           && terminal.latestStep.stepType === 17 && terminal.latestStep.status === 3) {
           throw new Error(AGY_STREAM_INTERRUPTED_MESSAGE);
         }
+      }
+
+      if (stopReason === 'end_turn') {
+        this.settleBackgroundedToolCallsOnTurnEnd(turn);
       }
 
       this.finalizeCompletedTurnUsageOwnership(sessionId, turn, endSyncOk, promptResult.usage);
@@ -2565,6 +2592,12 @@ export class AgyAcpSession {
           args: extractToolArgs(update),
         });
       }
+      const hasOutput =
+        update.rawOutput !== undefined || extractTextFromContent(update.content) !== undefined;
+      const extractedOutput = hasOutput ? extractToolResultValue(update) : undefined;
+      if (hasOutput) {
+        turn.toolLastOutput.set(callId, extractedOutput);
+      }
       const status = typeof update.status === 'string' ? update.status : '';
       if (
         (status === 'completed' || status === 'failed' || status === 'cancelled') &&
@@ -2579,6 +2612,18 @@ export class AgyAcpSession {
             status === 'completed'
               ? extractToolResultValue(update)
               : { error: extractToolErrorMessage(update, status), status },
+        });
+      } else if (
+        hasOutput &&
+        !turn.completedToolCalls.has(callId) &&
+        isBackgroundTaskHandoffOutput(extractedOutput)
+      ) {
+        turn.completedToolCalls.add(callId);
+        this.emit({
+          type: 'tool-result',
+          toolName,
+          callId,
+          result: extractedOutput,
         });
       }
       return;
@@ -2602,6 +2647,12 @@ export class AgyAcpSession {
           args: extractToolArgs(update),
         });
       }
+      const hasOutput =
+        update.rawOutput !== undefined || extractTextFromContent(update.content) !== undefined;
+      const extractedOutput = hasOutput ? extractToolResultValue(update) : undefined;
+      if (hasOutput) {
+        turn.toolLastOutput.set(callId, extractedOutput);
+      }
       const status = typeof update.status === 'string' ? update.status : '';
       if (
         (status === 'completed' || status === 'failed' || status === 'cancelled') &&
@@ -2616,6 +2667,35 @@ export class AgyAcpSession {
             status === 'completed'
               ? extractToolResultValue(update)
               : { error: extractToolErrorMessage(update, status), status },
+        });
+      } else if (
+        hasOutput &&
+        !turn.completedToolCalls.has(callId) &&
+        isBackgroundTaskHandoffOutput(extractedOutput)
+      ) {
+        turn.completedToolCalls.add(callId);
+        this.emit({
+          type: 'tool-result',
+          toolName,
+          callId,
+          result: extractedOutput,
+        });
+      }
+    }
+  }
+
+  private settleBackgroundedToolCallsOnTurnEnd(turn: ActiveTurnState): void {
+    for (const callId of turn.emittedToolCalls) {
+      if (turn.completedToolCalls.has(callId)) continue;
+      const toolName = turn.toolNames.get(callId) ?? '';
+      const lastOutput = turn.toolLastOutput.get(callId);
+      if (isScheduleBackgroundToolName(toolName) || isBackgroundTaskHandoffOutput(lastOutput)) {
+        turn.completedToolCalls.add(callId);
+        this.emit({
+          type: 'tool-result',
+          toolName: toolName || 'schedule',
+          callId,
+          result: lastOutput ?? 'Scheduled as background task',
         });
       }
     }

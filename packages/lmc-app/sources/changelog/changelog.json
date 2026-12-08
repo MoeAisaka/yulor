@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.44 — 用量总览新增实时并发、每小时并发分布、活跃/总会话数与 AI 出网流量核心指标",
+  "latestTitle": "Yulor 2.2.45 / Agent 1.2.230 — 持久化定时巡检升级完整 5 段 Cron / 时区 / 一次性任务（跨重启不丢失）+ 修复 Antigravity 后台 Schedule 工具误报未记录完成状态",
   "entries": [
+    {
+      "title": "Yulor 2.2.45 / Agent 1.2.230 — 持久化定时巡检升级完整 5 段 Cron / 时区 / 一次性任务（跨重启不丢失）+ 修复 Antigravity 后台 Schedule 工具误报未记录完成状态",
+      "summary": "2026-12-08 · 升级 Yulor 服务端持久化定时引擎 `manage_routines` 与 Web 定时巡检弹窗，原生支持完整 5 段 `cron` 表达式、IANA 时区（如 `UTC` / `Asia/Shanghai`）、次数上限（`max_runs: 1` 一次性触发后自动停用）、15 秒精准轮询、重启 5 分钟容错补发与 8000 字长指令，彻底根治 CLI/服务重启导致进程内存定时任务丢失的问题；同步修复 Antigravity `schedule` 等后台任务工具在会话时间线中误显示为「? 未记录完成状态」的问题。",
+      "markdown": "- **持久化定时巡检引擎升级（`manage_routines` + `routineRunner` + `ScheduledRoutinesDialog`，Agent `1.2.230`）**：\n  - 新增 `schedule_kind: \"cron\"` 与完整 5 段 Cron 解析器（支持 `*` / `*/n` / 范围 / 枚举与周日 `0|7`）、可选 IANA `timezone`、可选 `max_runs`（如 `1` 次触发后 CAS 原子递增并自动停用）以及 8000 字 Prompt 上限；\n  - 宿主机 Daemon 轮询缩短至 15 秒并内置 5 分钟重启补发窗口（`lastBucket` 幂等去重、禁止对创建前的过去分钟回溯触发），所有任务持久化于服务端 KV，跨 CLI、Agent、服务端与宿主机重启自动延续不丢失；\n  - Web 端「定时巡检」弹窗同步支持创建/编辑 Cron 表达式、时区与次数上限并展示精确下次触发时间。\n- **修复 Antigravity 后台任务工具误报「未记录完成状态」（`AgyAcpSession.ts`）**：Antigravity 的 `schedule` 等后台常驻工具在交接进入后台时仅返回 `in_progress` + `Tool is running as a background task with task id:`，不会发 `completed`。现已识别该后台交接回执并在正常 `end_turn` 时对已注册的 `schedule` 工具自动结算为 `completed`，正常显示 `✓` 并自动折叠。"
+    },
     {
       "title": "Yulor 2.2.44 — 用量总览新增实时并发、每小时并发分布、活跃/总会话数与 AI 出网流量核心指标",
       "summary": "2026-12-08 · 新增轻量级服务端聚合接口 `POST /v2/usage/overview-metrics`（毫秒级响应、严格区分全队/本人权限隔离），并将用量总览 KPI 升级为对称 6 格布局（手机 2×3 / 桌面 3×2）：首屏一眼呈现总 Token、当前实时运行中并发、活跃会话 / 总会话数、AI 出网流量（含上下行与实测/估算标注）、实时速率与缓存命中；同步在「概览」页签内新增交互式「每小时并发」分布柱状图，直观展示每小时并发峰值、均值与高峰时段。",

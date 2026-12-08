@@ -65,4 +65,85 @@ describe('daemon routineRunner', () => {
         });
         expect(second).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
     });
+
+    it('supports 5-field cron with timezone, 5-minute restart catchup, and maxRuns auto-disable', async () => {
+        const kv = createMemoryKv();
+        // 2026-12-09 18:00 UTC (Wednesday)
+        const createdAt = Date.UTC(2026, 11, 9, 17, 50, 0);
+        const routine: ScheduledRoutine = {
+            id: 'rt-cron-fomc',
+            title: 'FOMC Alert',
+            sessionId: 'sess-quant',
+            prompt: 'Run pre-FOMC check',
+            scheduleKind: 'cron',
+            cronExpression: '0 18 9 12 *',
+            timezone: 'UTC',
+            maxRuns: 1,
+            runCount: 0,
+            createdAt,
+            enabled: true,
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        // Before trigger: should not fire
+        const before = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 9, 17, 59, 0),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(before).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+
+        // Daemon restarts and comes back 2 minutes late (18:02 UTC): catchup fires once and auto-disables
+        const fired = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 9, 18, 2, 15),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(fired).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+
+        const saved = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value);
+        expect(saved.routines[0].runCount).toBe(1);
+        expect(saved.routines[0].enabled).toBe(false);
+        expect(saved.routines[0].lastBucket).toBe('cron:2026-12-09T18:00@UTC');
+
+        // Subsequent tick never re-fires
+        const after = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 9, 18, 3, 0),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(after).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+    });
+
+    it('does not retroactively fire a cron minute from before routine creation', async () => {
+        const kv = createMemoryKv();
+        // Created at 18:02 UTC for 18:00 UTC daily cron -> should wait for next day, not fire retroactively
+        const routine: ScheduledRoutine = {
+            id: 'rt-no-retro',
+            title: 'Evening check',
+            sessionId: 'sess-1',
+            prompt: 'Check evening state',
+            scheduleKind: 'cron',
+            cronExpression: '0 18 * * *',
+            timezone: 'UTC',
+            createdAt: Date.UTC(2026, 11, 9, 18, 2, 10),
+            enabled: true,
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        const tick = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 9, 18, 2, 30),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(tick).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+    });
 });

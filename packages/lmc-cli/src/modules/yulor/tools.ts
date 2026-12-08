@@ -27,8 +27,10 @@ import { readPersistedSessions } from '@/persistence';
 import {
     createHttpKvClient,
     dispatchPromptToLocalSession,
+    isValidTimeZone,
     MACHINE_CAPABILITIES_KV_KEY,
     mutateRoutinesWithCas,
+    parseCronExpression,
     QUOTA_KV_KEY,
     readRoutinesFromKv,
     type KvClient,
@@ -1009,9 +1011,12 @@ export async function runManageRoutines(
         title?: string;
         session_id?: string;
         prompt?: string;
-        schedule_kind?: 'interval' | 'daily' | 'weekdays';
+        schedule_kind?: 'interval' | 'daily' | 'weekdays' | 'cron';
         interval_minutes?: number;
         time_of_day?: string;
+        cron_expression?: string;
+        timezone?: string;
+        max_runs?: number | null;
         enabled?: boolean;
     },
 ): Promise<YulorToolResponse> {
@@ -1022,19 +1027,55 @@ export async function runManageRoutines(
         }
 
         if (args.action === 'upsert') {
+            const trimmedCron = args.cron_expression?.trim();
+            const trimmedTz = args.timezone?.trim();
+            if (trimmedCron !== undefined && trimmedCron !== '' && !parseCronExpression(trimmedCron)) {
+                return {
+                    isError: true,
+                    text: `Invalid 5-field cron_expression "${trimmedCron}". Expected "min hour dom month dow" (e.g. "0 8 * * 1-5").`,
+                };
+            }
+            if (trimmedTz !== undefined && trimmedTz !== '' && !isValidTimeZone(trimmedTz)) {
+                return {
+                    isError: true,
+                    text: `Invalid IANA timezone "${trimmedTz}". Use e.g. "UTC" or "Asia/Shanghai".`,
+                };
+            }
             const now = Date.now();
             const out = await mutateRoutinesWithCas(port.kv, (current) => {
                 const existing = args.id ? current.find(r => r.id === args.id) : undefined;
                 if (existing) {
+                    const nextKind = args.schedule_kind
+                        ?? (trimmedCron ? 'cron' : existing.scheduleKind);
+                    const nextCron = trimmedCron !== undefined
+                        ? (trimmedCron || undefined)
+                        : existing.cronExpression;
+                    if (nextKind === 'cron' && !parseCronExpression(nextCron)) {
+                        throw new Error('Cron routine requires a valid 5-field cron_expression.');
+                    }
+                    const nextTz = trimmedTz !== undefined
+                        ? (trimmedTz || undefined)
+                        : existing.timezone;
+                    const nextMaxRuns = args.max_runs !== undefined ? args.max_runs : existing.maxRuns;
+                    const nextEnabled = args.enabled ?? existing.enabled;
+                    const currentRuns = existing.runCount ?? 0;
+                    const resetRuns = nextEnabled
+                        && typeof nextMaxRuns === 'number'
+                        && nextMaxRuns > 0
+                        && currentRuns >= nextMaxRuns;
                     const updated: ScheduledRoutine = {
                         ...existing,
                         title: args.title?.trim() || existing.title,
                         sessionId: args.session_id?.trim() || existing.sessionId,
                         prompt: args.prompt?.trim() || existing.prompt,
-                        scheduleKind: args.schedule_kind ?? existing.scheduleKind,
+                        scheduleKind: nextKind,
                         intervalMinutes: args.interval_minutes ?? existing.intervalMinutes,
                         timeOfDay: args.time_of_day ?? existing.timeOfDay,
-                        enabled: args.enabled ?? existing.enabled,
+                        cronExpression: nextCron,
+                        timezone: nextTz,
+                        maxRuns: nextMaxRuns,
+                        runCount: resetRuns ? 0 : existing.runCount,
+                        enabled: nextEnabled,
                     };
                     return {
                         next: current.map(r => (r.id === existing.id ? updated : r)),
@@ -1047,14 +1088,23 @@ export async function runManageRoutines(
                 if (current.length >= 50) {
                     throw new Error('Maximum of 50 routines reached; delete an unused routine first.');
                 }
+                const nextKind = args.schedule_kind ?? (trimmedCron ? 'cron' : 'daily');
+                if (nextKind === 'cron' && !parseCronExpression(trimmedCron)) {
+                    throw new Error('Creating a cron routine requires a valid 5-field cron_expression.');
+                }
                 const created: ScheduledRoutine = {
                     id: args.id?.trim() || `rt_${now}_${Math.random().toString(36).slice(2, 7)}`,
                     title: args.title.trim(),
                     sessionId: args.session_id?.trim() || port.sessionId,
                     prompt: args.prompt.trim(),
-                    scheduleKind: args.schedule_kind ?? 'daily',
+                    scheduleKind: nextKind,
                     intervalMinutes: args.interval_minutes ?? 60,
                     timeOfDay: args.time_of_day ?? '09:00',
+                    cronExpression: nextKind === 'cron' ? trimmedCron : undefined,
+                    timezone: trimmedTz || undefined,
+                    maxRuns: args.max_runs ?? null,
+                    runCount: 0,
+                    createdAt: now,
                     enabled: args.enabled ?? true,
                     lastRunAt: null,
                     lastBucket: null,
@@ -1072,7 +1122,15 @@ export async function runManageRoutines(
                 const existing = current.find(r => r.id === args.id);
                 if (!existing) throw new Error(`Routine "${args.id}" not found.`);
                 const nextEnabled = args.enabled ?? !existing.enabled;
-                const updated: ScheduledRoutine = { ...existing, enabled: nextEnabled };
+                const resetRuns = nextEnabled
+                    && typeof existing.maxRuns === 'number'
+                    && existing.maxRuns > 0
+                    && (existing.runCount ?? 0) >= existing.maxRuns;
+                const updated: ScheduledRoutine = {
+                    ...existing,
+                    enabled: nextEnabled,
+                    runCount: resetRuns ? 0 : existing.runCount,
+                };
                 return {
                     next: current.map(r => (r.id === existing.id ? updated : r)),
                     result: updated,

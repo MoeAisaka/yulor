@@ -22,6 +22,8 @@ import {
     formatNextRunLabel,
     formatRoutineScheduleSummary,
     formatTimeOfDay,
+    isValidTimeZone,
+    parseCronExpression,
     parseTimeOfDay,
 } from '@/utils/lmc/scheduledRoutines';
 
@@ -29,10 +31,13 @@ type DraftRoutine = {
     id: string | null;
     title: string;
     sessionId: string;
-    kind: 'interval' | 'daily' | 'weekdays';
+    kind: 'interval' | 'daily' | 'weekdays' | 'cron';
     intervalMinutes: string;
     hour: string;
     minute: string;
+    cronExpression: string;
+    timezone: string;
+    maxRuns: string;
     prompt: string;
 };
 
@@ -45,6 +50,9 @@ function makeEmptyDraft(defaultSessionId: string): DraftRoutine {
         intervalMinutes: '60',
         hour: '9',
         minute: '0',
+        cronExpression: '0 9 * * 1-5',
+        timezone: '',
+        maxRuns: '',
         prompt: '',
     };
 }
@@ -120,20 +128,36 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
             intervalMinutes: String(routine.intervalMinutes ?? 60),
             hour: String(hour),
             minute: String(minute),
+            cronExpression: routine.cronExpression ?? '0 9 * * 1-5',
+            timezone: routine.timezone ?? '',
+            maxRuns: typeof routine.maxRuns === 'number' && routine.maxRuns > 0 ? String(routine.maxRuns) : '',
             prompt: routine.prompt,
         });
     };
 
+    const isDraftValid = React.useMemo(() => {
+        if (!draft) return false;
+        if (!draft.title.trim() || !draft.prompt.trim() || !draft.sessionId) return false;
+        if (draft.kind === 'cron') {
+            if (!parseCronExpression(draft.cronExpression)) return false;
+            if (!isValidTimeZone(draft.timezone)) return false;
+        }
+        return true;
+    }, [draft]);
+
     const saveDraft = () => {
-        if (!draft) return;
+        if (!draft || !isDraftValid) return;
         const title = draft.title.trim();
         const prompt = draft.prompt.trim();
-        if (!title || !prompt || !draft.sessionId) return;
 
         const intervalMinutes = Math.max(5, Math.min(1440, parseInt(draft.intervalMinutes, 10) || 60));
         const hour = Math.max(0, Math.min(23, parseInt(draft.hour, 10) || 0));
         const minute = Math.max(0, Math.min(59, parseInt(draft.minute, 10) || 0));
         const timeOfDay = formatTimeOfDay(hour, minute);
+        const cronExpression = draft.kind === 'cron' ? draft.cronExpression.trim() : undefined;
+        const timezone = draft.timezone.trim() || undefined;
+        const parsedMaxRuns = parseInt(draft.maxRuns.trim(), 10);
+        const maxRuns = Number.isInteger(parsedMaxRuns) && parsedMaxRuns >= 1 ? Math.min(10000, parsedMaxRuns) : null;
         const nowTs = Date.now();
 
         const next: ScheduledRoutine[] = draft.id
@@ -144,6 +168,9 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                 scheduleKind: draft.kind,
                 intervalMinutes,
                 timeOfDay,
+                cronExpression,
+                timezone,
+                maxRuns,
                 prompt,
             } : item)
             : [
@@ -154,6 +181,11 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                     scheduleKind: draft.kind,
                     intervalMinutes,
                     timeOfDay,
+                    cronExpression,
+                    timezone,
+                    maxRuns,
+                    runCount: 0,
+                    createdAt: nowTs,
                     prompt,
                     enabled: true,
                     lastRunAt: draft.kind === 'interval' ? nowTs : null,
@@ -179,7 +211,15 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     };
 
     const toggleEnabled = (id: string) => {
-        const next = routines.map((item) => item.id === id ? { ...item, enabled: !item.enabled } : item);
+        const next = routines.map((item) => {
+            if (item.id !== id) return item;
+            const nextEnabled = !item.enabled;
+            const resetRuns = nextEnabled
+                && typeof item.maxRuns === 'number'
+                && item.maxRuns > 0
+                && (item.runCount ?? 0) >= item.maxRuns;
+            return { ...item, enabled: nextEnabled, runCount: resetRuns ? 0 : item.runCount };
+        });
         sync.applySettings({ scheduledRoutines: next });
         void writeRoutinesToServerKv(next);
     };
@@ -301,13 +341,15 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             {t('lmc.workspace.routinesScheduleLabel')}
                         </Text>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                            {(['interval', 'daily', 'weekdays'] as const).map((kind) => {
+                            {(['interval', 'daily', 'weekdays', 'cron'] as const).map((kind) => {
                                 const active = draft.kind === kind;
                                 const label = kind === 'interval'
                                     ? t('lmc.workspace.routinesKindInterval')
                                     : kind === 'daily'
                                         ? t('lmc.workspace.routinesKindDaily')
-                                        : t('lmc.workspace.routinesKindWeekdays');
+                                        : kind === 'weekdays'
+                                            ? t('lmc.workspace.routinesKindWeekdays')
+                                            : 'Cron';
                                 return (
                                     <Pressable
                                         key={kind}
@@ -336,6 +378,34 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                         style={[inputStyle, { width: 72, textAlign: 'center', paddingVertical: 5 }]}
                                     />
                                     <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>min</Text>
+                                </View>
+                            ) : draft.kind === 'cron' ? (
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, width: '100%', marginTop: 4 }}>
+                                    <TextInput
+                                        testID="routine-cron-input"
+                                        value={draft.cronExpression}
+                                        onChangeText={(cronExpression) => setDraft({ ...draft, cronExpression })}
+                                        placeholder="0 8 * * 1-5"
+                                        placeholderTextColor={colors.tertiary}
+                                        style={[inputStyle, { minWidth: 150, flex: 1, paddingVertical: 6, ...Typography.mono() }]}
+                                    />
+                                    <TextInput
+                                        testID="routine-timezone-input"
+                                        value={draft.timezone}
+                                        onChangeText={(timezone) => setDraft({ ...draft, timezone })}
+                                        placeholder="TZ (如 UTC / Asia/Shanghai)"
+                                        placeholderTextColor={colors.tertiary}
+                                        style={[inputStyle, { width: 170, paddingVertical: 6 }]}
+                                    />
+                                    <TextInput
+                                        testID="routine-max-runs-input"
+                                        value={draft.maxRuns}
+                                        onChangeText={(v) => setDraft({ ...draft, maxRuns: v.replace(/[^\d]/g, '') })}
+                                        placeholder="次数(1=一次)"
+                                        placeholderTextColor={colors.tertiary}
+                                        keyboardType="number-pad"
+                                        style={[inputStyle, { width: 108, textAlign: 'center', paddingVertical: 6 }]}
+                                    />
                                 </View>
                             ) : (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -391,7 +461,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             </Pressable>
                             <Pressable
                                 testID="routine-save-button"
-                                disabled={!draft.title.trim() || !draft.prompt.trim() || !draft.sessionId}
+                                disabled={!isDraftValid}
                                 onPress={saveDraft}
                                 style={({ pressed }) => ({
                                     flexGrow: 0,
@@ -405,7 +475,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                     alignItems: 'center',
                                     justifyContent: 'center',
                                     backgroundColor: lmcColors(theme).brand,
-                                    opacity: !draft.title.trim() || !draft.prompt.trim() || !draft.sessionId ? 0.45 : pressed ? 0.84 : 1,
+                                    opacity: !isDraftValid ? 0.45 : pressed ? 0.84 : 1,
                                 })}
                             >
                                 <Text numberOfLines={1} style={{ fontSize: 13.5, lineHeight: 18, color: '#FFFFFF', ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>{t('common.save')}</Text>

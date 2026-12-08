@@ -13,10 +13,15 @@ export const ScheduledRoutineSchema = z.object({
     id: z.string().min(1).max(64),
     title: z.string().min(1).max(120),
     sessionId: z.string().min(1).max(128),
-    prompt: z.string().min(1).max(4000),
-    scheduleKind: z.enum(['interval', 'daily', 'weekdays']),
+    prompt: z.string().min(1).max(8000),
+    scheduleKind: z.enum(['interval', 'daily', 'weekdays', 'cron']),
     intervalMinutes: z.number().int().min(5).max(1440).optional(),
     timeOfDay: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+    cronExpression: z.string().max(120).optional(),
+    timezone: z.string().max(64).optional(),
+    maxRuns: z.number().int().min(1).max(10000).nullable().optional(),
+    runCount: z.number().int().min(0).optional(),
+    createdAt: z.number().optional(),
     enabled: z.boolean(),
     lastRunAt: z.number().nullable().optional(),
     lastBucket: z.string().nullable().optional(),
@@ -35,6 +40,7 @@ export const RoutinesKvEnvelopeSchema = z.object({
 export type RoutinesKvEnvelope = z.infer<typeof RoutinesKvEnvelopeSchema>;
 
 const CATCHUP_WINDOW_MINUTES = 120;
+const CRON_CATCHUP_MINUTES = 5;
 
 function pad2(n: number): string {
     return String(n).padStart(2, '0');
@@ -42,6 +48,175 @@ function pad2(n: number): string {
 
 function localDateStamp(d: Date): string {
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export interface ParsedCronExpression {
+    minute: Set<number>;
+    hour: Set<number>;
+    dom: Set<number>;
+    month: Set<number>;
+    dow: Set<number>;
+    domWildcard: boolean;
+    dowWildcard: boolean;
+}
+
+function parseCronField(
+    rawField: string,
+    min: number,
+    max: number,
+    normalizeDow = false,
+): { values: Set<number>; wildcard: boolean } | null {
+    const trimmed = rawField.trim();
+    if (!trimmed) return null;
+    const wildcard = trimmed === '*';
+    const values = new Set<number>();
+    const parts = trimmed.split(',');
+    for (const part of parts) {
+        const token = part.trim();
+        if (!token) return null;
+        const slashParts = token.split('/');
+        if (slashParts.length > 2) return null;
+        const rangeStr = slashParts[0];
+        let step = 1;
+        if (slashParts.length === 2) {
+            if (!/^\d+$/.test(slashParts[1])) return null;
+            step = Number(slashParts[1]);
+            if (!Number.isInteger(step) || step < 1) return null;
+        }
+        let start: number;
+        let end: number;
+        if (rangeStr === '*') {
+            start = min;
+            end = max;
+        } else if (rangeStr.includes('-')) {
+            const bounds = rangeStr.split('-');
+            if (bounds.length !== 2 || !/^\d+$/.test(bounds[0]) || !/^\d+$/.test(bounds[1])) return null;
+            start = Number(bounds[0]);
+            end = Number(bounds[1]);
+            if (start < min || end > max || start > end) return null;
+        } else {
+            if (!/^\d+$/.test(rangeStr)) return null;
+            start = Number(rangeStr);
+            if (start < min || start > max) return null;
+            end = slashParts.length === 2 ? max : start;
+        }
+        for (let v = start; v <= end; v += step) {
+            values.add(normalizeDow && v === 7 ? 0 : v);
+        }
+    }
+    if (values.size === 0) return null;
+    return { values, wildcard };
+}
+
+/** Parse a standard 5-field cron expression (`min hour dom month dow`). */
+export function parseCronExpression(expr?: string | null): ParsedCronExpression | null {
+    if (typeof expr !== 'string') return null;
+    const fields = expr.trim().split(/\s+/);
+    if (fields.length !== 5) return null;
+    const minute = parseCronField(fields[0], 0, 59);
+    const hour = parseCronField(fields[1], 0, 23);
+    const dom = parseCronField(fields[2], 1, 31);
+    const month = parseCronField(fields[3], 1, 12);
+    const dow = parseCronField(fields[4], 0, 7, true);
+    if (!minute || !hour || !dom || !month || !dow) return null;
+    return {
+        minute: minute.values,
+        hour: hour.values,
+        dom: dom.values,
+        month: month.values,
+        dow: dow.values,
+        domWildcard: dom.wildcard,
+        dowWildcard: dow.wildcard,
+    };
+}
+
+const tzFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const WEEKDAY_MAP: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+};
+
+export function isValidTimeZone(timeZone?: string | null): boolean {
+    if (!timeZone || !timeZone.trim()) return true;
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: timeZone.trim() });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export interface ZonedDateParts {
+    year: number;
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+    dow: number;
+}
+
+export function getZonedDateParts(ms: number, timeZone?: string | null): ZonedDateParts {
+    const tz = timeZone?.trim();
+    if (!tz) {
+        const d = new Date(ms);
+        return {
+            year: d.getFullYear(),
+            month: d.getMonth() + 1,
+            day: d.getDate(),
+            hour: d.getHours(),
+            minute: d.getMinutes(),
+            dow: d.getDay(),
+        };
+    }
+    let fmt = tzFormatterCache.get(tz);
+    if (!fmt) {
+        fmt = new Intl.DateTimeFormat('en-US', {
+            timeZone: tz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            weekday: 'short',
+            hourCycle: 'h23',
+        });
+        tzFormatterCache.set(tz, fmt);
+    }
+    const parts = fmt.formatToParts(new Date(ms));
+    let year = 1970;
+    let month = 1;
+    let day = 1;
+    let hour = 0;
+    let minute = 0;
+    let dow = 0;
+    for (const p of parts) {
+        if (p.type === 'year') year = Number(p.value);
+        else if (p.type === 'month') month = Number(p.value);
+        else if (p.type === 'day') day = Number(p.value);
+        else if (p.type === 'hour') {
+            const parsedHour = Number(p.value);
+            hour = parsedHour === 24 ? 0 : parsedHour;
+        } else if (p.type === 'minute') minute = Number(p.value);
+        else if (p.type === 'weekday') dow = WEEKDAY_MAP[p.value] ?? 0;
+    }
+    return { year, month, day, hour, minute, dow };
+}
+
+export function cronMatchesParts(parsed: ParsedCronExpression, parts: ZonedDateParts): boolean {
+    if (!parsed.month.has(parts.month)) return false;
+    if (!parsed.hour.has(parts.hour)) return false;
+    if (!parsed.minute.has(parts.minute)) return false;
+    const domMatch = parsed.dom.has(parts.day);
+    const dowMatch = parsed.dow.has(parts.dow);
+    if (!parsed.domWildcard && !parsed.dowWildcard) {
+        return domMatch || dowMatch;
+    }
+    return domMatch && dowMatch;
 }
 
 export function parseTimeOfDay(timeOfDay?: string | null): { hour: number; minute: number } {
@@ -59,6 +234,25 @@ export function formatTimeOfDay(hour: number, minute: number): string {
 }
 
 export function computeRoutineBucket(routine: ScheduledRoutine, nowMs: number): string | null {
+    if (routine.scheduleKind === 'cron') {
+        const parsed = parseCronExpression(routine.cronExpression);
+        if (!parsed) return null;
+        const tz = routine.timezone?.trim() || undefined;
+        if (tz && !isValidTimeZone(tz)) return null;
+        const nowMinMs = Math.floor(nowMs / 60_000) * 60_000;
+        const createdMinFloor = typeof routine.createdAt === 'number' && routine.createdAt > 0
+            ? Math.floor(routine.createdAt / 60_000) * 60_000
+            : 0;
+        for (let offset = 0; offset <= CRON_CATCHUP_MINUTES; offset++) {
+            const candidateMs = nowMinMs - offset * 60_000;
+            if (createdMinFloor > 0 && candidateMs < createdMinFloor) continue;
+            const parts = getZonedDateParts(candidateMs, tz);
+            if (cronMatchesParts(parsed, parts)) {
+                return `cron:${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(parts.minute)}@${tz ?? 'local'}`;
+            }
+        }
+        return null;
+    }
     if (routine.scheduleKind === 'interval') {
         const intervalMs = Math.max(5, routine.intervalMinutes ?? 60) * 60_000;
         return `interval:${Math.floor(nowMs / intervalMs)}`;
@@ -80,6 +274,9 @@ export function computeRoutineBucket(routine: ScheduledRoutine, nowMs: number): 
 export function evaluateRoutineDueBucket(routine: ScheduledRoutine, nowMs: number): string | null {
     if (!routine.enabled) return null;
     if (!routine.sessionId.trim() || !routine.prompt.trim()) return null;
+    if (typeof routine.maxRuns === 'number' && routine.maxRuns > 0 && (routine.runCount ?? 0) >= routine.maxRuns) {
+        return null;
+    }
 
     if (routine.scheduleKind === 'interval') {
         const intervalMs = Math.max(5, routine.intervalMinutes ?? 60) * 60_000;
