@@ -343,6 +343,57 @@ export interface StoredLocalInventory {
     workflows: LocalInstalledWorkflow[];
 }
 
+export const AI_PERSONALIZATION_BASE_STYLES = [
+    'default',
+    'professional',
+    'friendly',
+    'candid',
+    'concise',
+    'playful',
+    'academic',
+] as const;
+export type AiPersonalizationBaseStyle = (typeof AI_PERSONALIZATION_BASE_STYLES)[number];
+
+export const AI_PERSONALIZATION_LEVELS = ['default', 'more', 'less'] as const;
+export type AiPersonalizationLevel = (typeof AI_PERSONALIZATION_LEVELS)[number];
+
+export const AiPersonalizationPatchSchema = z.object({
+    baseStyle: z.enum(AI_PERSONALIZATION_BASE_STYLES).optional(),
+    warmth: z.enum(AI_PERSONALIZATION_LEVELS).optional(),
+    enthusiasm: z.enum(AI_PERSONALIZATION_LEVELS).optional(),
+    headersAndLists: z.enum(AI_PERSONALIZATION_LEVELS).optional(),
+    emoji: z.enum(AI_PERSONALIZATION_LEVELS).optional(),
+    nickname: z.string().trim().max(64).optional(),
+    occupation: z.string().trim().max(120).optional(),
+    customInstructions: z.string().trim().max(2000).optional(),
+    /** Optional convenience toggle for the built-in Nowledge Mem (nmem) memory capability. */
+    memoryEnabled: z.boolean().optional(),
+}).strict();
+export type AiPersonalizationPatch = z.infer<typeof AiPersonalizationPatchSchema>;
+
+export interface StoredAiPersonalization {
+    baseStyle: AiPersonalizationBaseStyle;
+    warmth: AiPersonalizationLevel;
+    enthusiasm: AiPersonalizationLevel;
+    headersAndLists: AiPersonalizationLevel;
+    emoji: AiPersonalizationLevel;
+    nickname: string;
+    occupation: string;
+    customInstructions: string;
+    updatedAt: number | null;
+}
+
+export interface AiPersonalizationViewResponse {
+    revision: number;
+    personalization: StoredAiPersonalization;
+    memory: {
+        enabled: boolean;
+        locked: boolean;
+        lockReason: 'core' | 'required' | 'admin_managed' | 'admin_grant_required' | null;
+        policy: MarketplacePolicy;
+    };
+}
+
 export interface StoredAccountMarketplaceState {
     subscriptions: Record<string, StoredSubscription>;
     customItems: Record<string, StoredMemberCustomItem>;
@@ -350,6 +401,8 @@ export interface StoredAccountMarketplaceState {
     managedSecrets: Record<string, StoredManagedSecretSlot>;
     /** Sanitized per-machine installed capabilities discovered locally for THIS account only (zero secrets). */
     localInventories?: Record<string, StoredLocalInventory>;
+    /** Per-account AI assistant style, tone, and custom instructions (zero secrets). */
+    aiPersonalization?: StoredAiPersonalization;
 }
 
 export interface StoredHostSharedItem {
@@ -534,6 +587,7 @@ export interface MarketplaceRuntimeBundle {
     managedEnv: Record<string, string>;
     managedSshHosts: RuntimeManagedSshHost[];
     catalogDigest: MarketplaceCatalogDigestItem[];
+    aiPersonalization?: StoredAiPersonalization;
     summary: {
         revision: number;
         mcpCount: number;

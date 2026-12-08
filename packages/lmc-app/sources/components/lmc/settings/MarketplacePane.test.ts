@@ -339,9 +339,9 @@ describe('MarketplacePane', () => {
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-workflow' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-context' })).toHaveLength(1);
 
-        // Default-on unlocked item (nowledge-mem) renders an interactive enabled toggle so members can opt out
-        const nmemToggle = tree.root.findByProps({ testID: 'marketplace-toggle-nowledge-mem' });
-        expect(nmemToggle.props.accessibilityState).toEqual({ checked: true });
+        // Built-in nowledge-mem is hidden from regular Marketplace view (managed in Personalization)
+        expect(tree.root.findAllByProps({ testID: 'marketplace-card-nowledge-mem' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-nowledge-mem' })).toHaveLength(0);
         // Locked items (dingtalk-docs, ungranted yulor-desktop) must NOT render an interactive toggle
         expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-dingtalk-docs' })).toHaveLength(0);
         expect(tree.root.findAllByProps({ testID: 'marketplace-toggle-yulor-desktop' })).toHaveLength(0);
@@ -353,7 +353,7 @@ describe('MarketplacePane', () => {
         expect(fetchToggle.props.accessibilityState).toEqual({ checked: false });
 
         const allText = () => tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' ');
-        expect(allText()).toContain('Nowledge Mem (nmem)');
+        expect(allText()).not.toContain('Nowledge Mem (nmem)');
         expect(allText()).toContain('chrome-bridge');
 
         // Progressive disclosure: tapping a row opens the unified ItemDetailOverlay with status metadata
@@ -413,23 +413,10 @@ describe('MarketplacePane', () => {
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-budget-strip' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-tokens-ctx-mysql-ddl-spec' })).toHaveLength(1);
 
-        // Switch back to MCP and test direct 1-click toggle (both optional ON and default_on OFF)
+        // Switch back to MCP and test direct 1-click toggle for optional item
         await act(async () => {
             tree.root.findByProps({ testID: 'marketplace-tab-mcp' }).props.onPress();
         });
-        const nmemRow = tree.root.findByProps({ testID: 'marketplace-card-nowledge-mem' }).findByType('Pressable');
-        await act(async () => {
-            nmemRow.props.onPress();
-        });
-        expect(allText()).toContain('默认开启 · 成员可自行关闭或重新开启');
-        const defaultOnPolicyBtn = tree.root.findByProps({ testID: 'marketplace-detail-policy-default_on' });
-        expect(defaultOnPolicyBtn).toBeTruthy();
-
-        const nmemToggleAgain = tree.root.findByProps({ testID: 'marketplace-toggle-nowledge-mem' });
-        await act(async () => {
-            await nmemToggleAgain.props.onPress();
-        });
-        expect(updateSubscriptionMock).toHaveBeenCalledWith('nowledge-mem', { enabled: false });
 
         const fetchToggleAgain = tree.root.findByProps({ testID: 'marketplace-toggle-fetch' });
         await act(async () => {
@@ -437,12 +424,22 @@ describe('MarketplacePane', () => {
         });
         expect(updateSubscriptionMock).toHaveBeenCalledWith('fetch', { enabled: true });
 
-        // Admin inline policy selector exposes default_on and dispatches setAdminMarketplacePolicy,
+        // Admin inline policy selector exposes nowledge-mem + default_on and dispatches setAdminMarketplacePolicy,
         // while local-only cards render a matching uniform-height read-only footer slot so 2-col rows stay aligned
         const adminToggle = tree.root.findByProps({ testID: 'marketplace-admin-mode-toggle' });
         await act(async () => {
             adminToggle.props.onPress();
         });
+        // Nowledge Mem becomes visible exclusively in Admin Policy mode for team policy management
+        expect(tree.root.findAllByProps({ testID: 'marketplace-card-nowledge-mem' })).toHaveLength(1);
+        const nmemRow = tree.root.findByProps({ testID: 'marketplace-card-nowledge-mem' }).findAllByType('Pressable')[0];
+        await act(async () => {
+            nmemRow.props.onPress();
+        });
+        expect(allText()).toContain('Nowledge Mem (nmem)');
+        expect(allText()).toContain('默认开启 · 成员可自行关闭或重新开启');
+        expect(tree.root.findByProps({ testID: 'marketplace-detail-policy-default_on' })).toBeTruthy();
+
         const fetchPolicyBar = tree.root.findByProps({ testID: 'marketplace-policy-bar-fetch' });
         expect(fetchPolicyBar.props.style.flexWrap).toBe('nowrap');
         expect(fetchPolicyBar.props.style.height).toBe(28);

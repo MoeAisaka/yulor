@@ -845,4 +845,120 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
 
         await app.close();
     });
+
+    it('manages per-account AI personalization (style, tone, instructions, and memory toggle) isolated per account and omits nowledge-mem from catalogDigest', async () => {
+        const app = buildApp();
+
+        // Defaults: memory ON (nowledge-mem is default_on), all style/tone fields default
+        const initRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace/personalization',
+            headers: { authorization: 'Bearer member-web-token' },
+        });
+        expect(initRes.statusCode).toBe(200);
+        const initBody = initRes.json();
+        expect(initBody.memory).toMatchObject({ enabled: true, locked: false, policy: 'default_on' });
+        expect(initBody.personalization).toMatchObject({
+            baseStyle: 'default',
+            warmth: 'default',
+            enthusiasm: 'default',
+            headersAndLists: 'default',
+            emoji: 'default',
+            nickname: '',
+            occupation: '',
+            customInstructions: '',
+        });
+
+        // Member disables memory & customizes style/tone/instructions
+        const putRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/personalization',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: {
+                memoryEnabled: false,
+                baseStyle: 'concise',
+                warmth: 'more',
+                enthusiasm: 'less',
+                headersAndLists: 'more',
+                emoji: 'less',
+                nickname: 'Alex',
+                occupation: 'Backend Engineer',
+                customInstructions: 'Always lead with conclusions and code examples.',
+            },
+        });
+        expect(putRes.statusCode).toBe(200);
+        const putBody = putRes.json();
+        expect(putBody.memory.enabled).toBe(false);
+        expect(putBody.personalization).toMatchObject({
+            baseStyle: 'concise',
+            warmth: 'more',
+            enthusiasm: 'less',
+            headersAndLists: 'more',
+            emoji: 'less',
+            nickname: 'Alex',
+            occupation: 'Backend Engineer',
+            customInstructions: 'Always lead with conclusions and code examples.',
+        });
+
+        // Member runtime bundle reflects memory OFF, carries aiPersonalization, and hides nowledge-mem from catalogDigest
+        const memberRtRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace/runtime',
+            headers: { authorization: 'Bearer member-session-token' },
+        });
+        expect(memberRtRes.statusCode).toBe(200);
+        const memberRt = memberRtRes.json();
+        expect(memberRt.builtinRequiredMcps).not.toContain('nowledge-mem');
+        expect(memberRt.catalogDigest.some((d: any) => d.id === 'nowledge-mem')).toBe(false);
+        expect(memberRt.aiPersonalization).toMatchObject({
+            baseStyle: 'concise',
+            warmth: 'more',
+            emoji: 'less',
+            nickname: 'Alex',
+        });
+
+        // Admin account remains completely isolated (memory still ON, style still default)
+        const adminPersRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace/personalization',
+            headers: { authorization: 'Bearer admin-web-token' },
+        });
+        expect(adminPersRes.statusCode).toBe(200);
+        expect(adminPersRes.json().memory.enabled).toBe(true);
+        expect(adminPersRes.json().personalization.baseStyle).toBe('default');
+
+        // Member re-enables memory -> builtinRequiredMcps includes nowledge-mem again
+        const reenableRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/personalization',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { memoryEnabled: true },
+        });
+        expect(reenableRes.statusCode).toBe(200);
+        expect(reenableRes.json().memory.enabled).toBe(true);
+
+        const memberRtOn = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace/runtime',
+            headers: { authorization: 'Bearer member-session-token' },
+        })).json();
+        expect(memberRtOn.builtinRequiredMcps).toContain('nowledge-mem');
+
+        // When admin locks nowledge-mem as required, member cannot toggle memory off (403)
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/nowledge-mem/policy',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: { policy: 'required' },
+        })).statusCode).toBe(200);
+        const lockedRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/personalization',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { memoryEnabled: false },
+        });
+        expect(lockedRes.statusCode).toBe(403);
+
+        await app.close();
+    });
 });

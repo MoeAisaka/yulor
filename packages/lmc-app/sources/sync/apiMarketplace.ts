@@ -241,10 +241,77 @@ export interface CustomItemPayload {
     secretValues?: Record<string, string>;
 }
 
+export type AiPersonalizationBaseStyle =
+    | 'default'
+    | 'professional'
+    | 'friendly'
+    | 'candid'
+    | 'concise'
+    | 'playful'
+    | 'academic';
+
+export type AiPersonalizationLevel = 'default' | 'more' | 'less';
+
+export interface AiPersonalization {
+    baseStyle: AiPersonalizationBaseStyle;
+    warmth: AiPersonalizationLevel;
+    enthusiasm: AiPersonalizationLevel;
+    headersAndLists: AiPersonalizationLevel;
+    emoji: AiPersonalizationLevel;
+    nickname: string;
+    occupation: string;
+    customInstructions: string;
+    updatedAt: number | null;
+}
+
+export interface AiPersonalizationViewResponse {
+    revision: number;
+    memory: {
+        enabled: boolean;
+        locked: boolean;
+        lockReason: 'core' | 'required' | 'admin_managed' | 'admin_grant_required' | null;
+        policy: MarketplacePolicy;
+    };
+    personalization: AiPersonalization;
+}
+
+export interface AiPersonalizationPatch {
+    memoryEnabled?: boolean;
+    baseStyle?: AiPersonalizationBaseStyle;
+    warmth?: AiPersonalizationLevel;
+    enthusiasm?: AiPersonalizationLevel;
+    headersAndLists?: AiPersonalizationLevel;
+    emoji?: AiPersonalizationLevel;
+    nickname?: string;
+    occupation?: string;
+    customInstructions?: string;
+}
+
+export const DEFAULT_AI_PERSONALIZATION: AiPersonalization = {
+    baseStyle: 'default',
+    warmth: 'default',
+    enthusiasm: 'default',
+    headersAndLists: 'default',
+    emoji: 'default',
+    nickname: '',
+    occupation: '',
+    customInstructions: '',
+    updatedAt: null,
+};
+
 // ── API Functions ────────────────────────────────────────────────────────────
 
 export const fetchMarketplace = () =>
     accountRequest<MarketplaceViewResponse>('/v1/lmc/marketplace');
+
+export const fetchAiPersonalization = () =>
+    accountRequest<AiPersonalizationViewResponse>('/v1/lmc/marketplace/personalization');
+
+export const updateAiPersonalization = (patch: AiPersonalizationPatch) =>
+    accountRequest<AiPersonalizationViewResponse>('/v1/lmc/marketplace/personalization', {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+    });
 
 export const updateMarketplaceSubscription = (
     itemId: string,
@@ -418,6 +485,7 @@ export function resetMarketplaceStore(): void {
     lastFetchedAt = 0;
     inFlight = null;
     emit();
+    resetAiPersonalizationStore();
 }
 
 export async function refreshMarketplaceStore(force = false): Promise<void> {
@@ -470,5 +538,115 @@ export function useMarketplaceStore(autoFetch = true): MarketplaceStoreState & {
     return React.useMemo(() => ({
         ...snap,
         refresh: refreshMarketplaceStore,
+    }), [snap]);
+}
+
+// ── Reactive Store for AI Personalization (Memory + Style & Tone) ────────────
+
+interface AiPersonalizationStoreState {
+    loaded: boolean;
+    loading: boolean;
+    error: string | null;
+    data: AiPersonalizationViewResponse | null;
+}
+
+const EMPTY_AI_PERSONALIZATION: AiPersonalizationStoreState = {
+    loaded: false,
+    loading: false,
+    error: null,
+    data: null,
+};
+
+let personalizationState: AiPersonalizationStoreState = EMPTY_AI_PERSONALIZATION;
+let personalizationToken: string | null = null;
+let personalizationFetchedAt = 0;
+let personalizationInFlight: Promise<void> | null = null;
+const personalizationListeners = new Set<() => void>();
+
+function emitPersonalization() {
+    for (const listener of personalizationListeners) listener();
+}
+
+function subscribePersonalization(listener: () => void): () => void {
+    personalizationListeners.add(listener);
+    return () => {
+        personalizationListeners.delete(listener);
+    };
+}
+
+function getPersonalizationSnapshot(): AiPersonalizationStoreState {
+    return personalizationState;
+}
+
+export function resetAiPersonalizationStore(): void {
+    personalizationState = EMPTY_AI_PERSONALIZATION;
+    personalizationToken = null;
+    personalizationFetchedAt = 0;
+    personalizationInFlight = null;
+    emitPersonalization();
+}
+
+export function setAiPersonalizationStoreData(data: AiPersonalizationViewResponse): void {
+    const token = sync.getCredentials()?.token ?? null;
+    personalizationToken = token;
+    personalizationFetchedAt = Date.now();
+    personalizationState = { loaded: true, loading: false, error: null, data };
+    emitPersonalization();
+}
+
+export async function refreshAiPersonalizationStore(force = false): Promise<void> {
+    const token = sync.getCredentials()?.token ?? null;
+    if (!token) {
+        if (personalizationState.loaded || personalizationState.data) resetAiPersonalizationStore();
+        return;
+    }
+    if (!force && personalizationToken === token && personalizationState.loaded && Date.now() - personalizationFetchedAt < 15_000) {
+        return;
+    }
+    if (personalizationInFlight && !force) return personalizationInFlight;
+
+    personalizationState = { ...personalizationState, loading: true, error: null };
+    emitPersonalization();
+
+    let promise: Promise<void> | null = null;
+    promise = (async () => {
+        try {
+            const data = await fetchAiPersonalization();
+            if (sync.getCredentials()?.token !== token) return;
+            personalizationToken = token;
+            personalizationFetchedAt = Date.now();
+            personalizationState = { loaded: true, loading: false, error: null, data };
+            emitPersonalization();
+        } catch (error) {
+            if (sync.getCredentials()?.token !== token) return;
+            personalizationState = {
+                ...personalizationState,
+                loading: false,
+                error: error instanceof Error ? error.message : '加载个性化设置失败',
+            };
+            emitPersonalization();
+        } finally {
+            if (personalizationInFlight === promise) personalizationInFlight = null;
+        }
+    })();
+
+    personalizationInFlight = promise;
+    return promise;
+}
+
+export function useAiPersonalizationStore(autoFetch = true): AiPersonalizationStoreState & {
+    refresh: (force?: boolean) => Promise<void>;
+    setData: (next: AiPersonalizationViewResponse) => void;
+} {
+    const snap = React.useSyncExternalStore(subscribePersonalization, getPersonalizationSnapshot, getPersonalizationSnapshot);
+    React.useEffect(() => {
+        if (autoFetch) {
+            void refreshAiPersonalizationStore(false);
+        }
+    }, [autoFetch]);
+    return React.useMemo(() => ({
+        ...snap,
+        refresh: refreshAiPersonalizationStore,
+        setData: setAiPersonalizationStoreData,
     }), [snap]);
 }

@@ -188,7 +188,7 @@ export default function RootLayout() {
             <Stack.Screen
                 name="settings/appearance"
                 options={{
-                    headerTitle: t('settings.appearance'),
+                    headerTitle: t('lmc.settings.appearance'),
                 }}
             />
             <Stack.Screen

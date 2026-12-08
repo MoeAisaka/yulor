@@ -66,7 +66,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
 
     const activeMcps = React.useMemo(() => {
         if (data?.items) {
-            return data.items.filter((i) => i.kind === 'mcp' && i.enabled && i.policy !== 'disabled');
+            return data.items.filter((i) => i.kind === 'mcp' && i.enabled && i.policy !== 'disabled' && i.id !== 'nowledge-mem');
         }
         return [];
     }, [data]);

@@ -28,6 +28,7 @@ import { logger } from '@/ui/logger';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
 import {
     materializeMarketplaceSkillsAndWorkflows,
+    renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
     renderPinnedContextsPromptBlock,
     type MarketplaceRuntimeBundle,
@@ -576,9 +577,11 @@ export interface PrepareCodexSharedAccountHomeOptions {
     hostCodexHomeDir?: string;
     userRoot?: string;
     spaceId?: string;
+    memoryEnabled?: boolean;
     lanDevices?: SharedLanDeviceEntry[];
     sshConfigPath?: string;
     portRange?: SharedAccountPortRange;
+    aiPersonalizationBlock?: string;
     pinnedContextsBlock?: string;
     marketplaceCatalogBlock?: string;
     platform?: NodeJS.Platform;
@@ -668,9 +671,11 @@ export function prepareCodexSharedAccountHome(
     syncSharedUserRulesFiles({
         userRoot: opts.userRoot ?? profileRoot,
         spaceId: opts.spaceId,
+        memoryEnabled: opts.memoryEnabled,
         devices: opts.lanDevices,
         sshConfigPath: opts.sshConfigPath,
         portRange: opts.portRange,
+        aiPersonalizationBlock: opts.aiPersonalizationBlock,
         pinnedContextsBlock: opts.pinnedContextsBlock,
         marketplaceCatalogBlock: opts.marketplaceCatalogBlock,
         extraManagedTargets: [agentsMdPath],
@@ -1633,17 +1638,22 @@ export function prepareAgySharedAccountIsolation(
             linkedPluginPaths.push(sshLinkPath);
         }
     }
+    const agyMemoryEnabled = !(opts.marketplaceBundle && !opts.marketplaceBundle.builtinRequiredMcps.includes('nowledge-mem'));
     syncSharedUserRulesFiles({
         userRoot: opts.userRoot ?? profileRoot,
-        spaceId: opts.spaceId,
+        spaceId: agyMemoryEnabled ? opts.spaceId : undefined,
+        memoryEnabled: agyMemoryEnabled,
         devices: opts.lanDevices,
         sshConfigPath: opts.sshConfigPath,
         portRange: opts.portRange,
+        aiPersonalizationBlock: opts.marketplaceBundle
+            ? renderAiPersonalizationPromptBlock(opts.marketplaceBundle)
+            : undefined,
         pinnedContextsBlock: opts.marketplaceBundle
             ? renderPinnedContextsPromptBlock(opts.marketplaceBundle)
             : undefined,
         marketplaceCatalogBlock: opts.marketplaceBundle
-            ? renderMarketplaceCatalogPromptBlock(opts.marketplaceBundle)
+            ? renderMarketplaceCatalogPromptBlock(opts.marketplaceBundle, { actorRole: 'member' })
             : undefined,
         extraManagedTargets: [join(geminiDir, 'AGENTS.md')],
     });

@@ -32,6 +32,7 @@ import {
 import {
     applyManagedMarketplaceEnv,
     materializeMarketplaceSkillsAndWorkflows,
+    renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
     renderPinnedContextsPromptBlock,
     syncManagedSshCredentials,
@@ -1357,6 +1358,9 @@ export async function startSharedAccountPolicyRuntime(
             env.SSH_AGENT_PID = '';
         }
 
+        const aiPersonalizationBlock = opts.marketplaceBundle
+            ? renderAiPersonalizationPromptBlock(opts.marketplaceBundle)
+            : undefined;
         const pinnedContextsBlock = opts.marketplaceBundle
             ? renderPinnedContextsPromptBlock(opts.marketplaceBundle)
             : undefined;
@@ -1367,7 +1371,7 @@ export async function startSharedAccountPolicyRuntime(
             })
             : undefined;
 
-        // Sync clean all-member global rules + LAN devices + Pinned Contexts + Marketplace catalog digest to `<userRoot>/AGENTS.md` and `CLAUDE.md`.
+        // Sync clean all-member global rules + AI personalization + LAN devices + Pinned Contexts + Marketplace catalog digest to `<userRoot>/AGENTS.md` and `CLAUDE.md`.
         try {
             const extraWorkspaceAgents =
                 opts.workspaceDir
@@ -1379,9 +1383,11 @@ export async function startSharedAccountPolicyRuntime(
             syncSharedUserRulesFiles({
                 userRoot: wsPaths.userRoot,
                 spaceId: resolvedSpaceId,
+                memoryEnabled: !nmemDisabledByMarketplace,
                 devices: lanDevices,
                 sshConfigPath: userSshConfigPath,
                 portRange,
+                aiPersonalizationBlock,
                 pinnedContextsBlock,
                 marketplaceCatalogBlock,
                 workspaceAgentsPath: extraWorkspaceAgents,
@@ -1401,9 +1407,11 @@ export async function startSharedAccountPolicyRuntime(
                     hostCodexHomeDir: codexHomeDir,
                     userRoot: wsPaths.userRoot,
                     spaceId: resolvedSpaceId,
+                    memoryEnabled: !nmemDisabledByMarketplace,
                     lanDevices,
                     sshConfigPath: userSshConfigPath,
                     portRange,
+                    aiPersonalizationBlock,
                     pinnedContextsBlock,
                     marketplaceCatalogBlock,
                 });
@@ -1444,9 +1452,11 @@ export async function startSharedAccountPolicyRuntime(
                 syncSharedUserRulesFiles({
                     userRoot: wsPaths.userRoot,
                     spaceId: resolvedSpaceId,
+                    memoryEnabled: !nmemDisabledByMarketplace,
                     devices: lanDevices,
                     sshConfigPath: userSshConfigPath,
                     portRange,
+                    aiPersonalizationBlock,
                     pinnedContextsBlock,
                     marketplaceCatalogBlock,
                     extraManagedTargets: [join(claudeHomeDir, 'CLAUDE.md')],

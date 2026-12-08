@@ -11,10 +11,16 @@ import {
     sealMarketplaceSecret,
 } from './crypto';
 import {
+    AI_PERSONALIZATION_BASE_STYLES,
+    AI_PERSONALIZATION_LEVELS,
     SAFE_ACCOUNT_ID_RE,
     SAFE_FIELD_KEY_RE,
     SAFE_ITEM_ID_RE,
     SAFE_SLUG_RE,
+    type AiPersonalizationBaseStyle,
+    type AiPersonalizationLevel,
+    type AiPersonalizationPatch,
+    type AiPersonalizationViewResponse,
     type BuiltinCatalogItem,
     type CustomItemInput,
     type CustomItemPatch,
@@ -37,6 +43,7 @@ import {
     type RuntimeWorkflowSpec,
     type SecretSlotType,
     type StoredAccountMarketplaceState,
+    type StoredAiPersonalization,
     type StoredCatalogItem,
     type StoredHostSharedItem,
     type StoredLocalInventory,
@@ -47,6 +54,47 @@ import {
     type StoredSubscription,
     type SubscriptionPatch,
 } from './types';
+
+function defaultAiPersonalization(): StoredAiPersonalization {
+    return {
+        baseStyle: 'default',
+        warmth: 'default',
+        enthusiasm: 'default',
+        headersAndLists: 'default',
+        emoji: 'default',
+        nickname: '',
+        occupation: '',
+        customInstructions: '',
+        updatedAt: null,
+    };
+}
+
+function normalizeAiPersonalization(raw: unknown): StoredAiPersonalization {
+    const base = defaultAiPersonalization();
+    if (!raw || typeof raw !== 'object') return base;
+    const obj = raw as Record<string, unknown>;
+    const pickStyle = (v: unknown): AiPersonalizationBaseStyle =>
+        typeof v === 'string' && (AI_PERSONALIZATION_BASE_STYLES as readonly string[]).includes(v)
+            ? (v as AiPersonalizationBaseStyle)
+            : 'default';
+    const pickLevel = (v: unknown): AiPersonalizationLevel =>
+        typeof v === 'string' && (AI_PERSONALIZATION_LEVELS as readonly string[]).includes(v)
+            ? (v as AiPersonalizationLevel)
+            : 'default';
+    const pickStr = (v: unknown, max: number): string =>
+        typeof v === 'string' ? v.trim().slice(0, max) : '';
+    return {
+        baseStyle: pickStyle(obj.baseStyle),
+        warmth: pickLevel(obj.warmth),
+        enthusiasm: pickLevel(obj.enthusiasm),
+        headersAndLists: pickLevel(obj.headersAndLists),
+        emoji: pickLevel(obj.emoji),
+        nickname: pickStr(obj.nickname, 64),
+        occupation: pickStr(obj.occupation, 120),
+        customInstructions: pickStr(obj.customInstructions, 2000),
+        updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : null,
+    };
+}
 
 function storePath(): string {
     const dataDir = process.env.DATA_DIR || './data';
@@ -90,6 +138,9 @@ function readState(): StoredMarketplaceFile {
                     managedItemOverrides: acctRaw.managedItemOverrides && typeof acctRaw.managedItemOverrides === 'object' ? acctRaw.managedItemOverrides : {},
                     managedSecrets: acctRaw.managedSecrets && typeof acctRaw.managedSecrets === 'object' ? acctRaw.managedSecrets : {},
                     localInventories: acctRaw.localInventories && typeof acctRaw.localInventories === 'object' ? acctRaw.localInventories : {},
+                    ...(acctRaw.aiPersonalization && typeof acctRaw.aiPersonalization === 'object'
+                        ? { aiPersonalization: normalizeAiPersonalization(acctRaw.aiPersonalization) }
+                        : {}),
                 };
             }
         }
@@ -2079,21 +2130,25 @@ export const marketplaceStore = {
                 .replace(/\s+/g, ' ')
                 .trim()
                 .slice(0, 120);
-            catalogDigest.push({
-                id: entry.id,
-                kind: entry.kind,
-                name: entry.name,
-                ...(entry.nameEn ? { nameEn: entry.nameEn } : {}),
-                description: compactDesc,
-                category: entry.category,
-                enabled: digestEnabled,
-                requiresConfig: entry.kind === 'mcp' && !locallyActive && view.missingRequiredFields.length > 0 && !view.configured,
-                ...(view.lockReason === 'admin_grant_required' ? { requiresAdminGrant: true } : {}),
-                ...(entry.mcp?.serverName ? { serverName: entry.mcp.serverName } : {}),
-                ...(entry.skill?.slug ? { skillSlug: entry.skill.slug } : {}),
-                ...(entry.workflow?.slashCommand ? { slashCommand: entry.workflow.slashCommand } : {}),
-                ...(entry.context?.slug ? { contextSlug: entry.context.slug, estimatedTokens: estimateContextTokens(entry.context.content) } : {}),
-            });
+            // Built-in memory (`nowledge-mem`) is managed directly under Settings → Personalization
+            // rather than Marketplace cards, so omit it from the Marketplace catalog digest.
+            if (entry.id !== 'nowledge-mem') {
+                catalogDigest.push({
+                    id: entry.id,
+                    kind: entry.kind,
+                    name: entry.name,
+                    ...(entry.nameEn ? { nameEn: entry.nameEn } : {}),
+                    description: compactDesc,
+                    category: entry.category,
+                    enabled: digestEnabled,
+                    requiresConfig: entry.kind === 'mcp' && !locallyActive && view.missingRequiredFields.length > 0 && !view.configured,
+                    ...(view.lockReason === 'admin_grant_required' ? { requiresAdminGrant: true } : {}),
+                    ...(entry.mcp?.serverName ? { serverName: entry.mcp.serverName } : {}),
+                    ...(entry.skill?.slug ? { skillSlug: entry.skill.slug } : {}),
+                    ...(entry.workflow?.slashCommand ? { slashCommand: entry.workflow.slashCommand } : {}),
+                    ...(entry.context?.slug ? { contextSlug: entry.context.slug, estimatedTokens: estimateContextTokens(entry.context.content) } : {}),
+                });
+            }
 
             const effectiveEnabled = view.enabled || (role === 'admin' && locallyActive && entry.mcp?.transport === 'builtin');
             if (!effectiveEnabled) continue;
@@ -2214,6 +2269,7 @@ export const marketplaceStore = {
             managedEnv,
             managedSshHosts,
             catalogDigest: boundedCatalogDigest,
+            aiPersonalization: normalizeAiPersonalization(acct?.aiPersonalization),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,
@@ -2227,5 +2283,71 @@ export const marketplaceStore = {
                 activeContexts: activeContextsSummary,
             },
         };
+    },
+
+    getPersonalization(accountId: string, role: AccountRole): AiPersonalizationViewResponse {
+        const state = readState();
+        const acct = state.accounts[accountId];
+        const personalization = normalizeAiPersonalization(acct?.aiPersonalization);
+        const nmemEntry = collectCatalogEntriesForAccount(state, accountId, false).find((e) => e.id === 'nowledge-mem');
+        if (!nmemEntry) {
+            return {
+                revision: state.revision,
+                personalization,
+                memory: { enabled: false, locked: true, lockReason: 'core', policy: 'disabled' },
+            };
+        }
+        const nmemView = buildResolvedItemView(
+            nmemEntry,
+            acct?.subscriptions['nowledge-mem'],
+            acct?.managedItemOverrides['nowledge-mem'],
+            role,
+        );
+        return {
+            revision: state.revision,
+            personalization,
+            memory: {
+                enabled: nmemView.enabled,
+                locked: nmemView.locked,
+                lockReason: nmemView.lockReason,
+                policy: nmemView.policy,
+            },
+        };
+    },
+
+    updatePersonalization(accountId: string, role: AccountRole, patch: AiPersonalizationPatch): AiPersonalizationViewResponse {
+        if (typeof patch.memoryEnabled === 'boolean') {
+            this.updateSubscription(accountId, role, 'nowledge-mem', { enabled: patch.memoryEnabled });
+        }
+        const hasStyleFields =
+            patch.baseStyle !== undefined
+            || patch.warmth !== undefined
+            || patch.enthusiasm !== undefined
+            || patch.headersAndLists !== undefined
+            || patch.emoji !== undefined
+            || patch.nickname !== undefined
+            || patch.occupation !== undefined
+            || patch.customInstructions !== undefined;
+        if (hasStyleFields) {
+            const state = readState();
+            const acct = state.accounts[accountId] ?? emptyAccountState();
+            state.accounts[accountId] = acct;
+            const prev = normalizeAiPersonalization(acct.aiPersonalization);
+            acct.aiPersonalization = normalizeAiPersonalization({
+                ...prev,
+                ...(patch.baseStyle !== undefined ? { baseStyle: patch.baseStyle } : {}),
+                ...(patch.warmth !== undefined ? { warmth: patch.warmth } : {}),
+                ...(patch.enthusiasm !== undefined ? { enthusiasm: patch.enthusiasm } : {}),
+                ...(patch.headersAndLists !== undefined ? { headersAndLists: patch.headersAndLists } : {}),
+                ...(patch.emoji !== undefined ? { emoji: patch.emoji } : {}),
+                ...(patch.nickname !== undefined ? { nickname: patch.nickname } : {}),
+                ...(patch.occupation !== undefined ? { occupation: patch.occupation } : {}),
+                ...(patch.customInstructions !== undefined ? { customInstructions: patch.customInstructions } : {}),
+                updatedAt: Date.now(),
+            });
+            state.revision += 1;
+            writeState(state);
+        }
+        return this.getPersonalization(accountId, role);
     },
 };

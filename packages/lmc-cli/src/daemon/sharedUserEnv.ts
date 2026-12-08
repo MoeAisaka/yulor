@@ -20,6 +20,8 @@ import {
     resolveSharedAccountWorkspacePaths,
 } from './sharedAccountWorkspace';
 import {
+    AI_PERSONALIZATION_BEGIN,
+    AI_PERSONALIZATION_END,
     MARKETPLACE_CATALOG_BEGIN,
     MARKETPLACE_CATALOG_END,
     PINNED_CONTEXTS_BEGIN,
@@ -1096,13 +1098,19 @@ export function buildIsolatedSshEnv(
     };
 }
 
-function renderSharedRulesBlock(spaceId?: string, portRange?: SharedAccountPortRange): string {
+function renderSharedRulesBlock(spaceId?: string, portRange?: SharedAccountPortRange, memoryEnabled = true): string {
     const lines = [SHARED_RULES_BEGIN, ALL_MEMBER_GLOBAL_RULES_MD];
-    if (spaceId) {
+    if (memoryEnabled && spaceId) {
         lines.push(
             '',
             '### Dedicated Memory Space',
             `Your isolated Nowledge Mem Space ID is \`${spaceId}\`. Use \`memory_search\`, \`thread_search\`, and \`memory_add\` strictly within this Space.`,
+        );
+    } else if (!memoryEnabled) {
+        lines.push(
+            '',
+            '### Personal Memory (Disabled)',
+            'The user has turned off Nowledge Mem in Settings → Personalization. Do not attempt to read or write persistent nmem memory unless they re-enable it.',
         );
     }
     if (portRange) {
@@ -1195,17 +1203,22 @@ export function removeManagedMarkdownBlock(
 export function syncSharedUserRulesFiles(opts: {
     userRoot: string;
     spaceId?: string;
+    memoryEnabled?: boolean;
     devices?: SharedLanDeviceEntry[];
     sshConfigPath?: string;
     portRange?: SharedAccountPortRange;
+    aiPersonalizationBlock?: string;
     pinnedContextsBlock?: string;
     marketplaceCatalogBlock?: string;
     extraManagedTargets?: string[];
     workspaceAgentsPath?: string;
 }): { agentsMdPath: string; claudeMdPath: string } {
     const devices = opts.devices ?? readSharedLanDevices(join(opts.userRoot, '.ssh', 'lan-devices.json'));
-    const rulesBlock = renderSharedRulesBlock(opts.spaceId, opts.portRange);
+    const rulesBlock = renderSharedRulesBlock(opts.spaceId, opts.portRange, opts.memoryEnabled !== false);
     const lanBlock = renderLanDevicesBlock(devices, opts.sshConfigPath);
+    const personalizationBlock = typeof opts.aiPersonalizationBlock === 'string'
+        ? opts.aiPersonalizationBlock.trim()
+        : '';
     const pinnedBlock = typeof opts.pinnedContextsBlock === 'string'
         ? opts.pinnedContextsBlock.trim()
         : '';
@@ -1221,6 +1234,7 @@ export function syncSharedUserRulesFiles(opts: {
                 `# ${title}`,
                 '',
                 rulesBlock,
+                ...(includePersonalBlocks && personalizationBlock ? ['', personalizationBlock] : []),
                 ...(includePersonalBlocks ? ['', lanBlock] : []),
                 ...(includePersonalBlocks && pinnedBlock ? ['', pinnedBlock] : []),
                 ...(includePersonalBlocks && catalogBlock ? ['', catalogBlock] : []),
@@ -1232,6 +1246,11 @@ export function syncSharedUserRulesFiles(opts: {
         } else {
             content = upsertManagedMarkdownBlock(content, SHARED_RULES_BEGIN, SHARED_RULES_END, rulesBlock);
             if (includePersonalBlocks) {
+                if (personalizationBlock) {
+                    content = upsertManagedMarkdownBlock(content, AI_PERSONALIZATION_BEGIN, AI_PERSONALIZATION_END, personalizationBlock);
+                } else if (opts.aiPersonalizationBlock !== undefined) {
+                    content = removeManagedMarkdownBlock(content, AI_PERSONALIZATION_BEGIN, AI_PERSONALIZATION_END);
+                }
                 content = upsertManagedMarkdownBlock(content, SHARED_LAN_DEVICES_BEGIN, SHARED_LAN_DEVICES_END, lanBlock);
                 if (pinnedBlock) {
                     content = upsertManagedMarkdownBlock(content, PINNED_CONTEXTS_BEGIN, PINNED_CONTEXTS_END, pinnedBlock);
@@ -1245,8 +1264,9 @@ export function syncSharedUserRulesFiles(opts: {
                 }
             } else {
                 // Shared workspace outside the member's private userRoot: NEVER write personal
-                // LAN devices, personal pinned contexts, or personal catalog digests here, and
+                // preferences, LAN devices, personal pinned contexts, or personal catalog digests here, and
                 // scrub any legacy personal blocks so other members/owner never read them.
+                content = removeManagedMarkdownBlock(content, AI_PERSONALIZATION_BEGIN, AI_PERSONALIZATION_END);
                 content = removeManagedMarkdownBlock(content, SHARED_LAN_DEVICES_BEGIN, SHARED_LAN_DEVICES_END);
                 content = removeManagedMarkdownBlock(content, PINNED_CONTEXTS_BEGIN, PINNED_CONTEXTS_END);
                 content = removeManagedMarkdownBlock(content, MARKETPLACE_CATALOG_BEGIN, MARKETPLACE_CATALOG_END);
@@ -1271,6 +1291,7 @@ export function syncSharedUserRulesFiles(opts: {
             '# Global Engineering Guidelines (Yulor Shared Runtime)',
             '',
             rulesBlock,
+            ...(personalizationBlock ? ['', personalizationBlock] : []),
             '',
             lanBlock,
             ...(pinnedBlock ? ['', pinnedBlock] : []),

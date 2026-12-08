@@ -37,7 +37,7 @@ export type LmcSettingsSection = 'general' | 'appearance' | 'conversation' | 'de
 // Resolve labels when read so account language restoration also reaches the tabs.
 export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: YulorIconName; keywords: string }[] = [
     { key: 'general', get label() { return t('lmc.settings.general'); }, icon: 'settings', get keywords() { return t('lmc.settings.generalKeywords'); } },
-    { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'contrast', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
+    { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'sparkles', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
     { key: 'conversation', get label() { return t('lmc.settings.conversation'); }, icon: 'message-circle', get keywords() { return t('lmc.settings.conversationKeywords'); } },
     { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
     { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
@@ -188,7 +188,9 @@ export function LmcSettingsDialog({
     const terms: Record<LmcSettingsSection, string[]> = {
         general: [t('settingsLanguage.currentLanguage'), t('settingsFeatures.commandPalette')],
         appearance: [
-            t('settings.appearance'), t('personalization.title'), t('personalization.chrome'), t('personalization.terminal'),
+            t('lmc.settings.appearance'), t('settings.appearance'), t('personalization.title'),
+            '记忆', 'Memory', 'Nowledge Mem', 'nmem', '风格', '语气', '自定义指令', 'Tone', 'Custom Instructions',
+            t('personalization.chrome'), t('personalization.terminal'),
             t('personalization.readingStyle'), t('personalization.motion'), t('personalization.typography'),
             t('personalization.uiFont'), t('personalization.codeFont'), t('personalization.textSize'), t('personalization.lineHeight'),
             t('personalization.colors'), t('personalization.accent'), t('settingsAppearance.userMessageBubbleColor'),
@@ -205,7 +207,7 @@ export function LmcSettingsDialog({
             ? [t('lmc.menu.devices'), t('lmc.devices.detail'), t('lmc.lanSsh.title'), 'SSH']
             : [t('lmc.devices.section'), t('lmc.lanSsh.title'), 'SSH'],
         agents: [t('localFeatures.model'), t('localFeatures.effort'), t('localFeatures.permission'), 'Claude Code', 'Codex'],
-        marketplace: [t('lmc.settings.marketplace'), 'MCP', 'Skills', 'Workflows', 'Nowledge Mem', 'nmem', 'DingTalk', '钉钉', '云效', 'Figma', 'GitHub'],
+        marketplace: [t('lmc.settings.marketplace'), 'MCP', 'Skills', 'Workflows', 'DingTalk', '钉钉', '云效', 'Figma', 'GitHub'],
         account: [
             t('lmc.profile.section'),
             t('lmc.profile.name'),
@@ -358,7 +360,7 @@ export function LmcSettingsDialog({
     const activeSubpage = subpages[subpages.length - 1];
 
     const pane = section === 'general' ? <GeneralSettingsScreen />
-        : section === 'appearance' ? <AppearanceSettingsScreen />
+        : section === 'appearance' ? <AppearanceSettingsScreen onCloseSettings={close} />
         : section === 'conversation' ? <ConversationSettingsScreen />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
         : section === 'marketplace' ? <MarketplacePane onCloseSettings={close} />

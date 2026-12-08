@@ -1,17 +1,18 @@
 import { PersonalizationSettings } from '@/components/lmc/settings/PersonalizationSettings';
+import { AiPersonalizationPane } from '@/components/lmc/settings/AiPersonalizationPane';
 import { useSettingMutable } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { personalizationDefaults } from '@/sync/personalization';
 import { settingsDefaults } from '@/sync/settings';
 import { Item } from '@/components/Item';
-import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
+import { SettingsRowIcon, SettingsSegmentedControl } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { useUnistyles, UnistylesRuntime } from 'react-native-unistyles';
 import { Appearance, Platform, View } from 'react-native';
 import * as SystemUI from 'expo-system-ui';
 import { darkTheme, lightTheme } from '@/theme';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { SettingsMenuHost, SettingsSelect, type SelectOption } from '@/components/lmc/SettingsSelect';
 import {
     normalizeUserMessageBubbleColor,
@@ -22,6 +23,7 @@ import {
 import * as React from 'react';
 
 type ThemePreference = 'adaptive' | 'light' | 'dark';
+type PersonalizationTab = 'assistant' | 'visual';
 
 const getUserMessageBubbleColorLabel = (color: UserMessageBubbleColor): string => {
     switch (color) {
@@ -56,8 +58,11 @@ function BubbleColorDot({ color }: { color: UserMessageBubbleColor }) {
     );
 }
 
-export default function AppearanceSettingsScreen() {
+export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () => void }) {
+    const onCloseSettings = props?.onCloseSettings;
     const { theme } = useUnistyles();
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const [activeTab, setActiveTab] = React.useState<PersonalizationTab>('assistant');
     const [userMessageBubbleColor, setUserMessageBubbleColor] = useSettingMutable('userMessageBubbleColor');
     const [themePreference, setThemePreference] = useSettingMutable('themePreference');
 
@@ -110,36 +115,54 @@ export default function AppearanceSettingsScreen() {
     return (
         <SettingsMenuHost>
             <ItemList style={{ paddingTop: 0 }}>
-                <ItemGroup>
-                    <Item
-                        title={t('settings.appearance')}
-                        icon={<SettingsRowIcon name="contrast-outline" tone="accent" />}
-                        rightElement={
-                            <SettingsSelect
-                                value={themePreference as ThemePreference}
-                                options={themeOptions}
-                                onChange={applyTheme}
-                            />
-                        }
-                        showDivider={false}
+                <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6 }}>
+                    <SettingsSegmentedControl<PersonalizationTab>
+                        testIDPrefix="personalization-tab"
+                        value={activeTab}
+                        onChange={setActiveTab}
+                        options={[
+                            { value: 'assistant', label: zh ? 'AI 助手' : 'AI Assistant', icon: 'sparkles-outline' },
+                            { value: 'visual', label: zh ? '界面外观' : 'Interface', icon: 'contrast-outline' },
+                        ]}
                     />
-                </ItemGroup>
+                </View>
 
-                {Platform.OS === 'web' ? <PersonalizationSettings
-                    onReset={() => {
-                        sync.applySettings({
-                            personalization: { ...personalizationDefaults },
-                            chatWideMode: false,
-                            zenMode: false,
-                            userMessageBubbleColor: settingsDefaults.userMessageBubbleColor,
-                        });
-                        applyTheme('adaptive');
-                    }}
-                    colors={bubbleControl}
-                /> : (
-                    <ItemGroup title={t('settingsAppearance.chat')} footer={t('settingsAppearance.chatDescription')}>
-                        {bubbleControl}
-                    </ItemGroup>
+                {activeTab === 'assistant' ? (
+                    <AiPersonalizationPane onCloseSettings={onCloseSettings} />
+                ) : (
+                    <>
+                        <ItemGroup>
+                            <Item
+                                title={t('settings.appearance')}
+                                icon={<SettingsRowIcon name="contrast-outline" tone="accent" />}
+                                rightElement={
+                                    <SettingsSelect
+                                        value={themePreference as ThemePreference}
+                                        options={themeOptions}
+                                        onChange={applyTheme}
+                                    />
+                                }
+                                showDivider={false}
+                            />
+                        </ItemGroup>
+
+                        {Platform.OS === 'web' ? <PersonalizationSettings
+                            onReset={() => {
+                                sync.applySettings({
+                                    personalization: { ...personalizationDefaults },
+                                    chatWideMode: false,
+                                    zenMode: false,
+                                    userMessageBubbleColor: settingsDefaults.userMessageBubbleColor,
+                                });
+                                applyTheme('adaptive');
+                            }}
+                            colors={bubbleControl}
+                        /> : (
+                            <ItemGroup title={t('settingsAppearance.chat')} footer={t('settingsAppearance.chatDescription')}>
+                                {bubbleControl}
+                            </ItemGroup>
+                        )}
+                    </>
                 )}
 
             </ItemList>

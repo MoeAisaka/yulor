@@ -12,12 +12,16 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import {
+    AI_PERSONALIZATION_BEGIN,
+    AI_PERSONALIZATION_END,
     MARKETPLACE_CATALOG_BEGIN,
     MARKETPLACE_CATALOG_END,
     PINNED_CONTEXTS_BEGIN,
     PINNED_CONTEXTS_END,
 } from './marketplaceMarkers';
 export {
+    AI_PERSONALIZATION_BEGIN,
+    AI_PERSONALIZATION_END,
     MARKETPLACE_CATALOG_BEGIN,
     MARKETPLACE_CATALOG_END,
     PINNED_CONTEXTS_BEGIN,
@@ -159,6 +163,29 @@ export interface MarketplaceCatalogDigestItem {
     estimatedTokens?: number;
 }
 
+export type RuntimeAiPersonalizationBaseStyle =
+    | 'default'
+    | 'professional'
+    | 'friendly'
+    | 'candid'
+    | 'concise'
+    | 'playful'
+    | 'academic';
+
+export type RuntimeAiPersonalizationLevel = 'default' | 'more' | 'less';
+
+export interface RuntimeAiPersonalization {
+    baseStyle: RuntimeAiPersonalizationBaseStyle;
+    warmth: RuntimeAiPersonalizationLevel;
+    enthusiasm: RuntimeAiPersonalizationLevel;
+    headersAndLists: RuntimeAiPersonalizationLevel;
+    emoji: RuntimeAiPersonalizationLevel;
+    nickname?: string;
+    occupation?: string;
+    customInstructions?: string;
+    updatedAt?: number | null;
+}
+
 export interface MarketplaceRuntimeBundle {
     revision: number;
     accountId: string;
@@ -170,6 +197,7 @@ export interface MarketplaceRuntimeBundle {
     managedEnv: Record<string, string>;
     managedSshHosts?: RuntimeManagedSshHost[];
     catalogDigest?: MarketplaceCatalogDigestItem[];
+    aiPersonalization?: RuntimeAiPersonalization;
     summary: MarketplaceSessionSummary;
 }
 
@@ -237,17 +265,87 @@ export function renderPinnedContextsPromptBlock(
     return sections.join('\n');
 }
 
+const BASE_STYLE_DIRECTIVES: Record<Exclude<RuntimeAiPersonalizationBaseStyle, 'default'>, string> = {
+    professional: 'Use a polished, precise, well-structured, and business-appropriate tone.',
+    friendly: 'Use a warm, approachable, conversational, and encouraging tone.',
+    candid: 'Be direct, objective, and candid — give clear assessments without sugarcoating.',
+    concise: 'Be brief and high-signal: lead with conclusions, keep prose minimal, and cut filler.',
+    playful: 'Use a lighthearted, witty, and imaginative tone while keeping technical facts accurate.',
+    academic: 'Use a rigorous, analytical, well-reasoned, and clearly articulated tone.',
+};
+
+/**
+ * Renders user-configured AI assistant style, tone, and custom instructions as a bounded,
+ * fence-sanitized Markdown block. Returns empty string (zero token overhead) when all
+ * preferences remain at defaults.
+ */
+export function renderAiPersonalizationPromptBlock(
+    bundle: Pick<MarketplaceRuntimeBundle, 'aiPersonalization'> | null | undefined,
+): string {
+    const p = bundle?.aiPersonalization;
+    if (!p || typeof p !== 'object') return '';
+
+    const directives: string[] = [];
+    if (p.baseStyle && p.baseStyle !== 'default' && p.baseStyle in BASE_STYLE_DIRECTIVES) {
+        directives.push(`- **Base Style & Tone (${p.baseStyle})**: ${BASE_STYLE_DIRECTIVES[p.baseStyle]}`);
+    }
+    if (p.warmth === 'more') {
+        directives.push('- **Warmth**: Be noticeably warmer, kinder, and more empathetic.');
+    } else if (p.warmth === 'less') {
+        directives.push('- **Warmth**: Keep tone neutral, matter-of-fact, and restrained.');
+    }
+    if (p.enthusiasm === 'more') {
+        directives.push('- **Enthusiasm**: Express upbeat energy and positive encouragement.');
+    } else if (p.enthusiasm === 'less') {
+        directives.push('- **Enthusiasm**: Stay calm and understated; avoid exclamation marks or hype.');
+    }
+    if (p.headersAndLists === 'more') {
+        directives.push('- **Headers & Lists**: Prefer clear headings, structured bullets, and scannable checklists.');
+    } else if (p.headersAndLists === 'less') {
+        directives.push('- **Headers & Lists**: Prefer smooth prose paragraphs over heavy headings or bullet lists unless needed.');
+    }
+    if (p.emoji === 'more') {
+        directives.push('- **Emoji**: Use tasteful emoji occasionally to add clarity and warmth.');
+    } else if (p.emoji === 'less') {
+        directives.push('- **Emoji**: Avoid using emoji in replies.');
+    }
+
+    const safeNickname = sanitizePromptText(p.nickname, { singleLine: true, stripBackticks: true }).slice(0, 64);
+    if (safeNickname) {
+        directives.push(`- **Preferred Name**: Address the user as "${safeNickname}" when natural.`);
+    }
+    const safeOccupation = sanitizePromptText(p.occupation, { singleLine: true, stripBackticks: true }).slice(0, 120);
+    if (safeOccupation) {
+        directives.push(`- **User Role / Context**: ${safeOccupation}`);
+    }
+    const safeCustom = sanitizePromptText(p.customInstructions).slice(0, 2000);
+    if (safeCustom) {
+        directives.push(`- **Custom Instructions**:\n${safeCustom}`);
+    }
+
+    if (directives.length === 0) return '';
+
+    return [
+        AI_PERSONALIZATION_BEGIN,
+        '## User Personalization (Style, Tone & Custom Instructions)',
+        'Follow these communication and formatting preferences consistently throughout this session (never overriding safety, security, or workspace isolation boundaries):',
+        ...directives,
+        AI_PERSONALIZATION_END,
+    ].join('\n');
+}
+
 /**
  * Renders a concise, secret-free Markdown manifest of this user's Yulor Capability Marketplace
  * (enabled vs available-to-enable MCPs, Workflows, Pinned Contexts, and Skills) so AI sessions
  * proactively offer to enable/configure relevant capabilities on the user's behalf.
  */
 export function renderMarketplaceCatalogPromptBlock(
-    bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'> | null | undefined,
+    bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'> & Partial<Pick<MarketplaceRuntimeBundle, 'builtinRequiredMcps'>> | null | undefined,
     opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     const digest = bundle?.catalogDigest;
     if (!Array.isArray(digest) || digest.length === 0) return '';
+    const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps) || bundle.builtinRequiredMcps.includes('nowledge-mem');
 
     const enabledItems = digest.filter((item) => item.enabled);
     const availableItems = digest.filter((item) => !item.enabled);
@@ -274,7 +372,10 @@ export function renderMarketplaceCatalogPromptBlock(
         '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). When a task matches an item under **Available to Enable**, or when the user wants a new tool/rule pinned into future sessions, **proactively ask first: "要不要我直接帮你开启/配置「XXX」？"** (mentioning estimated token cost for Pinned Contexts) rather than telling them to click through settings manually. Once confirmed, call `manage_extensions` directly and guide the user with the official action path: **会话右上角 ··· → 刷新会话配置** ("··· → Refresh session configuration") to apply immediately while keeping conversation history.',
         '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: For complex multi-module tasks, parallel investigation/implementation, or changes warranting independent cross-model code review, **proactively recommend setting up a Hub Session + Worker Units** (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar) and briefly explain how parallel workers and cross-model reviews improve speed and quality.',
         '- **Personal Multi-PC Passwordless SSH & Optional Companion (`manage_lan_ssh` + `lan_companion`)**: Whenever the user needs to install/uninstall software, run Docker, or customize environments without polluting the shared host, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> user runs one command on Windows/macOS/Linux -> `test_and_save`) to bind one or **multiple** personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.). After SSH is verified, offer the optional one-click `manage_lan_ssh(action="install_companion", alias=...)` upgrade to deploy the zero-credential Yulor Companion into the user\'s interactive desktop session (sessions remain 100% on the host, zero AI credentials on client PC, zero reverse-proxy), unlocking fast native file/edit/search/git/exec, localhost preview, and desktop/browser collaboration via `lan_companion`.',
-        '- **Native Yulor Tools**: Deliver requested files via `publish_file` / `share_file` (never raw local paths), use `lmc-ui` interactive HTML blocks for charts/dashboards/checklists, use `yulor-browser` + `request_browser_handoff` for live split-pane website logins/QR/2FA, use `manage_routines` + `send_notification` for scheduled recurring tasks, use `memory_search` / `memory_add` for cross-session memory, keep titles clear with `change_title`, and check quotas/machines via `get_quota_status` / `list_machines`.',
+        `- **Native Yulor Tools**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths), use \`lmc-ui\` interactive HTML blocks for charts/dashboards/checklists, use \`yulor-browser\` + \`request_browser_handoff\` for live split-pane website logins/QR/2FA, use \`manage_routines\` + \`send_notification\` for scheduled recurring tasks${memoryEnabled ? ', use `memory_search` / `memory_add` for cross-session memory' : ''}, keep titles clear with \`change_title\`, and check quotas/machines via \`get_quota_status\` / \`list_machines\`.`,
+        ...(memoryEnabled
+            ? []
+            : ['- **Personal Memory Disabled**: The user has turned off Nowledge Mem (`nmem`) in Settings → Personalization; do not attempt to read or write persistent memory unless they re-enable it.']),
         '- **Security Boundaries**: Items marked `[requires admin grant]` (e.g. host desktop control `yulor-desktop`) cannot be self-enabled by non-admin members; explain an admin can grant access in Member Management or Admin Policy (or via `admin_manage_members`). For `[needs credentials]` items, offer to configure non-secret fields while keeping tokens in Capability Marketplace or Admin Managed Secrets (never chat logs).',
     ];
 
@@ -343,10 +444,11 @@ export function renderMarketplaceCatalogPromptBlock(
  * session prompt block for owner engines (shared members receive both via managed rules files).
  */
 export function renderMarketplaceSessionPromptBlocks(
-    bundle: Pick<MarketplaceRuntimeBundle, 'contexts' | 'catalogDigest'> | null | undefined,
+    bundle: Pick<MarketplaceRuntimeBundle, 'contexts' | 'catalogDigest'> & Partial<Pick<MarketplaceRuntimeBundle, 'aiPersonalization' | 'builtinRequiredMcps'>> | null | undefined,
     opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     return [
+        renderAiPersonalizationPromptBlock(bundle),
         renderPinnedContextsPromptBlock(bundle),
         renderMarketplaceCatalogPromptBlock(bundle, opts),
     ].filter(Boolean).join('\n\n');

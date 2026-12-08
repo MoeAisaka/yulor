@@ -112,7 +112,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     );
 
     const visibleItemsAllKinds = React.useMemo(
-        () => items.filter((item) => adminMode || item.policy !== 'disabled'),
+        () => items.filter((item) => adminMode || (item.policy !== 'disabled' && item.id !== 'nowledge-mem')),
         [items, adminMode],
     );
 

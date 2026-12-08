@@ -9,6 +9,7 @@ import {
 } from './promptHelper';
 import {
     AdminPolicyPatchSchema,
+    AiPersonalizationPatchSchema,
     CustomItemInputSchema,
     CustomItemPatchSchema,
     LocalInventoryReportSchema,
@@ -151,6 +152,17 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.get('/v1/lmc/marketplace', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             return marketplaceStore.getView(actor.id, actor.role);
+        });
+
+        scope.get('/v1/lmc/marketplace/personalization', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            return marketplaceStore.getPersonalization(actor.id, actor.role);
+        });
+
+        scope.put('/v1/lmc/marketplace/personalization', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            const patch = parse(AiPersonalizationPatchSchema, req.body ?? {});
+            return marketplaceStore.updatePersonalization(actor.id, actor.role, patch);
         });
 
         scope.put('/v1/lmc/marketplace/items/:id/subscription', { bodyLimit: 64 * 1024 }, async (req) => {
