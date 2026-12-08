@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.38 — 100% GPU-Composited Composer Aurora Marquee (Zero Main-Thread Stutter & Zero SVG Offscreen Mask)",
+  "latestTitle": "Yulor 2.2.39 — Fix HTTP 403 on Shared-Member Cross-Session `read_session_transcript` (Strict Same-Account Read-Only Scope)",
   "entries": [
+    {
+      "title": "Yulor 2.2.39 — Fix HTTP 403 on Shared-Member Cross-Session `read_session_transcript` (Strict Same-Account Read-Only Scope)",
+      "summary": "2026-12-08 · Fixed shared-member sessions receiving HTTP 403 when calling `read_session_transcript` or `recall_interactive_block` on another session owned by the same member account: server `runtimeScope` now permits read-only `GET /v3/sessions/:id/messages` strictly when the target session belongs to the authenticated caller's own `accountId`, while keeping cross-account reads and cross-session writes (`POST`) denied.",
+      "markdown": "- **Same-Account Read-Only Cross-Session Transcript Access (`runtimeScope.ts`, `enableAuthentication.ts`)**: Session-scoped runtime tokens previously whitelisted only `/v3/sessions/:selfSessionId/messages`, causing shared-member `read_session_transcript` and `recall_interactive_block` calls targeting another same-account session on the same host to fail with `403`. Passed verified `userId` into `allowsRuntimeHttp` to allow `GET /v3/sessions/:targetId/messages` strictly when `session.accountId === verified.userId`, while continuing to deny all cross-account sessions (owner, other members, web-shared sessions) and all cross-session `POST` writes."
+    },
     {
       "title": "Yulor 2.2.38 — 100% GPU-Composited Composer Aurora Marquee (Zero Main-Thread Stutter & Zero SVG Offscreen Mask)",
       "summary": "2026-12-08 · Eliminated composer marquee stutter during streaming output, typing, and scrolling: retired the remaining 5x main-thread `offset-distance` animations and full-width Retina SVG Gaussian mask (`data-lmc-bloom`) on the bottom composer, unifying both the composer and worker cards onto a single 100% GPU compositor-thread `translate3d/scale/rotate` linear aurora layer with an independently promoted foreground composer surface (`translateZ(0)`).",

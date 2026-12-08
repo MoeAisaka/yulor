@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.38 — 底部输入框跑马同步升级纯 GPU 合成层（彻底消除主线程掉帧与 SVG 离屏遮罩开销）",
+  "latestTitle": "Yulor 2.2.39 — 修复共享成员跨会话调用 read_session_transcript 报 403 问题（严格同账号只读隔离）",
   "entries": [
+    {
+      "title": "Yulor 2.2.39 — 修复共享成员跨会话调用 read_session_transcript 报 403 问题（严格同账号只读隔离）",
+      "summary": "2026-12-08 · 修复共享成员在会话内调用 `read_session_transcript` / `recall_interactive_block` 读取自己同账号另一个会话历史时返回 `403` 的问题：服务端 `runtimeScope` 现支持放行同账号其它会话的只读 `GET /v3/sessions/:id/messages`（实时校验目标会话 `accountId === 当前认证账号`），同时严格拒绝所有跨账号会话读取与所有跨会话写入（`POST`）。",
+      "markdown": "- **共享成员同账号跨会话历史只读放行（`runtimeScope.ts` + `enableAuthentication.ts`）**：此前会话级作用域令牌仅允许访问本会话自身的 `/v3/sessions/:sid/messages`，导致共享成员跨会话调用 `read_session_transcript` 或 `recall_interactive_block` 时即使目标会话归属同一成员账号且位于同机，也会在鉴权钩子层被拒为 `403`。现已将已验签的 `verified.userId` 传入 `allowsRuntimeHttp`，仅对 `GET /v3/sessions/:targetId/messages` 且数据库归属为同一账号的会话放行只读拉取；跨账号（含设备拥有者、其他成员或网页分享会话）及所有 `POST` 写入继续保持 `403` 严格拦截。"
+    },
     {
       "title": "Yulor 2.2.38 — 底部输入框跑马同步升级纯 GPU 合成层（彻底消除主线程掉帧与 SVG 离屏遮罩开销）",
       "summary": "2026-12-08 · 解决底部输入框运行态跑马灯在流式输出、滚动或打字时卡顿掉帧的问题：彻底移除输入框上剩余的 5 条主线程 `offset-distance` 轨迹动画与全宽 Retina SVG 高斯离屏遮罩（`data-lmc-bloom`），将输入框与执行卡片统一升级为 100% GPU 合成线程驱动的轻量旋转流光层，同时为输入框前景面板增加独立 GPU 分层（`translateZ(0)`）与线性匀速动画，实现全场景稳帧流畅。",

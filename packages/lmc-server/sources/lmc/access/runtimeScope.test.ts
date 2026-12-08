@@ -1,8 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { db } from '@/storage/db';
 import { allowsRuntimeHttp, allowsRuntimePacket, parseRuntimeScope } from './runtimeScope';
 
 describe('scoped runtime socket boundary', () => {
     const scope = { sessionId: 'session-one', machineId: 'machine-one' };
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
     it('only registers methods and writes in its own session', () => {
         expect(allowsRuntimePacket(scope, ['rpc-register', { method: 'session-one:permission' }])).toBe(true);
         expect(allowsRuntimePacket(scope, ['rpc-register', { method: 'machine-one:bash' }])).toBe(false);
@@ -79,5 +83,30 @@ describe('scoped runtime socket boundary', () => {
         for (const denied of ['/v1/sessions', '/v1/machines', '/v1/files', '/v1/lmc/accounts/me', '/v1/sessions/session-other']) {
             expect(await allowsRuntimeHttp(scope, 'GET', denied)).toBe(false);
         }
+    });
+
+    it('allows read-only GET /v3/sessions/:other/messages strictly for same-account sessions while denying cross-account reads and writes', async () => {
+        const findUnique = vi.spyOn(db.session, 'findUnique').mockImplementation((async (args: any) => {
+            const id = args?.where?.id;
+            if (id === 'session-same-owner') return { accountId: 'acct-member-a' } as any;
+            if (id === 'session-foreign') return { accountId: 'acct-owner' } as any;
+            return null;
+        }) as any);
+
+        // Own session read & write stay allowed without hitting DB
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-one/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v3/sessions/session-one/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(findUnique).not.toHaveBeenCalled();
+
+        // Same-account other session: read-only GET allowed, POST denied
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v3/sessions/session-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/sessions/session-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(false);
+
+        // Cross-account, missing, unauthenticated, and path-traversal targets remain strictly denied
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-foreign/messages', undefined, undefined, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-missing/messages', undefined, undefined, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-same-owner/messages')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/..%2Fsession-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(false);
     });
 });

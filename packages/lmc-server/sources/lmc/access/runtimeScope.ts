@@ -17,18 +17,27 @@ export function parseRuntimeScope(value: unknown): RuntimeScope | null {
     return scope && typeof scope.sessionId === 'string' && /^[\w-]{1,191}$/.test(scope.sessionId) && typeof scope.machineId === 'string' && /^[\w-]{1,191}$/.test(scope.machineId) ? scope as RuntimeScope : null;
 }
 
-/** Default deny: a session runner can only access its own session, own account Marketplace, same-host SSH/worker launch, and session-bound agent mail. */
+/** Default deny: a session runner can only access its own session, read-only transcripts of same-account sessions, own account Marketplace, same-host SSH/worker launch, and session-bound agent mail. */
 export async function allowsRuntimeHttp(
     scope: RuntimeScope,
     method: string,
     pathname: string,
     body?: any,
     searchParams?: URLSearchParams,
+    accountId?: string,
 ): Promise<boolean> {
     const sid = encodeURIComponent(scope.sessionId);
     const mid = encodeURIComponent(scope.machineId);
     if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
     if (['GET', 'POST'].includes(method) && pathname === `/v3/sessions/${sid}/messages`) return true;
+    // Allow read-only transcript fetch (`read_session_transcript` / `recall_interactive_block`)
+    // for another session owned by the exact same account (`accountId`). Cross-account
+    // sessions (owner, other members, web-shared sessions) and all writes remain denied.
+    const transcriptMatch = method === 'GET' ? pathname.match(/^\/v3\/sessions\/([\w-]{1,191})\/messages$/) : null;
+    if (transcriptMatch && accountId) {
+        const row = await db.session.findUnique({ where: { id: transcriptMatch[1] }, select: { accountId: true } });
+        return row?.accountId === accountId;
+    }
     if (method === 'POST' && pathname === `/v1/sessions/${sid}/push-event`) return true;
     if (method === 'POST' && [`/v1/lmc/runtime/${sid}/start`, `/v1/lmc/runtime/${sid}/authorize`, `/v1/lmc/sessions/${sid}/commands/claim`].includes(pathname)) return true;
     if (method === 'GET' && pathname === `/v1/lmc/sessions/${sid}/commands/pending`) return true;

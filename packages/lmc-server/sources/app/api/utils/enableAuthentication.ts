@@ -13,7 +13,7 @@ export function enableAuthentication(app: Fastify) {
         if (verified?.kind !== 'session') return;
         const scope = parseRuntimeScope(verified.extras);
         const parsedUrl = new URL(request.url, 'http://localhost');
-        if (!scope || !(await allowsRuntimeHttp(scope, request.method, parsedUrl.pathname, request.body, parsedUrl.searchParams))) return reply.code(403).send({ error: 'Session credential cannot access this resource' });
+        if (!scope || !(await allowsRuntimeHttp(scope, request.method, parsedUrl.pathname, request.body, parsedUrl.searchParams, verified.userId))) return reply.code(403).send({ error: 'Session credential cannot access this resource' });
         request.runtimeScope = scope;
     });
     app.decorate('authenticate', async function (request: any, reply: any) {
