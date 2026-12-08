@@ -43,7 +43,12 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         // dragging/swiping in blank space can never scroll a card out of its own box.
         expect(rainbowCss).toContain('overflow: clip;');
         expect(rainbowCss).toContain('contain: layout paint;');
-        expect(src('components/lmc/OrchestrationCards.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
+        expect(rainbowCss).toContain('[data-lmc-glow="lite"]');
+        expect(rainbowCss).toContain('@keyframes lmc-rainbow-spin-lite');
+        const orchCards = src('components/lmc/OrchestrationCards.tsx');
+        expect(orchCards).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
+        expect(orchCards).toContain("lmcGlow: 'lite'");
+        expect(orchCards).not.toContain("lmcBloom: 'true'");
         expect(src('components/MessageView.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
         expect(src('components/ToolGroupView.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");
         expect(src('components/lmc/LiveStepChecklistBar.tsx')).toContain("overflow: Platform.select({ web: 'clip' as any, default: 'hidden' })");

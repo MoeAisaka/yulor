@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.36 — Refine Top-Left Logo Easter Egg: Crisp Pure-White Thanks! Burst Every 10 Clicks",
+  "latestTitle": "Yulor 2.2.37 — Smooth Multi-Worker Aurora Performance (GPU-Composited Lite Marquee on Worker Cards, Full Bloom Preserved on Composer)",
   "entries": [
+    {
+      "title": "Yulor 2.2.37 — Smooth Multi-Worker Aurora Performance (GPU-Composited Lite Marquee on Worker Cards, Full Bloom Preserved on Composer)",
+      "summary": "2026-12-08 · Eliminated frame drops when multiple worker task cards animate simultaneously inside the scrolling transcript: introduced a 100% GPU compositor-thread `data-lmc-glow=\"lite\"` tier for inline worker cards (removing per-card full-width SVG mask offscreen render surfaces and main-thread `offset-distance` ticks) while preserving the full contour-masked bloom on the single fixed bottom composer.",
+      "markdown": "- **GPU-Composited Lite Marquee for Inline Worker Cards (`lmcRainbow.ts`, `OrchestrationCards.tsx`)**: Replaced the heavy 5x `offset-distance` + full-width Retina SVG-mask `[data-lmc-bloom]` stack on scrolling inline worker cards with a single GPU-composited `lmcGlow=\"lite\"` layer (`translate3d/scale/rotate`, zero main-thread motion-path recalculation, zero offscreen mask render passes, and ~1/4 GPU texture VRAM), keeping multi-worker sessions silky smooth while preserving the full atmospheric bloom on the single fixed composer."
+    },
     {
       "title": "Yulor 2.2.36 — Refine Top-Left Logo Easter Egg: Crisp Pure-White Thanks! Burst Every 10 Clicks",
       "summary": "2026-12-08 · Polished the hidden top-left Yulor logo click easter egg so every 10th click bursts a clean count-free `Thanks!` pill on a unified solid white pill background (opaque dark card in dark mode) with zero text bleed-through.",

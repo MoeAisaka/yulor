@@ -24,8 +24,12 @@ export function installLmcRainbow() {
     style.id = STYLE_ID;
     style.textContent = `
 @keyframes lmc-rainbow-spin {
-    from { transform: translate(-50%, -50%) rotate(0turn); }
-    to   { transform: translate(-50%, -50%) rotate(1turn); }
+    from { transform: translate3d(-50%, -50%, 0) rotate(0turn); }
+    to   { transform: translate3d(-50%, -50%, 0) rotate(1turn); }
+}
+@keyframes lmc-rainbow-spin-lite {
+    from { transform: translate3d(-50%, -50%, 0) scale(2.8) rotate(0turn); }
+    to   { transform: translate3d(-50%, -50%, 0) scale(2.8) rotate(1turn); }
 }
 @keyframes lmc-rainbow-orbit {
     from { offset-distance: 0%; }
@@ -183,14 +187,41 @@ export function installLmcRainbow() {
             rgba(var(--lmc-glow-head-dark, 37, 99, 235), 0) 100%);
     }
 }
+/* Lightweight 100% GPU compositor-only tier for inline scrolling cards (worker cards):
+   zero offset-distance main-thread recalculation, zero full-width SVG mask render surface,
+   and ~1/4 GPU texture VRAM via compact 0.52x surface scaled 2.8x (0.52 * 2.8 = 1.456 > sqrt(2)). */
+[data-lmc-glow="lite"] {
+    container-type: size;
+    overflow: hidden;
+    overflow: clip;
+    contain: layout paint;
+}
+[data-lmc-glow="lite"] > [data-lmc-rainbow="true"] {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: calc(max(100cqi, 100cqb) * 0.52);
+    height: calc(max(100cqi, 100cqb) * 0.52);
+    transform: translate3d(-50%, -50%, 0) scale(2.8) rotate(0turn);
+    will-change: transform;
+    pointer-events: none;
+    background: conic-gradient(from 0deg,
+        rgba(var(--lmc-glow-head, 37, 99, 235), 0) 0deg,
+        rgba(var(--lmc-glow-head, 37, 99, 235), 0) 228deg,
+        rgba(var(--lmc-glow-tail, 139, 92, 246), 0.22) 276deg,
+        rgba(var(--lmc-glow-mid, 56, 189, 248), 0.56) 322deg,
+        rgba(var(--lmc-glow-head, 59, 130, 246), 0.90) 348deg,
+        rgba(var(--lmc-glow-head, 37, 99, 235), 0) 360deg);
+    animation: lmc-rainbow-spin-lite 5.2s cubic-bezier(0.45, 0.22, 0.55, 0.78) infinite;
+}
 html[data-lmc-chrome="terminal"] [data-lmc-bloom="true"] {
     display: none !important;
 }
-html[data-lmc-motion="off"] :is([data-lmc-bloom="true"], [data-lmc-bloom="true"]::before, [data-lmc-bloom="true"]::after, [data-lmc-glow="true"]::before, [data-lmc-glow="true"] > [data-lmc-rainbow="true"], [data-lmc-glow="true"]::after) {
+html[data-lmc-motion="off"] :is([data-lmc-bloom="true"], [data-lmc-bloom="true"]::before, [data-lmc-bloom="true"]::after, [data-lmc-glow="true"]::before, [data-lmc-glow="true"] > [data-lmc-rainbow="true"], [data-lmc-glow="true"]::after, [data-lmc-glow="lite"] > [data-lmc-rainbow="true"]) {
     animation: none !important;
     opacity: 0 !important;
 }
-html[data-lmc-motion="off"] [data-lmc-glow="true"] {
+html[data-lmc-motion="off"] :is([data-lmc-glow="true"], [data-lmc-glow="lite"]) {
     background: linear-gradient(90deg, rgba(var(--lmc-glow-tail, 139, 92, 246), 0.16), rgba(var(--lmc-glow-mid, 56, 189, 248), 0.34), rgba(var(--lmc-glow-head, 59, 130, 246), 0.36));
 }
 @media (prefers-reduced-motion: reduce) {
@@ -199,11 +230,13 @@ html[data-lmc-motion="off"] [data-lmc-glow="true"] {
     [data-lmc-bloom="true"]::after,
     [data-lmc-glow="true"]::before,
     [data-lmc-glow="true"] > [data-lmc-rainbow="true"],
-    [data-lmc-glow="true"]::after {
+    [data-lmc-glow="true"]::after,
+    [data-lmc-glow="lite"] > [data-lmc-rainbow="true"] {
         animation: none !important;
         opacity: 0 !important;
     }
-    [data-lmc-glow="true"] {
+    [data-lmc-glow="true"],
+    [data-lmc-glow="lite"] {
         background: linear-gradient(90deg, rgba(var(--lmc-glow-tail, 139, 92, 246), 0.16), rgba(var(--lmc-glow-mid, 56, 189, 248), 0.34), rgba(var(--lmc-glow-head, 59, 130, 246), 0.36));
     }
 }

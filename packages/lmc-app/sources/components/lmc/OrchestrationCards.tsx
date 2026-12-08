@@ -389,12 +389,7 @@ export function InlineWorkerRunCard({
                 >
                     <View
                         pointerEvents="none"
-                        {...({ dataSet: { lmcBloom: 'true' } } as any)}
-                        style={{ position: 'absolute', left: -10, right: -10, top: -10, bottom: -10, opacity: 0.72, overflow: 'clip' as any }}
-                    />
-                    <View
-                        pointerEvents="none"
-                        {...({ dataSet: { lmcGlow: 'true' } } as any)}
+                        {...({ dataSet: { lmcGlow: 'lite' } } as any)}
                         style={{ position: 'absolute', left: -1.25, right: -1.25, top: -1.25, bottom: -1.25, borderRadius: 17.25, overflow: 'clip' as any }}
                     >
                         <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
@@ -440,7 +435,7 @@ export function InlineWorkerRunCard({
                     >
                         <View
                             pointerEvents="none"
-                            {...({ dataSet: { lmcGlow: 'true' } } as any)}
+                            {...({ dataSet: { lmcGlow: 'lite' } } as any)}
                             style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'clip' as any }}
                         >
                             <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
