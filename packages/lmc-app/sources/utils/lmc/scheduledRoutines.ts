@@ -385,7 +385,7 @@ export function detectSessionSchedules(
 ): DetectedSessionSchedule[] {
     const detected: DetectedSessionSchedule[] = [];
     for (const [sessionId, session] of Object.entries(sessions)) {
-        if (excludedSessionIds?.has(sessionId)) continue;
+        if (session.shared || excludedSessionIds?.has(sessionId)) continue;
         const msgs = sessionMessages[sessionId]?.messages ?? [];
         const sessionTitle = resolveSessionTitle(session);
         for (const msg of msgs) {
@@ -395,18 +395,15 @@ export function detectSessionSchedules(
             const input = (msg.tool?.input && typeof msg.tool.input === 'object')
                 ? (msg.tool.input as Record<string, unknown>)
                 : {};
-            const cronExpr = typeof input.CronExpression === 'string'
-                ? input.CronExpression
-                : typeof input.cron === 'string'
-                    ? input.cron
-                    : typeof input.DurationSeconds === 'number'
-                        ? `in ${input.DurationSeconds}s`
-                        : msg.tool?.name ?? 'schedule';
-            const prompt = typeof input.Prompt === 'string'
-                ? input.Prompt
-                : typeof input.prompt === 'string'
-                    ? input.prompt
-                    : msg.tool?.description ?? '';
+            const cleanStr = (v: unknown) => (typeof v === 'string' ? v.trim().replace(/^"(.*)"$/, '$1') : '');
+            const cronExpr = cleanStr(input.CronExpression)
+                || cleanStr(input.cron)
+                || (typeof input.DurationSeconds === 'number'
+                    ? `in ${input.DurationSeconds}s`
+                    : msg.tool?.name ?? 'schedule');
+            const prompt = cleanStr(input.Prompt)
+                || cleanStr(input.prompt)
+                || (msg.tool?.description ?? '');
             detected.push({
                 id: `${sessionId}:${msg.id}`,
                 sessionId,

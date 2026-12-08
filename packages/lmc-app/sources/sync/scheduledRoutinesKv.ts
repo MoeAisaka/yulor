@@ -59,6 +59,41 @@ function authHeaders(): Record<string, string> | null {
     };
 }
 
+export interface AdminAccountRoutinesGroup {
+    accountId: string;
+    username: string | null;
+    adminNote: string | null;
+    role: string;
+    enabled: boolean;
+    isSelf: boolean;
+    totalCount: number;
+    enabledCount: number;
+    updatedAt: number;
+    routines: ScheduledRoutine[];
+}
+
+export interface AdminRoutinesSummary {
+    totalAccounts: number;
+    totalRoutines: number;
+    totalEnabled: number;
+    accounts: AdminAccountRoutinesGroup[];
+}
+
+export async function fetchAdminRoutinesSummary(): Promise<AdminRoutinesSummary | null> {
+    const headers = authHeaders();
+    if (!headers) return null;
+    const base = getServerUrl().replace(/\/$/, '');
+    const res = await fetch(`${base}/v1/lmc/admin/routines`, {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || !Array.isArray(data.accounts)) return null;
+    return data as AdminRoutinesSummary;
+}
+
 export async function readRoutinesFromServerKv(): Promise<{ exists: boolean; version: number; routines: ScheduledRoutine[] } | null> {
     const headers = authHeaders();
     if (!headers) return null;

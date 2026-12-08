@@ -9,7 +9,14 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { storage, useAllSessions, useSetting } from '@/sync/storage';
 import { sync } from '@/sync/sync';
-import { readRoutinesFromServerKv, writeRoutinesToServerKv } from '@/sync/scheduledRoutinesKv';
+import {
+    fetchAdminRoutinesSummary,
+    readRoutinesFromServerKv,
+    writeRoutinesToServerKv,
+    type AdminRoutinesSummary,
+} from '@/sync/scheduledRoutinesKv';
+import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
+import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import type { ScheduledRoutine } from '@/sync/settings';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
@@ -89,7 +96,29 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
 
     const [draft, setDraft] = React.useState<DraftRoutine | null>(null);
     const [notice, setNotice] = React.useState<string | null>(null);
+    const adminOverview = useAdminSharingOverview(allSessions.length);
+    const canViewTeam = adminOverview.isAdmin || adminOverview.isCoAdmin;
+    const [viewMode, setViewMode] = React.useState<'mine' | 'team'>('mine');
+    const [teamSummary, setTeamSummary] = React.useState<AdminRoutinesSummary | null>(null);
+    const [teamLoading, setTeamLoading] = React.useState(false);
     const now = Date.now();
+
+    const loadTeamSummary = React.useCallback(async () => {
+        if (!canViewTeam) return;
+        setTeamLoading(true);
+        try {
+            const summary = await fetchAdminRoutinesSummary();
+            if (summary) setTeamSummary(summary);
+        } finally {
+            setTeamLoading(false);
+        }
+    }, [canViewTeam]);
+
+    React.useEffect(() => {
+        if (canViewTeam && viewMode === 'team') {
+            void loadTeamSummary();
+        }
+    }, [canViewTeam, viewMode, loadTeamSummary]);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -259,34 +288,194 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     };
 
     return (
-        <UtilityDialog title={t('lmc.workspace.routinesTitle')} onClose={onClose} maxWidth={780} testID="scheduled-routines-dialog">
-            <View style={{ paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.divider, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
-                    {notice ?? `${routines.length} · ${t('lmc.workspace.routinesSaved')}`}
-                </Text>
-                <Pressable
-                    testID="routines-new-button"
-                    onPress={openCreate}
-                    style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        paddingHorizontal: 12,
-                        paddingVertical: 7,
-                        borderRadius: 10,
-                        backgroundColor: colors.brand,
-                        opacity: pressed ? 0.8 : 1,
-                    })}
-                >
-                    <Ionicons name="add" size={16} color="#FFFFFF" />
-                    <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
-                        {t('lmc.workspace.routinesNew')}
+        <UtilityDialog title={t('lmc.workspace.routinesTitle')} onClose={onClose} maxWidth={820} testID="scheduled-routines-dialog">
+            <View style={{ paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.divider, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                {canViewTeam ? (
+                    <View
+                        testID="routines-scope-switch"
+                        style={{
+                            flexDirection: 'row',
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: theme.colors.surfaceHigh,
+                            padding: 2,
+                            gap: 2,
+                        }}
+                    >
+                        {(['mine', 'team'] as const).map((mode) => {
+                            const active = viewMode === mode;
+                            const label = mode === 'mine'
+                                ? `本人 (${routines.length})`
+                                : `全员汇总${teamSummary ? ` (${teamSummary.totalRoutines})` : ''}`;
+                            return (
+                                <Pressable
+                                    key={mode}
+                                    testID={`routines-scope-${mode}`}
+                                    onPress={() => setViewMode(mode)}
+                                    style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: active ? colors.brand : 'transparent',
+                                    }}
+                                >
+                                    <Text style={{ fontSize: 12.5, color: active ? '#FFFFFF' : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {label}
+                                    </Text>
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+                ) : (
+                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
+                        {notice ?? `${routines.length} · ${t('lmc.workspace.routinesSaved')}`}
                     </Text>
-                </Pressable>
+                )}
+                {canViewTeam && (
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
+                        {notice ?? (viewMode === 'team'
+                            ? (teamSummary ? `共 ${teamSummary.totalAccounts} 个账号 · ${teamSummary.totalEnabled}/${teamSummary.totalRoutines} 条启用中` : (teamLoading ? '正在加载全员定时任务…' : '按账号汇总展示'))
+                            : `${routines.filter((r) => r.enabled).length}/${routines.length} 条启用 · 服务端持久化`)}
+                    </Text>
+                )}
+                {viewMode === 'team' && canViewTeam ? (
+                    <Pressable
+                        testID="routines-team-refresh"
+                        onPress={() => void loadTeamSummary()}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            paddingHorizontal: 11,
+                            paddingVertical: 6,
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: theme.colors.surface,
+                            opacity: pressed || teamLoading ? 0.65 : 1,
+                        })}
+                    >
+                        <Ionicons name="refresh" size={14} color={theme.colors.textSecondary} />
+                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>刷新</Text>
+                    </Pressable>
+                ) : (
+                    <Pressable
+                        testID="routines-new-button"
+                        onPress={openCreate}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 6,
+                            paddingHorizontal: 12,
+                            paddingVertical: 7,
+                            borderRadius: 10,
+                            backgroundColor: colors.brand,
+                            opacity: pressed ? 0.8 : 1,
+                        })}
+                    >
+                        <Ionicons name="add" size={16} color="#FFFFFF" />
+                        <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                            {t('lmc.workspace.routinesNew')}
+                        </Text>
+                    </Pressable>
+                )}
             </View>
 
             <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
-                {draft && (
+                {canViewTeam && viewMode === 'team' ? (
+                    <View testID="routines-team-summary-list" style={{ gap: 12 }}>
+                        {teamLoading && !teamSummary ? (
+                            <Text style={{ fontSize: 13, color: theme.colors.textSecondary, textAlign: 'center', paddingVertical: 20, ...Typography.default() }}>
+                                正在汇总全员持久化定时任务…
+                            </Text>
+                        ) : !teamSummary || teamSummary.accounts.length === 0 ? (
+                            <Text style={{ fontSize: 13, color: theme.colors.textSecondary, textAlign: 'center', paddingVertical: 20, ...Typography.default() }}>
+                                暂无任何账号配置持久化定时任务
+                            </Text>
+                        ) : (
+                            teamSummary.accounts.map((group) => {
+                                const displayName = formatMemberUsernameWithNote(group.username, group.adminNote) || group.accountId;
+                                const roleLabel = group.role === 'admin' ? '管理员' : group.role === 'co_admin' ? '协管员' : '成员';
+                                return (
+                                    <View
+                                        key={group.accountId}
+                                        testID={`routines-team-account-${group.accountId}`}
+                                        style={{
+                                            borderRadius: 14,
+                                            borderWidth: 1,
+                                            borderColor: colors.border,
+                                            backgroundColor: theme.colors.surfaceHigh,
+                                            padding: 14,
+                                            gap: 10,
+                                        }}
+                                    >
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                            <Ionicons name="person-circle-outline" size={18} color={colors.brand} />
+                                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                {displayName}
+                                            </Text>
+                                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: colors.subtle }}>
+                                                <Text style={{ fontSize: 11, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                    {group.isSelf ? `${roleLabel} · 本人` : roleLabel}
+                                                </Text>
+                                            </View>
+                                            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: group.enabledCount > 0 ? 'rgba(22, 163, 74, 0.14)' : colors.subtle }}>
+                                                <Text style={{ fontSize: 11, color: group.enabledCount > 0 ? '#16A34A' : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                    {group.enabledCount}/{group.totalCount} 启用
+                                                </Text>
+                                            </View>
+                                        </View>
+                                        <View style={{ gap: 8 }}>
+                                            {group.routines.map((routine) => {
+                                                const sess = sessionMap.get(routine.sessionId);
+                                                const sessLabel = sess ? getSessionName(sess) : routine.sessionId;
+                                                return (
+                                                    <View
+                                                        key={`${group.accountId}:${routine.id}`}
+                                                        style={{
+                                                            borderRadius: 10,
+                                                            borderWidth: 1,
+                                                            borderColor: theme.colors.divider,
+                                                            backgroundColor: theme.colors.surface,
+                                                            padding: 10,
+                                                            gap: 4,
+                                                            opacity: routine.enabled ? 1 : 0.65,
+                                                        }}
+                                                    >
+                                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                                {routine.title}
+                                                            </Text>
+                                                            <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: routine.enabled ? 'rgba(22, 163, 74, 0.14)' : colors.subtle }}>
+                                                                <Text style={{ fontSize: 10.5, color: routine.enabled ? '#16A34A' : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                                    {routine.enabled ? 'ON' : 'OFF'}
+                                                                </Text>
+                                                            </View>
+                                                        </View>
+                                                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                                            {sessLabel} · {formatRoutineScheduleSummary(routine)} · {t('lmc.workspace.routinesNextRun', { time: formatNextRunLabel(routine, now) })}
+                                                        </Text>
+                                                        <Text numberOfLines={2} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                                            {routine.prompt}
+                                                        </Text>
+                                                        {routine.lastStatus === 'error' && !!routine.lastError && (
+                                                            <Text numberOfLines={1} style={{ fontSize: 11, color: theme.colors.status.error, ...Typography.default() }}>
+                                                                上次异常：{routine.lastError}
+                                                            </Text>
+                                                        )}
+                                                    </View>
+                                                );
+                                            })}
+                                        </View>
+                                    </View>
+                                );
+                            })
+                        )}
+                    </View>
+                ) : (
+                    <>
+                        {draft && (
                     <View
                         testID="routine-editor-form"
                         style={{
@@ -535,6 +724,11 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             <Text numberOfLines={2} style={{ fontSize: 13, color: theme.colors.text, ...Typography.default() }}>
                                 {routine.prompt}
                             </Text>
+                            {routine.lastStatus === 'error' && !!routine.lastError && (
+                                <Text numberOfLines={1} style={{ fontSize: 11.5, color: theme.colors.status.error, ...Typography.default() }}>
+                                    上次触发异常：{routine.lastError}
+                                </Text>
+                            )}
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 2 }}>
                                 <Text style={{ flex: 1, fontSize: 11.5, color: colors.tertiary, ...Typography.default() }}>{lastRunText}</Text>
                                 <Pressable
@@ -569,7 +763,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                 {detected.length > 0 && (
                     <View style={{ gap: 8, marginTop: 6 }}>
                         <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                            {t('lmc.workspace.routinesActiveInSessions')} ({detected.length})
+                            {t('lmc.workspace.routinesActiveInSessions')} ({detected.length} · 仅当前进程内存)
                         </Text>
                         {detected.map((item) => (
                             <Pressable
@@ -602,6 +796,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             </Pressable>
                         ))}
                     </View>
+                )}
+                    </>
                 )}
             </ScrollView>
         </UtilityDialog>

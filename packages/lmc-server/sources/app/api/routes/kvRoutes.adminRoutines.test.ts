@@ -1,0 +1,171 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import Fastify from 'fastify';
+import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+
+const mocks = vi.hoisted(() => ({
+    accountFindUnique: vi.fn(),
+    accountFindMany: vi.fn(),
+    kvFindMany: vi.fn(),
+    policyList: vi.fn(),
+}));
+
+vi.mock('@/storage/db', () => ({
+    db: {
+        account: {
+            findUnique: mocks.accountFindUnique,
+            findMany: mocks.accountFindMany,
+        },
+        userKVStore: {
+            findMany: mocks.kvFindMany,
+        },
+    },
+}));
+
+vi.mock('@/lmc/access/memberPolicies', () => ({
+    memberPolicyStore: {
+        list: mocks.policyList,
+    },
+}));
+
+vi.mock('@/utils/log', () => ({
+    log: vi.fn(),
+}));
+
+import { kvRoutes, parseStoredRoutinesBuffer } from './kvRoutes';
+
+function buildApp(auth: { userId: string; runtimeScope?: { sessionId: string; machineId: string } }) {
+    const app = Fastify();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    app.decorate('authenticate', async (request: any) => {
+        request.userId = auth.userId;
+        if (auth.runtimeScope) request.runtimeScope = auth.runtimeScope;
+    });
+    kvRoutes(app as any);
+    return app;
+}
+
+describe('GET /v1/lmc/admin/routines', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('rejects regular member accounts with 403', async () => {
+        mocks.accountFindUnique.mockResolvedValue({ id: 'member-1', role: 'member', enabled: true });
+        const app = buildApp({ userId: 'member-1' });
+        const res = await app.inject({ method: 'GET', url: '/v1/lmc/admin/routines' });
+        expect(res.statusCode).toBe(403);
+        expect(mocks.kvFindMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects session runtimeScope tokens with 403 even for admin accounts', async () => {
+        const app = buildApp({ userId: 'admin-1', runtimeScope: { sessionId: 's1', machineId: 'm1' } });
+        const res = await app.inject({ method: 'GET', url: '/v1/lmc/admin/routines' });
+        expect(res.statusCode).toBe(403);
+        expect(mocks.accountFindUnique).not.toHaveBeenCalled();
+    });
+
+    it('returns per-account grouped routines summary for admin with Cron/TZ/maxRuns intact', async () => {
+        mocks.accountFindUnique.mockResolvedValue({ id: 'admin-1', role: 'admin', enabled: true });
+        mocks.kvFindMany.mockResolvedValue([
+            {
+                accountId: 'member-2',
+                version: 3,
+                updatedAt: new Date('2026-12-08T10:00:00Z'),
+                value: Buffer.from(JSON.stringify({
+                    version: 1,
+                    routines: [
+                        {
+                            id: 'rt-m1',
+                            title: 'Member Daily',
+                            sessionId: 'sess-m1',
+                            prompt: 'Run daily check',
+                            scheduleKind: 'daily',
+                            timeOfDay: '09:00',
+                            enabled: true,
+                        },
+                    ],
+                }), 'utf8'),
+            },
+            {
+                accountId: 'admin-1',
+                version: 5,
+                updatedAt: new Date('2026-12-08T14:00:00Z'),
+                value: Buffer.from(JSON.stringify({
+                    version: 1,
+                    routines: [
+                        {
+                            id: 'rt-a1',
+                            title: 'FOMC Alert',
+                            sessionId: 'sess-quant',
+                            prompt: 'Run pre-FOMC check',
+                            scheduleKind: 'cron',
+                            cronExpression: '0 18 9 12 *',
+                            timezone: 'UTC',
+                            maxRuns: 1,
+                            runCount: 0,
+                            enabled: true,
+                        },
+                        {
+                            id: 'rt-a2',
+                            title: 'Paused Job',
+                            sessionId: 'sess-quant',
+                            prompt: 'Old check',
+                            scheduleKind: 'weekdays',
+                            timeOfDay: '08:00',
+                            enabled: false,
+                        },
+                    ],
+                }), 'utf8'),
+            },
+        ]);
+        mocks.accountFindMany.mockResolvedValue([
+            { id: 'admin-1', username: 'owner', role: 'admin', enabled: true },
+            { id: 'member-2', username: 'alice', role: 'member', enabled: true },
+        ]);
+        mocks.policyList.mockReturnValue({
+            'member-2': { adminNote: '研发-小爱' },
+        });
+
+        const app = buildApp({ userId: 'admin-1' });
+        const res = await app.inject({ method: 'GET', url: '/v1/lmc/admin/routines' });
+        expect(res.statusCode).toBe(200);
+        const body = res.json();
+        expect(body.totalAccounts).toBe(2);
+        expect(body.totalRoutines).toBe(3);
+        expect(body.totalEnabled).toBe(2);
+        expect(body.accounts[0].accountId).toBe('admin-1');
+        expect(body.accounts[0].isSelf).toBe(true);
+        expect(body.accounts[0].routines[0]).toMatchObject({
+            scheduleKind: 'cron',
+            cronExpression: '0 18 9 12 *',
+            timezone: 'UTC',
+            maxRuns: 1,
+        });
+        expect(body.accounts[1]).toMatchObject({
+            accountId: 'member-2',
+            username: 'alice',
+            adminNote: '研发-小爱',
+            totalCount: 1,
+            enabledCount: 1,
+        });
+    });
+
+    it('parses both raw UTF-8 and base64-encoded routine KV payloads safely', () => {
+        const rawJson = JSON.stringify({
+            version: 1,
+            routines: [{
+                id: 'rt-1',
+                title: 'Cron Job',
+                sessionId: 's1',
+                prompt: 'ping',
+                scheduleKind: 'cron',
+                cronExpression: '0 8 * * 1-5',
+                enabled: true,
+            }],
+        });
+        expect(parseStoredRoutinesBuffer(Buffer.from(rawJson, 'utf8'))).toHaveLength(1);
+        expect(parseStoredRoutinesBuffer(Buffer.from(Buffer.from(rawJson, 'utf8').toString('base64'), 'utf8'))).toHaveLength(1);
+        expect(parseStoredRoutinesBuffer(Buffer.from('not-json', 'utf8'))).toEqual([]);
+    });
+});
