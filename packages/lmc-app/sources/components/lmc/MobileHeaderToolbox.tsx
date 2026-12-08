@@ -8,6 +8,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { lmcColors } from './lmcColors';
 import {
     popoverBackdropDataSet,
     popoverMotionDataSet,
@@ -323,7 +324,7 @@ export const MobileHeaderToolbox = React.memo(function MobileHeaderToolbox(props
                                             : null;
                                     const pillBg = item.status === 'handoff'
                                         ? (theme.dark ? 'rgba(217, 119, 6, 0.22)' : 'rgba(217, 119, 6, 0.12)')
-                                        : (theme.dark ? 'rgba(0, 96, 240, 0.22)' : 'rgba(0, 96, 240, 0.10)');
+                                        : lmcColors(theme).brandSoft;
                                     const pillFg = item.status === 'handoff'
                                         ? (theme.dark ? '#FBBF24' : HANDOFF_AMBER)
                                         : theme.colors.radio.active;

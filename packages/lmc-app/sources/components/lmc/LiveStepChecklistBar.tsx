@@ -7,7 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import type { LiveStepChecklist, LiveStepItem } from '@/utils/liveSteps';
-import { lmcColors } from './lmcColors';
+import { lmcColors, withAlpha } from './lmcColors';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 
 export interface LiveStepChecklistBarProps {
@@ -49,7 +49,9 @@ function ChecklistHeaderRing({
                     width: RING_SIZE,
                     height: RING_SIZE,
                     borderRadius: RING_SIZE / 2,
-                    backgroundColor: doneColor,
+                    backgroundColor: withAlpha(accentColor, dark ? 0.24 : 0.14),
+                    borderWidth: 1,
+                    borderColor: withAlpha(accentColor, dark ? 0.42 : 0.28),
                     alignItems: 'center',
                     justifyContent: 'center',
                     flexShrink: 0,
@@ -58,7 +60,7 @@ function ChecklistHeaderRing({
                 <Svg viewBox="0 0 16 16" width={12} height={12} fill="none">
                     <Path
                         d="M3.5 8.2L6.6 11.3L12.6 4.8"
-                        stroke={dark ? '#07170E' : '#FFFFFF'}
+                        stroke={doneColor}
                         strokeWidth={2.2}
                         strokeLinecap="round"
                         strokeLinejoin="round"
@@ -158,12 +160,14 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
             ?? (zh ? '任务进度' : 'Task steps'))
         : (zh ? '任务进度' : 'Task steps');
 
+    // Keep the checkmark stroke itself semantic green, while the surrounding
+    // soft circle, progress bar, spines, and active highlights follow the accent color.
     const doneColor = theme.dark ? '#4ADE80' : '#16A34A';
-    const doneSoftBg = theme.dark ? 'rgba(74, 222, 128, 0.17)' : 'rgba(22, 163, 74, 0.13)';
+    const accentColor = colors.brandInk;
+    const doneSoftBg = withAlpha(accentColor, theme.dark ? 0.20 : 0.13);
     const failedColor = theme.colors.textDestructive;
     const failedSoftBg = theme.dark ? 'rgba(248, 113, 113, 0.16)' : 'rgba(220, 38, 38, 0.11)';
-    const accentColor = colors.brandInk;
-    const progressFillColor = checklist.hasFailed ? failedColor : isAllDone ? doneColor : accentColor;
+    const progressFillColor = checklist.hasFailed ? failedColor : accentColor;
 
     // Tactile elevated surface — intentionally distinct from the borderless tool log above it
     // and harmonized with the sculptural composer card below it.
@@ -171,7 +175,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const cardBorder = checklist.hasFailed
         ? (theme.dark ? 'rgba(248, 113, 113, 0.24)' : 'rgba(220, 38, 38, 0.18)')
         : isAllDone
-            ? (theme.dark ? 'rgba(74, 222, 128, 0.18)' : 'rgba(22, 163, 74, 0.15)')
+            ? withAlpha(accentColor, theme.dark ? 0.26 : 0.18)
             : (theme.dark ? 'rgba(255, 255, 255, 0.095)' : 'rgba(15, 23, 42, 0.075)');
     // Keep card elevation ultra-tight (<= 3px) so AgentWorkGroupView's overflow: hidden
     // container never hard-clips a tall drop shadow into a dark band below the card.
@@ -196,13 +200,13 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const dividerColor = theme.dark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.055)';
     const pillBg = theme.dark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.042)';
     const chevronBg = theme.dark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.038)';
-    const activeRowBg = theme.dark ? 'rgba(96, 165, 250, 0.105)' : 'rgba(0, 96, 240, 0.048)';
+    const activeRowBg = withAlpha(accentColor, theme.dark ? 0.11 : 0.055);
     const failedRowBg = theme.dark ? 'rgba(248, 113, 113, 0.11)' : 'rgba(220, 38, 38, 0.05)';
-    const activeHaloBg = theme.dark ? 'rgba(96, 165, 250, 0.28)' : 'rgba(0, 96, 240, 0.18)';
+    const activeHaloBg = withAlpha(accentColor, theme.dark ? 0.28 : 0.18);
     const pendingRingStroke = theme.dark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(15, 23, 42, 0.20)';
     const spineIdle = theme.dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.09)';
-    const spineDone = theme.dark ? 'rgba(74, 222, 128, 0.36)' : 'rgba(22, 163, 74, 0.30)';
-    const spineActive = theme.dark ? 'rgba(96, 165, 250, 0.34)' : 'rgba(0, 96, 240, 0.25)';
+    const spineDone = withAlpha(accentColor, theme.dark ? 0.36 : 0.28);
+    const spineActive = withAlpha(accentColor, theme.dark ? 0.42 : 0.32);
 
     const steps = checklist.steps;
 

@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View, StyleSheet, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useUnistyles } from 'react-native-unistyles';
+import { lmcColors } from '@/components/lmc/lmcColors';
 import { ToolCall } from '@/sync/typesMessage';
 import { getTimelineStatus } from '@/utils/turnTimeline';
 interface ToolStatusIndicatorProps {
@@ -20,9 +22,10 @@ export function ToolStatusIndicator({ tool, active = true }: ToolStatusIndicator
 }
 
 function StatusIndicator({ state }: { state: ToolCall['state'] }) {
+    const { theme } = useUnistyles();
     switch (state) {
         case 'running':
-            return <ActivityIndicator size="small" color="#0060F0" />;
+            return <ActivityIndicator size="small" color={lmcColors(theme).brandInk} />;
         case 'completed':
             return <Ionicons name="checkmark-circle" size={22} color="#34C759" />;
         case 'error':

@@ -202,7 +202,31 @@ describe('AccountMenu and Settings consolidation', () => {
         const resourceCards = memberMenuTree.root.findAllByType('MemberResourceCard');
         expect(resourceCards).toHaveLength(1);
         expect(resourceCards[0].props.accountId).toBe('member-42');
+        expect(resourceCards[0].props.onOpenUsage).toBeUndefined();
+        const memberLabels = memberMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
+        expect(memberLabels).not.toContain('仪表盘');
+        expect(memberLabels).toContain('能力市场');
+        expect(memberLabels).toContain('设置');
         await act(async () => memberMenuTree.unmount());
+
+        // Co-admin retains access to full Dashboard
+        mockCurrentAccount.current = {
+            accountId: 'coadmin-1',
+            username: 'lead',
+            role: 'co_admin',
+            showQuota: false,
+            isAdmin: false,
+        };
+        let coAdminMenuTree: any;
+        await act(async () => {
+            coAdminMenuTree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+        });
+        const coAdminCards = coAdminMenuTree.root.findAllByType('MemberResourceCard');
+        expect(coAdminCards).toHaveLength(1);
+        expect(typeof coAdminCards[0].props.onOpenUsage).toBe('function');
+        const coAdminLabels = coAdminMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
+        expect(coAdminLabels).toContain('仪表盘');
+        await act(async () => coAdminMenuTree.unmount());
         mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
         vi.unstubAllGlobals();
     });

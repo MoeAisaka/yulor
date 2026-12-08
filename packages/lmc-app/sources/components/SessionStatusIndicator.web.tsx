@@ -17,12 +17,13 @@ function ensureIndicatorStyle() {
 export function SessionStatusIndicator({state,showLabel=true,unread=false}:SessionStatusIndicatorProps){
     const active=state==='thinking';const attention=state==='permission_required'||state==='input_required';
     const label=active?t('localFeatures.workingState'):attention?t('localFeatures.attentionState'):state==='waiting'?t('localFeatures.onlineState'):t('localFeatures.offlineState');
-    const color=active?'#0060F0':attention?'#C5790A':state==='waiting'?'#24945B':'#888';
+    const accent='var(--lmc-prose-accent, #0060F0)';
+    const color=active?accent:attention?'#C5790A':state==='waiting'?'#24945B':'#888';
     React.useEffect(() => { ensureIndicatorStyle(); }, []);
     return <span role="status" aria-label={label+(unread?' · '+t('status.unread'):'')} title={label} data-session-state={state}
-        style={{display:'inline-flex',alignItems:'center',gap:6,color,fontSize:11,fontWeight:600,whiteSpace:'nowrap',padding:showLabel?'4px 7px':'0',borderRadius:7,background:showLabel?(active?'#0060F010':attention?'#C5790A10':'transparent'):'transparent'}}>
+        style={{display:'inline-flex',alignItems:'center',gap:6,color,fontSize:11,fontWeight:600,whiteSpace:'nowrap',padding:showLabel?'4px 7px':'0',borderRadius:7,background:showLabel?(active?'color-mix(in srgb, var(--lmc-prose-accent, #0060F0) 10%, transparent)':attention?'#C5790A10':'transparent'):'transparent'}}>
         {active?<span aria-hidden="true" style={{display:'inline-flex',gap:2,alignItems:'center',height:14}}>{[0,1,2].map(i=><span key={i} className="happy-working-bar" style={{display:'block',height:12,width:3,borderRadius:2,background:color,animationDelay:`${i*-0.17}s`}}/>)}</span>
         :<span aria-hidden="true" className={attention?'happy-attention-dot':undefined} style={{width:7,height:7,borderRadius:8,background:color}}/>}
-        {showLabel&&<span>{label}</span>}{unread&&<span aria-hidden="true" style={{height:4,width:4,borderRadius:4,background:'#0060F0'}}/>}
+        {showLabel&&<span>{label}</span>}{unread&&<span aria-hidden="true" style={{height:4,width:4,borderRadius:4,background:accent}}/>}
     </span>;
 }

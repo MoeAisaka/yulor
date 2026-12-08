@@ -6,7 +6,8 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { fetchMyResourceCard, type MemberResourceCardResponse } from '@/sync/apiUsage';
-import { isChineseLanguage } from '@/text';
+import { compactTokens } from '@/sync/usageAnalytics';
+import { getCurrentLanguage, isChineseLanguage, type SupportedLanguage } from '@/text';
 import { lmcColors } from './lmcColors';
 
 const CLIENT_CACHE_TTL_MS = 15_000;
@@ -16,12 +17,9 @@ export function resetMemberResourceCardCacheForTests(): void {
     cardCache.clear();
 }
 
-export function formatCompactTokens(tokens: number): string {
+export function formatCompactTokens(tokens: number, lang: SupportedLanguage = getCurrentLanguage()): string {
     if (!Number.isFinite(tokens) || tokens <= 0) return '0';
-    if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(2)}B`;
-    if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens >= 100_000_000 ? 0 : 1)}M`;
-    if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 100_000 ? 0 : 1)}K`;
-    return String(Math.round(tokens));
+    return compactTokens(tokens, lang);
 }
 
 export function formatCompactBytes(bytes: number): string {

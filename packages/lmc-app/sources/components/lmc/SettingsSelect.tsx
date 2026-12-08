@@ -10,6 +10,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { PickerMenuRow, PickerMenuTitle } from './PickerMenu';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { lmcColors } from './lmcColors';
 import { t } from '@/text';
 import { useFlatSettings } from './settings/flatSettings';
 
@@ -81,8 +82,8 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.06)',
     },
     triggerOpen: {
-        borderColor: theme.dark ? 'rgba(125, 181, 255, 0.45)' : 'rgba(0, 96, 240, 0.30)',
-        backgroundColor: theme.dark ? 'rgba(125, 181, 255, 0.10)' : 'rgba(0, 96, 240, 0.06)',
+        borderColor: lmcColors(theme).brandBorder,
+        backgroundColor: lmcColors(theme).brandSoft,
     },
     triggerLabel: {
         flexShrink: 1,

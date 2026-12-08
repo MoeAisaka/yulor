@@ -91,3 +91,96 @@ export function buildLanSshWindowsCmdCommand(publicKey: string): string {
     if (!script) return '';
     return `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodeUtf16LeBase64(script)}`;
 }
+
+/**
+ * Generates a post-Companion-install hardening script that restricts the member's
+ * `authorized_keys` entry to port-forwarding ONLY for `127.0.0.1:<companionPort>`
+ * (disabling interactive SSH shell, PTY, agent forwarding, and scp). Even if the
+ * shared host were compromised, the SSH key can only talk to Yulor Companion under
+ * the member's local policy.json guardrails.
+ */
+export function buildLanSshStrictTunnelLockScript(
+    publicKey: string,
+    targetOs: LanSshDeviceOs,
+    companionPort: number,
+): string {
+    const trimmed = publicKey.trim();
+    if (!trimmed || !STRICT_SSH_PUBLIC_KEY_RE.test(trimmed)) return '';
+    const port = Math.round(Number(companionPort));
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return '';
+    const lockedLine = `restrict,port-forwarding,permitopen="127.0.0.1:${port}" ${trimmed}`;
+
+    if (targetOs === 'windows') {
+        return [
+            `$pubKey = '${trimmed}'`,
+            `$locked = '${lockedLine}'`,
+            '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+            '$files = @("$env:USERPROFILE\\.ssh\\authorized_keys")',
+            'if ($isAdmin) { $files = @("$env:ProgramData\\ssh\\administrators_authorized_keys") + $files }',
+            '$updated = 0',
+            'foreach ($f in $files) {',
+            '  if (-not (Test-Path $f)) { continue }',
+            '  $lines = @(Get-Content $f -EA 0)',
+            '  $matched = $false',
+            '  $next = foreach ($line in $lines) { if ($line -like "*$pubKey*") { $matched = $true; $locked } else { $line } }',
+            '  if ($matched) {',
+            '    Set-Content -Path $f -Value $next -Encoding ascii',
+            '    if ($f -like "*administrators_authorized_keys") { icacls.exe $f /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" | Out-Null }',
+            '    $updated++',
+            '  }',
+            '}',
+            'if ($updated -gt 0) { Write-Host "[OK] Locked SSH key to Companion tunnel 127.0.0.1:' + port + ' only (shell/scp disabled)." -ForegroundColor Green } else { Write-Host "[!] Matching SSH public key not found in authorized_keys." -ForegroundColor Yellow }',
+        ].join('\n');
+    }
+
+    return [
+        `PUBKEY='${trimmed}'`,
+        `LOCKED='${lockedLine}'`,
+        'AK="$HOME/.ssh/authorized_keys"',
+        'if [ ! -f "$AK" ]; then echo "[!] $AK not found"; exit 1; fi',
+        'TMP="$AK.yulor.tmp.$$"',
+        'awk -v k="$PUBKEY" -v r="$LOCKED" \'index($0, k) > 0 { print r; found=1; next } { print } END { if (!found) exit 2 }\' "$AK" > "$TMP" && chmod 600 "$TMP" && mv "$TMP" "$AK" && echo "[OK] Locked SSH key to Companion tunnel 127.0.0.1:' + port + ' only (shell/scp disabled)." || { rm -f "$TMP"; echo "[!] Matching SSH public key not found in $AK"; }',
+    ].join('\n');
+}
+
+/**
+ * Restores a strict-tunnel-locked `authorized_keys` entry back to the standard key line
+ * (needed temporarily before upgrading or uninstalling Yulor Companion over SSH/SCP).
+ */
+export function buildLanSshUnlockTunnelScript(
+    publicKey: string,
+    targetOs: LanSshDeviceOs,
+): string {
+    const trimmed = publicKey.trim();
+    if (!trimmed || !STRICT_SSH_PUBLIC_KEY_RE.test(trimmed)) return '';
+
+    if (targetOs === 'windows') {
+        return [
+            `$pubKey = '${trimmed}'`,
+            '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+            '$files = @("$env:USERPROFILE\\.ssh\\authorized_keys")',
+            'if ($isAdmin) { $files = @("$env:ProgramData\\ssh\\administrators_authorized_keys") + $files }',
+            '$updated = 0',
+            'foreach ($f in $files) {',
+            '  if (-not (Test-Path $f)) { continue }',
+            '  $lines = @(Get-Content $f -EA 0)',
+            '  $matched = $false',
+            '  $next = foreach ($line in $lines) { if ($line -like "*$pubKey*") { $matched = $true; $pubKey } else { $line } }',
+            '  if ($matched) {',
+            '    Set-Content -Path $f -Value $next -Encoding ascii',
+            '    if ($f -like "*administrators_authorized_keys") { icacls.exe $f /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" | Out-Null }',
+            '    $updated++',
+            '  }',
+            '}',
+            'if ($updated -gt 0) { Write-Host "[OK] Restored standard SSH access for Companion update/maintenance." -ForegroundColor Green } else { Write-Host "[!] Matching SSH public key not found in authorized_keys." -ForegroundColor Yellow }',
+        ].join('\n');
+    }
+
+    return [
+        `PUBKEY='${trimmed}'`,
+        'AK="$HOME/.ssh/authorized_keys"',
+        'if [ ! -f "$AK" ]; then echo "[!] $AK not found"; exit 1; fi',
+        'TMP="$AK.yulor.tmp.$$"',
+        'awk -v k="$PUBKEY" \'index($0, k) > 0 { print k; found=1; next } { print } END { if (!found) exit 2 }\' "$AK" > "$TMP" && chmod 600 "$TMP" && mv "$TMP" "$AK" && echo "[OK] Restored standard SSH access for Companion update/maintenance." || { rm -f "$TMP"; echo "[!] Matching SSH public key not found in $AK"; }',
+    ].join('\n');
+}

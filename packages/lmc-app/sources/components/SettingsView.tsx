@@ -97,7 +97,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                 ))}
             </ItemGroup>
 
-            {(
+            {currentAccount.role !== 'member' && (
                 <ItemGroup>
                     <Item
                         title={t('lmc.menu.usage')}

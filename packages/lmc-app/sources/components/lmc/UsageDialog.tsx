@@ -1,6 +1,7 @@
 import React from 'react';
 import { Modal } from '@/modal';
 import { UsageAnalyticsPanel } from '@/components/usage/UsageAnalyticsPanel';
+import { getAdminSharingOverviewSnapshot } from '@/sync/adminSharingOverview';
 import { UtilityDialog } from './UtilityDialog';
 import { t } from '@/text';
 
@@ -16,6 +17,10 @@ export function UsageDialog({ onClose }: { onClose?: () => void }) {
         activeUsageModalId = null;
     }, []);
 
+    if (getAdminSharingOverviewSnapshot().accountRole === 'member') {
+        return null;
+    }
+
     return (
         <UtilityDialog title={t('lmc.dialogs.usage')} onClose={handleClose} maxWidth={1200} testID="usage-dialog">
             <UsageAnalyticsPanel onClose={handleClose} />
@@ -24,6 +29,9 @@ export function UsageDialog({ onClose }: { onClose?: () => void }) {
 }
 
 export function openUsage() {
+    if (getAdminSharingOverviewSnapshot().accountRole === 'member') {
+        return;
+    }
     if (activeUsageModalId) {
         Modal.hide(activeUsageModalId);
         activeUsageModalId = null;

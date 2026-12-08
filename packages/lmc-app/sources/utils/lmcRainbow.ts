@@ -54,12 +54,12 @@ export function installLmcRainbow() {
     height: calc(max(100cqi, 100cqb) * 1.42);
     transform: translate(-50%, -50%);
     background: conic-gradient(from 0deg,
-        rgba(37, 99, 235, 0) 0deg,
-        rgba(37, 99, 235, 0) 252deg,
-        rgba(139, 92, 246, 0.16) 294deg,
-        rgba(56, 189, 248, 0.44) 332deg,
-        rgba(59, 130, 246, 0.78) 350deg,
-        rgba(37, 99, 235, 0) 360deg);
+        rgba(var(--lmc-glow-head, 37, 99, 235), 0) 0deg,
+        rgba(var(--lmc-glow-head, 37, 99, 235), 0) 252deg,
+        rgba(var(--lmc-glow-tail, 139, 92, 246), 0.16) 294deg,
+        rgba(var(--lmc-glow-mid, 56, 189, 248), 0.44) 332deg,
+        rgba(var(--lmc-glow-head, 59, 130, 246), 0.78) 350deg,
+        rgba(var(--lmc-glow-head, 37, 99, 235), 0) 360deg);
     animation: lmc-rainbow-spin 5.4s cubic-bezier(0.45, 0.22, 0.55, 0.78) infinite;
 }
 @supports (offset-path: inset(0 round 22px)) {
@@ -83,37 +83,37 @@ export function installLmcRainbow() {
         animation: lmc-rainbow-orbit 5.4s cubic-bezier(0.45, 0.22, 0.55, 0.78) infinite;
         will-change: offset-distance;
     }
-    /* Whisper violet trailing tail (circle closest-side -> 0% before box edge) */
+    /* Trailing tail (circle closest-side -> 0% before box edge) */
     [data-lmc-glow="true"]::before {
         width: 240px;
         height: 240px;
         background: radial-gradient(circle closest-side,
-            rgba(168, 85, 247, 0.30) 0%,
-            rgba(139, 92, 246, 0.14) 46%,
-            rgba(139, 92, 246, 0.03) 76%,
-            rgba(139, 92, 246, 0) 100%);
+            rgba(var(--lmc-glow-tail, 168, 85, 247), 0.30) 0%,
+            rgba(var(--lmc-glow-tail, 139, 92, 246), 0.14) 46%,
+            rgba(var(--lmc-glow-tail, 139, 92, 246), 0.03) 76%,
+            rgba(var(--lmc-glow-tail, 139, 92, 246), 0) 100%);
         animation-delay: 0s;
     }
-    /* Mist sky-cyan transition */
+    /* Luminous mid-tone transition */
     [data-lmc-glow="true"] > [data-lmc-rainbow="true"] {
         width: 190px;
         height: 190px;
         background: radial-gradient(circle closest-side,
-            rgba(34, 211, 238, 0.62) 0%,
-            rgba(56, 189, 248, 0.26) 46%,
-            rgba(56, 189, 248, 0.05) 76%,
-            rgba(56, 189, 248, 0) 100%);
+            rgba(var(--lmc-glow-mid, 34, 211, 238), 0.62) 0%,
+            rgba(var(--lmc-glow-mid, 56, 189, 248), 0.26) 46%,
+            rgba(var(--lmc-glow-mid, 56, 189, 248), 0.05) 76%,
+            rgba(var(--lmc-glow-mid, 56, 189, 248), 0) 100%);
         animation-delay: -0.22s;
     }
-    /* Refined sapphire head */
+    /* Accent head */
     [data-lmc-glow="true"]::after {
         width: 145px;
         height: 145px;
         background: radial-gradient(circle closest-side,
-            rgba(0, 96, 240, 0.90) 0%,
-            rgba(37, 99, 235, 0.56) 38%,
-            rgba(56, 189, 248, 0.14) 70%,
-            rgba(37, 99, 235, 0) 100%);
+            rgba(var(--lmc-glow-head, 0, 96, 240), 0.90) 0%,
+            rgba(var(--lmc-glow-head, 37, 99, 235), 0.56) 38%,
+            rgba(var(--lmc-glow-mid, 56, 189, 248), 0.14) 70%,
+            rgba(var(--lmc-glow-head, 37, 99, 235), 0) 100%);
         animation-delay: -0.36s;
     }
 }
@@ -152,35 +152,35 @@ export function installLmcRainbow() {
         width: 260px;
         height: 260px;
         background: radial-gradient(circle closest-side,
-            rgba(56, 189, 248, 0.34) 0%,
-            rgba(139, 92, 246, 0.24) 44%,
-            rgba(168, 85, 247, 0.06) 74%,
-            rgba(168, 85, 247, 0) 100%);
+            rgba(var(--lmc-glow-mid, 56, 189, 248), 0.34) 0%,
+            rgba(var(--lmc-glow-tail, 139, 92, 246), 0.24) 44%,
+            rgba(var(--lmc-glow-tail, 168, 85, 247), 0.06) 74%,
+            rgba(var(--lmc-glow-tail, 168, 85, 247), 0) 100%);
         animation-delay: -0.06s;
     }
     [data-lmc-bloom="true"]::after {
         width: 170px;
         height: 170px;
         background: radial-gradient(circle closest-side,
-            rgba(0, 96, 240, 0.78) 0%,
-            rgba(34, 211, 238, 0.44) 44%,
-            rgba(56, 189, 248, 0.12) 74%,
-            rgba(37, 99, 235, 0) 100%);
+            rgba(var(--lmc-glow-head, 0, 96, 240), 0.78) 0%,
+            rgba(var(--lmc-glow-mid, 34, 211, 238), 0.44) 44%,
+            rgba(var(--lmc-glow-mid, 56, 189, 248), 0.12) 74%,
+            rgba(var(--lmc-glow-head, 37, 99, 235), 0) 100%);
         animation-delay: -0.34s;
     }
     html.dark [data-lmc-bloom="true"]::before {
         background: radial-gradient(circle closest-side,
-            rgba(34, 211, 238, 0.42) 0%,
-            rgba(139, 92, 246, 0.30) 44%,
-            rgba(139, 92, 246, 0.08) 74%,
-            rgba(139, 92, 246, 0) 100%);
+            rgba(var(--lmc-glow-mid, 34, 211, 238), 0.42) 0%,
+            rgba(var(--lmc-glow-tail, 139, 92, 246), 0.30) 44%,
+            rgba(var(--lmc-glow-tail, 139, 92, 246), 0.08) 74%,
+            rgba(var(--lmc-glow-tail, 139, 92, 246), 0) 100%);
     }
     html.dark [data-lmc-bloom="true"]::after {
         background: radial-gradient(circle closest-side,
-            rgba(37, 99, 235, 0.90) 0%,
-            rgba(34, 211, 238, 0.52) 44%,
-            rgba(56, 189, 248, 0.14) 74%,
-            rgba(37, 99, 235, 0) 100%);
+            rgba(var(--lmc-glow-head-dark, 37, 99, 235), 0.90) 0%,
+            rgba(var(--lmc-glow-mid, 34, 211, 238), 0.52) 44%,
+            rgba(var(--lmc-glow-mid, 56, 189, 248), 0.14) 74%,
+            rgba(var(--lmc-glow-head-dark, 37, 99, 235), 0) 100%);
     }
 }
 html[data-lmc-chrome="terminal"] [data-lmc-bloom="true"] {
@@ -191,7 +191,7 @@ html[data-lmc-motion="off"] :is([data-lmc-bloom="true"], [data-lmc-bloom="true"]
     opacity: 0 !important;
 }
 html[data-lmc-motion="off"] [data-lmc-glow="true"] {
-    background: linear-gradient(90deg, rgba(139, 92, 246, 0.16), rgba(56, 189, 248, 0.34), rgba(59, 130, 246, 0.36));
+    background: linear-gradient(90deg, rgba(var(--lmc-glow-tail, 139, 92, 246), 0.16), rgba(var(--lmc-glow-mid, 56, 189, 248), 0.34), rgba(var(--lmc-glow-head, 59, 130, 246), 0.36));
 }
 @media (prefers-reduced-motion: reduce) {
     [data-lmc-bloom="true"],
@@ -204,7 +204,7 @@ html[data-lmc-motion="off"] [data-lmc-glow="true"] {
         opacity: 0 !important;
     }
     [data-lmc-glow="true"] {
-        background: linear-gradient(90deg, rgba(139, 92, 246, 0.16), rgba(56, 189, 248, 0.34), rgba(59, 130, 246, 0.36));
+        background: linear-gradient(90deg, rgba(var(--lmc-glow-tail, 139, 92, 246), 0.16), rgba(var(--lmc-glow-mid, 56, 189, 248), 0.34), rgba(var(--lmc-glow-head, 59, 130, 246), 0.36));
     }
 }
 `;

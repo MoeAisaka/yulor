@@ -209,7 +209,7 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                                     height: 38,
                                     paddingHorizontal: 16,
                                     borderRadius: 10,
-                                    backgroundColor: '#0060F0',
+                                    backgroundColor: lmcColors(theme).brand,
                                     opacity: pressed || busy !== null ? 0.8 : 1,
                                 })}
                             >

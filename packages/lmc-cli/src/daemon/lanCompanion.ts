@@ -7,12 +7,16 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { killProcessTreeSync } from '@/utils/killProcessTree';
 import {
+    DEFAULT_LAN_COMPANION_SECURITY_POLICY,
     ensureSharedAccountSsh,
+    normalizeLanCompanionSecurityPolicy,
     readSharedLanDevices,
     resolveSystemOpenSshBinary,
     sanitizeLanDeviceForClient,
     sanitizeLanDevicesForClient,
     updateSharedLanDeviceCompanionMeta,
+    type LanCompanionAuditEntry,
+    type LanCompanionSecurityPolicy,
     type SharedLanDeviceCompanionMeta,
     type SharedLanDeviceEntry,
     type SharedLanDeviceOs,
@@ -20,7 +24,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export const YULOR_COMPANION_VERSION = '1.1.2';
+export const YULOR_COMPANION_VERSION = '1.2.0';
 const COMPANION_PORT_BASE = 39100;
 const COMPANION_PORT_SPAN = 850; // 39100–39949
 const MAX_SYNC_FILE_BYTES = 16 * 1024 * 1024;
@@ -59,6 +63,26 @@ export interface LanCompanionUninstallResult {
     devices: SharedLanDeviceEntry[];
     error?: string;
     detail?: string;
+}
+
+export interface LanCompanionPolicyUpdateResult {
+    ok: boolean;
+    alias: string;
+    policy?: LanCompanionSecurityPolicy;
+    policyLocked?: boolean;
+    device?: SharedLanDeviceEntry;
+    devices: SharedLanDeviceEntry[];
+    error?: string;
+    statusCode?: number;
+}
+
+export interface LanCompanionAuditResult {
+    ok: boolean;
+    alias: string;
+    entries: LanCompanionAuditEntry[];
+    auditLogPath?: string;
+    auditEnabled?: boolean;
+    error?: string;
 }
 
 export function deriveCompanionPort(accountId: string, alias: string): number {
@@ -105,6 +129,7 @@ export function buildYulorCompanionScript(): string {
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -128,6 +153,9 @@ const BASE_DIR = process.env.YULOR_COMPANION_HOME
   ? path.resolve(process.env.YULOR_COMPANION_HOME)
   : path.join(HOME_DIR, '.yulor-companion');
 const CONFIG_PATH = path.join(BASE_DIR, 'config.json');
+const POLICY_PATH = path.join(BASE_DIR, 'policy.json');
+const POLICY_LOCK_PATH = path.join(BASE_DIR, 'policy.lock');
+const AUDIT_PATH = path.join(BASE_DIR, 'audit.jsonl');
 const PID_PATH = path.join(BASE_DIR, 'companion.pid');
 const PAUSED_MARKER_PATH = path.join(BASE_DIR, 'paused');
 
@@ -136,8 +164,20 @@ const MAX_READ_BYTES = 16 * 1024 * 1024;
 const MAX_WRITE_BYTES = 16 * 1024 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 256 * 1024;
 const MAX_BG_JOBS = 16;
+const MAX_AUDIT_BYTES = 5 * 1024 * 1024;
 const BG_JOB_RETENTION_MS = 30 * 60 * 1000;
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.venv', '__pycache__', '.cache']);
+
+const BUILTIN_DANGEROUS_COMMAND_RULES = [
+  { id: 'destructive_rm', label: 'Destructive recursive deletion on root, drive, or home directory', re: /(?:^|[;&|()\\s])(?:rm\\s+(?:-[a-z]*[rf][a-z]*\\s+)+(?:--no-preserve-root\\s+)?(?:\\/|~|\\$HOME|\\$\\{HOME\\}|\\*|\\.\\/?)(?:\\s|$|[;&|])|(?:rmdir|rd)\\s+(?:\\/s|\\/q|\\s)+(?:[a-z]:\\\\|\\\\|~|%userprofile%)|del\\s+(?:\\/[fsq]\\s+)+(?:[a-z]:\\\\|\\\\|%userprofile%)|remove-item\\s+[^\\n]*-recurse[^\\n]*(?:[a-z]:\\\\\\s|[a-z]:\\\\"|~|\\$home|\\$env:userprofile))/i },
+  { id: 'disk_wipe', label: 'Disk formatting, partition wiping, or raw block-device write', re: /(?:^|[;&|()\\s])(?:mkfs(?:\\.[a-z0-9]+)?\\b|diskpart\\b|fdisk\\b|parted\\b|format\\s+[a-z]:|dd\\s+[^\\n]*\\bof=\\/dev\\/)/i },
+  { id: 'power_control', label: 'System shutdown, reboot, or halt command', re: /(?:^|[;&|()\\s])(?:shutdown\\b|reboot\\b|poweroff\\b|halt\\b|stop-computer\\b|restart-computer\\b)/i },
+  { id: 'system_tamper', label: 'System registry, boot, service, user/group, or security defender tampering', re: /(?:^|[;&|()\\s])(?:reg\\s+(?:delete|add\\s+hklm)|bcdedit\\b|sc\\s+(?:delete|config)\\b|net\\s+(?:user|localgroup\\s+administrators)\\b|useradd\\b|usermod\\b|passwd\\b|visudo\\b|chmod\\s+-R\\s+777\\s+\\/|set-mppreference\\b|add-mppreference\\b)/i },
+  { id: 'remote_pipe_exec', label: 'Piping remote HTTP content directly into a shell or Invoke-Expression', re: /(?:(?:curl|wget)\\s+[^\\n|]+\\|\\s*(?:sudo\\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell)\\b|(?:irm|iwr|invoke-webrequest|invoke-restmethod)\\s+[^\\n|]+\\|\\s*(?:iex|invoke-expression)\\b)/i },
+  { id: 'credential_access', label: 'Direct access to SSH private keys, authorized_keys, cloud/AI credentials, or Windows SAM/vault', re: /(?:\\.ssh\\/(?:id_[^\\s/]+|authorized_keys)|administrators_authorized_keys|\\.aws\\/credentials|\\.codex\\/auth\\.json|\\.claude\\/\\.credentials\\.json|\\.lmc\\/agent\\/(?:access|agent)\\.key|reg\\s+save\\s+hklm\\\\(?:sam|system|security)|cmdkey\\s+\\/list)/i },
+];
+
+const SELF_TAMPER_RE = /(?:\\.yulor-companion(?:[\\\\/]|$)|yulor-companion\\.mjs|YULOR_COMPANION_HOME)/i;
 
 function killTree(pid, detached) {
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
@@ -189,10 +229,19 @@ function loadConfig() {
   };
 }
 
+function isCompanionInternalPath(resolvedPath) {
+  const targetNorm = process.platform === 'win32'
+    ? path.resolve(String(resolvedPath || '')).toLowerCase()
+    : path.resolve(String(resolvedPath || ''));
+  const baseNorm = process.platform === 'win32' ? BASE_DIR.toLowerCase() : BASE_DIR;
+  return targetNorm === baseNorm || targetNorm.startsWith(baseNorm + path.sep);
+}
+
 function isSensitiveCredentialPath(resolvedPath) {
+  if (isCompanionInternalPath(resolvedPath)) return true;
   const norm = String(resolvedPath || '').replace(/\\\\/g, '/').toLowerCase();
   const cfgNorm = CONFIG_PATH.replace(/\\\\/g, '/').toLowerCase();
-  if (norm === cfgNorm || norm.includes('/.yulor-companion/config.json')) return true;
+  if (norm === cfgNorm || norm.includes('/.yulor-companion/')) return true;
   if (/\\/\\.ssh\\/(?:id_[^/]+|authorized_keys|config)$/.test(norm)) return true;
   if (/\\/\\.aws\\/(?:credentials|config)$/.test(norm)) return true;
   if (/\\/\\.codex\\/auth\\.json$/.test(norm)) return true;
@@ -201,10 +250,177 @@ function isSensitiveCredentialPath(resolvedPath) {
   return false;
 }
 
-function assertAllowedClientRoot(config, resolvedPath) {
-  if (!config.allowedRoots || config.allowedRoots.length === 0) return;
+function sanitizePolicyStrings(raw, maxItems, maxLen) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().slice(0, maxLen);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizePolicy(raw, baseConfig) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const allowExec = typeof obj.allowExec === 'boolean' ? obj.allowExec : true;
+  const blockDangerousCommands = typeof obj.blockDangerousCommands === 'boolean' ? obj.blockDangerousCommands : true;
+  const allowFsWrite = typeof obj.allowFsWrite === 'boolean' ? obj.allowFsWrite : true;
+  const allowDesktop = typeof obj.allowDesktop === 'boolean' ? obj.allowDesktop : (baseConfig ? baseConfig.allowDesktop !== false : true);
+  const allowClipboard = typeof obj.allowClipboard === 'boolean' ? obj.allowClipboard : allowDesktop;
+  const allowBrowser = typeof obj.allowBrowser === 'boolean' ? obj.allowBrowser : (baseConfig ? baseConfig.allowBrowser !== false : true);
+  const auditLog = typeof obj.auditLog === 'boolean' ? obj.auditLog : true;
+  const allowedRootsRaw = obj.allowedRoots !== undefined
+    ? sanitizePolicyStrings(obj.allowedRoots, 20, 300)
+    : sanitizePolicyStrings(baseConfig?.allowedRoots, 20, 300);
+  const allowedRoots = allowedRootsRaw.map((r) => resolveUserPath(r));
+  const customDenyPatterns = sanitizePolicyStrings(obj.customDenyPatterns, 40, 200);
+  const customAllowPatterns = sanitizePolicyStrings(obj.customAllowPatterns, 40, 200);
+  let preset = ['strict', 'unrestricted', 'readonly', 'custom'].includes(obj.preset) ? obj.preset : 'strict';
+  const matchesStrict = allowExec && blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser;
+  const matchesUnrestricted = allowExec && !blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser && allowedRoots.length === 0 && customDenyPatterns.length === 0;
+  const matchesReadonly = !allowExec && !allowFsWrite && !allowDesktop && !allowClipboard && allowBrowser;
+  if (preset === 'strict' && !matchesStrict) preset = 'custom';
+  else if (preset === 'unrestricted' && !matchesUnrestricted) preset = 'custom';
+  else if (preset === 'readonly' && !matchesReadonly) preset = 'custom';
+  return {
+    preset,
+    allowExec,
+    blockDangerousCommands,
+    allowFsWrite,
+    allowDesktop,
+    allowClipboard,
+    allowBrowser,
+    auditLog,
+    allowedRoots,
+    customDenyPatterns,
+    customAllowPatterns,
+  };
+}
+
+let cachedPolicyMtime = -1;
+let cachedPolicyObj = null;
+
+function loadEffectivePolicy(baseConfig) {
+  try {
+    if (existsSync(POLICY_PATH)) {
+      const st = statSync(POLICY_PATH);
+      if (cachedPolicyObj && cachedPolicyMtime === st.mtimeMs) {
+        return cachedPolicyObj;
+      }
+      const parsed = JSON.parse(readFileSync(POLICY_PATH, 'utf8'));
+      cachedPolicyObj = normalizePolicy(parsed, baseConfig);
+      cachedPolicyMtime = st.mtimeMs;
+      return cachedPolicyObj;
+    }
+  } catch {}
+  cachedPolicyMtime = -1;
+  cachedPolicyObj = normalizePolicy({}, baseConfig);
+  return cachedPolicyObj;
+}
+
+function matchesUserPattern(command, rawPattern) {
+  const pat = String(rawPattern || '').trim();
+  if (!pat) return false;
+  if (pat.startsWith('/') && pat.lastIndexOf('/') > 0) {
+    const lastSlash = pat.lastIndexOf('/');
+    const body = pat.slice(1, lastSlash);
+    const flags = pat.slice(lastSlash + 1).replace(/[^gimsu]/g, '') || 'i';
+    try {
+      return new RegExp(body, flags).test(command);
+    } catch {
+      return command.toLowerCase().includes(pat.toLowerCase());
+    }
+  }
+  return command.toLowerCase().includes(pat.toLowerCase());
+}
+
+function evaluateExecPolicy(command, policy) {
+  if (!policy.allowExec) {
+    return {
+      allowed: false,
+      ruleId: 'exec_disabled',
+      reason: 'Shell command execution is disabled by device security policy (enable in Yulor device settings or ~/.yulor-companion/policy.json).',
+    };
+  }
+  if (SELF_TAMPER_RE.test(command)) {
+    return {
+      allowed: false,
+      ruleId: 'companion_self_protection',
+      reason: 'Refused: commands targeting ~/.yulor-companion are blocked to protect local policy, token, and audit integrity.',
+    };
+  }
+  for (const deny of policy.customDenyPatterns || []) {
+    if (matchesUserPattern(command, deny)) {
+      return {
+        allowed: false,
+        ruleId: 'custom_deny',
+        reason: 'Command blocked by member custom deny rule: ' + deny,
+      };
+    }
+  }
+  for (const allow of policy.customAllowPatterns || []) {
+    if (matchesUserPattern(command, allow)) {
+      return { allowed: true, matchedAllow: allow };
+    }
+  }
+  if (policy.blockDangerousCommands) {
+    for (const rule of BUILTIN_DANGEROUS_COMMAND_RULES) {
+      if (rule.re.test(command)) {
+        return {
+          allowed: false,
+          ruleId: rule.id,
+          reason: 'Command blocked by built-in high-risk guard (' + rule.id + ': ' + rule.label + '). Add a custom allow pattern or switch preset if intentional.',
+        };
+      }
+    }
+  }
+  return { allowed: true };
+}
+
+function appendAuditEntry(policy, entry) {
+  if (!policy || policy.auditLog === false) return;
+  try {
+    mkdirSync(BASE_DIR, { recursive: true });
+    if (existsSync(AUDIT_PATH)) {
+      const st = statSync(AUDIT_PATH);
+      if (st.size > MAX_AUDIT_BYTES) {
+        try { renameSync(AUDIT_PATH, AUDIT_PATH + '.1'); } catch {}
+      }
+    }
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\\n';
+    appendFileSync(AUDIT_PATH, line, { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+}
+
+function readRecentAuditEntries(limit) {
+  const capped = Math.min(100, Math.max(1, Number(limit) || 40));
+  if (!existsSync(AUDIT_PATH)) return [];
+  try {
+    const raw = readFileSync(AUDIT_PATH, 'utf8');
+    const lines = raw.trim().split(/\\r?\\n/).filter(Boolean);
+    const out = [];
+    for (let i = lines.length - 1; i >= 0 && out.length < capped; i -= 1) {
+      try {
+        const parsed = JSON.parse(lines[i]);
+        if (parsed && typeof parsed === 'object') out.push(parsed);
+      } catch {}
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function assertAllowedClientRoot(policy, resolvedPath) {
+  const roots = policy?.allowedRoots;
+  if (!roots || roots.length === 0) return;
   const targetNorm = process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
-  const ok = config.allowedRoots.some((root) => {
+  const ok = roots.some((root) => {
     const r = process.platform === 'win32' ? root.toLowerCase() : root;
     return targetNorm === r || targetNorm.startsWith(r + path.sep);
   });
@@ -313,9 +529,12 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-async function handleFsList(body, config) {
+async function handleFsList(body, policy) {
   const target = resolveUserPath(body.path);
-  assertAllowedClientRoot(config, target);
+  assertAllowedClientRoot(policy, target);
+  if (isCompanionInternalPath(target)) {
+    return { ok: false, error: 'Refused: listing ~/.yulor-companion is blocked by Yulor Companion self-protection.' };
+  }
   const includeHidden = body.includeHidden === true;
   const limit = Math.min(500, Math.max(1, Number(body.limit) || 200));
   const entries = readdirSync(target, { withFileTypes: true });
@@ -386,7 +605,10 @@ async function handleFsRead(body, config) {
   };
 }
 
-async function handleFsWrite(body, config) {
+async function handleFsWrite(body, policy) {
+  if (!policy.allowFsWrite) {
+    return { ok: false, blocked: true, error: 'File writing is disabled by device security policy.' };
+  }
   if (typeof body.path !== 'string' || !body.path.trim()) {
     return { ok: false, error: 'Missing path' };
   }
@@ -394,7 +616,7 @@ async function handleFsWrite(body, config) {
     return { ok: false, error: 'Missing content string' };
   }
   const target = resolveUserPath(body.path);
-  assertAllowedClientRoot(config, target);
+  assertAllowedClientRoot(policy, target);
   if (isSensitiveCredentialPath(target)) {
     return { ok: false, error: 'Refused: modifying sensitive credential files is blocked by Yulor Companion.' };
   }
@@ -413,7 +635,10 @@ async function handleFsWrite(body, config) {
   return { ok: true, path: target, bytesWritten: buf.length };
 }
 
-async function handleFsEdit(body, config) {
+async function handleFsEdit(body, policy) {
+  if (!policy.allowFsWrite) {
+    return { ok: false, blocked: true, error: 'File editing is disabled by device security policy.' };
+  }
   if (typeof body.path !== 'string' || typeof body.target !== 'string' || typeof body.replacement !== 'string') {
     return { ok: false, error: 'path, target, and replacement strings are required' };
   }
@@ -421,7 +646,7 @@ async function handleFsEdit(body, config) {
     return { ok: false, error: 'target cannot be empty' };
   }
   const filePath = resolveUserPath(body.path);
-  assertAllowedClientRoot(config, filePath);
+  assertAllowedClientRoot(policy, filePath);
   if (isSensitiveCredentialPath(filePath)) {
     return { ok: false, error: 'Refused: modifying sensitive credential files is blocked by Yulor Companion.' };
   }
@@ -500,8 +725,9 @@ async function handleFsSearch(body, config) {
   return { ok: true, root, scannedFiles, count: matches.length, truncated: matches.length >= maxResults, matches };
 }
 
-async function handleGit(body) {
+async function handleGit(body, policy) {
   const cwd = resolveUserPath(body.cwd || body.path);
+  assertAllowedClientRoot(policy, cwd);
   const action = String(body.action || 'status').trim();
   const safeArgs = Array.isArray(body.args)
     ? body.args.filter((a) => typeof a === 'string' && a.length <= 200 && !a.startsWith('--upload-pack') && !a.startsWith('--ext')).slice(0, 12)
@@ -568,10 +794,23 @@ function spawnShellCommand(command, cwd) {
   return { proc, detached };
 }
 
-async function handleExec(body) {
+async function handleExec(body, policy) {
   const command = typeof body.command === 'string' ? body.command : '';
   if (!command.trim()) return { ok: false, error: 'Missing command' };
   const cwd = resolveUserPath(body.cwd);
+  assertAllowedClientRoot(policy, cwd);
+  const verdict = evaluateExecPolicy(command, policy);
+  if (!verdict.allowed) {
+    appendAuditEntry(policy, {
+      endpoint: '/rpc/exec',
+      decision: 'blocked',
+      ruleId: verdict.ruleId,
+      reason: verdict.reason,
+      summary: command.slice(0, 260),
+      cwd,
+    });
+    return { ok: false, blocked: true, ruleId: verdict.ruleId, cwd, error: verdict.reason };
+  }
   const timeoutMs = Math.min(180_000, Math.max(1000, Number(body.timeoutMs) || 30_000));
   const started = Date.now();
   return new Promise((resolveExec) => {
@@ -605,19 +844,24 @@ async function handleExec(body) {
     });
     proc.on('error', (err) => {
       clearTimeout(timer);
-      resolveExec({ ok: false, cwd, exitCode: 1, stdout, stderr: String(err.message || err), durationMs: Date.now() - started });
+      const durationMs = Date.now() - started;
+      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'error', reason: String(err.message || err), summary: command.slice(0, 260), cwd, exitCode: 1, durationMs });
+      resolveExec({ ok: false, cwd, exitCode: 1, stdout, stderr: String(err.message || err), durationMs });
     });
     proc.on('close', (code) => {
       clearTimeout(timer);
+      const durationMs = Date.now() - started;
+      const exitCode = typeof code === 'number' ? code : (timedOut ? 124 : 1);
+      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'allow', summary: command.slice(0, 260), cwd, exitCode, durationMs });
       resolveExec({
         ok: !timedOut && code === 0,
         cwd,
-        exitCode: typeof code === 'number' ? code : (timedOut ? 124 : 1),
+        exitCode,
         timedOut,
         truncated,
         stdout,
         stderr,
-        durationMs: Date.now() - started,
+        durationMs,
       });
     });
   });
@@ -634,10 +878,24 @@ function pruneBgJobs() {
   }
 }
 
-async function handleExecStart(body) {
+async function handleExecStart(body, policy) {
   pruneBgJobs();
   const command = typeof body.command === 'string' ? body.command : '';
   if (!command.trim()) return { ok: false, error: 'Missing command' };
+  const cwd = resolveUserPath(body.cwd);
+  assertAllowedClientRoot(policy, cwd);
+  const verdict = evaluateExecPolicy(command, policy);
+  if (!verdict.allowed) {
+    appendAuditEntry(policy, {
+      endpoint: '/rpc/exec/start',
+      decision: 'blocked',
+      ruleId: verdict.ruleId,
+      reason: verdict.reason,
+      summary: command.slice(0, 260),
+      cwd,
+    });
+    return { ok: false, blocked: true, ruleId: verdict.ruleId, cwd, error: verdict.reason };
+  }
   let runningCount = 0;
   for (const j of BG_JOBS.values()) {
     if (j.running) runningCount += 1;
@@ -645,9 +903,9 @@ async function handleExecStart(body) {
   if (runningCount >= MAX_BG_JOBS) {
     return { ok: false, error: 'Too many concurrent background jobs (' + runningCount + '/' + MAX_BG_JOBS + '); kill or wait for existing jobs first.' };
   }
-  const cwd = resolveUserPath(body.cwd);
   const timeoutMs = Math.min(1_800_000, Math.max(5_000, Number(body.timeoutMs) || 600_000));
   const jobId = 'job-' + randomUUID().slice(0, 12);
+  appendAuditEntry(policy, { endpoint: '/rpc/exec/start', decision: 'allow', summary: command.slice(0, 260), cwd });
   const { proc, detached } = spawnShellCommand(command, cwd);
   const job = {
     jobId,
@@ -1121,8 +1379,8 @@ async function handleDesktopAction(config, body) {
   return { ok: false, error: 'Desktop actions not implemented for ' + process.platform };
 }
 
-async function handleClipboardRead(config) {
-  if (!config.allowDesktop) return { ok: false, error: 'Clipboard access requires desktop control to be enabled in companion config' };
+async function handleClipboardRead(policy) {
+  if (!policy.allowClipboard) return { ok: false, blocked: true, error: 'Clipboard access is disabled by device security policy' };
   try {
     if (process.platform === 'win32') {
       const ps = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-Clipboard -Raw -ErrorAction SilentlyContinue; if ($null -ne $t) { [Console]::Out.Write($t) }';
@@ -1143,8 +1401,8 @@ async function handleClipboardRead(config) {
   }
 }
 
-async function handleClipboardWrite(config, body) {
-  if (!config.allowDesktop) return { ok: false, error: 'Clipboard access requires desktop control to be enabled in companion config' };
+async function handleClipboardWrite(policy, body) {
+  if (!policy.allowClipboard) return { ok: false, blocked: true, error: 'Clipboard access is disabled by device security policy' };
   const text = typeof body.text === 'string' ? body.text : '';
   if (Buffer.byteLength(text, 'utf8') > 256 * 1024) {
     return { ok: false, error: 'Clipboard payload exceeds 256 KB limit' };
@@ -1201,6 +1459,7 @@ mkdirSync(BASE_DIR, { recursive: true });
 writeFileSync(PID_PATH, String(process.pid) + '\\n', 'utf8');
 
 const server = http.createServer(async (req, res) => {
+  let activePolicy = null;
   try {
     const remoteIp = normalizeIp(req.socket.remoteAddress || '');
     if (!config.allowedHosts.has(remoteIp)) {
@@ -1213,11 +1472,14 @@ const server = http.createServer(async (req, res) => {
     }
     const urlPath = (req.url || '/').split('?')[0];
     const paused = existsSync(PAUSED_MARKER_PATH);
+    const policy = loadEffectivePolicy(config);
+    activePolicy = policy;
+    const policyLocked = existsSync(POLICY_LOCK_PATH);
 
     if (req.method === 'GET' && urlPath === '/health') {
       pruneBgJobs();
       const browserBin = detectBrowserBinary();
-      const desktopAvailable = detectDesktopAvailable(config);
+      const desktopAvailable = detectDesktopAvailable(policy);
       let activeJobs = 0;
       for (const j of BG_JOBS.values()) { if (j.running) activeJobs += 1; }
       return sendJson(res, 200, {
@@ -1236,13 +1498,53 @@ const server = http.createServer(async (req, res) => {
         paused,
         desktopAvailable,
         browserAvailable: Boolean(browserBin),
+        policy,
+        policyLocked,
+        auditLogPath: AUDIT_PATH,
         capabilities: [
-          'fs_list', 'fs_read', 'fs_write', 'fs_edit', 'fs_search', 'git', 'exec',
-          'exec_start', 'exec_poll', 'exec_kill', 'preview_inspect',
-          ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_action', 'clipboard_read', 'clipboard_write'] : []),
-          ...(config.allowBrowser ? ['browser_tabs'] : []),
+          'fs_list', 'fs_read', 'fs_search', 'git', 'preview_inspect',
+          ...(policy.allowFsWrite ? ['fs_write', 'fs_edit'] : []),
+          ...(policy.allowExec ? ['exec', 'exec_start', 'exec_poll', 'exec_kill'] : []),
+          ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_action'] : []),
+          ...(policy.allowClipboard ? ['clipboard_read', 'clipboard_write'] : []),
+          ...(policy.allowBrowser ? ['browser_tabs'] : []),
         ],
       });
+    }
+
+    if (req.method === 'POST' && urlPath === '/rpc/audit/recent') {
+      const body = await readJsonBody(req);
+      const entries = readRecentAuditEntries(body?.limit);
+      return sendJson(res, 200, {
+        ok: true,
+        entries,
+        auditLogPath: AUDIT_PATH,
+        auditEnabled: policy.auditLog,
+      });
+    }
+
+    if (req.method === 'POST' && urlPath === '/rpc/policy/update') {
+      if (policyLocked) {
+        return sendJson(res, 423, {
+          ok: false,
+          policyLocked: true,
+          error: 'Policy is locked locally on this PC (remove ~/.yulor-companion/policy.lock to allow remote policy updates).',
+        });
+      }
+      const body = await readJsonBody(req);
+      const nextPolicy = normalizePolicy(body?.policy ?? body, config);
+      mkdirSync(BASE_DIR, { recursive: true });
+      const tmpPolicy = POLICY_PATH + '.tmp-' + process.pid + '-' + Date.now();
+      writeFileSync(tmpPolicy, JSON.stringify(nextPolicy, null, 2) + '\\n', { encoding: 'utf8', mode: 0o600 });
+      renameSync(tmpPolicy, POLICY_PATH);
+      cachedPolicyMtime = -1;
+      cachedPolicyObj = nextPolicy;
+      appendAuditEntry(nextPolicy, {
+        endpoint: '/rpc/policy/update',
+        decision: 'allow',
+        summary: 'preset=' + nextPolicy.preset + ' allowExec=' + nextPolicy.allowExec + ' blockDangerous=' + nextPolicy.blockDangerousCommands + ' roots=' + nextPolicy.allowedRoots.length,
+      });
+      return sendJson(res, 200, { ok: true, policy: nextPolicy, policyLocked: false });
     }
 
     if (paused) {
@@ -1256,29 +1558,58 @@ const server = http.createServer(async (req, res) => {
     const body = await readJsonBody(req);
     let result;
     switch (urlPath) {
-      case '/rpc/fs/list': result = await handleFsList(body, config); break;
-      case '/rpc/fs/read': result = await handleFsRead(body, config); break;
-      case '/rpc/fs/write': result = await handleFsWrite(body, config); break;
-      case '/rpc/fs/edit': result = await handleFsEdit(body, config); break;
-      case '/rpc/fs/search': result = await handleFsSearch(body, config); break;
-      case '/rpc/git': result = await handleGit(body); break;
-      case '/rpc/exec': result = await handleExec(body); break;
-      case '/rpc/exec/start': result = await handleExecStart(body); break;
+      case '/rpc/fs/list': result = await handleFsList(body, policy); break;
+      case '/rpc/fs/read': result = await handleFsRead(body, policy); break;
+      case '/rpc/fs/write':
+        result = await handleFsWrite(body, policy);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: String(body.path || '').slice(0, 220), reason: result.ok ? undefined : result.error });
+        break;
+      case '/rpc/fs/edit':
+        result = await handleFsEdit(body, policy);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: String(body.path || '').slice(0, 220), reason: result.ok ? undefined : result.error });
+        break;
+      case '/rpc/fs/search': result = await handleFsSearch(body, policy); break;
+      case '/rpc/git': result = await handleGit(body, policy); break;
+      case '/rpc/exec': result = await handleExec(body, policy); break;
+      case '/rpc/exec/start': result = await handleExecStart(body, policy); break;
       case '/rpc/exec/poll': result = await handleExecPoll(body); break;
-      case '/rpc/exec/kill': result = await handleExecKill(body); break;
+      case '/rpc/exec/kill':
+        result = await handleExecKill(body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'error', summary: 'jobId=' + String(body.jobId || '') });
+        break;
       case '/rpc/preview/inspect': result = await handlePreviewInspect(body); break;
-      case '/rpc/desktop/windows': result = await handleDesktopWindows(config); break;
-      case '/rpc/desktop/screenshot': result = await handleDesktopScreenshot(config, body); break;
-      case '/rpc/desktop/action': result = await handleDesktopAction(config, body); break;
-      case '/rpc/clipboard/read': result = await handleClipboardRead(config); break;
-      case '/rpc/clipboard/write': result = await handleClipboardWrite(config, body); break;
-      case '/rpc/browser/tabs': result = await handleBrowserTabs(config, body); break;
+      case '/rpc/desktop/windows': result = await handleDesktopWindows(policy); break;
+      case '/rpc/desktop/screenshot':
+        result = await handleDesktopScreenshot(policy, body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: 'desktop_screenshot', reason: result.ok ? undefined : result.error });
+        break;
+      case '/rpc/desktop/action':
+        result = await handleDesktopAction(policy, body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: String(body.kind || 'action'), reason: result.ok ? undefined : result.error });
+        break;
+      case '/rpc/clipboard/read':
+        result = await handleClipboardRead(policy);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_read' });
+        break;
+      case '/rpc/clipboard/write':
+        result = await handleClipboardWrite(policy, body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_write' });
+        break;
+      case '/rpc/browser/tabs': result = await handleBrowserTabs(policy, body); break;
       default:
         return sendJson(res, 404, { ok: false, error: 'Unknown companion RPC endpoint: ' + urlPath });
     }
-    return sendJson(res, 200, result);
+    return sendJson(res, result?.blocked ? 403 : 200, result);
   } catch (err) {
     const code = Number(err?.statusCode) || 500;
+    if (code === 403 && activePolicy) {
+      appendAuditEntry(activePolicy, {
+        endpoint: (req.url || '/').split('?')[0],
+        decision: 'blocked',
+        ruleId: 'allowed_roots',
+        reason: String(err?.message || err).slice(0, 260),
+      });
+    }
     return sendJson(res, code, { ok: false, error: String(err?.message || err) });
   }
 });
@@ -1782,6 +2113,7 @@ export async function installLanCompanionViaSsh(opts: {
     port?: number;
     allowDesktop?: boolean;
     allowBrowser?: boolean;
+    policy?: Partial<LanCompanionSecurityPolicy>;
     platform?: NodeJS.Platform;
 }): Promise<LanCompanionInstallResult> {
     const startedAt = Date.now();
@@ -1957,6 +2289,33 @@ export async function installLanCompanionViaSsh(opts: {
     const capabilities = Array.isArray(probe.health.capabilities)
         ? probe.health.capabilities.filter((c): c is string => typeof c === 'string')
         : [];
+    let livePolicy = probe.health.policy && typeof probe.health.policy === 'object'
+        ? normalizeLanCompanionSecurityPolicy(probe.health.policy as Record<string, unknown>)
+        : normalizeLanCompanionSecurityPolicy(opts.policy ?? device.companion?.policy ?? DEFAULT_LAN_COMPANION_SECURITY_POLICY);
+    let livePolicyLocked = probe.health.policyLocked === true;
+    const liveAuditLogPath = typeof probe.health.auditLogPath === 'string' ? probe.health.auditLogPath : device.companion?.auditLogPath;
+
+    // If caller explicitly passed an initial policy and remote PC is not locked, push it immediately
+    if (opts.policy && !livePolicyLocked) {
+        try {
+            const nextPol = normalizeLanCompanionSecurityPolicy(opts.policy, livePolicy);
+            const polRes = await fetch(`${endpoint.baseUrl}/rpc/policy/update`, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${authToken}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ policy: nextPol }),
+                signal: AbortSignal.timeout(8000),
+            });
+            const polJson = await polRes.json().catch(() => null) as Record<string, unknown> | null;
+            if (polRes.ok && polJson?.ok && polJson.policy && typeof polJson.policy === 'object') {
+                livePolicy = normalizeLanCompanionSecurityPolicy(polJson.policy as Record<string, unknown>);
+                livePolicyLocked = polJson.policyLocked === true;
+            }
+        } catch {}
+    }
+
     const companionMeta: SharedLanDeviceCompanionMeta = {
         installed: true,
         version: typeof probe.health.version === 'string' ? probe.health.version : YULOR_COMPANION_VERSION,
@@ -1967,6 +2326,9 @@ export async function installLanCompanionViaSsh(opts: {
         capabilities,
         desktopAvailable: probe.health.desktopAvailable === true,
         browserAvailable: probe.health.browserAvailable === true,
+        policy: livePolicy,
+        policyLocked: livePolicyLocked,
+        ...(liveAuditLogPath ? { auditLogPath: liveAuditLogPath } : {}),
         lastHealthAt: nowIso,
         lastHealthStatus: probe.health.paused === true ? 'paused' : 'online',
     };
@@ -2075,6 +2437,15 @@ export async function checkLanCompanionStatus(opts: {
 
     const paused = probe.health.paused === true;
     const liveVersion = typeof probe.health.version === 'string' ? probe.health.version : device.companion.version;
+    const livePolicy = probe.health.policy && typeof probe.health.policy === 'object'
+        ? normalizeLanCompanionSecurityPolicy(probe.health.policy as Record<string, unknown>)
+        : device.companion.policy;
+    const livePolicyLocked = typeof probe.health.policyLocked === 'boolean'
+        ? probe.health.policyLocked
+        : device.companion.policyLocked;
+    const liveAuditLogPath = typeof probe.health.auditLogPath === 'string'
+        ? probe.health.auditLogPath
+        : device.companion.auditLogPath;
     const updated = updateSharedLanDeviceCompanionMeta({
         accountId: opts.accountId,
         accountUsername: opts.accountUsername,
@@ -2089,6 +2460,9 @@ export async function checkLanCompanionStatus(opts: {
                 : device.companion.capabilities,
             desktopAvailable: probe.health.desktopAvailable === true,
             browserAvailable: probe.health.browserAvailable === true,
+            ...(livePolicy ? { policy: livePolicy } : {}),
+            ...(typeof livePolicyLocked === 'boolean' ? { policyLocked: livePolicyLocked } : {}),
+            ...(liveAuditLogPath ? { auditLogPath: liveAuditLogPath } : {}),
             lastHealthAt: nowIso,
             lastHealthStatus: paused ? 'paused' : 'online',
         },
@@ -2107,6 +2481,214 @@ export async function checkLanCompanionStatus(opts: {
         health: probe.health,
         latencyMs: Date.now() - startedAt,
     };
+}
+
+export async function updateLanCompanionPolicyViaSsh(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    alias: string;
+    policy: Partial<LanCompanionSecurityPolicy>;
+    platform?: NodeJS.Platform;
+}): Promise<LanCompanionPolicyUpdateResult> {
+    const sshInfo = ensureSharedAccountSsh({
+        accountId: opts.accountId,
+        accountUsername: opts.accountUsername,
+        lmcHomeDir: opts.lmcHomeDir,
+        hostHomeDir: opts.hostHomeDir,
+        platform: opts.platform,
+    });
+    const device = sshInfo.devices.find((d) => d.alias.toLowerCase() === opts.alias.trim().toLowerCase());
+    if (!device || !device.companion?.installed || !device.companion.authToken) {
+        return {
+            ok: false,
+            alias: opts.alias,
+            devices: sanitizeLanDevicesForClient(sshInfo.devices),
+            error: `设备「${opts.alias}」尚未安装增强组件，请先安装后再配置安全策略。`,
+            statusCode: 404,
+        };
+    }
+
+    const endpoint = await resolveCompanionBaseUrl({
+        userSshDir: sshInfo.sshDir,
+        device,
+        companionPort: device.companion.port,
+        transport: device.companion.transport,
+        platform: opts.platform,
+    });
+    if (!endpoint.ok) {
+        return {
+            ok: false,
+            alias: device.alias,
+            devices: sanitizeLanDevicesForClient(sshInfo.devices),
+            error: `无法连接「${device.alias}」增强组件：${endpoint.error}`,
+            statusCode: 502,
+        };
+    }
+
+    const normalized = normalizeLanCompanionSecurityPolicy(opts.policy, device.companion.policy);
+    try {
+        const res = await fetch(`${endpoint.baseUrl}/rpc/policy/update`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${device.companion.authToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ policy: normalized }),
+            signal: AbortSignal.timeout(12_000),
+        });
+        const data = await res.json().catch(() => null) as Record<string, unknown> | null;
+        if (res.status === 404) {
+            return {
+                ok: false,
+                alias: device.alias,
+                devices: sanitizeLanDevicesForClient(sshInfo.devices),
+                error: `当前增强组件版本（v${device.companion.version}）较旧，尚未支持可自定义安全策略；请先点击「更新」升级至 v${YULOR_COMPANION_VERSION}。`,
+                statusCode: 409,
+            };
+        }
+        if (res.status === 423) {
+            return {
+                ok: false,
+                alias: device.alias,
+                policyLocked: true,
+                devices: sanitizeLanDevicesForClient(sshInfo.devices),
+                error: (data?.error as string) || '该电脑本机已开启策略锁（~/.yulor-companion/policy.lock），不允许远端修改。',
+                statusCode: 423,
+            };
+        }
+        if (!res.ok || !data?.ok || !data.policy || typeof data.policy !== 'object') {
+            return {
+                ok: false,
+                alias: device.alias,
+                devices: sanitizeLanDevicesForClient(sshInfo.devices),
+                error: (data?.error as string) || `Companion HTTP ${res.status}`,
+                statusCode: res.status || 500,
+            };
+        }
+
+        const savedPolicy = normalizeLanCompanionSecurityPolicy(data.policy as Record<string, unknown>);
+        const updated = updateSharedLanDeviceCompanionMeta({
+            accountId: opts.accountId,
+            accountUsername: opts.accountUsername,
+            lmcHomeDir: opts.lmcHomeDir,
+            hostHomeDir: opts.hostHomeDir,
+            alias: device.alias,
+            companion: {
+                ...device.companion,
+                policy: savedPolicy,
+                policyLocked: data.policyLocked === true,
+                lastHealthAt: new Date().toISOString(),
+                lastHealthStatus: 'online',
+            },
+            platform: opts.platform,
+        });
+        return {
+            ok: true,
+            alias: device.alias,
+            policy: savedPolicy,
+            policyLocked: data.policyLocked === true,
+            device: updated.device ? sanitizeLanDeviceForClient(updated.device) : sanitizeLanDeviceForClient(device),
+            devices: sanitizeLanDevicesForClient(updated.devices),
+        };
+    } catch (err) {
+        if (endpoint.viaTunnel) closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
+        return {
+            ok: false,
+            alias: device.alias,
+            devices: sanitizeLanDevicesForClient(sshInfo.devices),
+            error: err instanceof Error ? err.message : String(err),
+            statusCode: 502,
+        };
+    }
+}
+
+export async function fetchLanCompanionAuditViaSsh(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    hostHomeDir?: string;
+    alias: string;
+    limit?: number;
+    platform?: NodeJS.Platform;
+}): Promise<LanCompanionAuditResult> {
+    const sshInfo = ensureSharedAccountSsh({
+        accountId: opts.accountId,
+        accountUsername: opts.accountUsername,
+        lmcHomeDir: opts.lmcHomeDir,
+        hostHomeDir: opts.hostHomeDir,
+        platform: opts.platform,
+    });
+    const device = sshInfo.devices.find((d) => d.alias.toLowerCase() === opts.alias.trim().toLowerCase());
+    if (!device || !device.companion?.installed || !device.companion.authToken) {
+        return {
+            ok: false,
+            alias: opts.alias,
+            entries: [],
+            error: `设备「${opts.alias}」尚未安装增强组件。`,
+        };
+    }
+
+    const endpoint = await resolveCompanionBaseUrl({
+        userSshDir: sshInfo.sshDir,
+        device,
+        companionPort: device.companion.port,
+        transport: device.companion.transport,
+        platform: opts.platform,
+    });
+    if (!endpoint.ok) {
+        return {
+            ok: false,
+            alias: device.alias,
+            entries: [],
+            error: `无法连接「${device.alias}」增强组件：${endpoint.error}`,
+        };
+    }
+
+    try {
+        const res = await fetch(`${endpoint.baseUrl}/rpc/audit/recent`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${device.companion.authToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ limit: opts.limit ?? 40 }),
+            signal: AbortSignal.timeout(10_000),
+        });
+        const data = await res.json().catch(() => null) as Record<string, unknown> | null;
+        if (res.status === 404) {
+            return {
+                ok: false,
+                alias: device.alias,
+                entries: [],
+                error: `当前增强组件版本（v${device.companion.version}）尚未支持审计日志；请先点击「更新」升级至 v${YULOR_COMPANION_VERSION}。`,
+            };
+        }
+        if (!res.ok || !data?.ok) {
+            return {
+                ok: false,
+                alias: device.alias,
+                entries: [],
+                error: (data?.error as string) || `Companion HTTP ${res.status}`,
+            };
+        }
+        return {
+            ok: true,
+            alias: device.alias,
+            entries: Array.isArray(data.entries) ? (data.entries as LanCompanionAuditEntry[]) : [],
+            auditLogPath: typeof data.auditLogPath === 'string' ? data.auditLogPath : undefined,
+            auditEnabled: data.auditEnabled !== false,
+        };
+    } catch (err) {
+        if (endpoint.viaTunnel) closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
+        return {
+            ok: false,
+            alias: device.alias,
+            entries: [],
+            error: err instanceof Error ? err.message : String(err),
+        };
+    }
 }
 
 export async function uninstallLanCompanionViaSsh(opts: {

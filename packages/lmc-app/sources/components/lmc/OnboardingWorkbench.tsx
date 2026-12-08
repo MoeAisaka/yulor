@@ -148,7 +148,7 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
     const primaryFg = theme.dark ? '#0F172A' : '#FFFFFF';
     const okColor = theme.dark ? '#34D399' : '#16A34A';
     const okBg = theme.dark ? 'rgba(52,211,153,0.14)' : 'rgba(22,163,74,0.10)';
-    const accentBg = theme.dark ? 'rgba(59,130,246,0.16)' : 'rgba(0,96,240,0.09)';
+    const accentBg = colors.brandSoft;
 
     const renderStepBadge = (num: number, done: boolean, active: boolean) => (
         <View
@@ -466,7 +466,7 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                         paddingHorizontal: 11,
                                         height: 28,
                                         borderRadius: 8,
-                                        backgroundColor: copiedKey === 'install' ? '#16A34A' : '#2563EB',
+                                        backgroundColor: copiedKey === 'install' ? '#16A34A' : colors.brand,
                                         flexShrink: 0,
                                         opacity: pressed ? 0.8 : 1,
                                     })}

@@ -22,6 +22,14 @@ export function ensureReadingStylesSheet(): void {
     document.head.appendChild(sheet);
 }
 
+const ACCENT_GLOW_RGB: Record<Personalization['accent'], { head: string; headDark: string; mid: string; tail: string }> = {
+    blue: { head: '0, 96, 240', headDark: '59, 130, 246', mid: '56, 189, 248', tail: '139, 92, 246' },
+    green: { head: '22, 112, 71', headDark: '52, 211, 153', mid: '45, 212, 191', tail: '16, 185, 129' },
+    purple: { head: '112, 71, 198', headDark: '167, 139, 250', mid: '192, 132, 252', tail: '232, 121, 249' },
+    rose: { head: '179, 53, 102', headDark: '244, 114, 182', mid: '251, 113, 133', tail: '232, 121, 249' },
+    amber: { head: '180, 110, 0', headDark: '245, 158, 11', mid: '251, 191, 36', tail: '249, 115, 22' },
+};
+
 function applyWebPersonalizationCssVars(
     value: Personalization,
     isDark: boolean,
@@ -30,7 +38,12 @@ function applyWebPersonalizationCssVars(
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
     const root = document.documentElement;
     const palette = personalizationPalette(isDark ? darkTheme : lightTheme, value);
+    const glow = ACCENT_GLOW_RGB[value.accent] ?? ACCENT_GLOW_RGB.blue;
     root.style.setProperty('--lmc-prose-accent', accentColors[value.accent][isDark ? 'dark' : 'light']);
+    root.style.setProperty('--lmc-glow-head', glow.head);
+    root.style.setProperty('--lmc-glow-head-dark', glow.headDark);
+    root.style.setProperty('--lmc-glow-mid', glow.mid);
+    root.style.setProperty('--lmc-glow-tail', glow.tail);
     root.style.setProperty('--yulor-focus', accentColors[value.accent][isDark ? 'dark' : 'light']);
     root.style.setProperty('--yulor-focus-soft', `color-mix(in srgb, ${accentColors[value.accent][isDark ? 'dark' : 'light']} 14%, transparent)`);
     root.style.setProperty('--yulor-feedback-ink', isDark ? '255, 255, 255' : '16, 24, 40');

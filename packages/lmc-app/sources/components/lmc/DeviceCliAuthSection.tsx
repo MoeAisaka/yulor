@@ -72,7 +72,7 @@ export function DeviceCliAuthRows({
 }) {
     const { theme } = useUnistyles();
     const { data, loading, needsUpgrade, refresh } = useDeviceCliAuthStatus(machineId, online, active);
-    const brand = '#0060F0';
+    const brand = theme.colors.textLink;
 
     if (needsUpgrade) {
         return (

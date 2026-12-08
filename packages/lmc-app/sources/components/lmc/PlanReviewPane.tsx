@@ -262,7 +262,7 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
                     return (
                         <View key={section.id} style={styles.sectionCard} testID={`plan-section-${section.id}`}>
                             <View style={styles.stepHeader}>
-                                <View style={[styles.stepIndex, { backgroundColor: theme.dark ? 'rgba(112,167,255,0.16)' : 'rgba(0,96,240,0.10)' }]}>
+                                <View style={[styles.stepIndex, { backgroundColor: colors.brandSoft }]}>
                                     <Text style={[styles.stepIndexText, { color: colors.brandInk }]}>{idx + 1}</Text>
                                 </View>
                                 <Text style={styles.stepTitle}>{section.title}</Text>
@@ -309,7 +309,7 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
                             ))}
 
                             {secAnnotations.map((a) => (
-                                <View key={a.id} style={[styles.annotationItem, { borderColor: colors.brandInk, backgroundColor: theme.dark ? 'rgba(112,167,255,0.10)' : 'rgba(0,96,240,0.06)' }]}>
+                                <View key={a.id} style={[styles.annotationItem, { borderColor: colors.brandInk, backgroundColor: colors.brandSoft }]}>
                                     <Ionicons name="chatbubble-ellipses-outline" size={13} color={colors.brandInk} style={{ marginTop: 2 }} />
                                     <Text style={styles.annotationText}>{a.comment}</Text>
                                     <Pressable accessibilityRole="button" onPress={() => removeAnnotation(a.id)}>

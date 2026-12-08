@@ -450,11 +450,12 @@ const MemberEngineHeader = React.memo(({ engine }: { engine: LmcEngineGroup }) =
     );
 });
 
-const MemberHeaderAvatar = React.memo(({ sectionId, title, icon, avatarUrl }: {
+const MemberHeaderAvatar = React.memo(({ sectionId, title, icon, avatarUrl, isSelf }: {
     sectionId: string;
     title: string;
     icon: 'person-outline' | 'people-outline';
     avatarUrl?: string | null;
+    isSelf?: boolean;
 }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -485,8 +486,18 @@ const MemberHeaderAvatar = React.memo(({ sectionId, title, icon, avatarUrl }: {
         );
     }
 
-    const palette = resolveMemberAvatarPalette(sectionId);
     const initial = title.trim().charAt(0).toUpperCase() || '?';
+    if (isSelf) {
+        return (
+            <View style={[styles.memberAvatar, { backgroundColor: colors.brandSoft }]}>
+                <Text style={[styles.memberAvatarText, { color: colors.brandInk }]}>
+                    {initial}
+                </Text>
+            </View>
+        );
+    }
+
+    const palette = resolveMemberAvatarPalette(sectionId);
     return (
         <View style={[styles.memberAvatar, { backgroundColor: theme.dark ? palette.darkBg : palette.lightBg }]}>
             <Text style={[styles.memberAvatarText, { color: theme.dark ? palette.darkFg : palette.lightFg }]}>
@@ -686,7 +697,7 @@ const AccountSessionsSection = React.memo(({
                 onPress={toggle}
                 style={({ pressed }) => [styles.deviceHeader, Platform.OS !== 'web' && pressed && styles.rowPressed]}
             >
-                <MemberHeaderAvatar sectionId={sectionId} title={title} icon={icon} avatarUrl={avatarUrl} />
+                <MemberHeaderAvatar sectionId={sectionId} title={title} icon={icon} avatarUrl={avatarUrl} isSelf={isSelf} />
                 <Text numberOfLines={1} style={[styles.deviceName, { flexShrink: 1 }]}>{title}</Text>
                 <Text numberOfLines={1} style={styles.deviceMeta}>{totalCount}</Text>
                 {attentionCount > 0 && (

@@ -139,7 +139,7 @@ export const ReflectDialog = React.memo(function ReflectDialog({
                                 paddingHorizontal: 12,
                                 paddingVertical: 7,
                                 borderRadius: 10,
-                                backgroundColor: '#0060F0',
+                                backgroundColor: colors.brand,
                             }}
                         >
                             <Ionicons name="sparkles-outline" size={14} color="#FFFFFF" />

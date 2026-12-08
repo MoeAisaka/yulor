@@ -26,8 +26,10 @@ import {
 } from './sharedUserEnv';
 import {
     checkLanCompanionStatus,
+    fetchLanCompanionAuditViaSsh,
     installLanCompanionViaSsh,
     uninstallLanCompanionViaSsh,
+    updateLanCompanionPolicyViaSsh,
 } from './lanCompanion';
 
 let runtime: SharedRuntime | null | undefined;
@@ -144,6 +146,8 @@ export function sharedSshHandler() {
             os?: unknown;
             allowDesktop?: unknown;
             allowBrowser?: unknown;
+            policy?: unknown;
+            limit?: unknown;
             version?: unknown;
             privateKeyPem?: unknown;
             publicKey?: unknown;
@@ -265,12 +269,45 @@ export function sharedSshHandler() {
                 port,
                 allowDesktop: value.allowDesktop !== false,
                 allowBrowser: value.allowBrowser !== false,
+                ...(value.policy && typeof value.policy === 'object' ? { policy: value.policy as any } : {}),
             });
             const portable = res.ok ? capturePortable() : null;
             return {
                 ...res,
                 ...(portable ? { _portableProfile: portable } : {}),
             };
+        }
+
+        if (action === 'companion-policy-update') {
+            if (typeof value.alias !== 'string' || !value.alias.trim() || !value.policy || typeof value.policy !== 'object') {
+                throw new Error('Invalid Companion policy payload');
+            }
+            const res = await updateLanCompanionPolicyViaSsh({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+                policy: value.policy as any,
+            });
+            const portable = res.ok ? capturePortable() : null;
+            return {
+                ...res,
+                ...(portable ? { _portableProfile: portable } : {}),
+            };
+        }
+
+        if (action === 'companion-audit') {
+            if (typeof value.alias !== 'string' || !value.alias.trim()) {
+                throw new Error('Invalid Companion audit payload');
+            }
+            const limit = typeof value.limit === 'number' ? value.limit : 40;
+            return await fetchLanCompanionAuditViaSsh({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+                limit,
+            });
         }
 
         if (action === 'companion-status') {

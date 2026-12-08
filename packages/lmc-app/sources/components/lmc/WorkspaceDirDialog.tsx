@@ -7,6 +7,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcSurfaceBorder } from '@/components/lmc/elevation';
+import { lmcColors } from '@/components/lmc/lmcColors';
 import { Modal } from '@/modal';
 import { useMachine } from '@/sync/storage';
 import { machineSetDefaultWorkspaceDir } from '@/sync/ops';
@@ -38,7 +39,8 @@ export function WorkspaceDirDialog({ machineId, onClose }: { machineId: string; 
         }
     }, [isHomeDir, mode]);
 
-    const brand = '#0060F0';
+    const colors = lmcColors(theme);
+    const brand = colors.brandInk;
     const muted = theme.dark ? 'rgba(255,255,255,0.06)' : '#F5F6F8';
     const online = !!machine?.active;
     const deviceName = machine ? machineDisplayName(machine, machine.id.slice(0, 8)) : machineId;
@@ -91,7 +93,7 @@ export function WorkspaceDirDialog({ machineId, onClose }: { machineId: string; 
                     padding: 12,
                     borderWidth: 1.5,
                     borderColor: selected ? brand : theme.colors.divider,
-                    backgroundColor: selected ? (theme.dark ? 'rgba(0,96,240,0.14)' : 'rgba(0,96,240,0.06)') : muted,
+                    backgroundColor: selected ? colors.brandSoft : muted,
                     opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
                     flexDirection: 'row',
                     alignItems: 'flex-start',

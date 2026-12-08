@@ -769,7 +769,21 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return result;
         });
 
-        scope.post('/v1/lmc/machines/:id/ssh/:alias/companion/install', { bodyLimit: 4096 }, async req => {
+        const lanCompanionPolicyPatchSchema = z.object({
+            preset: z.enum(['strict', 'unrestricted', 'readonly', 'custom']).optional(),
+            allowExec: z.boolean().optional(),
+            blockDangerousCommands: z.boolean().optional(),
+            allowFsWrite: z.boolean().optional(),
+            allowDesktop: z.boolean().optional(),
+            allowClipboard: z.boolean().optional(),
+            allowBrowser: z.boolean().optional(),
+            auditLog: z.boolean().optional(),
+            allowedRoots: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
+            customDenyPatterns: z.array(z.string().trim().min(1).max(200)).max(40).optional(),
+            customAllowPatterns: z.array(z.string().trim().min(1).max(200)).max(40).optional(),
+        }).strict();
+
+        scope.post('/v1/lmc/machines/:id/ssh/:alias/companion/install', { bodyLimit: 16384 }, async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
             const { id: machineId, alias } = z.object({
                 id: z.string().regex(/^[\w-]{1,191}$/),
@@ -785,7 +799,11 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 port: z.number().int().min(1024).max(65535).optional(),
                 allowDesktop: z.boolean().optional(),
                 allowBrowser: z.boolean().optional(),
+                policy: lanCompanionPolicyPatchSchema.optional(),
             }).strict().optional().parse(req.body ?? {});
+            if (actor.kind === 'session' && input?.policy !== undefined) {
+                throw new AccessError(403, 'session_policy_forbidden', '仅成员本人在控制台可修改个人电脑安全策略');
+            }
             await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
             const result = await callMachineSharedSshRpc(
                 actor.userId,
@@ -804,6 +822,64 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     after: { alias, ok: result.ok === true },
                 },
             }).catch(() => {});
+            return result;
+        });
+
+        scope.put('/v1/lmc/machines/:id/ssh/:alias/companion/policy', { bodyLimit: 16384 }, async req => {
+            // Strictly human web/device tokens ONLY — never allow AI session tokens to modify PC security policies.
+            const actor = await identity(req.headers.authorization, ['web', 'device']);
+            const { id: machineId, alias } = z.object({
+                id: z.string().regex(/^[\w-]{1,191}$/),
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            const rawBody = (req.body && typeof req.body === 'object' && 'policy' in (req.body as Record<string, unknown>))
+                ? (req.body as Record<string, unknown>).policy
+                : req.body;
+            const policy = lanCompanionPolicyPatchSchema.parse(rawBody ?? {});
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device');
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'companion-policy-update', alias, policy },
+                20_000,
+                actor.kind as 'web' | 'device',
+            );
+            await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device');
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: actor.userId,
+                    kind: 'machine',
+                    targetId: machineId,
+                    action: 'device.ssh.companion_policy_update',
+                    after: {
+                        alias,
+                        ok: result.ok === true,
+                        preset: policy.preset ?? null,
+                        policyLocked: result.policyLocked === true,
+                    },
+                },
+            }).catch(() => {});
+            return result;
+        });
+
+        scope.get('/v1/lmc/machines/:id/ssh/:alias/companion/audit', async req => {
+            // Human web/device inspection only; session tokens do not read or alter member PC audit trails.
+            const actor = await identity(req.headers.authorization, ['web', 'device']);
+            const { id: machineId, alias } = z.object({
+                id: z.string().regex(/^[\w-]{1,191}$/),
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            const query = z.object({
+                limit: z.coerce.number().int().min(1).max(100).optional(),
+            }).parse(req.query ?? {});
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device');
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'companion-audit', alias, limit: query.limit ?? 40 },
+                15_000,
+                actor.kind as 'web' | 'device',
+            );
             return result;
         });
 

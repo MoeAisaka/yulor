@@ -30,6 +30,10 @@ import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from '@/utils/lmc/lanSshScript';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import {
+    LanCompanionSecurityPanel,
+    formatCompanionPolicyPresetLabel,
+} from './LanCompanionSecurityPanel';
+import {
     SettingsBadge,
     SettingsBanner,
     SettingsButton,
@@ -141,6 +145,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     const [removingAlias, setRemovingAlias] = React.useState<string | null>(null);
     const [autoInstallCompanion, setAutoInstallCompanion] = React.useState(false);
     const [companionBusy, setCompanionBusy] = React.useState<{ alias: string; action: 'install' | 'check' | 'uninstall' } | null>(null);
+    const [expandedPanel, setExpandedPanel] = React.useState<{ alias: string; mode: 'security' | 'audit' } | null>(null);
     const [companionFeedback, setCompanionFeedback] = React.useState<{
         alias: string;
         ok: boolean;
@@ -1056,6 +1061,15 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                 : (zh ? `增强组件 v${comp?.version}` : `Companion v${comp?.version}`))
                                         : (zh ? '仅 SSH' : 'SSH only');
                                     const compBadgeTone = !compInstalled ? 'neutral' : compOnline ? 'success' : 'warning';
+                                    const panelOpenMode = expandedPanel?.alias === dev.alias ? expandedPanel.mode : null;
+                                    const policyPresetLabel = compInstalled
+                                        ? formatCompanionPolicyPresetLabel(comp?.policy?.preset, zh)
+                                        : '';
+                                    const policyPresetTone = comp?.policy?.preset === 'unrestricted'
+                                        ? 'warning'
+                                        : comp?.policy?.preset === 'readonly'
+                                            ? 'accent'
+                                            : 'neutral';
 
                                     return (
                                         <View
@@ -1080,6 +1094,13 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                             </Text>
                                                             <SettingsBadge label={dev.os} tone="neutral" />
                                                             <SettingsBadge label={compBadgeLabel} tone={compBadgeTone} />
+                                                            {compInstalled && (
+                                                                <SettingsBadge
+                                                                    label={policyPresetLabel}
+                                                                    tone={policyPresetTone}
+                                                                    icon={comp?.policyLocked ? 'lock-closed-outline' : 'shield-checkmark-outline'}
+                                                                />
+                                                            )}
                                                         </View>
                                                         <Text style={{ fontSize: 12, fontFamily: monoFont, color: theme.colors.textSecondary }}>
                                                             {dev.username}@{dev.host}:{dev.port}
@@ -1104,6 +1125,36 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                         />
                                                     ) : (
                                                         <>
+                                                            <SettingsButton
+                                                                testID={`lan-ssh-security-companion-${dev.alias}`}
+                                                                size="sm"
+                                                                variant={panelOpenMode === 'security' ? 'primary' : 'secondary'}
+                                                                icon="shield-checkmark-outline"
+                                                                disabled={testing || Boolean(companionBusy)}
+                                                                label={zh ? '安全管控' : 'Security'}
+                                                                onPress={() =>
+                                                                    setExpandedPanel((prev) =>
+                                                                        prev?.alias === dev.alias && prev.mode === 'security'
+                                                                            ? null
+                                                                            : { alias: dev.alias, mode: 'security' },
+                                                                    )
+                                                                }
+                                                            />
+                                                            <SettingsButton
+                                                                testID={`lan-ssh-audit-companion-${dev.alias}`}
+                                                                size="sm"
+                                                                variant={panelOpenMode === 'audit' ? 'primary' : 'secondary'}
+                                                                icon="document-text-outline"
+                                                                disabled={testing || Boolean(companionBusy)}
+                                                                label={zh ? '审计日志' : 'Audit'}
+                                                                onPress={() =>
+                                                                    setExpandedPanel((prev) =>
+                                                                        prev?.alias === dev.alias && prev.mode === 'audit'
+                                                                            ? null
+                                                                            : { alias: dev.alias, mode: 'audit' },
+                                                                    )
+                                                                }
+                                                            />
                                                             <SettingsButton
                                                                 testID={`lan-ssh-check-companion-${dev.alias}`}
                                                                 size="sm"
@@ -1149,6 +1200,19 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                     />
                                                 </View>
                                             </View>
+
+                                            {compInstalled && panelOpenMode && selectedHostId && (
+                                                <LanCompanionSecurityPanel
+                                                    device={dev}
+                                                    publicKey={activePublicKey}
+                                                    machineId={selectedHostId}
+                                                    zh={zh}
+                                                    locale={locale}
+                                                    monoFont={monoFont}
+                                                    mode={panelOpenMode}
+                                                    onDevicesUpdated={applyUpdatedDevices}
+                                                />
+                                            )}
 
                                             {devCompFeedback && (
                                                 <SettingsBanner

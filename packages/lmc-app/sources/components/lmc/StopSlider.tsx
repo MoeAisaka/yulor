@@ -6,6 +6,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import { lmcColors, withAlpha } from './lmcColors';
 
 /**
  * A scale with named notches — effort, permission — shown as a filled slider.
@@ -67,6 +68,7 @@ export type StopSliderProps = {
 
 export function StopSlider(props: StopSliderProps) {
     const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
     const [width, setWidth] = React.useState(0);
     const widthRef = React.useRef(0);
     const trackNodeRef = React.useRef<View>(null);
@@ -200,17 +202,19 @@ export function StopSlider(props: StopSliderProps) {
         };
     }, [clampedIndex, commitAtX, count, disabled, knobScale, onChange, props.valueLabel]);
 
-    const rampColors = tone === 'permission'
+    const accentSolid = colors.brand;
+    const accentMid = withAlpha(colors.brandInk, theme.dark ? 0.65 : 0.62);
+    const rampColors: readonly [string, string, ...string[]] = tone === 'permission'
         ? (cautionAtEnd
-            ? (theme.dark ? PERMISSION_CAUTION_RAMP_DARK : PERMISSION_CAUTION_RAMP)
-            : (theme.dark ? PERMISSION_RAMP_DARK : PERMISSION_RAMP))
-        : (theme.dark ? RAMP_DARK : RAMP);
+            ? [theme.dark ? '#3B4758' : '#94A3B8', accentMid, theme.dark ? '#D97706' : '#F59E0B', '#EA580C']
+            : [theme.dark ? '#3B4758' : '#94A3B8', accentMid, accentSolid])
+        : [theme.dark ? '#3A4453' : '#BCC6D4', accentMid, accentSolid];
 
     const cautionTextColor = theme.dark ? '#FBBF24' : '#D97706';
     const cautionBadgeBg = theme.dark ? 'rgba(245, 158, 11, 0.16)' : 'rgba(245, 158, 11, 0.12)';
     const activeBadgeBg = isCautionActive
         ? cautionBadgeBg
-        : (theme.dark ? 'rgba(59, 130, 246, 0.16)' : 'rgba(0, 96, 240, 0.09)');
+        : withAlpha(colors.brandInk, theme.dark ? 0.18 : 0.10);
     const activeTextColor = isCautionActive ? cautionTextColor : theme.colors.radio.active;
 
     const coreDotColor = isCautionActive

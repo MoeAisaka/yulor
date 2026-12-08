@@ -404,7 +404,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                     borderRadius: 10,
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    backgroundColor: '#0060F0',
+                                    backgroundColor: lmcColors(theme).brand,
                                     opacity: !draft.title.trim() || !draft.prompt.trim() || !draft.sessionId ? 0.45 : pressed ? 0.84 : 1,
                                 })}
                             >

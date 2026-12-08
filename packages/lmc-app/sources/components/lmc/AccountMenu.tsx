@@ -107,6 +107,7 @@ export function AccountMenu({
     const profile = useProfile();
     const currentAccount = useCurrentLmcAccount();
     const showQuota = currentAccount.showQuota;
+    const canOpenDashboard = currentAccount.role !== 'member';
     const displayName = getDisplayName(profile) || currentAccount.username || 'Yulor';
     const avatarUrl = getAvatarUrl(profile);
     const { width: windowWidth, height } = useWindowDimensions();
@@ -174,13 +175,15 @@ export function AccountMenu({
                         {(currentAccount.role === 'member' || currentAccount.role === 'co_admin') && (
                             <MemberResourceCard
                                 accountId={currentAccount.accountId ?? currentAccount.username ?? 'me'}
-                                onOpenUsage={go(() => openUsage())}
+                                onOpenUsage={canOpenDashboard ? go(() => openUsage()) : undefined}
                             />
                         )}
                     </>
                 )}
                 <View style={styles.divider} />
-                <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />
+                {canOpenDashboard && (
+                    <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />
+                )}
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />
                 <View style={styles.divider} />

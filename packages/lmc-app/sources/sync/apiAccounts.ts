@@ -221,6 +221,44 @@ export type SharedMachineSummary = {
 };
 export type SharedProjectEntry = { name: string; path: string; isDefault?: boolean };
 export type LanSshDeviceOs = 'windows' | 'macos' | 'linux';
+export type LanCompanionSecurityPreset = 'strict' | 'unrestricted' | 'readonly' | 'custom';
+export type LanCompanionSecurityPolicy = {
+    preset: LanCompanionSecurityPreset;
+    allowExec: boolean;
+    blockDangerousCommands: boolean;
+    allowFsWrite: boolean;
+    allowDesktop: boolean;
+    allowClipboard: boolean;
+    allowBrowser: boolean;
+    auditLog: boolean;
+    allowedRoots: string[];
+    customDenyPatterns: string[];
+    customAllowPatterns: string[];
+};
+export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy = {
+    preset: 'strict',
+    allowExec: true,
+    blockDangerousCommands: true,
+    allowFsWrite: true,
+    allowDesktop: true,
+    allowClipboard: true,
+    allowBrowser: true,
+    auditLog: true,
+    allowedRoots: [],
+    customDenyPatterns: [],
+    customAllowPatterns: [],
+};
+export type LanCompanionAuditEntry = {
+    ts: string;
+    endpoint: string;
+    decision: 'allow' | 'blocked' | 'error';
+    ruleId?: string;
+    reason?: string;
+    summary?: string;
+    cwd?: string;
+    exitCode?: number;
+    durationMs?: number;
+};
 export type LanSshDeviceCompanionMeta = {
     installed: boolean;
     version: string;
@@ -232,6 +270,9 @@ export type LanSshDeviceCompanionMeta = {
     browserAvailable?: boolean;
     lastHealthAt?: string;
     lastHealthStatus?: 'online' | 'offline' | 'paused';
+    policy?: LanCompanionSecurityPolicy;
+    policyLocked?: boolean;
+    auditLogPath?: string;
 };
 export type LanSshDeviceEntry = {
     alias: string;
@@ -361,6 +402,24 @@ export type MachineLanCompanionUninstallResponse = {
     error?: string;
     detail?: string;
 };
+export type MachineLanCompanionPolicyResponse = {
+    ok: boolean;
+    alias: string;
+    policy?: LanCompanionSecurityPolicy;
+    policyLocked?: boolean;
+    device?: LanSshDeviceEntry;
+    devices: LanSshDeviceEntry[];
+    error?: string;
+    statusCode?: number;
+};
+export type MachineLanCompanionAuditResponse = {
+    ok: boolean;
+    alias: string;
+    entries: LanCompanionAuditEntry[];
+    auditLogPath?: string;
+    auditEnabled?: boolean;
+    error?: string;
+};
 export const removeMachineLanSsh = (machineId: string, alias: string) =>
     accountRequest<{ removed: boolean; devices: LanSshDeviceEntry[] }>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias),
@@ -369,7 +428,7 @@ export const removeMachineLanSsh = (machineId: string, alias: string) =>
 export const installMachineLanCompanion = (
     machineId: string,
     alias: string,
-    payload: { port?: number; allowDesktop?: boolean; allowBrowser?: boolean } = {},
+    payload: { port?: number; allowDesktop?: boolean; allowBrowser?: boolean; policy?: Partial<LanCompanionSecurityPolicy> } = {},
 ) =>
     accountRequest<MachineLanCompanionInstallResponse>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion/install',
@@ -382,6 +441,31 @@ export const installMachineLanCompanion = (
 export const checkMachineLanCompanionStatus = (machineId: string, alias: string) =>
     accountRequest<MachineLanCompanionStatusResponse>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion/status',
+        {
+            method: 'GET',
+            signal: AbortSignal.timeout(20_000),
+        },
+    );
+export const updateMachineLanCompanionPolicy = (
+    machineId: string,
+    alias: string,
+    policy: Partial<LanCompanionSecurityPolicy>,
+) =>
+    accountRequest<MachineLanCompanionPolicyResponse>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion/policy',
+        {
+            method: 'PUT',
+            signal: AbortSignal.timeout(25_000),
+            body: JSON.stringify({ policy }),
+        },
+    );
+export const fetchMachineLanCompanionAudit = (
+    machineId: string,
+    alias: string,
+    limit = 40,
+) =>
+    accountRequest<MachineLanCompanionAuditResponse>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion/audit?limit=' + encodeURIComponent(String(limit)),
         {
             method: 'GET',
             signal: AbortSignal.timeout(20_000),

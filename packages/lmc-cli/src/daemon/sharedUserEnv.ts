@@ -41,6 +41,118 @@ export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
 
 export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
 
+export type LanCompanionSecurityPreset = 'strict' | 'unrestricted' | 'readonly' | 'custom';
+
+export interface LanCompanionSecurityPolicy {
+    preset: LanCompanionSecurityPreset;
+    allowExec: boolean;
+    blockDangerousCommands: boolean;
+    allowFsWrite: boolean;
+    allowDesktop: boolean;
+    allowClipboard: boolean;
+    allowBrowser: boolean;
+    auditLog: boolean;
+    allowedRoots: string[];
+    customDenyPatterns: string[];
+    customAllowPatterns: string[];
+}
+
+export interface LanCompanionAuditEntry {
+    ts: string;
+    endpoint: string;
+    decision: 'allow' | 'blocked' | 'error';
+    ruleId?: string;
+    reason?: string;
+    summary?: string;
+    cwd?: string;
+    exitCode?: number;
+    durationMs?: number;
+}
+
+export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy = {
+    preset: 'strict',
+    allowExec: true,
+    blockDangerousCommands: true,
+    allowFsWrite: true,
+    allowDesktop: true,
+    allowClipboard: true,
+    allowBrowser: true,
+    auditLog: true,
+    allowedRoots: [],
+    customDenyPatterns: [],
+    customAllowPatterns: [],
+};
+
+function normalizePolicyStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim().slice(0, maxLen);
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= maxItems) break;
+    }
+    return out;
+}
+
+export function normalizeLanCompanionSecurityPolicy(
+    raw: Partial<LanCompanionSecurityPolicy> | Record<string, unknown> | null | undefined,
+    fallback?: Partial<LanCompanionSecurityPolicy>,
+): LanCompanionSecurityPolicy {
+    const base: LanCompanionSecurityPolicy = {
+        ...DEFAULT_LAN_COMPANION_SECURITY_POLICY,
+        ...(fallback ?? {}),
+    };
+    const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const requestedPreset = obj.preset;
+    let preset: LanCompanionSecurityPreset =
+        requestedPreset === 'strict' || requestedPreset === 'unrestricted' || requestedPreset === 'readonly' || requestedPreset === 'custom'
+            ? requestedPreset
+            : base.preset;
+
+    let allowExec = typeof obj.allowExec === 'boolean' ? obj.allowExec : base.allowExec;
+    let blockDangerousCommands = typeof obj.blockDangerousCommands === 'boolean' ? obj.blockDangerousCommands : base.blockDangerousCommands;
+    let allowFsWrite = typeof obj.allowFsWrite === 'boolean' ? obj.allowFsWrite : base.allowFsWrite;
+    let allowDesktop = typeof obj.allowDesktop === 'boolean' ? obj.allowDesktop : base.allowDesktop;
+    let allowClipboard = typeof obj.allowClipboard === 'boolean' ? obj.allowClipboard : base.allowClipboard;
+    let allowBrowser = typeof obj.allowBrowser === 'boolean' ? obj.allowBrowser : base.allowBrowser;
+    const auditLog = typeof obj.auditLog === 'boolean' ? obj.auditLog : base.auditLog;
+    const allowedRoots = obj.allowedRoots !== undefined
+        ? normalizePolicyStringList(obj.allowedRoots, 20, 300)
+        : normalizePolicyStringList(base.allowedRoots, 20, 300);
+    const customDenyPatterns = obj.customDenyPatterns !== undefined
+        ? normalizePolicyStringList(obj.customDenyPatterns, 40, 200)
+        : normalizePolicyStringList(base.customDenyPatterns, 40, 200);
+    const customAllowPatterns = obj.customAllowPatterns !== undefined
+        ? normalizePolicyStringList(obj.customAllowPatterns, 40, 200)
+        : normalizePolicyStringList(base.customAllowPatterns, 40, 200);
+
+    // Derive accurate preset label if flags differ from preset defaults
+    const matchesStrict = allowExec && blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser;
+    const matchesUnrestricted = allowExec && !blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser && allowedRoots.length === 0 && customDenyPatterns.length === 0;
+    const matchesReadonly = !allowExec && !allowFsWrite && !allowDesktop && !allowClipboard && allowBrowser;
+    if (preset === 'strict' && !matchesStrict) preset = 'custom';
+    else if (preset === 'unrestricted' && !matchesUnrestricted) preset = 'custom';
+    else if (preset === 'readonly' && !matchesReadonly) preset = 'custom';
+
+    return {
+        preset,
+        allowExec,
+        blockDangerousCommands,
+        allowFsWrite,
+        allowDesktop,
+        allowClipboard,
+        allowBrowser,
+        auditLog,
+        allowedRoots,
+        customDenyPatterns,
+        customAllowPatterns,
+    };
+}
+
 export interface SharedLanDeviceCompanionMeta {
     installed: boolean;
     version: string;
@@ -53,6 +165,9 @@ export interface SharedLanDeviceCompanionMeta {
     capabilities?: string[];
     desktopAvailable?: boolean;
     browserAvailable?: boolean;
+    policy?: LanCompanionSecurityPolicy;
+    policyLocked?: boolean;
+    auditLogPath?: string;
     lastHealthAt?: string;
     lastHealthStatus?: 'online' | 'offline' | 'paused';
 }

@@ -301,7 +301,7 @@ export function SortableHubGroups<T>({ storageKey, items, getId, renderItem }: S
             }}
         >
             {drag && drag.to !== drag.from && (
-                <div aria-hidden="true" style={{ position: 'absolute', left: 0, right: 0, height: 2, background: '#0060F0', zIndex: 3, pointerEvents: 'none', top: drag.to > drag.from ? drag.boxes[drag.to].top + drag.boxes[drag.to].height : drag.boxes[drag.to].top }} />
+                <div aria-hidden="true" style={{ position: 'absolute', left: 0, right: 0, height: 2, background: 'var(--lmc-prose-accent, #0060F0)', zIndex: 3, pointerEvents: 'none', top: drag.to > drag.from ? drag.boxes[drag.to].top + drag.boxes[drag.to].height : drag.boxes[drag.to].top }} />
             )}
             {rows.map((row, index) => {
                 const selected = drag?.id === row.id;

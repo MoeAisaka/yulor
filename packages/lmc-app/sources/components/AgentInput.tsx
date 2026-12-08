@@ -1,4 +1,5 @@
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
+import { lmcColors } from '@/components/lmc/lmcColors';
 import { openContextHealthDialog } from '@/components/lmc/ContextHealthBanner';
 import { Text } from '@/components/StyledText';
 import { TurnElapsedLabel } from './TurnElapsedLabel';
@@ -839,6 +840,7 @@ type UsageRowProps = {
 // quota used to sit here too; the account card already shows it.
 export const AgentInputUsageRow = React.memo(function AgentInputUsageRow(p: UsageRowProps) {
     const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
     const compact = useWindowDimensions().width < 500 && !!p.turnElapsed;
     const [showPreciseContext, setShowPreciseContext] = React.useState(false);
     const wide = useWindowDimensions().width >= 500;
@@ -928,7 +930,7 @@ export const AgentInputUsageRow = React.memo(function AgentInputUsageRow(p: Usag
                         </Text>
                         <ContextGaugeIcon
                             percent={p.contextStatus.percent}
-                            accentColor={p.contextStatus.level !== 'healthy' ? p.contextStatus.color : undefined}
+                            accentColor={p.contextStatus.level !== 'healthy' ? p.contextStatus.color : colors.brandInk}
                         />
                     </Pressable>
                 )}

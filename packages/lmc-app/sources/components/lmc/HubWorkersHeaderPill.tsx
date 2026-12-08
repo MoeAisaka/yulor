@@ -119,7 +119,7 @@ export const HubWorkersDialog = React.memo(function HubWorkersDialog({
 
     const renderWorkerRow = (worker: WorkerRowModel, idx: number) => {
         const pillBg = worker.state === 'working'
-            ? (theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.10)')
+            ? colors.brandSoft
             : worker.state === 'idle'
                 ? (theme.dark ? 'rgba(34,197,94,0.16)' : 'rgba(22,163,74,0.09)')
                 : (theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)');

@@ -368,7 +368,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: 10,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: '#0060F0',
+        backgroundColor: theme.colors.textLink,
     },
     submitDisabled: {
         opacity: 0.4,

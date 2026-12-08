@@ -16,6 +16,7 @@ import { DisplayItem, ToolGroupItem, useGroupedMessages } from '@/hooks/useGroup
 import { Octicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
+import { lmcColors } from './lmc/lmcColors';
 import { resolveControlMode } from '@/sync/controlHandoff';
 import { usesControlledSessionUi } from '@/sync/rig';
 import { buildAgentTurnCopyTextByMessageId } from '@/utils/agentTurnCopy';
@@ -515,7 +516,7 @@ const ChatListInternal = React.memo((props: {
                         ? item.message.id : undefined,
                 } } as object)}
                 style={isActiveMatch ? {
-                    backgroundColor: theme.dark ? 'rgba(59, 130, 246, 0.14)' : 'rgba(37, 99, 235, 0.08)',
+                    backgroundColor: lmcColors(theme).brandSoft,
                     borderRadius: 12,
                 } : undefined}
             >

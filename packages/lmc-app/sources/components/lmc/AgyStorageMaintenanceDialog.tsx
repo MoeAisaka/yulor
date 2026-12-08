@@ -330,7 +330,7 @@ export function AgyStorageMaintenanceDialog({
         borderWidth: 1,
         borderColor: selected ? colors.brandInk : colors.border,
         backgroundColor: selected
-            ? (theme.dark ? 'rgba(96, 165, 250, 0.16)' : 'rgba(0, 96, 240, 0.09)')
+            ? colors.brandSoft
             : theme.colors.surfaceHigh,
     });
 
