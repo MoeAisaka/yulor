@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.18 — 成员 72h 资源概览卡、新成员默认完整治理策略、汇报能力上架与 Hub 运行态/改名同步修复",
+  "latestTitle": "Yulor 2.2.19 — 修复会话 Agent 代装增强组件 403 权限拦截与 Windows 安装脚本语法报错",
   "entries": [
+    {
+      "title": "Yulor 2.2.19 — 修复会话 Agent 代装增强组件 403 权限拦截与 Windows 安装脚本语法报错",
+      "summary": "2026-12-08 · 修复成员在会话内让 Agent 代为安装/检测/卸载 Yulor Companion 时服务端会话白名单漏配导致的 HTTP 403 拦截，同时修复 Windows 客户机 `install.ps1` 生成 `run-companion.vbs` 时多重引号引发的 PowerShell 语法解析失败、旧 PID 残留及中文编码乱码问题（Agent 1.2.217）。",
+      "markdown": "- **修复会话内 Agent 代装增强组件返回 403**：在服务端 `runtimeScope` 会话级 HTTP 白名单中补齐同宿主机（严格绑定 `scope.machineId` 与合法设备别名正则）的 Companion `install` / `status` / `uninstall` 三条路径，成员直接让会话 Agent 一键代装或同步检测 `Yulor Companion` 不再触发权限拦截。\n- **修复 Windows `install.ps1` 生成 VBS 启动器的 PowerShell 解析报错（Agent `1.2.217`）**：改用无歧义单引号拼接 + VBScript `Chr(34)` 生成 `run-companion.vbs` 并以 Unicode 编码写入（兼容含空格及中文用户名路径），清理重启前残留的旧 `companion.pid`，并设置 UTF-8 控制台输出避免诊断日志乱码。"
+    },
     {
       "title": "Yulor 2.2.18 — 成员 72h 资源概览卡、新成员默认完整治理策略、汇报能力上架与 Hub 运行态/改名同步修复",
       "summary": "2026-12-08 · 新增成员左下角「近 72h 资源概览」信息卡（Token / 当前并发 / 常驻会话 / 流量开销 / 实时与峰值内存，严格按当前登录账号隔离）；「新成员默认配套」补齐完整治理策略（内容审查、Fast Mode、思考深度与按引擎模型类目白名单，受邀注册后自动生效）；能力市场上架按需开启的高阶职场汇报 Skill 与 `/report-polish` 工作流，并将刷新指引精简为正式功能名「刷新会话配置」；修复 Hub 派发 Worker 运行态显示与成员会话改名实时同步（Agent 1.2.216）。",

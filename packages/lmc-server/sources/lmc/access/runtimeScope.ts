@@ -70,9 +70,13 @@ export async function allowsRuntimeHttp(
         if (body?.hubSessionId !== undefined && body.hubSessionId !== scope.sessionId) return false;
         return true;
     }
+    const sshAliasPattern = '[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}';
     if (method === 'GET' && pathname === `/v1/lmc/machines/${mid}/ssh`) return true;
     if (method === 'POST' && pathname === `/v1/lmc/machines/${mid}/ssh/test`) return true;
-    if (method === 'DELETE' && new RegExp(`^/v1/lmc/machines/${mid}/ssh/[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`).test(pathname)) return true;
+    if (method === 'DELETE' && new RegExp(`^/v1/lmc/machines/${mid}/ssh/${sshAliasPattern}$`).test(pathname)) return true;
+    if (method === 'POST' && new RegExp(`^/v1/lmc/machines/${mid}/ssh/${sshAliasPattern}/companion/install$`).test(pathname)) return true;
+    if (method === 'GET' && new RegExp(`^/v1/lmc/machines/${mid}/ssh/${sshAliasPattern}/companion/status$`).test(pathname)) return true;
+    if (method === 'DELETE' && new RegExp(`^/v1/lmc/machines/${mid}/ssh/${sshAliasPattern}/companion$`).test(pathname)) return true;
 
     // Same-account agent mail, strictly bound to this session's identity for sends/reads/acks.
     if (method === 'GET' && (pathname === '/v1/lmc/agent/channel-key' || pathname === '/v1/lmc/agent/directory')) return true;

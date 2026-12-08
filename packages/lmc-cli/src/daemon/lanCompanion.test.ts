@@ -7,6 +7,8 @@ import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import { join } from 'node:path';
 import {
+    buildWindowsInstallPs1,
+    buildWindowsUninstallPs1,
     buildYulorCompanionScript,
     invokeLanCompanionAction,
     YULOR_COMPANION_VERSION,
@@ -491,4 +493,17 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(caps).toContain('clipboard_read');
         expect(caps).toContain('browser_tabs');
     }, 15_000);
+
+    it('generates syntactically safe Windows install/uninstall PowerShell scripts using Chr(34) VBS quoting and stale PID cleanup', () => {
+        const installPs1 = buildWindowsInstallPs1();
+        expect(installPs1).toContain('Chr(34)');
+        expect(installPs1).not.toContain('""""""');
+        expect(installPs1).toContain('Remove-Item -Force -ErrorAction SilentlyContinue $pidFile');
+        expect(installPs1).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8');
+        expect(installPs1).toContain('-Encoding unicode');
+
+        const uninstallPs1 = buildWindowsUninstallPs1();
+        expect(uninstallPs1).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8');
+        expect(uninstallPs1).toContain('YULOR_COMPANION_UNINSTALLED');
+    });
 });

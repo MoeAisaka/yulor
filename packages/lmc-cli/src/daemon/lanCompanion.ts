@@ -1285,9 +1285,10 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 `;
 }
 
-function buildWindowsInstallPs1(): string {
+export function buildWindowsInstallPs1(): string {
     return [
         '$ErrorActionPreference = "Stop"',
+        'try { $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
         '$base = Join-Path $env:USERPROFILE ".yulor-companion"',
         'New-Item -ItemType Directory -Force -Path $base | Out-Null',
         '$cfg = Join-Path $base "config.json"',
@@ -1313,19 +1314,27 @@ function buildWindowsInstallPs1(): string {
         '  Write-Error "NODE_NOT_FOUND: Please install Node.js 18+ on this Windows PC and retry."',
         '  exit 2',
         '}',
-        '# Stop previous companion PID if running',
+        '# Stop previous companion PID if running and clear stale PID marker',
         '$pidFile = Join-Path $base "companion.pid"',
         'if (Test-Path $pidFile) {',
-        '  $oldPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()',
+        '  $oldPidRaw = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)',
+        '  $oldPid = if ($oldPidRaw) { $oldPidRaw.ToString().Trim() } else { "" }',
         '  if ($oldPid -match "^\\d+$") {',
         '    Stop-Process -Id ([int]$oldPid) -Force -ErrorAction SilentlyContinue',
         '    Start-Sleep -Milliseconds 300',
         '  }',
+        '  Remove-Item -Force -ErrorAction SilentlyContinue $pidFile',
         '}',
         '$scriptPath = Join-Path $base "yulor-companion.mjs"',
         '$vbsPath = Join-Path $base "run-companion.vbs"',
-        '$vbs = "Set sh = CreateObject(""WScript.Shell"")" + "`r`n" + "sh.Run """""" + $node + """"" """"" + $scriptPath + """""", 0, False"',
-        'Set-Content -Path $vbsPath -Value $vbs -Encoding ascii',
+        '$vbsNode = ($node -replace \'"\', \'""\')',
+        '$vbsScript = ($scriptPath -replace \'"\', \'""\')',
+        '$vbsLines = @(',
+        '  \'Set sh = CreateObject("WScript.Shell")\',',
+        '  (\'sh.Run Chr(34) & "\' + $vbsNode + \'" & Chr(34) & " " & Chr(34) & "\' + $vbsScript + \'" & Chr(34), 0, False\')',
+        ')',
+        '$vbs = $vbsLines -join "`r`n"',
+        'Set-Content -Path $vbsPath -Value $vbs -Encoding unicode',
         '# Companion v1.1.0+ binds strictly to 127.0.0.1 over SSH -L (zero open LAN ports); remove any legacy firewall rule cleanly',
         '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
         'if ($isAdmin) {',
@@ -1342,7 +1351,7 @@ function buildWindowsInstallPs1(): string {
         '  Start-ScheduledTask -TaskName "YulorCompanion" -ErrorAction Stop',
         '  $startedInteractive = $true',
         '} catch {}',
-        'Start-Sleep -Milliseconds 900',
+        'Start-Sleep -Milliseconds 1200',
         'if (-not $startedInteractive -or -not (Test-Path $pidFile)) {',
         '  Start-Process -FilePath $node -ArgumentList ("`"" + $scriptPath + "`"") -WindowStyle Hidden',
         '}',
@@ -1350,15 +1359,17 @@ function buildWindowsInstallPs1(): string {
     ].join('\r\n');
 }
 
-function buildWindowsUninstallPs1(): string {
+export function buildWindowsUninstallPs1(): string {
     return [
         '$ErrorActionPreference = "SilentlyContinue"',
+        'try { $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
         'Stop-ScheduledTask -TaskName "YulorCompanion"',
         'Unregister-ScheduledTask -TaskName "YulorCompanion" -Confirm:$false',
         '$base = Join-Path $env:USERPROFILE ".yulor-companion"',
         '$pidFile = Join-Path $base "companion.pid"',
         'if (Test-Path $pidFile) {',
-        '  $oldPid = (Get-Content $pidFile | Select-Object -First 1).Trim()',
+        '  $oldPidRaw = (Get-Content $pidFile | Select-Object -First 1)',
+        '  $oldPid = if ($oldPidRaw) { $oldPidRaw.ToString().Trim() } else { "" }',
         '  if ($oldPid -match "^\\d+$") { Stop-Process -Id ([int]$oldPid) -Force }',
         '}',
         'Remove-NetFirewallRule -Name "Yulor-Companion-In-TCP"',

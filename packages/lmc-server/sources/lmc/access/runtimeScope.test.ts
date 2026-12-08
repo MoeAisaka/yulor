@@ -33,6 +33,13 @@ describe('scoped runtime socket boundary', () => {
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/machines/machine-one/ssh')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/ssh/test')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'DELETE', '/v1/lmc/machines/machine-one/ssh/my-pc')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/ssh/99com-pc/companion/install')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/machines/machine-one/ssh/99com-pc/companion/status')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'DELETE', '/v1/lmc/machines/machine-one/ssh/99com-pc/companion')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-two/ssh/99com-pc/companion/install')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/machines/machine-two/ssh/99com-pc/companion/status')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'DELETE', '/v1/lmc/machines/machine-two/ssh/99com-pc/companion')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/ssh/../other/companion/install')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/machines/machine-two/ssh')).toBe(false);
 
         // Session-bound agent mail & own push notifications
