@@ -2192,7 +2192,20 @@ class Sync {
                     savePendingSettings(this.pendingSettings);
                     break;
                 }
-                if (data.error === 'version-mismatch') {
+                if (data.error === 'bulk-wipe-blocked') {
+                    // Server rejected a stale-client bulk reset; discard stale pending changes
+                    // and re-hydrate authoritative server settings immediately.
+                    const serverSettings = data.currentSettings
+                        ? settingsParse(await this.encryption.decryptRaw(data.currentSettings))
+                        : { ...settingsDefaults };
+                    this.pendingSettings = {};
+                    savePendingSettings(this.pendingSettings);
+                    storage.getState().applySettings(serverSettings, data.currentVersion);
+                    console.warn('settings bulk-wipe-blocked by server; re-hydrated authoritative server settings', {
+                        serverVersion: data.currentVersion,
+                    });
+                    break;
+                } else if (data.error === 'version-mismatch') {
                     // Parse server settings
                     const serverSettings = data.currentSettings
                         ? settingsParse(await this.encryption.decryptRaw(data.currentSettings))

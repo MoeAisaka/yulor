@@ -211,42 +211,111 @@ Object.freeze(settingsDefaults);
 // Resolving
 //
 
-export function settingsParse(settings: unknown): Settings {
-    // Handle null/undefined/invalid inputs
-    if (!settings || typeof settings !== 'object') {
-        return { ...settingsDefaults };
-    }
+const ProjectAvatarOverrideEntrySchema = z.object({
+    uri: z.string().max(140000).regex(/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/),
+    thumbhash: z.string().max(200),
+}).nullable();
 
-    const parsed = SettingsSchemaPartial.safeParse(settings);
-    if (!parsed.success) {
-        // For invalid settings, preserve unknown fields but use defaults for known fields
-        const unknownFields = { ...(settings as any) };
-        // Remove all known schema fields from unknownFields
-        const knownFields = Object.keys(SettingsSchema.shape);
-        knownFields.forEach(key => delete unknownFields[key]);
-        return { ...settingsDefaults, ...unknownFields };
-    }
+const SessionProjectOrderEntrySchema = z.array(z.string()).nullable();
+const SessionNameOverrideEntrySchema = z.string().max(200).nullable();
 
+function parseRecordEntries<T>(raw: unknown, entrySchema: z.ZodType<T>): Record<string, T> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {};
+    }
+    const out: Record<string, T> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (k === '__proto__') continue;
+        const parsed = entrySchema.safeParse(v);
+        if (parsed.success) {
+            out[k] = parsed.data;
+        }
+    }
+    return out;
+}
+
+function applySettingsMigrations(data: Partial<Settings>): void {
     // Migration: Convert legacy generic Chinese language codes to explicit regional tags
-    if (parsed.data.preferredLanguage === 'zh') {
+    if (data.preferredLanguage === 'zh') {
         console.log('[Settings Migration] Converting language code from "zh" to "zh-Hans"');
-        parsed.data.preferredLanguage = 'zh-Hans';
-    } else if (parsed.data.preferredLanguage === 'zh-Hant') {
+        data.preferredLanguage = 'zh-Hans';
+    } else if (data.preferredLanguage === 'zh-Hant') {
         console.log('[Settings Migration] Converting language code from "zh-Hant" to "zh-TW"');
-        parsed.data.preferredLanguage = 'zh-TW';
+        data.preferredLanguage = 'zh-TW';
     }
 
     // One-time migration for accounts that persisted the legacy uncollapsed defaults
     // (both groupToolCalls=false and compactToolCalls=false) without explicitly opting out
     // after collapsed tool-call timelines became the product default.
     if (
-        parsed.data.toolCallDisplayDefaultMigrated !== true
-        && parsed.data.groupToolCalls === false
-        && parsed.data.compactToolCalls === false
+        data.toolCallDisplayDefaultMigrated !== true
+        && data.groupToolCalls === false
+        && data.compactToolCalls === false
     ) {
-        parsed.data.groupToolCalls = true;
-        parsed.data.compactToolCalls = true;
+        data.groupToolCalls = true;
+        data.compactToolCalls = true;
     }
+}
+
+export function settingsParse(settings: unknown): Settings {
+    // Handle null/undefined/invalid inputs
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+        return { ...settingsDefaults };
+    }
+
+    const parsed = SettingsSchemaPartial.safeParse(settings);
+    if (!parsed.success) {
+        // Fault-isolated field-by-field parsing: a single invalid or future-schema
+        // field (e.g. a newer enum value in scheduledRoutines) must NEVER wipe the
+        // rest of the user's known settings (language, session renames, avatars, etc.).
+        const shape = SettingsSchema.shape as Record<string, z.ZodTypeAny>;
+        const salvaged: Record<string, unknown> = {};
+        const unknownFields: Record<string, unknown> = {};
+        try {
+            for (const [key, value] of Object.entries(settings as Record<string, unknown>)) {
+                if (key === '__proto__') continue;
+                const fieldSchema = shape[key];
+                if (!fieldSchema) {
+                    unknownFields[key] = value;
+                    continue;
+                }
+                if (value === undefined) continue;
+                const fieldParsed = fieldSchema.safeParse(value);
+                if (fieldParsed.success) {
+                    if (fieldParsed.data !== undefined) {
+                        salvaged[key] = fieldParsed.data;
+                    }
+                    continue;
+                }
+                // Salvage valid entries from collection fields instead of dropping the whole map/array.
+                if (key === 'scheduledRoutines' && Array.isArray(value)) {
+                    const validRoutines: ScheduledRoutine[] = [];
+                    for (const item of value) {
+                        if (validRoutines.length >= 50) break;
+                        const itemParsed = ScheduledRoutineSchema.safeParse(item);
+                        if (itemParsed.success) {
+                            validRoutines.push(itemParsed.data);
+                        }
+                    }
+                    salvaged[key] = validRoutines;
+                } else if (key === 'projectAvatarOverrides') {
+                    salvaged[key] = parseRecordEntries(value, ProjectAvatarOverrideEntrySchema);
+                } else if (key === 'sessionProjectOrder') {
+                    salvaged[key] = parseRecordEntries(value, SessionProjectOrderEntrySchema);
+                } else if (key === 'sessionNameOverrides') {
+                    salvaged[key] = parseRecordEntries(value, SessionNameOverrideEntrySchema);
+                } else {
+                    console.warn('[settingsParse] Ignored invalid setting field:', key);
+                }
+            }
+        } catch {
+            return { ...settingsDefaults };
+        }
+        applySettingsMigrations(salvaged as Partial<Settings>);
+        return { ...settingsDefaults, ...(salvaged as Partial<Settings>), ...unknownFields };
+    }
+
+    applySettingsMigrations(parsed.data);
 
     // Merge defaults, parsed settings, and preserve unknown fields
     const unknownFields = { ...(settings as any) };

@@ -157,4 +157,12 @@ export const lmcAuth = {
         await db.lmcLogin.deleteMany({ where: { accountId: userId } });
         authRevocations.emit('user', userId);
     },
+    unwrapSecretBytes(lmcSecret: string | null | undefined, accountId: string): Buffer | null {
+        if (!lmcSecret) return null;
+        try {
+            return Buffer.from(open(lmcSecret, accountId), 'base64url');
+        } catch {
+            return null;
+        }
+    },
 };

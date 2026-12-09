@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.48 — Fix Duplicate Replayed Question Card After Manual Text Reply",
+  "latestTitle": "Yulor 2.2.49 — Prevent Cross-Version Settings Wipe with Field-Level Parsing & Server-Side Bulk-Wipe Guard",
   "entries": [
+    {
+      "title": "Yulor 2.2.49 — Prevent Cross-Version Settings Wipe with Field-Level Parsing & Server-Side Bulk-Wipe Guard",
+      "summary": "2026-12-09 · Fixed a cross-version sync bug where an older unrefreshed client encountering a newer settings enum value (such as `cron` scheduled routines) failed whole-object Zod parsing, reset all known preferences (UI language, custom session renames, project avatars, sort order, wide mode, and appearance) to defaults, and overwrote cloud settings; added a server-side bulk-wipe guard to reject stale-client overwrites.",
+      "markdown": "- **Field-Level Fault-Isolated Settings Parsing (`settings.ts` + `scheduledRoutinesRuntime.ts`)**: Rewrote `settingsParse` fallback handling so a single invalid or future-schema field only falls back that field (or filters invalid entries in `scheduledRoutines`, `sessionNameOverrides`, `projectAvatarOverrides`, and `sessionProjectOrder`) instead of wiping every other known preference to defaults; guarded `useScheduledRoutinesRuntime` against pushing settings before initial server hydration (`settingsVersion !== null`).\n- **Server-Side Catastrophic Overwrite Guard (`accountRoutes.ts` + `accountSettingsGuard.ts` + `sync.ts`)**: `POST /v1/account/settings` now detects and rejects stale-client schema-fallback writes that simultaneously clear custom session renames, UI language, project avatars/order, and preference toggles in a single unflagged update (`bulk-wipe-blocked`, with structured audit warning and explicit `allowBulkReset` opt-in); updated clients discard stale pending changes and re-hydrate authoritative server settings immediately."
+    },
     {
       "title": "Yulor 2.2.48 — Fix Duplicate Replayed Question Card After Manual Text Reply",
       "summary": "2026-12-09 · Fixed a bug where replying manually via the chat composer (instead of clicking Submit on an Antigravity `ask_question` card) caused Antigravity's turn-start replayed question form to bypass deduplication and appear as a brand-new duplicate question card below the user's message.",

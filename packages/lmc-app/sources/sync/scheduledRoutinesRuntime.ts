@@ -23,7 +23,7 @@ export function useScheduledRoutinesRuntime(): void {
         const tick = async () => {
             if (runningRef.current) return;
             const state = storage.getState();
-            if (!state.isDataReady) return;
+            if (!state.isDataReady || state.settingsVersion === null) return;
             runningRef.current = true;
 
             try {

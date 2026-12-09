@@ -504,5 +504,48 @@ describe('settings', () => {
             const cleared = applySettings(parsed, { hiddenQuotaProviders: [] });
             expect(cleared.hiddenQuotaProviders).toEqual([]);
         });
+
+        it('isolates single-field schema failures without wiping language, session renames, avatars, or valid routines', () => {
+            const validRoutine = {
+                id: 'rt_valid',
+                title: 'Hourly check',
+                sessionId: 'sess_1',
+                prompt: 'check',
+                scheduleKind: 'cron',
+                cronExpression: '0 * * * *',
+                enabled: true,
+            };
+            const futureRoutine = {
+                id: 'rt_future',
+                title: 'Future schedule kind',
+                sessionId: 'sess_1',
+                prompt: 'future',
+                scheduleKind: 'future_rrule_v2',
+                enabled: true,
+            };
+            const parsed = settingsParse({
+                preferredLanguage: 'zh-Hans',
+                chatWideMode: true,
+                experiments: true,
+                sessionListGrouping: 'project',
+                sessionNameOverrides: { s1: 'Custom A', s2: 'Custom B' },
+                sessionProjectOrder: { g1: ['s1', 's2'] },
+                scheduledRoutines: [validRoutine, futureRoutine],
+                personalization: { ...personalizationDefaults, uiFont: 'wenkai' },
+                viewInline: 'corrupted-not-boolean',
+                futureUnknownFlag: 'keep-me',
+            });
+
+            expect(parsed.preferredLanguage).toBe('zh-Hans');
+            expect(parsed.chatWideMode).toBe(true);
+            expect(parsed.experiments).toBe(true);
+            expect(parsed.sessionListGrouping).toBe('project');
+            expect(parsed.sessionNameOverrides).toEqual({ s1: 'Custom A', s2: 'Custom B' });
+            expect(parsed.sessionProjectOrder).toEqual({ g1: ['s1', 's2'] });
+            expect(parsed.personalization.uiFont).toBe('wenkai');
+            expect(parsed.scheduledRoutines).toEqual([validRoutine]);
+            expect(parsed.viewInline).toBe(settingsDefaults.viewInline);
+            expect((parsed as any).futureUnknownFlag).toBe('keep-me');
+        });
     });
 });

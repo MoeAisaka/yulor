@@ -8,6 +8,8 @@ import { allocateUserSeq } from "@/storage/seq";
 import { log } from "@/utils/log";
 import { AccountProfile } from "@/types";
 import { usageAnalyticsRoutes } from '../usageAnalytics';
+import { lmcAuth } from '@/lmc/auth';
+import { decryptSettingsBlob, detectCatastrophicSettingsWipe } from './accountSettingsGuard';
 
 const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -162,7 +164,8 @@ export function accountRoutes(app: Fastify) {
         schema: {
             body: z.object({
                 settings: z.string().nullable(),
-                expectedVersion: z.number().int().min(0)
+                expectedVersion: z.number().int().min(0),
+                allowBulkReset: z.boolean().optional()
             }),
             response: {
                 200: z.union([z.object({
@@ -170,7 +173,7 @@ export function accountRoutes(app: Fastify) {
                     version: z.number()
                 }), z.object({
                     success: z.literal(false),
-                    error: z.literal('version-mismatch'),
+                    error: z.enum(['version-mismatch', 'bulk-wipe-blocked']),
                     currentVersion: z.number(),
                     currentSettings: z.string().nullable()
                 })]),
@@ -183,13 +186,13 @@ export function accountRoutes(app: Fastify) {
         preHandler: app.authenticate
     }, async (request, reply) => {
         const userId = request.userId;
-        const { settings, expectedVersion } = request.body;
+        const { settings, expectedVersion, allowBulkReset } = request.body;
 
         try {
             // Get current user data for version check
             const currentUser = await db.account.findUnique({
                 where: { id: userId },
-                select: { settings: true, settingsVersion: true }
+                select: { settings: true, settingsVersion: true, lmcSecret: true }
             });
 
             if (!currentUser) {
@@ -207,6 +210,35 @@ export function accountRoutes(app: Fastify) {
                     currentVersion: currentUser.settingsVersion,
                     currentSettings: currentUser.settings
                 });
+            }
+
+            // Guard against stale-client schema-fallback wipes (e.g. an unrefreshed client
+            // that failed Zod parsing on a newer field and pushes defaults over all settings).
+            if (!allowBulkReset && settings && currentUser.settings && currentUser.lmcSecret) {
+                const secretBytes = lmcAuth.unwrapSecretBytes(currentUser.lmcSecret, userId);
+                const prevObj = decryptSettingsBlob(currentUser.settings, secretBytes);
+                const nextObj = decryptSettingsBlob(settings, secretBytes);
+                if (prevObj && nextObj) {
+                    const verdict = detectCatastrophicSettingsWipe(prevObj, nextObj);
+                    if (verdict.blocked) {
+                        log({
+                            module: 'account-settings-guard',
+                            level: 'warn',
+                            userId,
+                            expectedVersion,
+                            reason: verdict.reason,
+                            client: typeof request.headers['x-happy-client'] === 'string' ? request.headers['x-happy-client'] : null,
+                            userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'].slice(0, 160) : null,
+                            summary: verdict.summary,
+                        }, `Blocked catastrophic settings overwrite (${verdict.reason})`);
+                        return reply.code(200).send({
+                            success: false,
+                            error: 'bulk-wipe-blocked',
+                            currentVersion: currentUser.settingsVersion,
+                            currentSettings: currentUser.settings
+                        });
+                    }
+                }
             }
 
             // Update settings with version check

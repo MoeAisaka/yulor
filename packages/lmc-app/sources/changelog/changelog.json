@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.48 — 修复手动输入回复问答卡后底部重复新建相同问答模块",
+  "latestTitle": "Yulor 2.2.49 — 修复个人配置跨版本同步被旧端误重置为默认值的问题并新增服务端防清空保护",
   "entries": [
+    {
+      "title": "Yulor 2.2.49 — 修复个人配置跨版本同步被旧端误重置为默认值的问题并新增服务端防清空保护",
+      "summary": "2026-12-09 · 根治旧版本客户端在拉取包含新字段/新枚举值（如 `cron` 定时任务）的云端个人设置时，因整对象校验失败而把语言、会话重命名、项目头像、排序、宽屏与个性化偏好全部回退为默认值并写回服务端覆盖云端配置的问题，同时新增服务端批量清空熔断保护。",
+      "markdown": "- **字段级容错解析（`settings.ts`）**：重构 `settingsParse`，当任一已知字段或集合子项因未来版本枚举扩展或格式异常校验失败时，仅隔离回退该单项/过滤无效子项，绝不再连带清空 `preferredLanguage`、`sessionNameOverrides`、`projectAvatarOverrides`、`sessionProjectOrder` 与 `personalization` 等其余全部个人配置；同步在 `useScheduledRoutinesRuntime` 写入前校验 `settingsVersion !== null`。\n- **服务端防旧端批量清空熔断保护（`accountRoutes.ts` + `accountSettingsGuard.ts` + `sync.ts`）**：`POST /v1/account/settings` 新增异常全量抹除拦截，自动识别并拒绝旧客户端因 Schema 回退在单次写入中同时抹空多项会话重命名、界面语言、自定义头像/排序与偏好开关的覆盖请求（返回 `bulk-wipe-blocked` 并记录审计告警；显式重置需传 `allowBulkReset: true`），新版客户端收到后自动丢弃过期本地待写队列并重新拉取服务端权威配置。"
+    },
     {
       "title": "Yulor 2.2.48 — 修复手动输入回复问答卡后底部重复新建相同问答模块",
       "summary": "2026-12-09 · 修复在 Antigravity 发起交互式问答卡（`ask_question`）后，用户通过底部输入框手动文字回复而非点击选项按钮时，因未携带 `nativeQuestionAnswer` 元数据导致回合开始重放的同表单问答卡未被去重、在消息底部重复新建一张相同问答模块的问题。",
