@@ -2,7 +2,11 @@ import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
 import { AccessError } from './policy';
 import { decryptResourceJson } from './resourceCrypto';
-import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from './memberPolicies';
+import {
+    assertModelSelectionAllowed,
+    hasEngineSpecificModelRestrictions,
+    resolveEffectiveMemberPolicy,
+} from './memberPolicies';
 import { evaluatePromptGuardrails } from './promptGuardrails';
 
 export interface EncryptedMessageGovernanceInput {
@@ -56,10 +60,7 @@ export async function enforceEncryptedUserMessageGovernance(
         select: { engine: true },
     });
 
-    const hasAnyModelAllowlist =
-        (policy.modelPolicy.allowedModels.claude?.length ?? 0) > 0
-        || (policy.modelPolicy.allowedModels.codex?.length ?? 0) > 0
-        || (policy.modelPolicy.allowedModels.agy?.length ?? 0) > 0;
+    const hasEngineRules = hasEngineSpecificModelRestrictions(policy);
 
     let violation: { code: string; message: string; auditAction: 'prompt.blocked' | 'model.blocked'; detail?: Record<string, unknown> } | null = null;
 
@@ -71,17 +72,23 @@ export async function enforceEncryptedUserMessageGovernance(
             keyMode: 'sealed',
         },
         key => {
-            let storedFlavor: string | null = deviceRun?.engine ?? null;
-            if (!storedFlavor) {
-                try {
-                    const rawMeta = decryptResourceJson(key, input.sessionMetadata) as Record<string, unknown> | null;
-                    if (rawMeta && typeof rawMeta.flavor === 'string') {
-                        storedFlavor = rawMeta.flavor;
-                    }
-                } catch {
-                    storedFlavor = null;
+            let rawMeta: Record<string, unknown> | null = null;
+            try {
+                const parsedMeta = decryptResourceJson(key, input.sessionMetadata);
+                if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+                    rawMeta = parsedMeta as Record<string, unknown>;
                 }
+            } catch {
+                rawMeta = null;
             }
+            const storedFlavor: string | null = deviceRun?.engine
+                ?? (rawMeta && typeof rawMeta.flavor === 'string' ? rawMeta.flavor : null);
+            const storedModel: string | null = rawMeta && typeof rawMeta.modelMode === 'string'
+                ? rawMeta.modelMode
+                : (rawMeta && typeof rawMeta.currentModelCode === 'string' ? rawMeta.currentModelCode : null);
+            const storedEffort: string | null = rawMeta && typeof rawMeta.effortLevel === 'string'
+                ? rawMeta.effortLevel
+                : null;
 
             for (const ciphertext of input.ciphertexts) {
                 let decrypted: unknown;
@@ -186,18 +193,21 @@ export async function enforceEncryptedUserMessageGovernance(
                 }
 
                 if (msgMeta) {
-                    const modelMode = typeof msgMeta.model === 'string' ? msgMeta.model : null;
-                    const effortLevel = typeof msgMeta.effort === 'string'
+                    const explicitModel = typeof msgMeta.model === 'string' ? msgMeta.model : null;
+                    const explicitEffort = typeof msgMeta.effort === 'string'
                         ? msgMeta.effort
                         : (typeof msgMeta.effortLevel === 'string' ? msgMeta.effortLevel : null);
+                    const hasExplicitEffort = msgMeta.effort !== undefined || msgMeta.effortLevel !== undefined;
+                    const effectiveModel = explicitModel ?? storedModel;
+                    const effectiveEffort = hasExplicitEffort ? explicitEffort : storedEffort;
                     const fastMode = typeof msgMeta.fastMode === 'boolean' ? msgMeta.fastMode : null;
 
-                    if (actorRole !== 'admin' && modelMode && hasAnyModelAllowlist && !storedFlavor) {
+                    if (actorRole !== 'admin' && (effectiveModel || effectiveEffort) && hasEngineRules && !storedFlavor) {
                         violation = {
                             code: 'model_forbidden',
                             message: '当前会话引擎信息缺失，无法校验账号模型权限',
                             auditAction: 'model.blocked',
-                            detail: { modelMode },
+                            detail: { modelMode: effectiveModel, effortLevel: effectiveEffort },
                         };
                         return;
                     }
@@ -207,8 +217,8 @@ export async function enforceEncryptedUserMessageGovernance(
                             role: actorRole,
                             policy,
                             engine: storedFlavor,
-                            modelMode,
-                            effortLevel,
+                            modelMode: effectiveModel,
+                            effortLevel: effectiveEffort,
                             fastMode,
                         });
                     } catch (err) {
@@ -217,7 +227,7 @@ export async function enforceEncryptedUserMessageGovernance(
                                 code: err.code,
                                 message: err.message,
                                 auditAction: 'model.blocked',
-                                detail: { code: err.code, modelMode, effortLevel, fastMode, engine: storedFlavor },
+                                detail: { code: err.code, modelMode: effectiveModel, effortLevel: effectiveEffort, fastMode, engine: storedFlavor },
                             };
                             return;
                         }

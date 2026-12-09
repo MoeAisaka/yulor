@@ -87,7 +87,7 @@ import { isRunningOnMac } from '@/utils/platform';
 import { getNewSessionSidebarLayout } from '@/utils/newSessionSidebarLayout';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { refreshAdminSharingOverview, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { filterEffortsByPolicy, filterModelsByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
+import { filterEffortsByPolicy, filterModelsByPolicy, isEffortAllowedByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
 import { formatMachineQuotaHint, type QuotaProviderEngine } from '@/sync/quotaDisplay';
 import { getAgentPickerItems, getModePickerItems } from '@/utils/newSessionPickerItems';
 import {
@@ -1012,8 +1012,10 @@ function NewSessionScreen() {
             : filterEffortsByPolicy(
                 getEffortLevelsForModel(selectedAgent, currentModelKey, machineModelMetadata(selectedChoice?.lmcMachine?.metadata), t),
                 memberPolicy,
+                selectedAgent,
+                currentModel ?? currentModelKey,
             ),
-        [selectedAgent, currentModelKey, rigCreation, selectedChoice, memberPolicy],
+        [selectedAgent, currentModel, currentModelKey, rigCreation, selectedChoice, memberPolicy],
     );
     const effectiveEffortDefault = rigCreation?.defaultEffortForModel(currentModelKey)
         ?? getCatalogDefaultEffort(selectedAgent, currentModelKey, selectedChoice?.lmcMachine?.metadata, effectiveAgentDefaults.effortLevel);
@@ -1135,7 +1137,11 @@ function NewSessionScreen() {
     // A Rig machine can publish an empty catalog, so every current pick is
     // nullable — the composer hides the picker instead of rendering a pick.
     const currentPermission = creationPermission(permissionModes) ?? resolveSelectedOption(permissionModes, permissionIndex);
-    const currentEffort = preserveCodexEffortSelection(selectedAgent, draft.effortLevel ?? effectiveEffortDefault, resolveSelectedOption(effortLevels, effortIndex));
+    const rawDesiredEffort = draft.effortLevel ?? effectiveEffortDefault;
+    const policySafeDesiredEffort = isEffortAllowedByPolicy(rawDesiredEffort, memberPolicy, selectedAgent, currentModel ?? currentModelKey)
+        ? rawDesiredEffort
+        : null;
+    const currentEffort = preserveCodexEffortSelection(selectedAgent, policySafeDesiredEffort, resolveSelectedOption(effortLevels, effortIndex));
     const permissionStyle = resolvePermissionStyle(currentPermission);
     const creationPermissionScale = React.useMemo(
         () => permissionScale(selectedAgent, permissionModes),

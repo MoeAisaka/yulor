@@ -187,12 +187,18 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                     };
                     if (canConfigure && prompt.meta) {
                         const resolvedEffort = prompt.meta.effort !== undefined ? prompt.meta.effort : prompt.meta.effortLevel;
+                        const storedModel = rawMeta && typeof rawMeta.modelMode === 'string'
+                            ? rawMeta.modelMode
+                            : (rawMeta && typeof rawMeta.currentModelCode === 'string' ? rawMeta.currentModelCode : null);
+                        const storedEffort = rawMeta && typeof rawMeta.effortLevel === 'string' ? rawMeta.effortLevel : null;
+                        const effectiveModel = prompt.meta.model !== undefined ? prompt.meta.model : storedModel;
+                        const effectiveEffort = resolvedEffort !== undefined ? resolvedEffort : storedEffort;
                         assertModelSelectionAllowed({
                             role: actorRole,
                             policy: actorPolicy,
                             engine: sessionFlavor,
-                            modelMode: prompt.meta.model ?? null,
-                            effortLevel: resolvedEffort ?? null,
+                            modelMode: effectiveModel,
+                            effortLevel: effectiveEffort,
                             fastMode: prompt.meta.fastMode ?? null,
                         });
                         if (prompt.meta.permissionMode !== undefined) {
@@ -373,12 +379,18 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             }
                         }
 
+                        const storedModel = typeof metaObj.modelMode === 'string'
+                            ? metaObj.modelMode
+                            : (typeof metaObj.currentModelCode === 'string' ? metaObj.currentModelCode : null);
+                        const storedEffort = typeof metaObj.effortLevel === 'string' ? metaObj.effortLevel : null;
+                        const effectiveModel = patch.modelMode !== undefined ? patch.modelMode : storedModel;
+                        const effectiveEffort = patch.effortLevel !== undefined ? patch.effortLevel : storedEffort;
                         assertModelSelectionAllowed({
                             role: actorRole,
                             policy: actorPolicy,
                             engine: sessionFlavor,
-                            modelMode: patch.modelMode ?? null,
-                            effortLevel: patch.effortLevel ?? null,
+                            modelMode: effectiveModel,
+                            effortLevel: effectiveEffort,
                             fastMode: patch.fastMode ?? null,
                         });
 

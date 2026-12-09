@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.56 — Prevent 0-Byte Saved-File Downloads & Auto-Refresh Marketplace with Team Items Pinned First",
+  "latestTitle": "Yulor 2.2.57 — Per-Model Thinking Effort Controls for Member Governance & Onboarding Presets",
   "entries": [
+    {
+      "title": "Yulor 2.2.57 — Per-Model Thinking Effort Controls for Member Governance & Onboarding Presets",
+      "summary": "2026-12-09 · Upgraded member model governance policies to support per-model thinking effort rules that override the global default (for example, disallowing `xhigh` on Gemini 4 Neon while permitting `xhigh` on Gemini 4 Hydrogen), enforced end-to-end across server validation, onboarding presets, admin configuration rows, and automatic fallback when switching models.",
+      "markdown": "- **Server-Side Per-Model Effort Rules & Fail-Closed Enforcement (`memberPolicies.ts`, `onboarding.ts`, `sessionUpdateHandler.ts`, `messageGovernance.ts`, `commandRoutes.ts`)**:\n  - Added `modelEffortLevels` (per-engine, per-model allowed effort allowlists, including `ultra`) to `MemberModelPolicySchema` and onboarding presets so individual models can narrow or expand upon the global `allowedEffortLevels` fallback.\n  - Matched effort-suffixed model IDs (such as `gemini-4-neon-xhigh`), validated effective `(model, effort)` pairs against stored session metadata across session launch, metadata updates, messages, and shared config patches, and failed closed when `modelMode` is omitted or `default` for restricted effort levels.\n- **Admin Per-Model Effort UI & Picker Clamping (`MemberPolicyFields.tsx`, `memberModelPolicy.ts`, `SessionView.tsx`, `new/index.tsx`)**:\n  - Upgraded Member Governance and Onboarding Defaults to compact per-model rows displaying each model's actual supported effort levels with a one-click Default fallback toggle and per-model effort checkboxes.\n  - Filtered effort pickers per selected model and automatically clamped disallowed efforts when switching models in existing or new sessions."
+    },
     {
       "title": "Yulor 2.2.56 — Prevent 0-Byte Saved-File Downloads & Auto-Refresh Marketplace with Team Items Pinned First",
       "summary": "2026-12-09 · Fixed a Web download issue where invoking `showSaveFilePicker` before decrypting and verifying saved files could leave a 0-byte truncated file on disk; upgraded Capability Marketplace to force-refresh on open, pin team-scoped items first with a Team badge, and provide a manual refresh button.",

@@ -11,7 +11,12 @@ import { lmcAuth } from "@/lmc/auth";
 import { multiAccountEnabled } from "@/lmc/access/features";
 import { notifySharedSession } from "@/lmc/access/sessionNotifications";
 import { decryptResourceJson } from "@/lmc/access/resourceCrypto";
-import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from "@/lmc/access/memberPolicies";
+import {
+    assertModelSelectionAllowed,
+    hasEngineSpecificModelRestrictions,
+    hasModelPolicyRestrictions,
+    resolveEffectiveMemberPolicy,
+} from "@/lmc/access/memberPolicies";
 import { enforceEncryptedUserMessageGovernance } from "@/lmc/access/messageGovernance";
 import { AccessError } from "@/lmc/access/policy";
 import { clearSessionTelemetrySample, recordAccountTraffic, recordSessionActivitySample, recordSessionMemorySample } from "@/lmc/access/userTelemetry";
@@ -51,12 +56,7 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 const actorRole = actorRecord?.role ?? 'member';
                 if (actorRole !== 'admin') {
                     const policy = resolveEffectiveMemberPolicy(userId, actorRole);
-                    const hasRestrictions =
-                        policy.modelPolicy.allowFastMode === false
-                        || policy.modelPolicy.allowedEffortLevels.length > 0
-                        || (policy.modelPolicy.allowedModels.claude?.length ?? 0) > 0
-                        || (policy.modelPolicy.allowedModels.codex?.length ?? 0) > 0
-                        || (policy.modelPolicy.allowedModels.agy?.length ?? 0) > 0;
+                    const hasRestrictions = hasModelPolicyRestrictions(policy);
                     if (hasRestrictions && !session.dataEncryptionKey) {
                         callback?.({ result: 'error', code: 'policy_unverifiable', error: '此旧会话使用账号级密钥，无法校验账号模型权限' });
                         return;
@@ -82,24 +82,28 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                                         if (e instanceof AccessError) throw e;
                                         throw new AccessError(400, 'invalid_message', '会话元数据解密失败，无法校验模型权限');
                                     }
+                                    let storedMeta: Record<string, unknown> | null = null;
+                                    try {
+                                        const parsedStored = decryptResourceJson(key, session.metadata);
+                                        if (parsedStored && typeof parsedStored === 'object' && !Array.isArray(parsedStored)) {
+                                            storedMeta = parsedStored as Record<string, unknown>;
+                                        }
+                                    } catch {
+                                        storedMeta = null;
+                                    }
                                     // Resolve authoritative engine from deviceRun or stored session metadata (never trust client-changed flavor).
                                     let trustedFlavor: string | null = deviceRun?.engine ?? null;
-                                    if (!trustedFlavor) {
-                                        try {
-                                            const storedMeta = decryptResourceJson(key, session.metadata) as Record<string, unknown> | null;
-                                            if (storedMeta && typeof storedMeta.flavor === 'string') {
-                                                trustedFlavor = storedMeta.flavor;
-                                            }
-                                        } catch {
-                                            trustedFlavor = null;
-                                        }
+                                    if (!trustedFlavor && storedMeta && typeof storedMeta.flavor === 'string') {
+                                        trustedFlavor = storedMeta.flavor;
                                     }
-                                    const requestedModel = typeof nextMeta.modelMode === 'string' ? nextMeta.modelMode : null;
-                                    const hasModelAllowlist =
-                                        (policy.modelPolicy.allowedModels.claude?.length ?? 0) > 0
-                                        || (policy.modelPolicy.allowedModels.codex?.length ?? 0) > 0
-                                        || (policy.modelPolicy.allowedModels.agy?.length ?? 0) > 0;
-                                    if (requestedModel && hasModelAllowlist && !trustedFlavor) {
+                                    const requestedModel = typeof nextMeta.modelMode === 'string'
+                                        ? nextMeta.modelMode
+                                        : (typeof nextMeta.currentModelCode === 'string'
+                                            ? nextMeta.currentModelCode
+                                            : (typeof storedMeta?.modelMode === 'string' ? storedMeta.modelMode : null));
+                                    const requestedEffort = typeof nextMeta.effortLevel === 'string' ? nextMeta.effortLevel : null;
+                                    const hasEngineRules = hasEngineSpecificModelRestrictions(policy);
+                                    if ((requestedModel || requestedEffort) && hasEngineRules && !trustedFlavor) {
                                         throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
                                     }
                                     assertModelSelectionAllowed({
@@ -107,7 +111,7 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                                         policy,
                                         engine: trustedFlavor,
                                         modelMode: requestedModel,
-                                        effortLevel: typeof nextMeta.effortLevel === 'string' ? nextMeta.effortLevel : null,
+                                        effortLevel: requestedEffort,
                                         fastMode: typeof nextMeta.fastMode === 'boolean' ? nextMeta.fastMode : null,
                                     });
                                 },

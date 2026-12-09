@@ -5,11 +5,13 @@ import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 import type { OnboardingMachineAction, SharedMachineEngine } from '@/utils/lmc/machineEngineGrants';
 
 export type PromptReviewLevel = 'strict' | 'none';
-export type EffortLevelName = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type EffortLevelName = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 export type PolicyEngine = 'claude' | 'codex' | 'agy';
+export type ModelEffortPolicyMap = Partial<Record<PolicyEngine, Record<string, EffortLevelName[]>>>;
 export type MemberModelPolicy = {
     allowedModels?: Partial<Record<PolicyEngine, string[]>>;
     allowedEffortLevels?: EffortLevelName[];
+    modelEffortLevels?: ModelEffortPolicyMap;
     allowFastMode?: boolean;
 };
 export type EffectiveMemberPolicy = {
@@ -17,6 +19,7 @@ export type EffectiveMemberPolicy = {
     modelPolicy: {
         allowedModels: Partial<Record<PolicyEngine, string[]>>;
         allowedEffortLevels: EffortLevelName[];
+        modelEffortLevels?: ModelEffortPolicyMap;
         allowFastMode: boolean;
     };
     updatedAt: number | null;

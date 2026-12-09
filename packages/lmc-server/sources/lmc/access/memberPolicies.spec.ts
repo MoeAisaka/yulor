@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     assertModelSelectionAllowed,
+    hasEngineSpecificModelRestrictions,
+    hasModelPolicyRestrictions,
     memberPolicyStore,
     resolveEffectiveMemberPolicy,
 } from './memberPolicies';
@@ -162,5 +164,140 @@ describe('memberPolicies', () => {
         expect(memberPolicyStore.setAdminNote('acct_member', '   ', 'acct_admin')).toBeNull();
         expect(memberPolicyStore.getAdminNote('acct_member')).toBeNull();
         expect(memberPolicyStore.listAdminNotes(['acct_member'])).toEqual({});
+    });
+
+    it('enforces per-model thinking effort rules (e.g. gemini-4-neon forbids xhigh while gemini-4-hydrogen allows xhigh)', () => {
+        memberPolicyStore.set('acct_per_model', {
+            promptReviewLevel: 'strict',
+            modelPolicy: {
+                modelEffortLevels: {
+                    agy: {
+                        'gemini-4-neon': ['low', 'medium', 'high'],
+                        'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+                    },
+                },
+                allowFastMode: true,
+            },
+        }, 'acct_admin');
+
+        const effective = resolveEffectiveMemberPolicy('acct_per_model', 'member');
+        expect(hasModelPolicyRestrictions(effective)).toBe(true);
+        expect(hasEngineSpecificModelRestrictions(effective)).toBe(true);
+        expect(effective.modelPolicy.modelEffortLevels.agy).toEqual({
+            'gemini-4-neon': ['low', 'medium', 'high'],
+            'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+        });
+
+        // gemini-4-neon allows high, forbids xhigh (both explicit and suffixed)
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'gemini-4-neon',
+            effortLevel: 'high',
+        })).not.toThrow();
+
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'gemini-4-neon',
+            effortLevel: 'xhigh',
+        })).toThrow(/gemini-4-neon.*xhigh/);
+
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'gemini-4-neon-xhigh',
+            effortLevel: null,
+        })).toThrow(/gemini-4-neon.*xhigh/);
+
+        // gemini-4-hydrogen allows xhigh (both explicit and suffixed)
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'gemini-4-hydrogen',
+            effortLevel: 'xhigh',
+        })).not.toThrow();
+
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'gemini-4-hydrogen-xhigh',
+            effortLevel: null,
+        })).not.toThrow();
+
+        // Ambiguous default/null modelMode fails closed for xhigh, allows high (permitted by every rule)
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'default',
+            effortLevel: 'xhigh',
+        })).toThrow(/先明确选择/);
+
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'default',
+            effortLevel: 'high',
+        })).not.toThrow();
+    });
+
+    it('lets per-model effort overrides expand or narrow the global default allowedEffortLevels', () => {
+        memberPolicyStore.set('acct_override', {
+            modelPolicy: {
+                allowedEffortLevels: ['low', 'medium', 'high'],
+                modelEffortLevels: {
+                    agy: {
+                        'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+                    },
+                    codex: {
+                        'gpt-6-astra': ['low', 'medium'],
+                    },
+                },
+            },
+        }, 'acct_admin');
+
+        const effective = resolveEffectiveMemberPolicy('acct_override', 'member');
+
+        // Global fallback blocks xhigh on gemini-4-neon
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'gemini-4-neon',
+            effortLevel: 'xhigh',
+        })).toThrow(/思考层级/);
+
+        // Per-model exception allows xhigh on gemini-4-hydrogen
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'agy',
+            modelMode: 'gemini-4-hydrogen',
+            effortLevel: 'xhigh',
+        })).not.toThrow();
+
+        // Per-model narrowing blocks high on gpt-6-astra even though global default permits high
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'codex',
+            modelMode: 'gpt-6-astra',
+            effortLevel: 'high',
+        })).toThrow(/gpt-6-astra.*high/);
+
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'codex',
+            modelMode: 'gpt-6-astra',
+            effortLevel: 'medium',
+        })).not.toThrow();
     });
 });

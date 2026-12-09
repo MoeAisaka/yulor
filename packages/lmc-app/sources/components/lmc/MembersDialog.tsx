@@ -58,7 +58,9 @@ import { MemberGovernanceEditor } from './MemberGovernanceEditor';
 import {
     MemberPolicyFields,
     buildMemberGovernancePolicyPatch,
+    cloneModelEffortLevelsByEngine,
     summarizeOnboardingPolicyBadges,
+    type ModelEffortLevelsByEngine,
 } from './MemberPolicyFields';
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
@@ -85,6 +87,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         codex: [],
         agy: [],
     });
+    const [presetModelEffortLevelsByEngine, setPresetModelEffortLevelsByEngine] = React.useState<ModelEffortLevelsByEngine>(
+        () => cloneModelEffortLevelsByEngine(),
+    );
     const [defaultsSavedNotice, setDefaultsSavedNotice] = React.useState(false);
     const [onboardingSupported, setOnboardingSupported] = React.useState(false);
     const [onboardingExpanded, setOnboardingExpanded] = React.useState(false);
@@ -123,6 +128,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             codex: preset.policy?.modelPolicy?.allowedModels?.codex ?? [],
             agy: preset.policy?.modelPolicy?.allowedModels?.agy ?? [],
         });
+        setPresetModelEffortLevelsByEngine(
+            cloneModelEffortLevelsByEngine(preset.policy?.modelPolicy?.modelEffortLevels),
+        );
     }, []);
 
     const load = async () => {
@@ -157,6 +165,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                 allowFastMode: presetAllowFastMode,
                 allowedEffortLevels: presetAllowedEffortLevels,
                 allowedModelsByEngine: presetAllowedModelsByEngine,
+                modelEffortLevelsByEngine: presetModelEffortLevelsByEngine,
             }),
         }),
         [
@@ -166,6 +175,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             presetAllowFastMode,
             presetAllowedEffortLevels,
             presetAllowedModelsByEngine,
+            presetModelEffortLevelsByEngine,
         ],
     );
 
@@ -531,6 +541,11 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         onChangeAllowedModelsByEngine={(next) => {
                                             setDefaultsSavedNotice(false);
                                             setPresetAllowedModelsByEngine(next);
+                                        }}
+                                        modelEffortLevelsByEngine={presetModelEffortLevelsByEngine}
+                                        onChangeModelEffortLevelsByEngine={(next) => {
+                                            setDefaultsSavedNotice(false);
+                                            setPresetModelEffortLevelsByEngine(next);
                                         }}
                                         machines={sortedMachines}
                                         disabled={busy}

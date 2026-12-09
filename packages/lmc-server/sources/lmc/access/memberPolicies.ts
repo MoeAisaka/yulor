@@ -9,11 +9,15 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,191}$/;
 export const PROMPT_REVIEW_LEVELS = ['strict', 'none'] as const;
 export type PromptReviewLevel = (typeof PROMPT_REVIEW_LEVELS)[number];
 
-export const EFFORT_LEVEL_NAMES = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const EFFORT_LEVEL_NAMES = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type EffortLevelName = (typeof EFFORT_LEVEL_NAMES)[number];
 
 export const POLICY_ENGINES = ['claude', 'codex', 'agy'] as const;
 export type PolicyEngine = (typeof POLICY_ENGINES)[number];
+
+const ModelEffortRecordSchema = z
+    .record(z.string().min(1).max(128), z.array(z.enum(EFFORT_LEVEL_NAMES)).max(8))
+    .refine((rec) => Object.keys(rec).length <= 64, '单引擎按模型思考层级规则不能超过 64 条');
 
 export const MemberModelPolicySchema = z
     .object({
@@ -26,8 +30,21 @@ export const MemberModelPolicySchema = z
             })
             .strict()
             .optional(),
-        /** Allowed thinking effort levels; omitted or empty array means all effort levels allowed. */
+        /** Default allowed thinking effort levels across models; omitted or empty array means unrestricted unless overridden per model. */
         allowedEffortLevels: z.array(z.enum(EFFORT_LEVEL_NAMES)).max(8).optional(),
+        /**
+         * Per-engine, per-model allowed thinking effort levels.
+         * Non-empty entries override `allowedEffortLevels` for that specific model
+         * (e.g. allow `low/medium/high` on `gemini-4-neon` while allowing `xhigh` on `gemini-4-hydrogen`).
+         */
+        modelEffortLevels: z
+            .object({
+                claude: ModelEffortRecordSchema.optional(),
+                codex: ModelEffortRecordSchema.optional(),
+                agy: ModelEffortRecordSchema.optional(),
+            })
+            .strict()
+            .optional(),
         /** Whether Fast Mode is permitted for this account (defaults to true). */
         allowFastMode: z.boolean().optional(),
     })
@@ -75,6 +92,7 @@ export interface EffectiveMemberPolicy {
     modelPolicy: {
         allowedModels: Partial<Record<PolicyEngine, string[]>>;
         allowedEffortLevels: EffortLevelName[];
+        modelEffortLevels: Partial<Record<PolicyEngine, Record<string, EffortLevelName[]>>>;
         allowFastMode: boolean;
     };
     updatedAt: number | null;
@@ -91,23 +109,51 @@ function storePath(): string {
     return join(dataDir, 'lmc-member-policies.json');
 }
 
-function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy {
+export function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy {
     if (!raw) return { allowFastMode: true };
     const allowedModels: Partial<Record<PolicyEngine, string[]>> = {};
     if (raw.allowedModels) {
         for (const eng of POLICY_ENGINES) {
             const list = raw.allowedModels[eng];
             if (Array.isArray(list) && list.length > 0) {
-                allowedModels[eng] = Array.from(new Set(list.map((s) => s.trim()).filter(Boolean)));
+                const cleaned = Array.from(new Set(list.map((s) => s.trim()).filter(Boolean)));
+                if (cleaned.length > 0) allowedModels[eng] = cleaned;
             }
         }
     }
     const allowedEffortLevels = Array.isArray(raw.allowedEffortLevels) && raw.allowedEffortLevels.length > 0
         ? Array.from(new Set(raw.allowedEffortLevels))
         : undefined;
+    const modelEffortLevels: Partial<Record<PolicyEngine, Record<string, EffortLevelName[]>>> = {};
+    if (raw.modelEffortLevels) {
+        for (const eng of POLICY_ENGINES) {
+            const rawMap: Record<string, EffortLevelName[]> | undefined = raw.modelEffortLevels[eng];
+            if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue;
+            const cleanedMap: Record<string, EffortLevelName[]> = {};
+            const seenLower = new Map<string, string>();
+            for (const [rawModelKey, levels] of Object.entries(rawMap)) {
+                const key = rawModelKey.trim();
+                if (!key || !Array.isArray(levels) || levels.length === 0) continue;
+                const cleanedLevels = Array.from(new Set(levels));
+                if (cleanedLevels.length === 0) continue;
+                const lower = key.toLowerCase();
+                const existingKey = seenLower.get(lower);
+                if (existingKey) {
+                    cleanedMap[existingKey] = Array.from(new Set([...cleanedMap[existingKey], ...cleanedLevels]));
+                } else {
+                    seenLower.set(lower, key);
+                    cleanedMap[key] = cleanedLevels;
+                }
+            }
+            if (Object.keys(cleanedMap).length > 0) {
+                modelEffortLevels[eng] = cleanedMap;
+            }
+        }
+    }
     return {
         ...(Object.keys(allowedModels).length > 0 ? { allowedModels } : {}),
         ...(allowedEffortLevels ? { allowedEffortLevels } : {}),
+        ...(Object.keys(modelEffortLevels).length > 0 ? { modelEffortLevels } : {}),
         allowFastMode: raw.allowFastMode !== false,
     };
 }
@@ -163,6 +209,7 @@ export function resolveEffectiveMemberPolicy(
         modelPolicy: {
             allowedModels: normalizedModel.allowedModels ?? {},
             allowedEffortLevels: normalizedModel.allowedEffortLevels ?? [],
+            modelEffortLevels: normalizedModel.modelEffortLevels ?? {},
             allowFastMode: normalizedModel.allowFastMode !== false,
         },
         updatedAt: record?.updatedAt ?? null,
@@ -170,7 +217,47 @@ export function resolveEffectiveMemberPolicy(
     };
 }
 
-const EFFORT_SUFFIX_RE = /^(.+)-(low|medium|high|xhigh|max)$/i;
+export function hasEngineSpecificModelRestrictions(policy: EffectiveMemberPolicy): boolean {
+    const mp = policy.modelPolicy;
+    for (const eng of POLICY_ENGINES) {
+        if ((mp.allowedModels[eng]?.length ?? 0) > 0) return true;
+        const effortMap = mp.modelEffortLevels[eng];
+        if (effortMap && Object.values(effortMap).some((list) => Array.isArray(list) && list.length > 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+export function hasModelPolicyRestrictions(policy: EffectiveMemberPolicy): boolean {
+    const mp = policy.modelPolicy;
+    return (
+        mp.allowFastMode === false
+        || mp.allowedEffortLevels.length > 0
+        || hasEngineSpecificModelRestrictions(policy)
+    );
+}
+
+const EFFORT_SUFFIX_RE = /^(.+)-(low|medium|high|xhigh|max|ultra)$/i;
+
+function findPerModelEffortRule(
+    engineEffortMap: Record<string, EffortLevelName[]> | undefined,
+    candidates: readonly (string | null | undefined)[],
+): { key: string; levels: EffortLevelName[] } | null {
+    if (!engineEffortMap) return null;
+    const entries = Object.entries(engineEffortMap).filter(([, list]) => Array.isArray(list) && list.length > 0);
+    if (entries.length === 0) return null;
+    const byLower = new Map<string, { key: string; levels: EffortLevelName[] }>();
+    for (const [key, levels] of entries) {
+        byLower.set(key.trim().toLowerCase(), { key, levels });
+    }
+    for (const candidate of candidates) {
+        if (!candidate) continue;
+        const found = byLower.get(candidate.trim().toLowerCase());
+        if (found) return found;
+    }
+    return null;
+}
 
 export function assertModelSelectionAllowed(input: {
     role: AccountRole;
@@ -188,10 +275,21 @@ export function assertModelSelectionAllowed(input: {
         ? input.engine
         : null;
 
+    const rawModel = typeof input.modelMode === 'string' ? input.modelMode.trim() : '';
+    const normalizedModel = rawModel ? rawModel.toLowerCase() : null;
+    const isDefaultOrMissingModel = !normalizedModel || normalizedModel === 'default';
+    const suffixMatch = normalizedModel && !isDefaultOrMissingModel ? EFFORT_SUFFIX_RE.exec(normalizedModel) : null;
+    const baseModel = suffixMatch?.[1] ?? null;
+    const suffixEffort = (suffixMatch?.[2]?.toLowerCase() as EffortLevelName | undefined) ?? null;
+
+    const engineEffortMap = eng ? mp.modelEffortLevels[eng] : undefined;
+    const perModelRule = eng && !isDefaultOrMissingModel
+        ? findPerModelEffortRule(engineEffortMap, [normalizedModel, baseModel])
+        : null;
+
     let impliedEffort: EffortLevelName | null = null;
 
-    if (input.modelMode && eng) {
-        const normalizedModel = input.modelMode.trim().toLowerCase();
+    if (normalizedModel && !isDefaultOrMissingModel && eng) {
         const allowList = mp.allowedModels[eng];
         const hasAllowList = Array.isArray(allowList) && allowList.length > 0;
         const normalizedAllow = hasAllowList
@@ -202,31 +300,67 @@ export function assertModelSelectionAllowed(input: {
         if (hasAllowList && !exactMatch) {
             // Antigravity (and effort-encoded model aliases) fold the effort tier into
             // the model string (e.g. `gemini-4-neon-high`). Strip a trailing effort suffix
-            // to match the canonical catalog ID while still enforcing `allowedEffortLevels`.
-            const suffixMatch = EFFORT_SUFFIX_RE.exec(normalizedModel);
-            const baseModel = suffixMatch?.[1];
-            const suffixEffort = suffixMatch?.[2]?.toLowerCase() as EffortLevelName | undefined;
+            // to match the canonical catalog ID while still enforcing effort rules.
             if (baseModel && suffixEffort && normalizedAllow!.has(baseModel)) {
                 impliedEffort = suffixEffort;
             } else {
                 throw new AccessError(403, 'model_forbidden', `当前账号无权使用模型「${input.modelMode}」，请联系管理员调整模型权限`);
             }
-        } else if (eng === 'agy' && !exactMatch) {
-            const suffixMatch = EFFORT_SUFFIX_RE.exec(normalizedModel);
-            if (suffixMatch?.[2]) {
-                impliedEffort = suffixMatch[2].toLowerCase() as EffortLevelName;
-            }
+        } else if (!exactMatch && suffixEffort && (eng === 'agy' || (perModelRule && baseModel && perModelRule.key.toLowerCase() === baseModel))) {
+            impliedEffort = suffixEffort;
         }
     }
 
-    if (mp.allowedEffortLevels.length > 0) {
-        const effortsToCheck = [
-            input.effortLevel ? input.effortLevel.trim().toLowerCase() : null,
-            impliedEffort,
-        ].filter((value): value is string => Boolean(value));
-        for (const effort of effortsToCheck) {
-            if (!mp.allowedEffortLevels.includes(effort as EffortLevelName)) {
-                throw new AccessError(403, 'effort_forbidden', `当前账号无权使用思考层级「${effort}」，允许档位：${mp.allowedEffortLevels.join(' / ')}`);
+    const effortsToCheck = Array.from(
+        new Set(
+            [
+                input.effortLevel ? input.effortLevel.trim().toLowerCase() : null,
+                impliedEffort,
+            ].filter((value): value is string => Boolean(value)),
+        ),
+    );
+
+    if (effortsToCheck.length > 0) {
+        if (perModelRule) {
+            // Explicit per-model effort policy overrides the global default `allowedEffortLevels`.
+            for (const effort of effortsToCheck) {
+                if (!perModelRule.levels.includes(effort as EffortLevelName)) {
+                    throw new AccessError(
+                        403,
+                        'effort_forbidden',
+                        `当前账号在模型「${perModelRule.key}」上无权使用思考层级「${effort}」，允许档位：${perModelRule.levels.join(' / ')}`,
+                    );
+                }
+            }
+        } else {
+            // Global default effort policy check.
+            if (mp.allowedEffortLevels.length > 0) {
+                for (const effort of effortsToCheck) {
+                    if (!mp.allowedEffortLevels.includes(effort as EffortLevelName)) {
+                        throw new AccessError(
+                            403,
+                            'effort_forbidden',
+                            `当前账号无权使用思考层级「${effort}」，允许档位：${mp.allowedEffortLevels.join(' / ')}`,
+                        );
+                    }
+                }
+            }
+            // Fail closed when `modelMode` is omitted or `default` while per-model effort rules
+            // exist on this engine and forbid the requested effort on at least one model.
+            if (isDefaultOrMissingModel && engineEffortMap) {
+                const ruleLists = Object.values(engineEffortMap).filter((list) => Array.isArray(list) && list.length > 0);
+                if (ruleLists.length > 0) {
+                    for (const effort of effortsToCheck) {
+                        const allowedByEveryRule = ruleLists.every((list) => list.includes(effort as EffortLevelName));
+                        if (!allowedByEveryRule) {
+                            throw new AccessError(
+                                403,
+                                'effort_forbidden',
+                                `当前账号已按模型限定思考层级，使用「${effort}」前请先明确选择允许该档位的模型`,
+                            );
+                        }
+                    }
+                }
             }
         }
     }

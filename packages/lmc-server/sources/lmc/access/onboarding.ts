@@ -5,8 +5,8 @@ import { z } from 'zod';
 import {
     MemberGovernancePolicyPatchSchema,
     POLICY_ENGINES,
+    normalizeModelPolicy,
     type MemberGovernancePolicyPatch,
-    type PolicyEngine,
 } from './memberPolicies';
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,191}$/;
@@ -111,24 +111,7 @@ function normalizeOnboardingPolicy(raw?: MemberGovernancePolicyPatch): MemberGov
         out.promptReviewLevel = raw.promptReviewLevel;
     }
     if (raw.modelPolicy !== undefined) {
-        const allowedModels: Partial<Record<PolicyEngine, string[]>> = {};
-        if (raw.modelPolicy.allowedModels) {
-            for (const eng of POLICY_ENGINES) {
-                const list = raw.modelPolicy.allowedModels[eng];
-                if (Array.isArray(list) && list.length > 0) {
-                    const cleaned = Array.from(new Set(list.map((s) => s.trim()).filter(Boolean)));
-                    if (cleaned.length > 0) allowedModels[eng] = cleaned;
-                }
-            }
-        }
-        const allowedEffortLevels = Array.isArray(raw.modelPolicy.allowedEffortLevels) && raw.modelPolicy.allowedEffortLevels.length > 0
-            ? Array.from(new Set(raw.modelPolicy.allowedEffortLevels))
-            : undefined;
-        out.modelPolicy = {
-            ...(Object.keys(allowedModels).length > 0 ? { allowedModels } : {}),
-            ...(allowedEffortLevels ? { allowedEffortLevels } : {}),
-            allowFastMode: raw.modelPolicy.allowFastMode !== false,
-        };
+        out.modelPolicy = normalizeModelPolicy(raw.modelPolicy);
     }
     return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -143,6 +126,12 @@ export function hasCustomOnboardingPolicy(policy: MemberGovernancePolicyPatch | 
     if (mp.allowedModels) {
         for (const eng of POLICY_ENGINES) {
             if ((mp.allowedModels[eng]?.length ?? 0) > 0) return true;
+        }
+    }
+    if (mp.modelEffortLevels) {
+        for (const eng of POLICY_ENGINES) {
+            const map = mp.modelEffortLevels[eng];
+            if (map && Object.values(map).some((list) => Array.isArray(list) && list.length > 0)) return true;
         }
     }
     return false;

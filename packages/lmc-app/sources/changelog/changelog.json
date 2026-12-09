@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.56 — 修复已保存文件下载偶发 0 字节 & 能力市场打开即强刷、团队能力置顶显示",
+  "latestTitle": "Yulor 2.2.57 — 成员权限支持按单个模型精细管控思考层级（覆盖全局默认）",
   "entries": [
+    {
+      "title": "Yulor 2.2.57 — 成员权限支持按单个模型精细管控思考层级（覆盖全局默认）",
+      "summary": "2026-12-09 · 升级成员模型与思考权限策略，支持为单个模型单独设定允许的思考层级（例如禁止 Gemini 4 Neon 使用 `xhigh` 同时允许 Gemini 4 Hydrogen 使用 `xhigh`），覆盖全局默认档位；同步覆盖服务端全链路校验、新成员默认预设、前端管理配置行及切模型时自动回退至允许档位。",
+      "markdown": "- **服务端按模型思考层级策略与防绕过校验（`memberPolicies.ts` + `onboarding.ts` + `sessionUpdateHandler.ts` + `messageGovernance.ts` + `commandRoutes.ts`）**：\n  - 在 `modelPolicy` 新增 `modelEffortLevels`（按引擎与模型 ID 映射允许的思考层级，并补齐 `ultra` 档位），支持单模型规则覆盖全局默认 `allowedEffortLevels`；\n  - 统一识别带思考后缀的模型别名（如 `gemini-4-neon-xhigh`），在会话启动、元数据更新、消息发送与共享配置接口结合会话当前模型/思考状态做完整组合校验，并对未指明模型（`default`）时的高危档位默认闭环拦截。\n- **前端按模型管控界面与选型联动（`MemberPolicyFields.tsx` + `memberModelPolicy.ts` + `SessionView.tsx` + `new/index.tsx`）**：\n  - 管理员成员治理面板与新成员默认预设面板升级为单模型独立行，每个模型自动展示其实际支持的思考层级，支持一键切换「跟随默认」或逐项勾选该模型专属允许档位；\n  - 新建会话与会话内切换模型时自动按该模型规则过滤思考档位并安全回退，避免保留已被策略禁止的历史思考层级。"
+    },
     {
       "title": "Yulor 2.2.56 — 修复已保存文件下载偶发 0 字节 & 能力市场打开即强刷、团队能力置顶显示",
       "summary": "2026-12-09 · 修复 Web 端下载已保存文件（如 HTML 汇报）时在解密校验完成前就触发 `showSaveFilePicker` 可能导致目标文件被截断为 0 字节空白文件的问题；同步优化「能力市场」为打开即强制刷新最新目录、置顶展示团队自定义能力并新增「团队」角标与手动刷新按钮。",

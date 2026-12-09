@@ -100,7 +100,7 @@ import { formatPathRelativeToHome, getResumeCommandBlock, getSessionAvatarId, ge
 import { useSessionQuickActions } from '@/hooks/useSessionQuickActions';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { filterEffortsByPolicy, filterModelsByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
+import { filterEffortsByPolicy, filterModelsByPolicy, isEffortAllowedByPolicy, isFastModeAllowedByPolicy, resolveAllowedEffortsForModel } from '@/utils/lmc/memberModelPolicy';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -1511,19 +1511,26 @@ export function SessionViewLoaded({
         filterEffortsByPolicy(
             getEffortLevelsForModel(flavor, modelKey, catalogMetadata, t),
             memberPolicy,
+            flavor,
+            modelMode ?? modelKey,
         )
-    ), [flavor, modelKey, catalogMetadata, memberPolicy]);
+    ), [flavor, modelMode, modelKey, catalogMetadata, memberPolicy]);
     const catalogEffortDefault = getCatalogDefaultEffort(flavor, flavor === 'agy' ? session.modelMode ?? modelKey : modelKey, catalogMetadata, effectiveAgentDefaults.effortLevel);
-    const effortLevel = React.useMemo<EffortLevel | null>(() => (
-        preserveCodexEffortSelection(
+    const effortLevel = React.useMemo<EffortLevel | null>(() => {
+        const desired = session.effortLevel ?? (isRig ? null : catalogEffortDefault);
+        const policySafeDesired = isEffortAllowedByPolicy(desired, memberPolicy, flavor, modelMode ?? modelKey)
+            ? desired
+            : null;
+        const resolved = resolveCurrentOption(availableEffortLevels, [
+            policySafeDesired,
+            isRig ? getRigReasoningSelection(session.metadata, modelKey) : catalogEffortDefault,
+        ]) ?? availableEffortLevels[availableEffortLevels.length - 1] ?? null;
+        return preserveCodexEffortSelection(
             isRig ? 'rig' : flavor,
-            session.effortLevel ?? (isRig ? null : catalogEffortDefault),
-            resolveCurrentOption(availableEffortLevels, [
-                session.effortLevel,
-                isRig ? getRigReasoningSelection(session.metadata, modelKey) : catalogEffortDefault,
-            ]),
-        )
-    ), [flavor, availableEffortLevels, session.effortLevel, catalogEffortDefault, session.metadata, modelKey, isRig]);
+            policySafeDesired,
+            resolved,
+        );
+    }, [flavor, availableEffortLevels, session.effortLevel, catalogEffortDefault, session.metadata, modelMode, modelKey, isRig, memberPolicy]);
 
     const sessionStatus = useSessionStatus(session);
     const sessionUsage = useSessionUsage(sessionId);
@@ -1624,19 +1631,44 @@ export function SessionViewLoaded({
     }, [sessionId]);
 
     const updateModelMode = React.useCallback((mode: ModelMode) => {
-        const nextEffortLevels = getEffortLevelsForModel(flavor, mode.key, catalogMetadata, t);
-        const currentEffortSupported = session.effortLevel
-            ? nextEffortLevels.some((level) => level.key === session.effortLevel)
+        const nextRawEfforts = getEffortLevelsForModel(flavor, mode.key, catalogMetadata, t);
+        const nextEffortLevels = filterEffortsByPolicy(nextRawEfforts, memberPolicy, flavor, mode);
+        const nextCatalogDefault = getCatalogDefaultEffort(flavor, mode.key, catalogMetadata, effectiveAgentDefaults.effortLevel);
+        const policyEffortRule = resolveAllowedEffortsForModel(memberPolicy, flavor, mode);
+        const fallbackAllowedEffort =
+            (nextCatalogDefault && nextEffortLevels.some((level) => level.key === nextCatalogDefault)
+                ? nextCatalogDefault
+                : nextEffortLevels[nextEffortLevels.length - 1]?.key)
+            ?? null;
+        const currentEffortSupportedByModel = session.effortLevel
+            ? nextRawEfforts.some((level) => level.key === session.effortLevel)
             : true;
+        const currentEffortAllowedByPolicy = isEffortAllowedByPolicy(session.effortLevel, memberPolicy, flavor, mode);
         const nextSupportsFast = supportsModelFastMode(flavor, mode.key, catalogMetadata);
+
+        let effortPatch: { effortLevel?: string | null } = {};
+        if (flavor === 'agy') {
+            if (policyEffortRule) {
+                effortPatch = { effortLevel: fallbackAllowedEffort };
+            } else {
+                effortPatch = { effortLevel: null };
+            }
+        } else if (!currentEffortAllowedByPolicy) {
+            effortPatch = { effortLevel: fallbackAllowedEffort };
+        } else if ((isRig || flavor !== 'codex' || nextRawEfforts.length === 0) && !currentEffortSupportedByModel) {
+            effortPatch = {
+                effortLevel: mode.defaultThinkingLevel && isEffortAllowedByPolicy(mode.defaultThinkingLevel, memberPolicy, flavor, mode)
+                    ? mode.defaultThinkingLevel
+                    : (policyEffortRule ? fallbackAllowedEffort : null),
+            };
+        }
+
         sessionSetAgentModes(sessionId, {
             modelMode: mode.key,
             ...(session.fastMode && !nextSupportsFast ? { fastMode: false } : {}),
-            ...(flavor === 'agy'
-                ? { effortLevel: null }
-                : ((isRig || flavor !== 'codex' || nextEffortLevels.length === 0) && !currentEffortSupported ? { effortLevel: mode.defaultThinkingLevel ?? null } : {})),
+            ...effortPatch,
         });
-    }, [sessionId, flavor, isRig, catalogMetadata, session.effortLevel, session.fastMode]);
+    }, [sessionId, flavor, isRig, catalogMetadata, session.effortLevel, session.fastMode, memberPolicy, effectiveAgentDefaults.effortLevel]);
 
     const updateFastMode = React.useCallback((enabled: boolean) => {
         sessionSetAgentModes(sessionId, { fastMode: enabled });

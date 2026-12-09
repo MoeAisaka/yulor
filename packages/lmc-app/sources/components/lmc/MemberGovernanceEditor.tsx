@@ -41,7 +41,12 @@ import {
     useSettingsTokens,
 } from './settings/settingsPrimitives';
 import { MemberManagedSecretsSection } from './MemberManagedSecretsSection';
-import { MemberPolicyFields, buildMemberGovernancePolicyPatch } from './MemberPolicyFields';
+import {
+    MemberPolicyFields,
+    buildMemberGovernancePolicyPatch,
+    cloneModelEffortLevelsByEngine,
+    type ModelEffortLevelsByEngine,
+} from './MemberPolicyFields';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 
 export function MemberGovernanceEditor({
@@ -84,6 +89,9 @@ export function MemberGovernanceEditor({
         codex: member.effectivePolicy?.modelPolicy.allowedModels.codex ?? [],
         agy: member.effectivePolicy?.modelPolicy.allowedModels.agy ?? [],
     });
+    const [modelEffortLevelsByEngine, setModelEffortLevelsByEngine] = React.useState<ModelEffortLevelsByEngine>(
+        () => cloneModelEffortLevelsByEngine(member.effectivePolicy?.modelPolicy.modelEffortLevels),
+    );
 
     // Member cross-machine migration state
     const [migrateOpen, setMigrateOpen] = React.useState(false);
@@ -114,6 +122,9 @@ export function MemberGovernanceEditor({
                     codex: policyRes.policy.modelPolicy.allowedModels.codex ?? [],
                     agy: policyRes.policy.modelPolicy.allowedModels.agy ?? [],
                 });
+                setModelEffortLevelsByEngine(
+                    cloneModelEffortLevelsByEngine(policyRes.policy.modelPolicy.modelEffortLevels),
+                );
                 if (grantsRes) {
                     const next: Record<string, OnboardingMachineAction[]> = {};
                     for (const g of grantsRes.grants) {
@@ -225,6 +236,7 @@ export function MemberGovernanceEditor({
                         allowFastMode,
                         allowedEffortLevels,
                         allowedModelsByEngine,
+                        modelEffortLevelsByEngine,
                     }),
                 ),
             ];
@@ -555,6 +567,8 @@ export function MemberGovernanceEditor({
                 onChangeAllowedEffortLevels={setAllowedEffortLevels}
                 allowedModelsByEngine={allowedModelsByEngine}
                 onChangeAllowedModelsByEngine={setAllowedModelsByEngine}
+                modelEffortLevelsByEngine={modelEffortLevelsByEngine}
+                onChangeModelEffortLevelsByEngine={setModelEffortLevelsByEngine}
                 machines={machines}
                 disabled={saving}
             />

@@ -7,23 +7,45 @@ import { Text } from '@/components/StyledText';
 import type {
     EffortLevelName,
     MemberGovernancePolicyPatch,
+    ModelEffortPolicyMap,
     PolicyEngine,
     PromptReviewLevel,
 } from '@/sync/apiAccounts';
 import type { Machine } from '@/sync/storageTypes';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
-import { collectCatalogModelsForEngine } from '@/utils/lmc/memberModelPolicy';
+import { collectCatalogModelsForEngine, type CatalogModelPolicyOption } from '@/utils/lmc/memberModelPolicy';
 import { SettingsSegmentedControl, useSettingsTokens } from './settings/settingsPrimitives';
 import { t } from '@/text';
 
-export const POLICY_EFFORT_LEVELS: readonly EffortLevelName[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const POLICY_EFFORT_LEVELS: readonly EffortLevelName[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 export const POLICY_ENGINES: readonly PolicyEngine[] = ['agy', 'codex', 'claude'];
+export type ModelEffortLevelsByEngine = Record<PolicyEngine, Record<string, EffortLevelName[]>>;
+
+export function cloneModelEffortLevelsByEngine(raw?: ModelEffortPolicyMap | null): ModelEffortLevelsByEngine {
+    const out: ModelEffortLevelsByEngine = {
+        claude: {},
+        codex: {},
+        agy: {},
+    };
+    if (!raw) return out;
+    for (const eng of POLICY_ENGINES) {
+        const map = raw[eng];
+        if (!map) continue;
+        for (const [modelKey, levels] of Object.entries(map)) {
+            const key = modelKey.trim();
+            if (!key || !Array.isArray(levels) || levels.length === 0) continue;
+            out[eng][key] = Array.from(new Set(levels));
+        }
+    }
+    return out;
+}
 
 export function buildMemberGovernancePolicyPatch(input: {
     promptReviewLevel: PromptReviewLevel;
     allowFastMode: boolean;
     allowedEffortLevels: readonly EffortLevelName[];
     allowedModelsByEngine: Record<PolicyEngine, readonly string[]>;
+    modelEffortLevelsByEngine?: ModelEffortLevelsByEngine;
 }): MemberGovernancePolicyPatch {
     const allowedModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
     for (const eng of POLICY_ENGINES) {
@@ -32,11 +54,28 @@ export function buildMemberGovernancePolicyPatch(input: {
             allowedModelsPayload[eng] = [...list];
         }
     }
+    const modelEffortPayload: ModelEffortPolicyMap = {};
+    if (input.modelEffortLevelsByEngine) {
+        for (const eng of POLICY_ENGINES) {
+            const map: Record<string, EffortLevelName[]> | undefined = input.modelEffortLevelsByEngine[eng];
+            if (!map) continue;
+            const cleaned: Record<string, EffortLevelName[]> = {};
+            for (const [modelKey, levels] of Object.entries(map)) {
+                const key = modelKey.trim();
+                if (!key || !Array.isArray(levels) || levels.length === 0) continue;
+                cleaned[key] = Array.from(new Set(levels));
+            }
+            if (Object.keys(cleaned).length > 0) {
+                modelEffortPayload[eng] = cleaned;
+            }
+        }
+    }
     return {
         promptReviewLevel: input.promptReviewLevel,
         modelPolicy: {
             ...(Object.keys(allowedModelsPayload).length > 0 ? { allowedModels: allowedModelsPayload } : {}),
             ...(input.allowedEffortLevels.length > 0 ? { allowedEffortLevels: [...input.allowedEffortLevels] } : {}),
+            ...(Object.keys(modelEffortPayload).length > 0 ? { modelEffortLevels: modelEffortPayload } : {}),
             allowFastMode: input.allowFastMode,
         },
     };
@@ -57,7 +96,7 @@ export function summarizeOnboardingPolicyBadges(
             badges.push(zh ? '禁 Fast' : 'No Fast');
         }
         if (Array.isArray(mp.allowedEffortLevels) && mp.allowedEffortLevels.length > 0) {
-            badges.push(zh ? `思考:${mp.allowedEffortLevels.join('/')}` : `Effort:${mp.allowedEffortLevels.join('/')}`);
+            badges.push(zh ? `默认思考:${mp.allowedEffortLevels.join('/')}` : `Effort:${mp.allowedEffortLevels.join('/')}`);
         }
         const modelCount = POLICY_ENGINES.reduce(
             (sum, eng) => sum + (mp.allowedModels?.[eng]?.length ?? 0),
@@ -65,6 +104,14 @@ export function summarizeOnboardingPolicyBadges(
         );
         if (modelCount > 0) {
             badges.push(zh ? `限 ${modelCount} 模型` : `${modelCount} models`);
+        }
+        const perModelEffortCount = POLICY_ENGINES.reduce((sum, eng) => {
+            const map = mp.modelEffortLevels?.[eng];
+            if (!map) return sum;
+            return sum + Object.values(map).filter((list) => Array.isArray(list) && list.length > 0).length;
+        }, 0);
+        if (perModelEffortCount > 0) {
+            badges.push(zh ? `${perModelEffortCount} 模型限思考` : `${perModelEffortCount} model effort`);
         }
     }
     return badges;
@@ -79,6 +126,8 @@ export function MemberPolicyFields({
     onChangeAllowedEffortLevels,
     allowedModelsByEngine,
     onChangeAllowedModelsByEngine,
+    modelEffortLevelsByEngine,
+    onChangeModelEffortLevelsByEngine,
     machines,
     disabled = false,
     testIDPrefix,
@@ -92,6 +141,10 @@ export function MemberPolicyFields({
     allowedModelsByEngine: Record<PolicyEngine, string[]>;
     onChangeAllowedModelsByEngine: (
         next: Record<PolicyEngine, string[]> | ((prev: Record<PolicyEngine, string[]>) => Record<PolicyEngine, string[]>),
+    ) => void;
+    modelEffortLevelsByEngine: ModelEffortLevelsByEngine;
+    onChangeModelEffortLevelsByEngine: (
+        next: ModelEffortLevelsByEngine | ((prev: ModelEffortLevelsByEngine) => ModelEffortLevelsByEngine),
     ) => void;
     machines: readonly Machine[];
     disabled?: boolean;
@@ -107,15 +160,34 @@ export function MemberPolicyFields({
         claude: collectCatalogModelsForEngine(machines, 'claude', t),
     }), [machines]);
 
-    const activeModels = catalogModelsByEngine[activeModelEngine];
     const selectedModelsForActive = allowedModelsByEngine[activeModelEngine] ?? [];
+    const activeModelEfforts = modelEffortLevelsByEngine[activeModelEngine] ?? {};
+    const activeModels = React.useMemo<CatalogModelPolicyOption[]>(() => {
+        const list = [...catalogModelsByEngine[activeModelEngine]];
+        const seen = new Set(list.map((m) => m.key));
+        for (const extraKey of [...selectedModelsForActive, ...Object.keys(activeModelEfforts)]) {
+            if (!extraKey || seen.has(extraKey)) continue;
+            seen.add(extraKey);
+            list.push({
+                key: extraKey,
+                name: extraKey,
+                efforts: [...POLICY_EFFORT_LEVELS],
+            });
+        }
+        return list;
+    }, [catalogModelsByEngine, activeModelEngine, selectedModelsForActive, activeModelEfforts]);
 
-    const chipStyle = (selected: boolean) => ({
+    const activePerModelRuleCount = React.useMemo(
+        () => Object.values(activeModelEfforts).filter((list) => Array.isArray(list) && list.length > 0).length,
+        [activeModelEfforts],
+    );
+
+    const chipStyle = (selected: boolean, compact = false) => ({
         flexDirection: 'row' as const,
         alignItems: 'center' as const,
-        gap: 5,
-        paddingHorizontal: 10,
-        paddingVertical: 5,
+        gap: compact ? 4 : 5,
+        paddingHorizontal: compact ? 8 : 10,
+        paddingVertical: compact ? 3 : 5,
         borderRadius: tokens.radius.pill,
         borderWidth: 1,
         borderColor: selected ? tokens.tones.accent.border : tokens.border,
@@ -128,7 +200,7 @@ export function MemberPolicyFields({
         onChangeAllowedEffortLevels((prev) =>
             prev.includes(level)
                 ? prev.filter((item) => item !== level)
-                : [...prev, level],
+                : POLICY_EFFORT_LEVELS.filter((item) => item === level || prev.includes(item)),
         );
     };
 
@@ -145,18 +217,59 @@ export function MemberPolicyFields({
         });
     };
 
+    const togglePerModelEffort = (engine: PolicyEngine, modelKey: string, level: EffortLevelName) => {
+        onChangeModelEffortLevelsByEngine((prev) => {
+            const engineMap = { ...(prev[engine] ?? {}) };
+            const current = engineMap[modelKey] ?? [];
+            const nextLevels = current.includes(level)
+                ? current.filter((item) => item !== level)
+                : POLICY_EFFORT_LEVELS.filter((item) => item === level || current.includes(item));
+            if (nextLevels.length === 0) {
+                delete engineMap[modelKey];
+            } else {
+                engineMap[modelKey] = nextLevels;
+            }
+            return {
+                ...prev,
+                [engine]: engineMap,
+            };
+        });
+    };
+
+    const clearPerModelEffort = (engine: PolicyEngine, modelKey: string) => {
+        onChangeModelEffortLevelsByEngine((prev) => {
+            const engineMap = { ...(prev[engine] ?? {}) };
+            if (!(modelKey in engineMap)) return prev;
+            delete engineMap[modelKey];
+            return {
+                ...prev,
+                [engine]: engineMap,
+            };
+        });
+    };
+
+    const clearEngineModelEfforts = (engine: PolicyEngine) => {
+        onChangeModelEffortLevelsByEngine((prev) => ({
+            ...prev,
+            [engine]: {},
+        }));
+    };
+
     const reviewOptions = React.useMemo(() => ([
         { value: 'strict' as const, label: t('lmc.sharing.promptReviewStrict') },
         { value: 'none' as const, label: t('lmc.sharing.promptReviewNone') },
     ]), []);
 
     const engineTabOptions = React.useMemo(() => POLICY_ENGINES.map((eng) => {
-        const count = allowedModelsByEngine[eng]?.length ?? 0;
+        const modelCount = allowedModelsByEngine[eng]?.length ?? 0;
+        const effortRuleCount = Object.values(modelEffortLevelsByEngine[eng] ?? {})
+            .filter((list) => Array.isArray(list) && list.length > 0).length;
+        const totalMarkers = modelCount + effortRuleCount;
         return {
             value: eng,
-            label: `${SHARED_ENGINE_LABELS[eng]}${count > 0 ? ` (${count})` : ''}`,
+            label: `${SHARED_ENGINE_LABELS[eng]}${totalMarkers > 0 ? ` (${totalMarkers})` : ''}`,
         };
-    }), [allowedModelsByEngine]);
+    }), [allowedModelsByEngine, modelEffortLevelsByEngine]);
 
     return (
         <View style={{ gap: 14 }}>
@@ -185,7 +298,7 @@ export function MemberPolicyFields({
 
             <View style={{ height: 1, backgroundColor: tokens.divider }} />
 
-            {/* Model Permissions (Fast Mode, Thinking Effort, Allowed Models) */}
+            {/* Model Permissions (Fast Mode, Default Thinking Effort, Per-Engine Models & Per-Model Efforts) */}
             <View style={{ gap: 11 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <Ionicons name="options-outline" size={14} color={tokens.accentInk} />
@@ -218,7 +331,7 @@ export function MemberPolicyFields({
                     </Pressable>
                 </View>
 
-                {/* Effort Levels */}
+                {/* Default Effort Levels (Fallback) */}
                 <View style={{ gap: 6 }}>
                     <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                         {t('lmc.sharing.allowedEffortsLabel')}
@@ -256,7 +369,7 @@ export function MemberPolicyFields({
                     </View>
                 </View>
 
-                {/* Per-Engine Allowed Models */}
+                {/* Per-Engine Allowed Models + Per-Model Thinking Effort Overrides */}
                 <View style={{ gap: 8 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                         <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
@@ -271,6 +384,9 @@ export function MemberPolicyFields({
                             testIDPrefix={testIDPrefix ? `${testIDPrefix}-model-tab` : undefined}
                         />
                     </View>
+                    <Text style={{ fontSize: 11.2, lineHeight: 16, color: theme.colors.textSecondary }}>
+                        {t('lmc.sharing.perModelEffortHint')}
+                    </Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                         <Pressable
                             testID={tid(`model-all-${activeModelEngine}`)}
@@ -280,33 +396,121 @@ export function MemberPolicyFields({
                                 ...prev,
                                 [activeModelEngine]: [],
                             }))}
-                            style={chipStyle(selectedModelsForActive.length === 0)}
+                            style={chipStyle(selectedModelsForActive.length === 0, true)}
                         >
-                            <Text style={{ fontSize: 11.5, fontWeight: selectedModelsForActive.length === 0 ? '600' : '500', color: selectedModelsForActive.length === 0 ? tokens.accentInk : theme.colors.textSecondary }}>
+                            <Text style={{ fontSize: 11.2, fontWeight: selectedModelsForActive.length === 0 ? '600' : '500', color: selectedModelsForActive.length === 0 ? tokens.accentInk : theme.colors.textSecondary }}>
                                 {t('lmc.sharing.policyAllowAll')}
                             </Text>
                         </Pressable>
+                        {activePerModelRuleCount > 0 && (
+                            <Pressable
+                                testID={tid(`model-effort-reset-${activeModelEngine}`)}
+                                accessibilityRole="button"
+                                disabled={disabled}
+                                onPress={() => clearEngineModelEfforts(activeModelEngine)}
+                                style={chipStyle(false, true)}
+                            >
+                                <Ionicons name="refresh-outline" size={11} color={theme.colors.textSecondary} />
+                                <Text style={{ fontSize: 11.2, fontWeight: '500', color: theme.colors.textSecondary }}>
+                                    {t('lmc.sharing.clearModelEffortOverrides')}
+                                </Text>
+                            </Pressable>
+                        )}
+                    </View>
+
+                    <View style={{ gap: 6 }}>
                         {activeModels.map((model) => {
                             const selected = selectedModelsForActive.includes(model.key);
+                            const excludedByAllowlist = selectedModelsForActive.length > 0 && !selected;
+                            const overrideEfforts = activeModelEfforts[model.key] ?? [];
+                            const hasEffortOverride = overrideEfforts.length > 0;
+                            const modelEffortOptions: readonly EffortLevelName[] = model.efforts.length > 0
+                                ? model.efforts
+                                : POLICY_EFFORT_LEVELS;
                             return (
-                                <Pressable
+                                <View
                                     key={model.key}
-                                    testID={tid(`model-${activeModelEngine}-${model.key}`)}
-                                    accessibilityRole="checkbox"
-                                    accessibilityState={{ checked: selected }}
-                                    disabled={disabled}
-                                    onPress={() => toggleModel(activeModelEngine, model.key)}
-                                    style={chipStyle(selected)}
+                                    style={{
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        borderColor: (selected || hasEffortOverride) ? tokens.tones.accent.border : tokens.border,
+                                        backgroundColor: tokens.cardElevatedBg,
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 8,
+                                        gap: 7,
+                                        opacity: excludedByAllowlist ? 0.58 : 1,
+                                    }}
                                 >
-                                    <Ionicons
-                                        name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-                                        size={12}
-                                        color={selected ? tokens.accentInk : theme.colors.textSecondary}
-                                    />
-                                    <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: selected ? '600' : '500', color: selected ? tokens.accentInk : theme.colors.textSecondary }}>
-                                        {model.name}
-                                    </Text>
-                                </Pressable>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                        <Pressable
+                                            testID={tid(`model-${activeModelEngine}-${model.key}`)}
+                                            accessibilityRole="checkbox"
+                                            accessibilityState={{ checked: selected }}
+                                            disabled={disabled}
+                                            onPress={() => toggleModel(activeModelEngine, model.key)}
+                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}
+                                        >
+                                            <Ionicons
+                                                name={selected ? 'checkmark-circle' : 'ellipse-outline'}
+                                                size={14}
+                                                color={selected ? tokens.accentInk : theme.colors.textSecondary}
+                                            />
+                                            <Text
+                                                numberOfLines={1}
+                                                style={{
+                                                    fontSize: 12,
+                                                    fontWeight: (selected || hasEffortOverride) ? '600' : '500',
+                                                    color: (selected || hasEffortOverride) ? theme.colors.text : theme.colors.textSecondary,
+                                                }}
+                                            >
+                                                {model.name}
+                                            </Text>
+                                        </Pressable>
+                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                                            <Pressable
+                                                testID={tid(`model-effort-default-${activeModelEngine}-${model.key}`)}
+                                                accessibilityRole="button"
+                                                disabled={disabled}
+                                                onPress={() => clearPerModelEffort(activeModelEngine, model.key)}
+                                                style={chipStyle(!hasEffortOverride, true)}
+                                            >
+                                                <Text
+                                                    style={{
+                                                        fontSize: 11,
+                                                        fontWeight: !hasEffortOverride ? '600' : '500',
+                                                        color: !hasEffortOverride ? tokens.accentInk : theme.colors.textSecondary,
+                                                    }}
+                                                >
+                                                    {t('lmc.sharing.effortFollowDefault')}
+                                                </Text>
+                                            </Pressable>
+                                            {modelEffortOptions.map((level) => {
+                                                const levelSelected = overrideEfforts.includes(level);
+                                                return (
+                                                    <Pressable
+                                                        key={level}
+                                                        testID={tid(`model-effort-${activeModelEngine}-${model.key}-${level}`)}
+                                                        accessibilityRole="checkbox"
+                                                        accessibilityState={{ checked: levelSelected }}
+                                                        disabled={disabled}
+                                                        onPress={() => togglePerModelEffort(activeModelEngine, model.key, level)}
+                                                        style={chipStyle(levelSelected, true)}
+                                                    >
+                                                        <Text
+                                                            style={{
+                                                                fontSize: 11,
+                                                                fontWeight: levelSelected ? '600' : '500',
+                                                                color: levelSelected ? tokens.accentInk : theme.colors.textSecondary,
+                                                            }}
+                                                        >
+                                                            {level}
+                                                        </Text>
+                                                    </Pressable>
+                                                );
+                                            })}
+                                        </View>
+                                    </View>
+                                </View>
                             );
                         })}
                     </View>
