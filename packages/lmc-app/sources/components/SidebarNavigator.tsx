@@ -32,9 +32,8 @@ const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     return (
         <View
             style={{ flex: 1, width }}
-            // Keep data-lmc-sidebar-panel="open" only while expanded so SIDEBAR_MOTION_CSS
-            // attaches view-transition-name: lmc-sidebar strictly during open->collapsed /
-            // collapsed->open transitions, sliding the full sheet cleanly without squishing.
+            aria-hidden={zenMode}
+            pointerEvents={zenMode ? 'none' : 'auto'}
             {...(Platform.OS === 'web'
                 ? ({ dataSet: { lmcSidebarPanel: zenMode ? 'collapsed' : 'open' } } as any)
                 : {})}
@@ -78,14 +77,26 @@ export const SidebarNavigator = React.memo(() => {
             };
         }
 
-        // Tablet: always permanent; the width steps between the full sidebar,
-        // the icon rail and zero (zen mode).
-        //
-        // We deliberately do NOT animate `width` on web. A CSS transition on
-        // the drawer width re-flowed the chat flex-1 sibling on every frame,
-        // re-measuring the entire FlatList tree at ~15fps. Snapping the
-        // width change makes the chat reflow exactly once. Native already
-        // snaps because RN doesn't honor CSS transition properties.
+        // Desktop Web keeps the drawer at its full width and slides it off-screen
+        // via negative marginLeft inside the same flex row as the main pane, so
+        // the sidebar edge and chat content move in 1:1 lockstep with zero squishing
+        // and zero View Transitions cross-fade lag.
+        const webLockstepDrawerStyle = Platform.OS === 'web'
+            ? {
+                width: fullDrawerWidth,
+                flexShrink: 0,
+                marginLeft: showSidebar ? 0 : -fullDrawerWidth,
+                opacity: showSidebar ? 1 : 0,
+                pointerEvents: (showSidebar ? 'auto' : 'none') as 'auto' | 'none',
+                transitionProperty: 'margin-left, opacity',
+                transitionDuration: 'var(--lmc-motion-duration, 220ms)',
+                transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                willChange: 'margin-left, opacity',
+            }
+            : {
+                width: drawerWidth,
+            };
+
         return {
             lazy: false,
             headerShown: false,
@@ -93,19 +104,16 @@ export const SidebarNavigator = React.memo(() => {
             drawerStyle: {
                 backgroundColor: theme.colors.surface,
                 borderRightWidth: 0,
-                width: drawerWidth,
                 overflow: 'hidden' as const,
+                ...webLockstepDrawerStyle,
             } as any,
-            // Naming the scene inside screenOptions lets the View Transitions API
-            // glide the chat pane smoothly in sync with the sidebar without reflowing messages.
-            ...(Platform.OS === 'web' ? { sceneStyle: { viewTransitionName: 'lmc-main' } as any } : {}),
             swipeEnabled: false,
             drawerActiveTintColor: 'transparent',
             drawerInactiveTintColor: 'transparent',
             drawerItemStyle: { display: 'none' as const },
             drawerLabelStyle: { display: 'none' as const },
         };
-    }, [isDesktopLayout, drawerWidth, theme.colors.surface]);
+    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, theme.colors.surface]);
 
     const drawerContent = React.useCallback(
         () => <DesktopSidebarSlot width={fullDrawerWidth} />,
@@ -113,7 +121,10 @@ export const SidebarNavigator = React.memo(() => {
     );
 
     return (
-        <View style={{ flex: 1 }}>
+        <View
+            style={{ flex: 1, overflow: Platform.OS === 'web' ? 'hidden' : undefined }}
+            {...(Platform.OS === 'web' ? ({ dataSet: { lmcSidebarShell: 'true' } } as any) : {})}
+        >
             <Drawer
                 screenOptions={drawerNavigationOptions}
                 drawerContent={isDesktopLayout ? drawerContent : undefined}

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.62 — 侧栏收起/展开 60fps 优雅滑入滑出动效 & Linux 增强组件全能力追平（Companion v1.3.1 / Agent 1.2.234）",
+  "latestTitle": "Yulor 2.2.63 — 排队消息在线编辑（编辑期暂停自动发送）、侧栏 1:1 同步动效、黑夜模式公式/表格自适应修复 & 空闲会话自动休眠脱离（Agent 1.2.235）",
   "entries": [
+    {
+      "title": "Yulor 2.2.63 — 排队消息在线编辑（编辑期暂停自动发送）、侧栏 1:1 同步动效、黑夜模式公式/表格自适应修复 & 空闲会话自动休眠脱离（Agent 1.2.235）",
+      "summary": "2026-12-09 · 新增排队消息在线编辑功能（进入编辑态即暂停自动发送且不被合批，保存或取消退出编辑态后自动重新入队）；修复桌面侧栏收起/展开正文异步滞后；彻底修复黑夜模式 KaTeX 公式黑字与原生亮色滚动条、Markdown 表格自动撑满容器宽度；全账号开启 15 分钟空闲 `agy acp` 自动休眠与 4 小时空闲守护会话自动脱离活跃态（Agent `1.2.235`）。",
+      "markdown": "- **排队消息支持在线编辑与编辑期自动暂停发送（`QueueStrip.tsx` + `MessageQueue2.ts` + `sessionQueueControl.ts` + `queuedMessageVisibility.ts`）**：\n  - 排队条新增「编辑」按钮，点击后调用 `queue-hold` 锁定该条消息为编辑态（显示「编辑中 · 已暂停自动发送」徽标），编辑期间引擎既不会自动消费也不会在合批模式中顺带打包发送；\n  - 点击「保存并重新排队」（`Cmd/Ctrl+Enter`）通过 `queue-edit` 原子更新正文并写入 `queue-updated` 记录，释放后对话历史与排队条均展示最新文案；点击「取消」（`Esc`）或关闭标签页自动调用 `queue-release` 恢复排队，同时同步优化黑夜模式下的对比度与跨设备「恢复排队」兜底按钮。\n- **桌面侧栏与正文 1:1 同步收起/展开动效（`SidebarNavigator.tsx` + `sidebarMotion.web.ts`）**：\n  - 移除原先 View Transitions 跨路由重名与双快照交叉淡入导致的正文滞后感，改用同一 flex 行内固定宽侧栏负 `margin-left` + `opacity` 单曲线联动过渡（`220ms cubic-bezier(.22,1,.36,1)`），侧栏边缘与正文每帧严格对齐、零重影零延迟。\n- **黑夜模式配色与 Markdown 表格自适应修复（`PersonalizationRuntime.tsx` + `MathRenderer.tsx` + `readingStyles.ts` + `tableLayout.ts` + `MarkdownView.tsx`）**：\n  - Web 端注入 `color-scheme: dark/light`、`--lmc-prose-text` 与细滚动条样式，并为 KaTeX 公式块显式绑定 `theme.colors.text`，彻底解决黑夜模式下公式呈现黑字与亮灰原生滚动条的视觉异常；\n  - Markdown 表格改为按实测容器宽度自适应分配列宽，双列键值表与中等对比表自动舒展填满正文区（短标签列保持紧凑、长文案列充分伸展），超宽多列表保留平滑横向滚动；同步在共享全局规则补充表格与可视化响应式排版规范。\n- **全账号空闲子进程休眠与长期空闲会话自动脱离活跃态（`runAgy.ts` + `runClaude.ts` + `runCodex.ts` + `workerAutoArchive.ts`）**：\n  - 将 Antigravity `backend.hibernateIdleAcp()` 由仅共享成员扩展至**主账号与全员生效**，默认空闲 **15 分钟**自动关闭闲置 `agy acp` 子进程释放上游连接与内存（下轮消息自动 `--resume` 无感续接）；\n  - 新增守护进程托管普通会话 **4 小时**无活动自动脱离活跃态（`LMC_SESSION_IDLE_DETACH_MS`），自动豁免运行中、排队中及持有定时任务的会话，仅退出闲置进程而不隐藏归档，列表保留一键恢复，显著压低闲置活跃数与宿主机内存占用。"
+    },
     {
       "title": "Yulor 2.2.62 — 侧栏收起/展开 60fps 优雅滑入滑出动效 & Linux 增强组件全能力追平（Companion v1.3.1 / Agent 1.2.234）",
       "summary": "2026-12-09 · 修复桌面侧栏收起/展开无动效问题，实现 GPU 侧栏整片滑入滑出、主对话区防拉伸居中平滑位移与收起态顶部按钮交错入场动效；同步将 Linux `Yulor Companion` 升级至 `v1.3.1`（Agent `1.2.234`），在 X11 与 Wayland 上全面追平 Windows / macOS 桌面操控、截图、窗口管理与剪贴板能力。",

@@ -800,5 +800,5 @@ export type AgentState = {
   agentGoalStatus?: AgentGoalStatus
   // Prompts waiting for the engine, in order. Keys echo the app's localKey
   // when it sent one. Absent on CLIs that predate the queue strip.
-  queue?: Array<{ key: string; preview: string; createdAt: number }>
+  queue?: Array<{ key: string; preview: string; createdAt: number; editing?: boolean }>
 }

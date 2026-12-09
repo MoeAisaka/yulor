@@ -13,6 +13,10 @@ export const DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS = 60_000;
 export const DEFAULT_WORKER_IDLE_SWEEP_MS = 300_000;
 /** Periodic interval (30s) for general idle check & post-schedule-disable cleanup. */
 export const DEFAULT_WORKER_IDLE_POLL_MS = 30_000;
+/** Default idle timeout (4h) before a daemon-managed regular session detaches cleanly to free RAM & active slots. */
+export const DEFAULT_SESSION_IDLE_DETACH_MS = 4 * 60 * 60 * 1000;
+/** Periodic interval (60s) for checking regular session idle detach. */
+export const DEFAULT_SESSION_IDLE_DETACH_POLL_MS = 60_000;
 
 function readEnvMs(name: string, fallback: number): number {
     const raw = process.env[name];
@@ -340,5 +344,131 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
             clearIdleInterval();
         },
         pendingKind: () => currentKind,
+    };
+}
+
+export interface IdleSessionDetachOptions {
+    session: Pick<ApiSessionClient, 'sessionId' | 'getMetadata'>;
+    token: string;
+    serverUrl: string;
+    /** Only daemon-spawned sessions auto-detach; interactive terminal sessions stay alive. */
+    enabled: boolean;
+    /** Returns true while a turn is active or thinking. */
+    isBusy?: () => boolean;
+    /** Returns true when queued prompts (including held/editing prompts) are waiting. */
+    hasQueuedMessages?: () => boolean;
+    /** Returns true when native CLI timers/crons are active inside this session. */
+    hasActiveScheduledTask?: () => boolean | Promise<boolean>;
+    /** Optional override for checking enabled Yulor routines in KV (primarily for tests). */
+    hasEnabledRoutine?: (sessionId: string) => boolean | Promise<boolean>;
+    /** Invoked to exit the runner cleanly (sending session-end WITHOUT archiving). */
+    onIdleDetachExit: () => void;
+    idleDetachMs?: number;
+    pollMs?: number;
+    now?: () => number;
+}
+
+export interface IdleSessionDetachController {
+    touchActivity: () => void;
+    stop: () => void;
+}
+
+/**
+ * Automatic idle detacher for regular (non-worker) daemon-spawned sessions.
+ *
+ * After `LMC_SESSION_IDLE_DETACH_MS` (default 4h) of complete inactivity with
+ * no running turn, no queued messages, and no active scheduled routines/timers,
+ * cleanly detaches the resident CLI wrapper (marking the session inactive on
+ * the server WITHOUT archiving or hiding it) so memory and active concurrency
+ * slots are reclaimed while 1-click Resume preserves full conversation history.
+ */
+export function createIdleSessionDetacher(options: IdleSessionDetachOptions): IdleSessionDetachController {
+    const idleDetachMs = options.idleDetachMs ?? readEnvMs('LMC_SESSION_IDLE_DETACH_MS', DEFAULT_SESSION_IDLE_DETACH_MS);
+    const pollMs = options.pollMs ?? readEnvMs('LMC_SESSION_IDLE_DETACH_POLL_MS', DEFAULT_SESSION_IDLE_DETACH_POLL_MS);
+    const now = options.now ?? (() => Date.now());
+
+    if (!options.enabled || idleDetachMs <= 0 || pollMs <= 0) {
+        return { touchActivity: () => {}, stop: () => {} };
+    }
+
+    const checkEnabledRoutine = options.hasEnabledRoutine ?? (async (sessionId: string) => {
+        if (!options.token || !options.serverUrl) return false;
+        const kv = createHttpKvClient(options.token, options.serverUrl);
+        const { routines } = await readRoutinesFromKv(kv);
+        return routines.some((routine) => routine.enabled && routine.sessionId === sessionId);
+    });
+
+    let stopped = false;
+    let detaching = false;
+    let checking = false;
+    let lastActivityAt = now();
+
+    const interval = setInterval(() => {
+        if (stopped || detaching || checking) return;
+        const metadata = options.session.getMetadata();
+        // Worker sessions use the shorter worker auto-archive lifecycle.
+        if (metadata?.orchestration?.role === 'worker') return;
+        if ((metadata as Record<string, unknown> | null)?.keepAlive === true) {
+            lastActivityAt = now();
+            return;
+        }
+        if (options.isBusy?.() || options.hasQueuedMessages?.()) {
+            lastActivityAt = now();
+            return;
+        }
+        if (now() - lastActivityAt < idleDetachMs) return;
+
+        checking = true;
+        void (async () => {
+            try {
+                if (hasMetadataActiveSchedule(metadata)) {
+                    lastActivityAt = now();
+                    return;
+                }
+                if (options.hasActiveScheduledTask) {
+                    try {
+                        if (await options.hasActiveScheduledTask()) {
+                            lastActivityAt = now();
+                            return;
+                        }
+                    } catch {
+                        // Fail safe: keep online on transient schedule check failure.
+                        return;
+                    }
+                }
+                try {
+                    if (await checkEnabledRoutine(options.session.sessionId)) {
+                        lastActivityAt = now();
+                        return;
+                    }
+                } catch {
+                    // Fail safe: keep online on transient KV failure.
+                    return;
+                }
+                if (stopped || detaching) return;
+                if (options.isBusy?.() || options.hasQueuedMessages?.()) {
+                    lastActivityAt = now();
+                    return;
+                }
+                if (now() - lastActivityAt < idleDetachMs) return;
+                detaching = true;
+                clearInterval(interval);
+                logger.debug(`[session-idle-detach] Detaching idle session ${options.session.sessionId} after ${Math.round(idleDetachMs / 60_000)}m inactivity (context preserved for 1-click resume)`);
+                options.onIdleDetachExit();
+            } finally {
+                checking = false;
+            }
+        })();
+    }, Math.max(1_000, pollMs));
+    interval.unref?.();
+
+    return {
+        touchActivity: () => {
+            lastActivityAt = now();
+        },
+        stop: () => {
+            stopped = true;
+            clearInterval(interval);
+        },
     };
 }

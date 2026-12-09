@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Metadata } from '@/api/types';
 import {
+    createIdleSessionDetacher,
     createNativeScheduleTracker,
     createWorkerAutoArchive,
+    DEFAULT_SESSION_IDLE_DETACH_MS,
     DEFAULT_WORKER_ACCEPTED_ARCHIVE_GRACE_MS,
     DEFAULT_WORKER_IDLE_SWEEP_MS,
     DEFAULT_WORKER_REPORT_IDLE_ARCHIVE_MS,
@@ -286,5 +288,90 @@ describe('workerAutoArchive', () => {
         await vi.advanceTimersByTimeAsync(15_000);
         expect(onArchiveExit).not.toHaveBeenCalled();
         ctrl.stop();
+    });
+});
+
+describe('createIdleSessionDetacher', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('detaches idle daemon-managed regular sessions after timeout while protecting workers, queued prompts, busy turns, and scheduled routines', async () => {
+        expect(DEFAULT_SESSION_IDLE_DETACH_MS).toBe(4 * 60 * 60 * 1000);
+        const session = makeSession({});
+        let busy = false;
+        let queued = false;
+        let hasRoutine = true;
+        const onIdleDetachExit = vi.fn();
+
+        const detacher = createIdleSessionDetacher({
+            session,
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            enabled: true,
+            isBusy: () => busy,
+            hasQueuedMessages: () => queued,
+            hasEnabledRoutine: async () => hasRoutine,
+            onIdleDetachExit,
+            idleDetachMs: 10_000,
+            pollMs: 2_000,
+        });
+
+        // Routine enabled -> stays online past idle threshold
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect(onIdleDetachExit).not.toHaveBeenCalled();
+
+        // Queued message -> stays online even after routine disabled
+        hasRoutine = false;
+        queued = true;
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect(onIdleDetachExit).not.toHaveBeenCalled();
+
+        // Busy turn -> stays online
+        queued = false;
+        busy = true;
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect(onIdleDetachExit).not.toHaveBeenCalled();
+
+        // Idle with no routine/queue/turn -> detaches cleanly after idleDetachMs
+        busy = false;
+        await vi.advanceTimersByTimeAsync(12_000);
+        expect(onIdleDetachExit).toHaveBeenCalledTimes(1);
+        detacher.stop();
+    });
+
+    it('never detaches terminal-started sessions or worker sessions', async () => {
+        const terminalExit = vi.fn();
+        const d1 = createIdleSessionDetacher({
+            session: makeSession({}),
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            enabled: false,
+            hasEnabledRoutine: async () => false,
+            onIdleDetachExit: terminalExit,
+            idleDetachMs: 5_000,
+            pollMs: 1_000,
+        });
+        const workerExit = vi.fn();
+        const d2 = createIdleSessionDetacher({
+            session: makeSession({ orchestration: { role: 'worker', duty: 'd', hub: { sessionId: 'h', boundAt: 1 }, createdAt: 1 } } as any),
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            enabled: true,
+            hasEnabledRoutine: async () => false,
+            onIdleDetachExit: workerExit,
+            idleDetachMs: 5_000,
+            pollMs: 1_000,
+        });
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(terminalExit).not.toHaveBeenCalled();
+        expect(workerExit).not.toHaveBeenCalled();
+        d1.stop();
+        d2.stop();
     });
 });

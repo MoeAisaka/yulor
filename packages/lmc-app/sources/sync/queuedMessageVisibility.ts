@@ -81,7 +81,7 @@ function dedupeRedundantAgentEvents(visibleNewestFirst: Message[]): Message[] {
  * keep the stored messages, timestamps and identities intact.
  */
 export function visibleTranscriptMessages(messages: Message[], queue?: readonly { key: string }[] | null): Message[] {
-    const { released, withdrawn } = queueReceipts(messages);
+    const { released, withdrawn, updated } = queueReceipts(messages);
     const replayedQuestions = getReplayedNativeQuestionIds(messages);
     const duplicateQuestionTexts = getDuplicateQuestionTextIds(messages, replayedQuestions);
     const pending = new Set(queue?.filter(item => !released.has(item.key)).map(item => item.key));
@@ -93,30 +93,49 @@ export function visibleTranscriptMessages(messages: Message[], queue?: readonly 
     for (const message of messages) {
         if (replayedQuestions.has(message.id)) continue;
         if (duplicateQuestionTexts.has(message.id)) continue;
-        if (message.kind === 'agent-event' && (message.event.type === 'queue-withdrawn' || message.event.type === 'queue-released')) continue;
+        if (message.kind === 'agent-event' && (
+            message.event.type === 'queue-withdrawn'
+            || message.event.type === 'queue-released'
+            || message.event.type === 'queue-updated'
+        )) continue;
         if (message.kind === 'agent-event' && message.event.type === 'message'
             && message.event.message === STEER_ACCEPTED_RECEIPT) continue;
         const key = message.meta?.queueKey ?? (message.kind === 'user-text' ? message.localId ?? message.id : undefined);
         if (key && (withdrawn.has(key) || (message.meta?.queueKey ? !released.has(key) : pending.has(key)))) continue;
+        const editedText = key ? updated.get(key)?.text : undefined;
+        const projected = editedText !== undefined && message.kind === 'user-text'
+            ? { ...message, text: editedText, displayText: editedText }
+            : message;
         if (key && released.has(key)) {
             const group = releasedPrompts.get(key) ?? [];
-            group.push(message);
+            group.push(projected);
             releasedPrompts.set(key, group);
         } else {
-            unmoved.add(message);
+            unmoved.add(projected);
         }
     }
     const visible: Message[] = [];
     for (const message of messages) {
-        if (unmoved.has(message)) visible.push(message);
+        const key = message.meta?.queueKey ?? (message.kind === 'user-text' ? message.localId ?? message.id : undefined);
+        const editedText = key ? updated.get(key)?.text : undefined;
+        if (unmoved.has(message)) {
+            visible.push(message);
+        } else if (editedText !== undefined && message.kind === 'user-text') {
+            for (const candidate of unmoved) {
+                if (candidate.id === message.id) {
+                    visible.push(candidate);
+                    break;
+                }
+            }
+        }
         if (message.kind !== 'agent-event' || message.event.type !== 'queue-released') continue;
         // A batch's keys record consumption order (including promote). Reverse
         // them for the inverted list, preserving each prompt's attachment order.
-        for (const key of [...message.event.keys].reverse()) {
-            if (released.get(key)?.id !== message.id) continue;
-            const group = releasedPrompts.get(key);
+        for (const k of [...message.event.keys].reverse()) {
+            if (released.get(k)?.id !== message.id) continue;
+            const group = releasedPrompts.get(k);
             if (group) visible.push(...group);
-            releasedPrompts.delete(key);
+            releasedPrompts.delete(k);
         }
     }
     const deduped = dedupeRedundantAgentEvents(visible);
@@ -126,6 +145,7 @@ export function visibleTranscriptMessages(messages: Message[], queue?: readonly 
 function queueReceipts(messages: Message[]) {
     const released = new Map<string, Message>();
     const withdrawn = new Set<string>();
+    const updated = new Map<string, { message: Message; text: string }>();
     for (const message of messages) {
         if (message.kind !== 'agent-event') continue;
         if (message.event.type === 'queue-released') {
@@ -137,8 +157,15 @@ function queueReceipts(messages: Message[]) {
             }
         }
         if (message.event.type === 'queue-withdrawn') withdrawn.add(message.event.key);
+        if (message.event.type === 'queue-updated') {
+            const prev = updated.get(message.event.key);
+            // compareDisplayMessages sorts newest-first (< 0 means message is newer than prev).
+            if (!prev || compareDisplayMessages(message, prev.message) < 0) {
+                updated.set(message.event.key, { message, text: message.event.text });
+            }
+        }
     }
-    return { released, withdrawn };
+    return { released, withdrawn, updated };
 }
 
 /** The same durable identity drives the strip and transcript, even when message
@@ -146,12 +173,15 @@ function queueReceipts(messages: Message[]) {
  * waiting snapshot entirely. Never infer consumption from a missing queue row.
  */
 export function pendingQueuePrompts(messages: Message[], queue?: readonly QueuedPrompt[] | null): QueuedPrompt[] {
-    const { released, withdrawn } = queueReceipts(messages);
+    const { released, withdrawn, updated } = queueReceipts(messages);
     const fullText = new Map<string, string>();
     for (const message of messages) {
         if (message.kind === 'user-text') {
             fullText.set(message.meta?.queueKey ?? message.localId ?? message.id, message.displayText ?? message.text);
         }
+    }
+    for (const [key, entry] of updated.entries()) {
+        fullText.set(key, entry.text);
     }
     // The agent publishes only a short preview. Join by durable identity, even
     // on legacy queues; never copy that preview or match unrelated equal text.

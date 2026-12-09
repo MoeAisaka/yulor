@@ -218,6 +218,27 @@ describe('pending prompt transcript visibility', () => {
         expect(visibleTranscriptMessages(messages, [{ key: 'different' }])).toBe(messages);
         expect(visibleTranscriptMessages(messages)).toBe(messages);
     });
+    it('projects latest queue-updated text onto both pendingQueuePrompts and released transcript messages', () => {
+        const original = user('stored', 'k-edit', 'draft v1');
+        const edit1: Message = { kind: 'agent-event', id: 'e1', createdAt: 2, serverSeq: 2, event: { type: 'queue-updated', key: 'k-edit', text: 'draft v2' } };
+        const edit2: Message = { kind: 'agent-event', id: 'e2', createdAt: 3, serverSeq: 3, event: { type: 'queue-updated', key: 'k-edit', text: 'final edited text' } };
+        const releasedMsg: Message = { kind: 'agent-event', id: 'rel', createdAt: 4, serverSeq: 4, event: { type: 'queue-released', keys: ['k-edit'] } };
+
+        // While still queued, copyText reflects latest edit and editing flag is preserved.
+        const pending = pendingQueuePrompts([edit2, edit1, original], [{ key: 'k-edit', preview: 'final edited text', createdAt: 1, editing: true }]);
+        expect(pending).toHaveLength(1);
+        expect(pending[0].copyText).toBe('final edited text');
+        expect(pending[0].editing).toBe(true);
+
+        // Once released, queue-updated events stay hidden and the released user bubble displays the edited text.
+        const visible = visibleTranscriptMessages([releasedMsg, edit2, edit1, original], []);
+        expect(visible).toHaveLength(1);
+        expect(visible[0].kind).toBe('user-text');
+        if (visible[0].kind === 'user-text') {
+            expect(visible[0].text).toBe('final edited text');
+            expect(visible[0].displayText).toBe('final edited text');
+        }
+    });
 });
 
 describe('a stale queued prompt whose release never reached this tab', () => {

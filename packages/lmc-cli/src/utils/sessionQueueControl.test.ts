@@ -192,6 +192,53 @@ describe('steer handler', () => {
         expect(await f.handlers.get('steer')!({ key: 'ka' })).toEqual({ steered: false, reason: 'gone' });
         await expect(f.handlers.get('steer')!({})).rejects.toThrow();
     });
+
+    it('holds a queued item during editing (pausing auto-send and excluding it from batches), then re-queues updated or original text on save/cancel', async () => {
+        const queue = new MessageQueue2<string>(m => m);
+        const f = fakeClient();
+        const wake = vi.fn();
+        attachQueuePublisher(queue, f.client, 'batch');
+        registerQueueControlHandlers(f.client, queue, { ...busy, wake, steer: async () => ({ steered: true }) });
+
+        queue.push('first', 'm', undefined, { key: 'k1' });
+        queue.push('second draft', 'm', undefined, { key: 'k2' });
+
+        // Hold k2: batching k1 must NOT sweep k2 while k2 is being edited.
+        expect(await f.handlers.get('queue-hold')!({ key: 'k2' })).toEqual({ held: true });
+        expect(queue.snapshot()).toMatchObject([
+            { key: 'k1', preview: 'first' },
+            { key: 'k2', preview: 'second draft', editing: true },
+        ]);
+        expect(await f.handlers.get('steer')!({ key: 'k2' })).toEqual({ steered: false, reason: 'editing' });
+        expect(await f.handlers.get('promote')!({ key: 'k2' })).toEqual({ promoted: false, interrupted: false });
+
+        const firstBatch = await queue.waitForMessagesAndGetAsString();
+        expect(firstBatch?.message).toBe('first');
+        // k2 is now at head, still editing -> consumer must remain paused until released/saved.
+        let resolved: unknown = null;
+        const waiting = queue.waitForMessagesAndGetAsString().then((r) => { resolved = r; return r; });
+        await new Promise((r) => setTimeout(r, 25));
+        expect(resolved).toBeNull();
+
+        // Save edited text -> emits durable queue-updated receipt and immediately delivers updated text.
+        expect(await f.handlers.get('queue-edit')!({ key: 'k2', text: 'second edited' })).toEqual({ updated: true });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-updated', key: 'k2', text: 'second edited' });
+        expect(wake).toHaveBeenCalled();
+        const secondBatch = await waiting;
+        expect(secondBatch?.message).toBe('second edited');
+
+        // Hold & cancel (release) without changing text -> pauses, then delivers original text on release.
+        queue.push('third keep', 'm', undefined, { key: 'k3' });
+        expect(await f.handlers.get('queue-hold')!({ key: 'k3' })).toEqual({ held: true });
+        let resolved3: unknown = null;
+        const waiting3 = queue.waitForMessagesAndGetAsString().then((r) => { resolved3 = r; return r; });
+        await new Promise((r) => setTimeout(r, 25));
+        expect(resolved3).toBeNull();
+
+        expect(await f.handlers.get('queue-release')!({ key: 'k3' })).toEqual({ released: true });
+        const thirdBatch = await waiting3;
+        expect(thirdBatch?.message).toBe('third keep');
+    });
 });
 
 describe('bindQueuedReportConsumer', () => {

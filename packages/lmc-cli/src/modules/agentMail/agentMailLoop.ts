@@ -9,7 +9,7 @@ import { applyWorkerConfig, configDirectives, hasConfig, isConfigMail, WorkerCon
 import type { Metadata } from '@/api/types';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecycleEvent, type ReliableMailLifecycleMeta } from './reliableInbox';
-import { createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
+import { createIdleSessionDetacher, createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
 import { configuration } from '@/configuration';
 
 const POLL_MS = 10_000;
@@ -33,6 +33,12 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         hasActiveScheduledTask?: () => boolean | Promise<boolean>;
         onArchiveExit?: () => void;
         onTaskDelivered?: (task: { id: string; attempt?: number; dispatchId?: string }) => void;
+        /** Optional idle auto-detach for daemon-spawned regular (non-worker) sessions. */
+        idleDetach?: {
+            enabled: boolean;
+            hasQueuedMessages?: () => boolean;
+            onIdleDetachExit: () => void;
+        };
     }) {
     const mail = new AgentMailClient(token, session.sessionId);
     const noopAutoArchive: WorkerAutoArchiveController = {
@@ -69,8 +75,32 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         hasActiveScheduledTask: autoArchiveOptions?.hasActiveScheduledTask,
         onArchiveExit: autoArchiveOptions?.onArchiveExit,
     });
+    const idleDetacher = createIdleSessionDetacher({
+        session,
+        token,
+        serverUrl: configuration.serverUrl,
+        enabled: Boolean(autoArchiveOptions?.idleDetach?.enabled),
+        isBusy: autoArchiveOptions?.isBusy,
+        hasQueuedMessages: autoArchiveOptions?.idleDetach?.hasQueuedMessages,
+        hasActiveScheduledTask: autoArchiveOptions?.hasActiveScheduledTask,
+        onIdleDetachExit: () => {
+            autoArchiveOptions?.idleDetach?.onIdleDetachExit();
+        },
+    });
     const autoArchive: WorkerAutoArchiveController = {
         ...rawAutoArchive,
+        touchActivity: () => {
+            rawAutoArchive.touchActivity();
+            idleDetacher.touchActivity();
+        },
+        cancel: (reason?: string) => {
+            rawAutoArchive.cancel(reason);
+            idleDetacher.touchActivity();
+        },
+        stop: () => {
+            rawAutoArchive.stop();
+            idleDetacher.stop();
+        },
         scheduleAfterReportDone: (taskId?: string) => {
             reportedInBoot = true;
             if (taskId) {

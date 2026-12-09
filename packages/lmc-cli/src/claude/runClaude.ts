@@ -652,6 +652,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // the loop only polls for sessions that opted in.
     let failures: ReturnType<typeof createWorkerFailureReporter> | null = null;
     let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
+    let triggerIdleDetach: (() => void) | null = null;
     const agentMail = startAgentMail(session, credentials.token, () => {
         const meta = session.getMetadata();
         return {
@@ -665,6 +666,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         onTaskDelivered: (task) => {
             failures?.noteTaskDelivered(task);
             unreportedTurnGuard?.noteTaskDelivered(task);
+        },
+        idleDetach: {
+            enabled: options.startedBy === 'daemon',
+            hasQueuedMessages: () => messageQueue.size() > 0,
+            onIdleDetachExit: () => {
+                triggerIdleDetach?.();
+            },
         },
     });
     // A worker refused for quota reports itself to its hub; the model cannot.
@@ -1247,6 +1255,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // retire the session, not just disconnecting.
     registerKillSessionHandler(session.rpcHandlerManager, () => cleanup({ archive: true }));
     session.on('ownership-lost', () => { void cleanup({ archive: false }); });
+    triggerIdleDetach = () => { void cleanup({ archive: false }); };
 
     // Create claude loop
     const exitCode = await loop({

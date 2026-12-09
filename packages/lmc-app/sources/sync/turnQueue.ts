@@ -13,6 +13,8 @@ export type QueuedPrompt = {
     preview: string;
     createdAt: number;
     awaitingAgent?: boolean;
+    /** True while held in edit mode on the CLI so auto-send is paused until saved or cancelled. */
+    editing?: boolean;
     /** Full sender text joined from message history, never the truncated preview. */
     copyText?: string;
 };
@@ -72,6 +74,24 @@ export async function sessionPromoteQueued(sessionId: string, key: string): Prom
  */
 export async function sessionSteerQueued(sessionId: string, key: string): Promise<{ steered: boolean; reason?: string }> {
     return apiSocket.sessionRPC<{ steered: boolean; reason?: string }, { key: string }>(sessionId, 'steer', { key });
+}
+
+/** Hold a waiting prompt for editing so auto-send pauses until released or saved. */
+export async function sessionHoldQueued(sessionId: string, key: string): Promise<boolean> {
+    const result = await apiSocket.sessionRPC<{ held: boolean }, { key: string }>(sessionId, 'queue-hold', { key });
+    return result.held === true;
+}
+
+/** Save edited text for a waiting prompt and immediately return it to normal queue delivery. */
+export async function sessionEditQueued(sessionId: string, key: string, text: string): Promise<boolean> {
+    const result = await apiSocket.sessionRPC<{ updated: boolean }, { key: string; text: string }>(sessionId, 'queue-edit', { key, text });
+    return result.updated === true;
+}
+
+/** Exit edit mode without changing the prompt text, returning it to normal queue delivery. */
+export async function sessionReleaseQueued(sessionId: string, key: string): Promise<boolean> {
+    const result = await apiSocket.sessionRPC<{ released: boolean }, { key: string }>(sessionId, 'queue-release', { key });
+    return result.released === true;
 }
 
 /** Persisted on the session; the CLI reads it back after a relaunch. */

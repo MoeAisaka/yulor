@@ -19,7 +19,7 @@ export type QueueMode = 'batch' | 'sequential';
  * it already shows; otherwise it is minted here. The preview is a one-line
  * excerpt, not the whole prompt.
  */
-export type QueueSnapshotItem = { key: string; preview: string; createdAt: number };
+export type QueueSnapshotItem = { key: string; preview: string; createdAt: number; editing?: boolean };
 
 export type QueueInsertOptions = {
     /** Caller-chosen identity, echoed back in snapshots and accepted by removeByKey/promote. */
@@ -39,6 +39,8 @@ export interface QueueItem<T> {
     mode: T;
     modeHash: string;
     isolate?: boolean; // If true, this message must be processed alone
+    /** True while the user is editing this queued prompt; pauses auto-send until exited. */
+    editing?: boolean;
     /** Decoded image attachments owned by *this* message (per-message ownership). */
     attachments?: PendingAttachment[];
     createdAt: number;
@@ -102,13 +104,23 @@ export class MessageQueue2<T> {
         this.autoConsumePredicate = predicate;
     }
 
-    /** Native turns may continue without an outer sendTurnAndWait promise. */
-    setConsumptionPaused(paused: boolean): void {
-        this.consumptionPaused = paused;
-        if (!paused && this.queue.length > 0 && this.waiter) {
+    private hasDeliverableHead(): boolean {
+        return !this.consumptionPaused && this.queue.length > 0 && !this.queue[0].editing;
+    }
+
+    private notifyWaiterIfDeliverable(): void {
+        if (this.waiter && this.hasDeliverableHead()) {
             const waiter = this.waiter;
             this.waiter = null;
             waiter(true);
+        }
+    }
+
+    /** Native turns may continue without an outer sendTurnAndWait promise. */
+    setConsumptionPaused(paused: boolean): void {
+        this.consumptionPaused = paused;
+        if (!paused) {
+            this.notifyWaiterIfDeliverable();
         }
     }
 
@@ -141,7 +153,12 @@ export class MessageQueue2<T> {
      * What is waiting, in order, as the app should see it.
      */
     snapshot(): QueueSnapshotItem[] {
-        return this.queue.map((item) => ({ key: item.key, preview: previewOf(item.message), createdAt: item.createdAt }));
+        return this.queue.map((item) => ({
+            key: item.key,
+            preview: previewOf(item.message),
+            createdAt: item.createdAt,
+            ...(item.editing ? { editing: true } : {}),
+        }));
     }
 
     /**
@@ -192,6 +209,52 @@ export class MessageQueue2<T> {
     }
 
     /**
+     * Hold a waiting prompt for editing so it will not be auto-sent or swept
+     * into a batch while the user edits it. False if already consumed.
+     */
+    holdForEdit(key: string): boolean {
+        const item = this.queue.find((entry) => entry.key === key);
+        if (!item) return false;
+        if (!item.editing) {
+            item.editing = true;
+            logger.debug(`[MessageQueue2] holdForEdit(${key})`);
+            this.emitChange();
+        }
+        return true;
+    }
+
+    /**
+     * Save edited text for a waiting prompt and release its edit hold so it
+     * re-enters normal queue delivery. False if already consumed.
+     */
+    updateMessageByKey(key: string, message: string): boolean {
+        const item = this.queue.find((entry) => entry.key === key);
+        if (!item) return false;
+        item.message = message;
+        item.editing = false;
+        logger.debug(`[MessageQueue2] updateMessageByKey(${key})`);
+        this.emitChange();
+        this.notifyWaiterIfDeliverable();
+        return true;
+    }
+
+    /**
+     * Release an edit hold without changing the prompt text, returning the
+     * item to normal queue delivery. False if already consumed.
+     */
+    releaseEdit(key: string): boolean {
+        const item = this.queue.find((entry) => entry.key === key);
+        if (!item) return false;
+        if (item.editing) {
+            item.editing = false;
+            logger.debug(`[MessageQueue2] releaseEdit(${key})`);
+            this.emitChange();
+            this.notifyWaiterIfDeliverable();
+        }
+        return true;
+    }
+
+    /**
      * Drop a waiting message. False when nothing with that key is waiting —
      * it may already have been handed to the engine.
      */
@@ -201,6 +264,7 @@ export class MessageQueue2<T> {
         this.queue.splice(index, 1);
         logger.debug(`[MessageQueue2] removeByKey(${key}). Queue size: ${this.queue.length}`);
         this.emitChange();
+        this.notifyWaiterIfDeliverable();
         return true;
     }
 
@@ -313,11 +377,11 @@ export class MessageQueue2<T> {
         while (true) {
             if (abortSignal?.aborted) return null;
             const head = this.queue[0];
-            if (head && !this.consumptionPaused) {
+            if (head && !this.consumptionPaused && !head.editing) {
                 if (!(await this.authorizeItem(head.key)) || this.queue[0] !== head) continue;
-                // Native continuation can start while shared admission is in flight.
+                // Native continuation or edit hold can start while shared admission is in flight.
                 if (abortSignal?.aborted) return null;
-                if (this.consumptionPaused) continue;
+                if (this.consumptionPaused || head.editing) continue;
                 return this.collectBatch();
             }
             if (this.closed || !(await this.waitForMessages(abortSignal))) return null;
@@ -365,8 +429,8 @@ export class MessageQueue2<T> {
         }
         this.emitChange();
 
-        // Keep paused arrivals visible without waking the consumer.
-        if (this.waiter && !this.consumptionPaused) {
+        // Keep paused/editing arrivals visible without waking the consumer.
+        if (this.hasDeliverableHead() && this.waiter) {
             logger.debug(`[MessageQueue2] Notifying waiter`);
             const waiter = this.waiter;
             this.waiter = null;
@@ -389,7 +453,7 @@ export class MessageQueue2<T> {
      * Collect a batch of messages with the same mode, respecting isolation requirements
      */
     private collectBatch(): { message: string, mode: T, hash: string, isolate: boolean, attachments?: PendingAttachment[] } | null {
-        if (this.queue.length === 0) {
+        if (this.queue.length === 0 || this.queue[0].editing) {
             return null;
         }
 
@@ -402,7 +466,7 @@ export class MessageQueue2<T> {
 
         let count = 1;
         if (!firstItem.isolate && this.queueMode !== 'sequential') {
-            while (count < this.queue.length && this.queue[count].modeHash === targetModeHash && !this.queue[count].isolate) count++;
+            while (count < this.queue.length && this.queue[count].modeHash === targetModeHash && !this.queue[count].isolate && !this.queue[count].editing) count++;
         }
         // If a receipt cannot be queued, leave the prompts untouched. Removing
         // a snapshot alone is not proof of consumption (steer may be restored).
@@ -416,10 +480,11 @@ export class MessageQueue2<T> {
             if (item.attachments) collectedAttachments.push(...item.attachments);
             logger.debug(`[MessageQueue2] Collected single message (${firstItem.isolate ? 'isolated' : 'sequential'}) with mode hash: ${targetModeHash}`);
         } else {
-            // Collect all messages with the same mode until we hit an isolated message
+            // Collect all messages with the same mode until we hit an isolated or editing message
             while (this.queue.length > 0 &&
                 this.queue[0].modeHash === targetModeHash &&
-                !this.queue[0].isolate) {
+                !this.queue[0].isolate &&
+                !this.queue[0].editing) {
                 const item = this.queue.shift()!;
                 sameModeMessages.push(item.message);
                 if (item.attachments) collectedAttachments.push(...item.attachments);
@@ -468,8 +533,8 @@ export class MessageQueue2<T> {
                 resolve(hasMessages);
             };
 
-            // Check again in case messages arrived or queue closed while setting up
-            if (this.queue.length > 0 && !this.consumptionPaused) {
+            // Check again in case messages arrived, became deliverable, or queue closed while setting up
+            if (this.hasDeliverableHead()) {
                 if (abortHandler && abortSignal) {
                     abortSignal.removeEventListener('abort', abortHandler);
                 }

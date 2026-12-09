@@ -1265,6 +1265,8 @@ export class ApiSessionClient extends EventEmitter {
     } | {
         type: 'queue-withdrawn', key: string
     } | {
+        type: 'queue-updated', key: string, text: string
+    } | {
         type: 'switch', mode: 'local' | 'remote'
     } | {
         type: 'message', message: string

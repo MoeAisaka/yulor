@@ -624,7 +624,7 @@ export const AgentStateSchema = z.object({
     agentGoalStatus: AgentGoalStatusSchema.optional(),
     // Prompts waiting for the engine, in order, published by the CLI. Keys
     // echo the localKey the app sent so entries match the messages it shows.
-    queue: z.array(z.object({ key: z.string(), preview: z.string(), createdAt: z.number() })).nullish(),
+    queue: z.array(z.object({ key: z.string(), preview: z.string(), createdAt: z.number(), editing: z.boolean().optional() })).nullish(),
 });
 
 export type AgentState = z.infer<typeof AgentStateSchema>;

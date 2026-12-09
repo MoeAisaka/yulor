@@ -27,7 +27,9 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigatorSrc).toContain('setZenMode(false)');
         expect(navigatorSrc).not.toContain('const leftSidebarCollapsed = false');
         expect(navigatorSrc).toContain("lmcSidebarPanel: zenMode ? 'collapsed' : 'open'");
-        expect(navigatorSrc).toContain("sceneStyle: { viewTransitionName: 'lmc-main' }");
+        expect(navigatorSrc).toContain("marginLeft: showSidebar ? 0 : -fullDrawerWidth");
+        expect(navigatorSrc).toContain("transitionProperty: 'margin-left, opacity'");
+        expect(navigatorSrc).toContain("lmcSidebarShell: 'true'");
         expect(navigatorSrc).toContain("lmcSidebarToggle: 'true'");
     });
 

@@ -836,6 +836,30 @@ export async function runCodex(opts: {
         }
     };
 
+    const handleIdleDetachSession = async () => {
+        logger.debug('[Codex] Detaching idle daemon session without archiving (context preserved for resume)');
+        await handleAbort();
+        try {
+            if (session) {
+                session.sendSessionDeath();
+                try {
+                    await api.deactivateSession(session.sessionId);
+                } catch {}
+                await session.flush();
+                await session.close();
+            }
+            try { await client.disconnect(); } catch {}
+            happyServer.stop();
+            await sharedPolicyRuntime?.stop();
+            agentMail.stop();
+            stopWatchingConfiguration?.();
+            process.exit(0);
+        } catch (error) {
+            logger.debug('[Codex] Error during idle detach:', error);
+            process.exit(0);
+        }
+    };
+
     registerKillSessionHandler(session.rpcHandlerManager, handleKillSession);
     session.on('archived', () => { void handleKillSession(); });
     session.on('ownership-lost', () => { void handleYieldSession(); });
@@ -1328,6 +1352,13 @@ export async function runCodex(opts: {
         onTaskDelivered: (task) => {
             failures?.noteTaskDelivered(task);
             unreportedTurnGuard?.noteTaskDelivered(task);
+        },
+        idleDetach: {
+            enabled: opts.startedBy === 'daemon',
+            hasQueuedMessages: () => messageQueue.size() > 0,
+            onIdleDetachExit: () => {
+                void handleIdleDetachSession();
+            },
         },
     });
 

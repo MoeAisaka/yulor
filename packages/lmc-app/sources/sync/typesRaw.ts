@@ -26,6 +26,10 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
     type: z.literal('queue-withdrawn'),
     key: z.string(),
 }), z.object({
+    type: z.literal('queue-updated'),
+    key: z.string(),
+    text: z.string(),
+}), z.object({
     type: z.literal('switch'),
     mode: z.enum(['local', 'remote'])
 }), z.object({

@@ -57,6 +57,7 @@ export const MathBlock = React.memo(function MathBlock(props: {
                 {/* @ts-ignore - Web DOM element for synchronous zero-flicker KaTeX layout */}
                 <div
                     className="lmc-math-block"
+                    style={{ color: theme.colors.text }}
                     dangerouslySetInnerHTML={{ __html: html }}
                 />
             </View>
@@ -156,6 +157,7 @@ export const MathInline = React.memo(function MathInline(props: {
             // @ts-ignore - Web inline DOM span inside react-native-web Text container
             <span
                 className={props.displayMode ? 'lmc-math-inline-display' : 'lmc-math-inline'}
+                style={{ color: 'inherit' }}
                 dangerouslySetInnerHTML={{ __html: html }}
             />
         );

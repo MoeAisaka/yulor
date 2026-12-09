@@ -12,7 +12,7 @@ export type QueueSessionClient = {
     claimSharedCommand?(key: string): Promise<boolean>;
     updateAgentState(handler: (state: AgentState) => AgentState): void;
     updateMetadata(handler: (metadata: Metadata) => Metadata): void;
-    sendSessionEvent(event: { type: 'message'; message: string } | { type: 'queue-withdrawn'; key: string } | { type: 'queue-released'; keys: string[] }): void;
+    sendSessionEvent(event: { type: 'message'; message: string } | { type: 'queue-withdrawn'; key: string } | { type: 'queue-released'; keys: string[] } | { type: 'queue-updated'; key: string; text: string }): void;
     rpcHandlerManager: {
         registerHandler<TRequest = any, TResponse = any>(method: string, handler: (data: TRequest) => Promise<TResponse> | TResponse): void;
     };
@@ -95,12 +95,43 @@ export function registerQueueControlHandlers<T>(
     client.rpcHandlerManager.registerHandler('promote', async (request: unknown) => {
         const key = readQueueKey(request);
         if (!key) throw new Error('promote needs { key }');
+        if (queue.snapshot().some(item => item.key === key && item.editing)) {
+            return { promoted: false, interrupted: false };
+        }
         const promoted = queue.promote(key);
         if (!promoted) return { promoted: false, interrupted: false };
         opts.wake?.();
         if (!opts.isBusy()) return { promoted: true, interrupted: false };
         await opts.interrupt();
         return { promoted: true, interrupted: true };
+    });
+    client.rpcHandlerManager.registerHandler('queue-hold', async (request: unknown) => {
+        const key = readQueueKey(request);
+        if (!key) throw new Error('queue-hold needs { key }');
+        const held = queue.holdForEdit(key);
+        return { held };
+    });
+    client.rpcHandlerManager.registerHandler('queue-edit', async (request: unknown) => {
+        const key = readQueueKey(request);
+        if (!key) throw new Error('queue-edit needs { key, text }');
+        const rawText = request && typeof request === 'object' ? (request as Record<string, unknown>).text : undefined;
+        if (typeof rawText !== 'string' || !rawText.trim()) {
+            throw new Error('queue-edit needs non-empty { text }');
+        }
+        if (!queue.snapshot().some(item => item.key === key)) return { updated: false };
+        // Emit durable edit receipt before releasing the hold so transcript
+        // projection matches the updated prompt once it is later consumed.
+        client.sendSessionEvent({ type: 'queue-updated', key, text: rawText });
+        const updated = queue.updateMessageByKey(key, rawText);
+        if (updated) opts.wake?.();
+        return { updated };
+    });
+    client.rpcHandlerManager.registerHandler('queue-release', async (request: unknown) => {
+        const key = readQueueKey(request);
+        if (!key) throw new Error('queue-release needs { key }');
+        const released = queue.releaseEdit(key);
+        if (released) opts.wake?.();
+        return { released };
     });
     // `steer { key }`: put a waiting prompt into the turn already running,
     // without stopping it. Every refusal names itself, because the app shows
@@ -111,6 +142,7 @@ export function registerQueueControlHandlers<T>(
         if (!key) throw new Error('steer needs { key }');
         if (!opts.steer) return { steered: false, reason: 'unsupported' };
         if (!opts.isBusy()) return { steered: false, reason: 'idle' };
+        if (queue.snapshot().some(item => item.key === key && item.editing)) return { steered: false, reason: 'editing' };
         // A shared prompt never joins another person's active turn.
         if (key.startsWith('lmc-shared:')) return { steered: false, reason: 'shared-sequential' };
         const taken = queue.takeByKey(key);

@@ -9,6 +9,7 @@ import {
     parseMarkdown,
 } from './parseMarkdown';
 import { spansLength } from './parseMarkdownSpans';
+import { computeAdaptiveTableColumnWidths } from './tableLayout';
 import * as React from 'react';
 import { ActivityIndicator, Image, View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -725,11 +726,6 @@ function RenderSpans(props: RenderSpanProps) {
     </>);
 }
 
-const TABLE_MIN_COL_WIDTH = 80;
-const TABLE_MAX_COL_WIDTH = 360;
-const TABLE_CHAR_WIDTH = 8.5;
-const TABLE_CELL_H_PADDING = 28;
-
 function alignItemsForColumn(align: TableColumnAlignment | undefined): 'flex-start' | 'center' | 'flex-end' {
     if (align === 'center') return 'center';
     if (align === 'right') return 'flex-end';
@@ -753,9 +749,10 @@ function RenderTableBlock(props: {
     const rowCount = props.rows.length;
     const isLastCol = (colIndex: number) => colIndex === columnCount - 1;
     const isLastRow = (rowIndex: number) => rowIndex === rowCount - 1;
+    const [containerWidth, setContainerWidth] = React.useState(0);
 
-    const columnWidths = React.useMemo(() => {
-        const widths = new Array(columnCount).fill(0);
+    const charLengths = React.useMemo(() => {
+        const widths = new Array<number>(columnCount).fill(0);
         for (let c = 0; c < columnCount; c++) {
             widths[c] = Math.max(widths[c], spansLength(props.headers[c] ?? []));
         }
@@ -764,13 +761,30 @@ function RenderTableBlock(props: {
                 widths[c] = Math.max(widths[c], spansLength(row[c] ?? []));
             }
         }
-        return widths.map(len => Math.min(TABLE_MAX_COL_WIDTH, Math.max(TABLE_MIN_COL_WIDTH, len * TABLE_CHAR_WIDTH + TABLE_CELL_H_PADDING)));
+        return widths;
     }, [props.headers, props.rows, columnCount]);
+
+    const columnWidths = React.useMemo(
+        () => computeAdaptiveTableColumnWidths(charLengths, containerWidth),
+        [charLengths, containerWidth],
+    );
+
+    const handleWrapLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
+        const nextWidth = Math.round(event.nativeEvent.layout.width);
+        if (nextWidth > 0) {
+            setContainerWidth((prev) => (Math.abs(prev - nextWidth) >= 2 ? nextWidth : prev));
+        }
+    }, []);
 
     const actions = useTableActions(props.headers, props.rows);
 
     return (
-        <View ref={actions.ref} style={[style.tableWrap, props.first && style.first, props.last && style.last]} {...actions.wrapProps}>
+        <View
+            ref={actions.ref}
+            onLayout={handleWrapLayout}
+            style={[style.tableWrap, props.first && style.first, props.last && style.last]}
+            {...actions.wrapProps}
+        >
         <View {...{ dataSet: { lmcBlock: 'table' } }} style={style.tableContainer}>
             <HorizontalScrollView style={{ flexGrow: 0 }}>
                 <View>
@@ -1307,8 +1321,8 @@ const style = StyleSheet.create((theme) => ({
     // Table
     tableWrap: {
         marginVertical: 12,
+        width: '100%',
         maxWidth: '100%',
-        alignSelf: 'flex-start',
     },
     tableActions: {
         position: 'absolute',
@@ -1370,6 +1384,7 @@ const style = StyleSheet.create((theme) => ({
         borderColor: theme.colors.divider,
         borderRadius: 10,
         overflow: 'hidden',
+        alignSelf: 'flex-start',
         maxWidth: '100%',
     },
     tableRow: {
@@ -1388,6 +1403,7 @@ const style = StyleSheet.create((theme) => ({
         paddingHorizontal: 14,
         paddingVertical: 10,
         alignItems: 'flex-start',
+        flexShrink: 0,
         overflow: 'hidden',
     },
     tableCellBorderRight: {

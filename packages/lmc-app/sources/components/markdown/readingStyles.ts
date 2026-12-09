@@ -2,7 +2,7 @@
  * changes the navigation, user bubbles, code grid, or status colors. Nested
  * spans inherit these metrics; inline emphasis keeps its own semantic style. */
 export const readingStyles = `
-[data-lmc-prose] { min-width: 0; overflow-wrap: anywhere; line-height: 1.75; }
+[data-lmc-prose] { min-width: 0; overflow-wrap: anywhere; line-height: 1.75; color: var(--lmc-prose-text, inherit); }
 [data-lmc-prose] { font-feature-settings: "kern" 1, "liga" 1; -webkit-font-smoothing: antialiased; }
 /* Mail is supporting material: 14px against the reply's 16px. Capture the
  * user's scale on the card before overriding it inside prose. Nested quotes
@@ -94,6 +94,35 @@ export const readingStyles = `
   overflow-y: hidden;
   padding: 6px 2px;
   box-sizing: border-box;
+  color: var(--lmc-prose-text, inherit);
+  scrollbar-width: thin;
+  scrollbar-color: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3)) transparent;
+}
+.lmc-math-block::-webkit-scrollbar,
+.lmc-math-inline-display::-webkit-scrollbar,
+[data-lmc-block="table"] *::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.lmc-math-block::-webkit-scrollbar-track,
+.lmc-math-inline-display::-webkit-scrollbar-track,
+[data-lmc-block="table"] *::-webkit-scrollbar-track {
+  background: transparent;
+}
+.lmc-math-block::-webkit-scrollbar-thumb,
+.lmc-math-inline-display::-webkit-scrollbar-thumb,
+[data-lmc-block="table"] *::-webkit-scrollbar-thumb {
+  background: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3));
+  border-radius: 999px;
+}
+.lmc-math-block::-webkit-scrollbar-thumb:hover,
+.lmc-math-inline-display::-webkit-scrollbar-thumb:hover,
+[data-lmc-block="table"] *::-webkit-scrollbar-thumb:hover {
+  background: var(--lmc-scrollbar-thumb-hover, rgba(127, 127, 127, 0.45));
+}
+[data-lmc-block="table"] * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3)) transparent;
 }
 .lmc-math-block .katex-display {
   margin: 0 auto;

@@ -2119,6 +2119,13 @@ export const zhMO: TranslationStructure = {
             steerUnresponsive: "引擎進程沒有回應。輸入已在終端機緩衝中，恢復後會自行提交；不會重發，也不會恢復進隊列。請查看會話內診斷，若有系統彈出視窗，到那台 Mac 的螢幕上處理。",
             promoteTooLate: "這條已經在處理了",
             withdrawTooLate: "已經交給 Agent 了，撤不回。",
+            edit: '編輯',
+            editingPaused: '編輯中 · 已暫停自動發送',
+            saveRequeue: '儲存並重新排隊',
+            cancelEdit: '取消',
+            resumeQueue: '恢復排隊',
+            editTooLate: '已經交給 Agent 了，無法編輯。',
+            editUnsupported: '目前會話的 Agent 版本較舊，重新整理會話後即可支援編輯排隊訊息。',
         },
         diagnostics: {
             noProgress: ({ minutes }: { minutes: number }) => minutes?`無進展 ${minutes} 分鐘`:"無進展不足 1 分鐘",

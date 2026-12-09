@@ -347,7 +347,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 return;
             }
         }
-        if (!head) return;
+        if (!head || head.editing) return;
         if (!(await session.queue.authorizeItem(head.key)) || session.queue.queue[0] !== head || phase !== 'idle') { schedule(); return; }
         phase = 'sending';
         const batch = [head];
@@ -359,7 +359,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         let batchChars = sanitizeNativeText(head.message).length;
         if (session.queue.getQueueMode() === 'batch' && !head.isolate && !/^\s*!/.test(head.message)) {
             for (const item of session.queue.queue.slice(1)) {
-                if (item.isolate || /^\s*!/.test(item.message) || runtimeHash(item.mode) !== runtimeHash(head.mode)) break;
+                if (item.editing || item.isolate || /^\s*!/.test(item.message) || runtimeHash(item.mode) !== runtimeHash(head.mode)) break;
                 const nextChars = batchChars + 2 + sanitizeNativeText(item.message).length;
                 if (nextChars > NATIVE_TEXT_LIMIT) break;
                 batch.push(item);

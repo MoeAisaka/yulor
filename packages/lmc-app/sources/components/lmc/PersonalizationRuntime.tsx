@@ -15,10 +15,15 @@ import { setFaviconAccent } from '@/utils/web/faviconGenerator';
 
 export function ensureReadingStylesSheet(): void {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    if (document.head.querySelector('style[data-lmc-reading-styles="true"]')) return;
+    const content = readingStyles + terminalChromeStyles;
+    const existing = document.head.querySelector('style[data-lmc-reading-styles="true"]');
+    if (existing) {
+        if (existing.textContent !== content) existing.textContent = content;
+        return;
+    }
     const sheet = document.createElement('style');
     sheet.dataset.lmcReadingStyles = 'true';
-    sheet.textContent = readingStyles + terminalChromeStyles;
+    sheet.textContent = content;
     document.head.appendChild(sheet);
 }
 
@@ -39,6 +44,11 @@ function applyWebPersonalizationCssVars(
     const root = document.documentElement;
     const palette = personalizationPalette(isDark ? darkTheme : lightTheme, value);
     const glow = ACCENT_GLOW_RGB[value.accent] ?? ACCENT_GLOW_RGB.blue;
+    root.style.colorScheme = isDark ? 'dark' : 'light';
+    root.style.setProperty('--lmc-prose-text', palette.text);
+    root.style.setProperty('--lmc-prose-text-secondary', palette.textSecondary);
+    root.style.setProperty('--lmc-scrollbar-thumb', isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(15, 23, 42, 0.22)');
+    root.style.setProperty('--lmc-scrollbar-thumb-hover', isDark ? 'rgba(255, 255, 255, 0.38)' : 'rgba(15, 23, 42, 0.38)');
     root.style.setProperty('--lmc-prose-accent', accentColors[value.accent][isDark ? 'dark' : 'light']);
     root.style.setProperty('--lmc-glow-head', glow.head);
     root.style.setProperty('--lmc-glow-head-dark', glow.headDark);

@@ -71,7 +71,7 @@ import { ENGINE_NAMES } from '@/sync/engineModelCatalog';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort, sessionCancelCommunication, sessionGoalAction, sessionSetAgentModes, spawnSideChat, sessionKill, sessionArchive } from '@/sync/ops';
-import { queueSteerState, sessionDequeue, sessionPromoteQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
+import { queueSteerState, sessionDequeue, sessionEditQueued, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
 import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSideChatSessions } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { getSessionForkSource } from '@/utils/sessionFork';
@@ -1790,6 +1790,38 @@ export function SessionViewLoaded({
             if (!result.steered) Modal.alert(t(steerFailureKey(result.reason)));
         }).catch((error) => { console.error('steer failed:', error); });
     }, [sessionId]);
+    const handleQueueHoldEdit = React.useCallback(async (key: string): Promise<boolean> => {
+        try {
+            const held = await sessionHoldQueued(sessionId, key);
+            if (!held) Modal.alert(t('lmc.queue.editTooLate'));
+            return held;
+        } catch (error) {
+            const msg = String(error instanceof Error ? error.message : error);
+            if (/method not found|unknown|not registered/i.test(msg)) {
+                Modal.alert(t('lmc.queue.editUnsupported'));
+            } else {
+                console.error('queue-hold failed:', error);
+            }
+            return false;
+        }
+    }, [sessionId]);
+    const handleQueueSaveEdit = React.useCallback(async (key: string, text: string): Promise<boolean> => {
+        try {
+            const updated = await sessionEditQueued(sessionId, key, text);
+            if (!updated) Modal.alert(t('lmc.queue.editTooLate'));
+            return updated;
+        } catch (error) {
+            console.error('queue-edit failed:', error);
+            return false;
+        }
+    }, [sessionId]);
+    const handleQueueCancelEdit = React.useCallback(async (key: string): Promise<void> => {
+        try {
+            await sessionReleaseQueued(sessionId, key);
+        } catch (error) {
+            console.error('queue-release failed:', error);
+        }
+    }, [sessionId]);
     const handleQueueModeChange = React.useCallback((mode: QueueMode) => {
         sessionSetQueueMode(sessionId, mode).catch((error) => { console.error('queue mode change failed:', error); });
     }, [sessionId]);
@@ -1807,10 +1839,13 @@ export function SessionViewLoaded({
                 onSteer: handleQueueSteer,
                 onPromote: handleQueuePromote,
                 onWithdraw: handleQueueWithdraw,
+                onHoldEdit: handleQueueHoldEdit,
+                onSaveEdit: handleQueueSaveEdit,
+                onCancelEdit: handleQueueCancelEdit,
                 onModeChange: handleQueueModeChange,
             }
             : undefined
-    ), [queueSupported, queuedPrompts, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueModeChange]);
+    ), [queueSupported, queuedPrompts, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
 
     const workingHubWorkers = React.useMemo(
         () => findWorkingHubWorkers(session, allSessionsForConcurrency),

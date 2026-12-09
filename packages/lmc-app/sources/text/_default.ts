@@ -1927,6 +1927,13 @@ export const en = {
             steerUnresponsive: 'The engine process is not responding. Input is buffered in the terminal and will submit when it resumes. It will not be resent or restored to the queue; check the session diagnostic for system prompts on that Mac.',
             promoteTooLate: 'That one is already being worked on',
             withdrawTooLate: 'Already handed to the agent; it cannot be withdrawn.',
+            edit: 'Edit',
+            editingPaused: 'Editing · auto-send paused',
+            saveRequeue: 'Save & re-queue',
+            cancelEdit: 'Cancel',
+            resumeQueue: 'Resume',
+            editTooLate: 'Already handed to the agent; it cannot be edited.',
+            editUnsupported: "This session's Agent needs a refresh to support editing queued messages.",
         },
         diagnostics: {
             noProgress: ({ minutes }: { minutes: number }) => minutes ? `No progress for ${minutes} minutes` : 'No progress for less than 1 minute',

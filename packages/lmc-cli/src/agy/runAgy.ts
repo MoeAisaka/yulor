@@ -366,9 +366,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const turnStallNoticeMs = Number.isFinite(rawTurnStallNoticeMs) && rawTurnStallNoticeMs > 0
     ? Math.max(60_000, Math.floor(rawTurnStallNoticeMs))
     : 5 * 60 * 1000;
-  const rawSharedAcpIdleMs = Number(process.env.LMC_SHARED_ACP_IDLE_MS ?? 30 * 60 * 1000);
-  const sharedAcpIdleMs = Number.isFinite(rawSharedAcpIdleMs) && rawSharedAcpIdleMs > 0
-    ? Math.max(60_000, Math.floor(rawSharedAcpIdleMs))
+  const rawAcpIdleMs = Number(process.env.LMC_ACP_IDLE_MS ?? process.env.LMC_SHARED_ACP_IDLE_MS ?? 15 * 60 * 1000);
+  const acpIdleMs = Number.isFinite(rawAcpIdleMs) && rawAcpIdleMs > 0
+    ? Math.max(60_000, Math.floor(rawAcpIdleMs))
     : 0;
   const clearTurnStallTimer = () => {
     if (turnStallTimer) {
@@ -728,7 +728,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         session.sendSessionEvent({ type: 'ready' });
         notifyAutonomousTurnSettled();
         void refresh.drain();
-        scheduleSharedAcpHibernate();
+        scheduleIdleAcpHibernate();
       }
     }
 
@@ -764,9 +764,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }
 
   registerAgyAttachments(session, process.cwd());
-  const scheduleSharedAcpHibernate = () => {
+  const scheduleIdleAcpHibernate = () => {
     clearIdleAcpHibernateTimer();
-    if (!policyAccountId || sharedAcpIdleMs <= 0 || shouldExit) return;
+    if (acpIdleMs <= 0 || shouldExit) return;
     idleAcpHibernateTimer = setTimeout(() => {
       idleAcpHibernateTimer = null;
       if (shouldExit || turnActive || autonomousTurnActive || messageQueue.size() > 0 || nativeSchedules.hasActiveSchedules()) {
@@ -775,18 +775,19 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       void backend.hibernateIdleAcp()
         .then((hibernated) => {
           if (hibernated) {
-            log(`Hibernated idle shared ACP process after ${Math.round(sharedAcpIdleMs / 60000)}m inactivity (context preserved for auto-resume)`);
+            log(`Hibernated idle ACP subprocess after ${Math.round(acpIdleMs / 60000)}m inactivity (upstream connection released; context preserved for auto-resume)`);
           }
         })
         .catch((err) => {
           logger.debug('[agy] Idle ACP hibernate failed:', err);
         });
-    }, sharedAcpIdleMs);
+    }, acpIdleMs);
     idleAcpHibernateTimer.unref?.();
   };
 
   session.onUserMessage(async (message) => {
     clearIdleAcpHibernateTimer();
+    agentMail.autoArchive.touchActivity();
     const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
     const prompt = await prepareAgyAttachmentPrompt(session, message.content.text ?? '', process.cwd());
     if (!prompt.trim()) return;
@@ -832,6 +833,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     onTaskDelivered: (task) => {
       workerFailures?.noteTaskDelivered(task);
       unreportedTurnGuard?.noteTaskDelivered(task);
+    },
+    idleDetach: {
+      enabled: opts.startedBy === 'daemon',
+      hasQueuedMessages: () => messageQueue.size() > 0,
+      onIdleDetachExit: () => {
+        archiveRequested = false;
+        shouldExit = true;
+        messageQueue.close();
+        void handleAbort();
+      },
     },
   });
   workerFailures = createWorkerFailureReporter({
@@ -918,6 +929,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   try {
     await backend.startSession();
     log('Backend ready');
+    scheduleIdleAcpHibernate();
     if (isRefreshRelaunch) {
       await checkAuthentication().catch(() => undefined);
     } else {
@@ -1044,7 +1056,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       session.sendSessionEvent({ type: 'ready' });
       turnActive = false;
       await refresh.drain();
-      scheduleSharedAcpHibernate();
+      agentMail.autoArchive.touchActivity();
+      scheduleIdleAcpHibernate();
     }
   } catch (error) {
     if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) {

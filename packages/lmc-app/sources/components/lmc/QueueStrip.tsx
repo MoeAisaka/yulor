@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, Platform, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -15,13 +15,9 @@ import { lmcColors } from './lmcColors';
  *
  * Sending is only ever queueing — one action, decided before the message is
  * written. What to do with it afterwards is decided here, on the message
- * itself: 引导 hands it to the running turn without stopping it, 插入 stops
- * that turn so this one goes next, 撤回 takes it back. Every button is on the
- * row at every width: hover only tints the row, because a finger cannot hover
- * and a phone browser eats long-presses.
- *
- * The strip exists only while something is waiting — no empty shell, no count.
- * The rows are the count.
+ * itself: 编辑 pauses auto-send while editing and re-queues once saved or
+ * cancelled, 引导 hands it to the running turn without stopping it, 插入 stops
+ * that turn so this one goes next, 撤回 takes it back.
  */
 export interface QueueStripProps {
     items: QueuedPrompt[];
@@ -31,55 +27,252 @@ export interface QueueStripProps {
     onSteer: (key: string) => void;
     onPromote: (key: string) => void;
     onWithdraw: (key: string) => void;
+    onHoldEdit?: (key: string) => Promise<boolean>;
+    onSaveEdit?: (key: string, text: string) => Promise<boolean>;
+    onCancelEdit?: (key: string) => Promise<void>;
     onModeChange: (mode: QueueMode) => void;
 }
 
 export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const [editingKey, setEditingKey] = React.useState<string | null>(null);
+    const [draftText, setDraftText] = React.useState('');
+    const [busyKey, setBusyKey] = React.useState<string | null>(null);
+    const editingKeyRef = React.useRef<string | null>(null);
+    const onCancelEditRef = React.useRef(props.onCancelEdit);
+    editingKeyRef.current = editingKey;
+    onCancelEditRef.current = props.onCancelEdit;
+
+    // Clear local edit state if the edited item disappears from the queue (e.g. withdrawn).
+    React.useEffect(() => {
+        if (editingKey && !props.items.some((item) => item.key === editingKey)) {
+            setEditingKey(null);
+            setDraftText('');
+        }
+    }, [editingKey, props.items]);
+
+    // Always release hold if the strip unmounts or the Web tab closes mid-edit.
+    React.useEffect(() => {
+        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+            const handleUnload = () => {
+                const key = editingKeyRef.current;
+                if (key) void onCancelEditRef.current?.(key);
+            };
+            window.addEventListener('beforeunload', handleUnload);
+            return () => {
+                window.removeEventListener('beforeunload', handleUnload);
+                const key = editingKeyRef.current;
+                if (key) void onCancelEditRef.current?.(key);
+            };
+        }
+        return () => {
+            const key = editingKeyRef.current;
+            if (key) void onCancelEditRef.current?.(key);
+        };
+    }, []);
+
+    const startEdit = React.useCallback(async (item: QueuedPrompt) => {
+        if (!props.onHoldEdit || item.awaitingAgent || busyKey) return;
+        const previousKey = editingKeyRef.current;
+        setBusyKey(item.key);
+        try {
+            if (previousKey && previousKey !== item.key) {
+                await props.onCancelEdit?.(previousKey);
+            }
+            const held = await props.onHoldEdit(item.key);
+            if (held) {
+                setEditingKey(item.key);
+                setDraftText(item.copyText ?? item.preview);
+            }
+        } finally {
+            setBusyKey(null);
+        }
+    }, [props.onHoldEdit, props.onCancelEdit, busyKey]);
+
+    const cancelEdit = React.useCallback(async (key: string) => {
+        if (busyKey) return;
+        setBusyKey(key);
+        try {
+            if (editingKeyRef.current === key) {
+                setEditingKey(null);
+                setDraftText('');
+            }
+            await props.onCancelEdit?.(key);
+        } finally {
+            setBusyKey(null);
+        }
+    }, [props.onCancelEdit, busyKey]);
+
+    const saveEdit = React.useCallback(async (key: string) => {
+        if (!props.onSaveEdit || busyKey) return;
+        const trimmed = draftText.trim();
+        if (!trimmed) return;
+        setBusyKey(key);
+        try {
+            const saved = await props.onSaveEdit(key, trimmed);
+            if (saved) {
+                setEditingKey(null);
+                setDraftText('');
+            }
+        } finally {
+            setBusyKey(null);
+        }
+    }, [props.onSaveEdit, draftText, busyKey]);
+
+    const handleWithdraw = React.useCallback((key: string) => {
+        if (editingKeyRef.current === key) {
+            setEditingKey(null);
+            setDraftText('');
+        }
+        props.onWithdraw(key);
+    }, [props.onWithdraw]);
+
     if (props.items.length === 0) return null;
     const toggleMode = () => props.onModeChange(props.mode === 'batch' ? 'sequential' : 'batch');
+    const canEdit = Boolean(props.onHoldEdit && props.onSaveEdit && props.onCancelEdit);
 
     return (
         <View style={styles.strip} {...({ dataSet: { lmcQueueStrip: 'true' } } as any)}>
-            {props.items.map((item) => (
-                <View key={item.key} style={styles.row}>
-                    {item.awaitingAgent ? <ActivityIndicator size={14} color={colors.placeholder} /> : <Ionicons name="time-outline" size={14} color={colors.placeholder} />}
-                    <Text numberOfLines={1} style={styles.preview}>{item.preview}</Text>
-                    <MessageCopyButton text={item.copyText} compact />
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('lmc.queue.steer')}
-                        disabled={item.awaitingAgent}
-                        accessibilityHint={props.steerState === 'disabled' ? t('lmc.queue.steerUnavailable') : undefined}
-                        onPress={() => props.onSteer(item.key)}
-                        hitSlop={4}
-                        style={(p) => [styles.action, { opacity: item.awaitingAgent || props.steerState === 'disabled' ? 0.38 : p.pressed ? 0.6 : 1 }]}
-                    >
-                        <Text style={styles.actionText}>{t('lmc.queue.steer')}</Text>
-                    </Pressable>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('lmc.queue.promote')}
-                        disabled={item.awaitingAgent}
-                        onPress={() => props.onPromote(item.key)}
-                        hitSlop={4}
-                        style={(p) => [styles.action, { opacity: item.awaitingAgent ? 0.38 : p.pressed ? 0.6 : 1 }]}
-                    >
-                        <Text style={styles.actionText}>{t('lmc.queue.promote')}</Text>
-                    </Pressable>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('lmc.queue.withdraw')}
-                        disabled={item.awaitingAgent}
-                        onPress={() => props.onWithdraw(item.key)}
-                        hitSlop={4}
-                        style={(p) => [styles.withdraw, { opacity: item.awaitingAgent ? 0.38 : p.pressed ? 0.6 : 1 }]}
-                    >
-                        <Ionicons name="close" size={15} color={colors.tertiary} />
-                    </Pressable>
-                </View>
-            ))}
+            {props.items.map((item) => {
+                const isLocalEditing = editingKey === item.key;
+                const isHeld = Boolean(item.editing) || isLocalEditing;
+                const isBusy = busyKey === item.key;
+                const canSave = draftText.trim().length > 0 && !isBusy;
+
+                if (isLocalEditing) {
+                    return (
+                        <View key={item.key} style={styles.editCard}>
+                            <View style={styles.editHeader}>
+                                <View style={styles.editingBadge}>
+                                    <Ionicons name="pause-circle" size={13} color={theme.dark ? '#FBBF24' : '#B45309'} />
+                                    <Text style={styles.editingBadgeText}>{t('lmc.queue.editingPaused')}</Text>
+                                </View>
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.queue.withdraw')}
+                                    onPress={() => handleWithdraw(item.key)}
+                                    hitSlop={4}
+                                    style={(p) => [styles.withdraw, { opacity: p.pressed ? 0.6 : 1 }]}
+                                >
+                                    <Ionicons name="close" size={15} color={colors.tertiary} />
+                                </Pressable>
+                            </View>
+                            <TextInput
+                                value={draftText}
+                                onChangeText={setDraftText}
+                                multiline
+                                autoFocus
+                                editable={!isBusy}
+                                placeholderTextColor={colors.placeholder}
+                                style={styles.editInput}
+                                {...(Platform.OS === 'web'
+                                    ? {
+                                        onKeyDown: (e: any) => {
+                                            if (e.key === 'Escape') {
+                                                e.preventDefault();
+                                                void cancelEdit(item.key);
+                                            } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                                e.preventDefault();
+                                                void saveEdit(item.key);
+                                            }
+                                        },
+                                    } as any
+                                    : {})}
+                            />
+                            <View style={styles.editFooter}>
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.queue.cancelEdit')}
+                                    disabled={isBusy}
+                                    onPress={() => void cancelEdit(item.key)}
+                                    hitSlop={4}
+                                    style={(p) => [styles.action, { opacity: isBusy ? 0.45 : p.pressed ? 0.65 : 1 }]}
+                                >
+                                    <Text style={styles.actionText}>{t('lmc.queue.cancelEdit')}</Text>
+                                </Pressable>
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.queue.saveRequeue')}
+                                    disabled={!canSave}
+                                    onPress={() => void saveEdit(item.key)}
+                                    hitSlop={4}
+                                    style={(p) => [styles.saveAction, { opacity: !canSave ? 0.45 : p.pressed ? 0.75 : 1 }]}
+                                >
+                                    <Text style={styles.saveActionText}>{t('lmc.queue.saveRequeue')}</Text>
+                                </Pressable>
+                            </View>
+                        </View>
+                    );
+                }
+
+                return (
+                    <View key={item.key} style={styles.row}>
+                        {item.awaitingAgent || isBusy
+                            ? <ActivityIndicator size={14} color={colors.placeholder} />
+                            : isHeld
+                                ? <Ionicons name="pause-circle" size={15} color={theme.dark ? '#FBBF24' : '#B45309'} />
+                                : <Ionicons name="time-outline" size={14} color={colors.placeholder} />}
+                        <Text numberOfLines={1} style={styles.preview}>{item.preview}</Text>
+                        {isHeld && (
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.queue.resumeQueue')}
+                                disabled={isBusy}
+                                onPress={() => void cancelEdit(item.key)}
+                                hitSlop={4}
+                                style={(p) => [styles.resumeAction, { opacity: isBusy ? 0.45 : p.pressed ? 0.65 : 1 }]}
+                            >
+                                <Text style={styles.resumeActionText}>{t('lmc.queue.resumeQueue')}</Text>
+                            </Pressable>
+                        )}
+                        <MessageCopyButton text={item.copyText} compact />
+                        {canEdit && (
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.queue.edit')}
+                                disabled={item.awaitingAgent || Boolean(busyKey)}
+                                onPress={() => void startEdit(item)}
+                                hitSlop={4}
+                                style={(p) => [styles.action, { opacity: item.awaitingAgent || Boolean(busyKey) ? 0.38 : p.pressed ? 0.6 : 1 }]}
+                            >
+                                <Text style={styles.actionText}>{t('lmc.queue.edit')}</Text>
+                            </Pressable>
+                        )}
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.queue.steer')}
+                            disabled={item.awaitingAgent || isHeld}
+                            accessibilityHint={props.steerState === 'disabled' ? t('lmc.queue.steerUnavailable') : undefined}
+                            onPress={() => props.onSteer(item.key)}
+                            hitSlop={4}
+                            style={(p) => [styles.action, { opacity: item.awaitingAgent || isHeld || props.steerState === 'disabled' ? 0.38 : p.pressed ? 0.6 : 1 }]}
+                        >
+                            <Text style={styles.actionText}>{t('lmc.queue.steer')}</Text>
+                        </Pressable>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.queue.promote')}
+                            disabled={item.awaitingAgent || isHeld}
+                            onPress={() => props.onPromote(item.key)}
+                            hitSlop={4}
+                            style={(p) => [styles.action, { opacity: item.awaitingAgent || isHeld ? 0.38 : p.pressed ? 0.6 : 1 }]}
+                        >
+                            <Text style={styles.actionText}>{t('lmc.queue.promote')}</Text>
+                        </Pressable>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.queue.withdraw')}
+                            disabled={item.awaitingAgent}
+                            onPress={() => handleWithdraw(item.key)}
+                            hitSlop={4}
+                            style={(p) => [styles.withdraw, { opacity: item.awaitingAgent ? 0.38 : p.pressed ? 0.6 : 1 }]}
+                        >
+                            <Ionicons name="close" size={15} color={colors.tertiary} />
+                        </Pressable>
+                    </View>
+                );
+            })}
             <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('lmc.queue.modeSwitch')}
@@ -96,10 +289,10 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
 
 const styles = StyleSheet.create((theme) => ({
     strip: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.dark ? theme.colors.surfaceHigh : theme.colors.surface,
         borderRadius: 16,
         borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+        borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : '#E5E5E5',
         paddingTop: 6,
         paddingBottom: 4,
         paddingHorizontal: 6,
@@ -126,12 +319,90 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 9,
         paddingVertical: 4,
         borderRadius: 999,
-        backgroundColor: theme.dark ? 'rgba(255,255,255,0.08)' : '#F0F0F0',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#F0F0F0',
     },
     actionText: {
         fontSize: 12,
         lineHeight: 16,
         color: theme.colors.text,
+        ...Typography.default('semiBold'),
+    },
+    resumeAction: {
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 999,
+        backgroundColor: theme.dark ? 'rgba(251,191,36,0.18)' : 'rgba(217,119,6,0.12)',
+        borderWidth: 1,
+        borderColor: theme.dark ? 'rgba(251,191,36,0.38)' : 'rgba(217,119,6,0.28)',
+    },
+    resumeActionText: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.dark ? '#FCD34D' : '#92400E',
+        ...Typography.default('semiBold'),
+    },
+    editCard: {
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.05)' : '#FAFAFA',
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: theme.dark ? 'rgba(251,191,36,0.34)' : 'rgba(217,119,6,0.32)',
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        marginVertical: 3,
+        gap: 8,
+    },
+    editHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    editingBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 999,
+        backgroundColor: theme.dark ? 'rgba(251,191,36,0.16)' : 'rgba(217,119,6,0.10)',
+    },
+    editingBadgeText: {
+        fontSize: 11.5,
+        lineHeight: 15,
+        color: theme.dark ? '#FCD34D' : '#92400E',
+        ...Typography.default('semiBold'),
+    },
+    editInput: {
+        minHeight: 54,
+        maxHeight: 180,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: theme.dark ? 'rgba(255,255,255,0.16)' : '#DCDCDC',
+        backgroundColor: theme.dark ? theme.colors.surface : '#FFFFFF',
+        color: theme.colors.text,
+        fontSize: 13.5,
+        lineHeight: 20,
+        textAlignVertical: 'top',
+        ...Typography.default(),
+    },
+    editFooter: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        gap: 8,
+    },
+    saveAction: {
+        paddingHorizontal: 12,
+        paddingVertical: 5,
+        borderRadius: 999,
+        backgroundColor: theme.dark ? '#3B82F6' : '#0060F0',
+    },
+    saveActionText: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: '#FFFFFF',
         ...Typography.default('semiBold'),
     },
     withdraw: {
