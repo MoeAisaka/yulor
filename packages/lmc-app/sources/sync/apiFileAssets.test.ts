@@ -67,15 +67,35 @@ describe('saved file client', () => {
         await expect(readFileAssetParts(file, write)).rejects.toThrow('checksum');
         expect(write).not.toHaveBeenCalled();
     });
-    it('uses a streaming file writer and aborts it on damaged content', async () => {
+    it('verifies normal files into a Blob before triggering browser download instead of pre-truncating via showSaveFilePicker', async () => {
         const { file, ciphertext } = fixture();
+        const picker = vi.fn();
+        const createObjectURL = vi.fn(() => 'blob:verified-report');
+        const revokeObjectURL = vi.fn();
+        const link = { href: '', download: '', style: { display: '' }, click: vi.fn(), remove: vi.fn() };
+        const appendChild = vi.fn();
+        vi.stubGlobal('window', { showSaveFilePicker: picker });
+        vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+        vi.stubGlobal('document', { createElement: vi.fn(() => link), body: { appendChild } });
+        mocks.fetch.mockImplementation(async () => new Response(new Uint8Array(ciphertext).buffer));
+        await downloadFileAsset(file);
+        expect(picker).not.toHaveBeenCalled();
+        expect(createObjectURL).toHaveBeenCalledTimes(1);
+        expect(link.download).toBe('report.txt');
+        expect(link.click).toHaveBeenCalledTimes(1);
+        expect(appendChild).toHaveBeenCalledWith(link);
+        expect(link.remove).toHaveBeenCalledTimes(1);
+    });
+    it('uses a streaming file writer for files exceeding the memory bound and aborts it on damaged content', async () => {
+        const { file, ciphertext } = fixture();
+        const largeFile = { ...file, manifest: { ...file.manifest, size: FILE_DOWNLOAD_MEMORY_LIMIT + 1 } };
         const output = { write: vi.fn(), close: vi.fn(), abort: vi.fn(async () => {}) };
         vi.stubGlobal('window', { showSaveFilePicker: vi.fn(async () => ({ createWritable: async () => output })) });
         mocks.fetch.mockImplementation(async () => new Response(new Uint8Array(ciphertext).buffer));
-        await downloadFileAsset(file);
+        await downloadFileAsset(largeFile);
         expect(output.write).toHaveBeenCalledTimes(1); expect(output.close).toHaveBeenCalledTimes(1);
         mocks.fetch.mockImplementation(async () => new Response(new Uint8Array(40)));
-        await expect(downloadFileAsset(file)).rejects.toThrow('Incomplete');
+        await expect(downloadFileAsset(largeFile)).rejects.toThrow('Incomplete');
         expect(output.abort).toHaveBeenCalledTimes(1); expect(output.close).toHaveBeenCalledTimes(1);
     });
     it('enforces the fallback memory bound before fetching and honours cancellation', async () => {

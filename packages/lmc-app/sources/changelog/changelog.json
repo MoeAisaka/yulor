@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.55 — 修复 Windows 设备 Antigravity 登录状态误报「未登录」（Agent 1.2.232）",
+  "latestTitle": "Yulor 2.2.56 — 修复已保存文件下载偶发 0 字节 & 能力市场打开即强刷、团队能力置顶显示",
   "entries": [
+    {
+      "title": "Yulor 2.2.56 — 修复已保存文件下载偶发 0 字节 & 能力市场打开即强刷、团队能力置顶显示",
+      "summary": "2026-12-09 · 修复 Web 端下载已保存文件（如 HTML 汇报）时在解密校验完成前就触发 `showSaveFilePicker` 可能导致目标文件被截断为 0 字节空白文件的问题；同步优化「能力市场」为打开即强制刷新最新目录、置顶展示团队自定义能力并新增「团队」角标与手动刷新按钮。",
+      "markdown": "- **已保存文件安全下载（`apiFileAssets.ts`）**：\n  - 对 `<= 128 MiB` 的常规文件改为先完整拉取分片、解密并校验 SHA-256 生成 `Blob`，再交由浏览器标准下载保存，杜绝未校验完成或弹窗关闭时在本地留下 0 字节空文件；\n  - 仅在超过 128 MiB 内存阈值时使用 `showSaveFilePicker` 流式落盘，并为每个分片写入独立 `Uint8Array` 缓冲区。\n- **能力市场即时同步与团队能力高亮（`MarketplacePane.tsx`）**：\n  - 进入「设置 → 能力市场」自动触发强制刷新，并在工具栏新增一键刷新按钮，确保管理员或 Agent 刚发布的团队 MCP / Skill / 固定上下文立即可见；\n  - 在已启用栏与各分类列表中将团队自定义能力（`scope: \"team\"`）优先置顶并标注「团队」徽标。"
+    },
     {
       "title": "Yulor 2.2.55 — 修复 Windows 设备 Antigravity 登录状态误报「未登录」（Agent 1.2.232）",
       "summary": "2026-12-09 · 将设备端 CLI 登录状态探测环境与交互式远程登录环境分离（Agent 1.2.232）：仅在真正启动 `agy acp --login` 交互授权时注入终端防弹窗的 `SSH_CONNECTION`，状态探测（`device-status` / `check`）不再注入假 `SSH_CONNECTION`，根治 Windows 宿主机上 `agy` 跳过系统凭据管理器并误报「未登录」的问题。",

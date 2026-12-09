@@ -514,4 +514,65 @@ describe('MarketplacePane', () => {
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });
+
+    it('force-refreshes catalog on open and pins team-scoped capabilities first with a team badge', async () => {
+        mockWindowWidth.current = 1024;
+        refreshMock.mockClear();
+        const prevItems = mockMarketplaceState.data.items;
+        mockMarketplaceState.data.items = [
+            ...prevItems,
+            {
+                id: 'team-sql-mcp',
+                kind: 'mcp' as const,
+                scope: 'team' as const,
+                name: '团队 SQL 数据查询',
+                nameEn: 'Team SQL Data Query',
+                description: '团队共享只读 SQL MCP',
+                descriptionEn: 'Shared team read-only SQL MCP',
+                category: 'engineering' as const,
+                icon: 'server-outline',
+                policy: 'default_on' as const,
+                coreLocked: false,
+                enabled: true,
+                locked: false,
+                lockReason: null,
+                managedByAdmin: false,
+                configured: true,
+                missingRequiredFields: [],
+                fields: [],
+                mcp: { serverName: 'team-sql-mcp', transport: 'http' as const, url: 'http://10.0.0.10:8080/mcp', fields: [] },
+                updatedAt: 200,
+            } as any,
+        ];
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let tree: any;
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MarketplacePane, {}));
+            });
+
+            expect(refreshMock).toHaveBeenCalledWith(true);
+            expect(tree.root.findAllByProps({ testID: 'marketplace-team-badge-team-sql-mcp' })).toHaveLength(1);
+            const mcpCards = tree.root
+                .findAll((node: any) => typeof node.props?.testID === 'string' && node.props.testID.startsWith('marketplace-card-'))
+                .map((node: any) => node.props.testID);
+            expect(mcpCards).toContain('marketplace-card-team-sql-mcp');
+            expect(mcpCards.indexOf('marketplace-card-team-sql-mcp')).toBeLessThan(
+                mcpCards.indexOf('marketplace-card-dingtalk-docs'),
+            );
+
+            refreshMock.mockClear();
+            const manualRefreshBtn = tree.root.findByProps({ testID: 'marketplace-refresh-button' });
+            await act(async () => {
+                await manualRefreshBtn.props.onPress();
+            });
+            expect(refreshMock).toHaveBeenCalledWith(true);
+        } finally {
+            mockMarketplaceState.data.items = prevItems;
+            if (tree) {
+                await act(async () => tree.unmount());
+            }
+            vi.unstubAllGlobals();
+        }
+    });
 });

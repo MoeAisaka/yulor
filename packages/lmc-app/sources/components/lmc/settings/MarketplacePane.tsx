@@ -83,7 +83,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const colors = lmcColors(theme);
     const { width } = useWindowDimensions();
     const zh = isChineseLanguage(getCurrentLanguage());
-    const { loaded, loading, error, data, refresh } = useMarketplaceStore(true);
+    const { loaded, loading, error, data, refresh } = useMarketplaceStore(false);
+    React.useEffect(() => {
+        void refresh(true);
+    }, [refresh]);
 
     const [kindTab, setKindTab] = React.useState<KindTab>('mcp');
     const [filterPill, setFilterPill] = React.useState<FilterPill>('all');
@@ -119,11 +122,14 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const enabledItems = React.useMemo(() => {
         const list = visibleItemsAllKinds.filter((item) => item.enabled);
         const priority = (item: MarketplaceItemView) => {
-            if (item.kind === 'mcp' && item.category !== 'core') return 0;
-            if (item.kind === 'mcp') return 1;
-            if (item.kind === 'workflow') return 2;
-            if (item.kind === 'skill') return 3;
-            return 4;
+            if (item.kind === 'mcp' && item.scope === 'team') return 0;
+            if (item.kind === 'mcp' && item.category !== 'core') return 1;
+            if (item.kind === 'mcp') return 2;
+            if (item.kind === 'workflow') return 3;
+            if (item.kind === 'skill' && item.scope === 'team') return 4;
+            if (item.kind === 'skill') return 5;
+            if (item.kind === 'context' && item.scope === 'team') return 6;
+            return 7;
         };
         return [...list].sort((a, b) => priority(a) - priority(b));
     }, [visibleItemsAllKinds]);
@@ -198,7 +204,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
     const filteredItems = React.useMemo(() => {
         const q = query.trim().toLowerCase();
-        return visibleItemsAllKinds.filter((item) => {
+        const matched = visibleItemsAllKinds.filter((item) => {
             if (item.kind !== kindTab) return false;
             if (filterPill === 'locked' && !item.locked) return false;
             if (filterPill === 'enabled' && !item.enabled) return false;
@@ -216,6 +222,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 item.context?.slug,
             ].filter(Boolean).join(' ').toLowerCase();
             return hay.includes(q);
+        });
+        // Surface team-curated capabilities first within each tab so newly published
+        // company MCPs, Skills, Workflows, and Pinned Contexts are immediately visible.
+        return [...matched].sort((a, b) => {
+            const aTeam = a.scope === 'team' ? 0 : 1;
+            const bTeam = b.scope === 'team' ? 0 : 1;
+            return aTeam - bTeam;
         });
     }, [visibleItemsAllKinds, kindTab, filterPill, query]);
 
@@ -527,7 +540,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     <MarketplaceSquircleIcon item={item} size={44} />
 
                     <View style={{ flex: 1, minWidth: 0, gap: 2.5 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 7, minWidth: 0 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
                             <Text
                                 numberOfLines={1}
                                 style={{
@@ -540,6 +553,30 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             >
                                 {displayTitle}
                             </Text>
+                            {item.scope === 'team' ? (
+                                <View
+                                    testID={`marketplace-team-badge-${item.id}`}
+                                    style={{
+                                        paddingHorizontal: 5.5,
+                                        paddingVertical: 1,
+                                        borderRadius: 5,
+                                        flexShrink: 0,
+                                        backgroundColor: theme.dark ? 'rgba(59,130,246,0.18)' : 'rgba(29,78,216,0.09)',
+                                    }}
+                                >
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{
+                                            fontSize: 10,
+                                            lineHeight: 14,
+                                            color: theme.dark ? '#93C5FD' : '#1D4ED8',
+                                            ...Typography.default('semiBold'),
+                                        }}
+                                    >
+                                        {zh ? '团队' : 'Team'}
+                                    </Text>
+                                </View>
+                            ) : null}
                             {inlineHint ? (
                                 <Text
                                     testID={item.kind === 'context' ? `marketplace-context-tokens-${item.id}` : undefined}
@@ -1104,6 +1141,26 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     </View>
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 0 }}>
+                        <Pressable
+                            testID="marketplace-refresh-button"
+                            accessibilityRole="button"
+                            accessibilityLabel={zh ? '刷新市场目录' : 'Refresh marketplace'}
+                            disabled={loading}
+                            onPress={() => void refresh(true)}
+                            style={({ pressed }) => ({
+                                width: 32,
+                                height: 32,
+                                borderRadius: 16,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                                backgroundColor: theme.colors.surface,
+                                opacity: loading ? 0.5 : pressed ? 0.72 : 1,
+                            })}
+                        >
+                            <YulorIcon name="refresh" size={14} color={theme.colors.textSecondary} />
+                        </Pressable>
                         {managedSecrets.length > 0 ? (
                             <Pressable
                                 testID="marketplace-managed-secrets-pill"

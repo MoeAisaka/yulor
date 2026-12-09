@@ -69,21 +69,29 @@ export async function fileAssetBlob(file: OpenFileAsset, limit = FILE_DOWNLOAD_M
 }
 export async function downloadFileAsset(file: OpenFileAsset, progress?: (received: number) => void, signal?: AbortSignal) {
     if (typeof window === 'undefined') throw new Error(t('lmc.savedFiles.errDownloadWebOnly'));
+    // Within the in-memory limit (<= 128 MiB), always fetch, decrypt, and verify SHA-256
+    // into a Blob before handing off to the browser download manager. Calling
+    // showSaveFilePicker + createWritable() before network transfer can leave a 0-byte
+    // truncated file on macOS/Chromium if the dialog closes or a stream write aborts.
+    if (file.manifest.size <= FILE_DOWNLOAD_MEMORY_LIMIT) {
+        const blob = await fileAssetBlob(file, FILE_DOWNLOAD_MEMORY_LIMIT, progress, signal);
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url; link.download = file.manifest.name; link.style.display = 'none';
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        return;
+    }
     const picker = (window as any).showSaveFilePicker;
     if (typeof picker === 'function') {
         // Must run in the original click gesture, before any network await.
         const handle = await picker.call(window, { suggestedName: file.manifest.name });
         const output = await handle.createWritable();
-        try { await readFileAssetParts(file, bytes => output.write(bytes), progress, signal); await output.close(); }
+        try { await readFileAssetParts(file, bytes => output.write(new Uint8Array(bytes)), progress, signal); await output.close(); }
         catch (error) { await output.abort().catch(() => {}); throw error; }
         return;
     }
-    const blob = await fileAssetBlob(file, FILE_DOWNLOAD_MEMORY_LIMIT, progress, signal);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url; link.download = file.manifest.name; link.style.display = 'none';
-    document.body.appendChild(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    throw new Error(t('lmc.savedFiles.errMemoryLimit'));
 }
 
 const intents = new Map<string, { id: string; sessionId: string; ciphertext: string }>();
