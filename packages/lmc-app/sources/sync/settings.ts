@@ -103,7 +103,7 @@ export const SettingsSchema = z.object({
     personalization: PersonalizationSchema.catch(personalizationDefaults).describe('Account-synced presentation, typography, color accent, and reading preferences'),
     themePreference: z.enum(['light', 'dark', 'adaptive']).describe('Theme preference: light, dark, or adaptive (follows system)'),
     chatWideMode: z.boolean().describe('Use available conversation width on wide screens'),
-    zenMode: z.boolean().describe('Hide all sidebars and non-essential UI for focused work'),
+    zenMode: z.boolean().describe('Collapse the desktop left sidebar for focused work'),
     commandPaletteEnabled: z.boolean().describe('Enable CMD+K command palette (web only)'),
     sessionCompletionNotifications: z.boolean().describe('Show browser or system notification when a session completes a task'),
     markdownCopyV2: z.boolean().describe('Replace native paragraph selection with long-press modal for full markdown copy'),

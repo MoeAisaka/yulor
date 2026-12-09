@@ -135,9 +135,9 @@ describe('MobileHeaderToolbox', () => {
         expect(resolveMobileToolboxDotTone(makeProps({ browserActive: true }))).toBe('active');
         expect(resolveMobileToolboxDotTone(makeProps({ filesActive: true, canShowSidebar: true, zenMode: false }))).toBe('active');
 
-        // Hidden files tool does not trigger active dot
+        // Hidden files tool does not trigger active dot; focus mode only collapses desktop left sidebar
         expect(resolveMobileToolboxDotTone(makeProps({ filesActive: true, canShowSidebar: false }))).toBe('none');
-        expect(resolveMobileToolboxDotTone(makeProps({ filesActive: true, zenMode: true }))).toBe('none');
+        expect(resolveMobileToolboxDotTone(makeProps({ filesActive: true, canShowSidebar: true, zenMode: true }))).toBe('active');
 
         // Handoff always takes precedence over active
         expect(resolveMobileToolboxDotTone(makeProps({
@@ -197,6 +197,7 @@ describe('MobileHeaderToolbox', () => {
             'preview',
             'terminal',
             'browser',
+            'files',
         ]);
     });
 

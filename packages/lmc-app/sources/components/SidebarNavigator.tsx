@@ -1,4 +1,3 @@
-import { APP_NAME } from '@/brand';
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
 import { installSidebarMotion, runSidebarTransition } from '@/utils/sidebarMotion';
 import { useAuth } from '@/auth/AuthContext';
@@ -11,8 +10,8 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { useSetting, useSettingMutable } from '@/sync/storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { YulorLogo } from './lmc/YulorLogo';
-import { Text } from './StyledText';
+import { YulorIcon } from './lmc/YulorIcon';
+import { DESKTOP_HEADER_HEIGHT } from './navigation/headerMetrics';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
@@ -35,7 +34,6 @@ export const SidebarNavigator = React.memo(() => {
     const isTablet = useIsTablet();
     const zenMode = useSetting('zenMode');
     const isDesktopLayout = auth.isAuthenticated && isTablet;
-    const leftSidebarCollapsed = false;
     const showSidebar = isDesktopLayout && !zenMode;
     const { width: windowWidth } = useLayoutWindowDimensions();
 
@@ -120,14 +118,14 @@ export const SidebarNavigator = React.memo(() => {
     );
 });
 
-// Header block that stays in the same position whether zen mode is on or off
+// Persistent top-left header shown on desktop whenever the left sidebar is collapsed,
+// pairing with SidebarView's collapse button so sidebar toggle stays always reachable.
 const PersistentHeader = React.memo(() => {
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const router = useRouter();
     const [zenMode, setZenMode] = useSettingMutable('zenMode');
-    const leftSidebarCollapsed = false;
     const inTauri = isTauri();
     const isMacTauri = inTauri && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
 
@@ -139,10 +137,9 @@ const PersistentHeader = React.memo(() => {
         ? canUseRouteBack(routeHistory, getNavigatorCanGoBack(router))
         : false;
 
-    // The sidebar no longer collapses; this only leaves and re-enters zen mode.
-    const handleZenToggle = React.useCallback(() => {
-        runSidebarTransition(() => setZenMode(!zenMode));
-    }, [zenMode, setZenMode]);
+    const handleExpandSidebar = React.useCallback(() => {
+        runSidebarTransition(() => setZenMode(false));
+    }, [setZenMode]);
 
     const handleBack = React.useCallback(() => {
         // Intra-session overlay (file diff / file view) consumes back first,
@@ -166,18 +163,19 @@ const PersistentHeader = React.memo(() => {
 
     const canGoBackEffective = canGoBack || overlayCanBack;
     const canGoForwardEffective = canGoForward || overlayCanForward;
+    const effectiveHeaderHeight = Platform.OS === 'web' ? DESKTOP_HEADER_HEIGHT : headerHeight;
 
     return (
         <View
             style={{
-                position: 'absolute',
-                top: 0,
+                position: Platform.OS === 'web' ? 'fixed' as any : 'absolute',
+                top: Platform.OS === 'web' ? 'var(--lmc-session-header-offset, 0px)' as any : 0,
                 left: 0,
                 right: 0,
                 paddingTop: safeArea.top,
                 paddingLeft: isMacTauri ? TAURI_HEADER_CONTROL_LEFT : 16,
                 paddingRight: 16,
-                height: safeArea.top + headerHeight,
+                height: safeArea.top + effectiveHeaderHeight,
                 flexDirection: 'row',
                 alignItems: 'center',
                 zIndex: 1100,
@@ -185,32 +183,46 @@ const PersistentHeader = React.memo(() => {
             pointerEvents="box-none"
             {...(inTauri ? { dataSet: { tauriDragRegion: 'true' } } : {})}
         >
-            {/* Zen / Back / Forward buttons */}
+            {/* Sidebar expand / Back / Forward buttons */}
             <View
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, width: !leftSidebarCollapsed && !zenMode ? 308 : undefined }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 pointerEvents="auto"
                 {...(inTauri ? { dataSet: { tauriDragRegion: 'false' } } : {})}
             >
-                {Platform.OS === 'web' && !leftSidebarCollapsed && !zenMode && <View style={{flex:1,flexDirection:'row',alignItems:'center',gap:8}}>
-                    <YulorLogo size={26} borderRadius={8} />
-                    <Text style={{fontSize:15,color:theme.colors.text}}>{APP_NAME}</Text>
-                </View>}
                 <Pressable
-                    onPress={handleZenToggle}
+                    testID="sidebar-toggle-button"
+                    onPress={handleExpandSidebar}
                     hitSlop={10}
-                    style={{ borderRadius: 8, width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}
+                    style={({ pressed }) => ({
+                        borderRadius: 9,
+                        width: 34,
+                        height: 34,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: pressed ? 0.6 : 1,
+                    })}
                     accessibilityRole="button"
-                    accessibilityLabel={leftSidebarCollapsed ? t('lmc.common.expandList') : t('lmc.common.collapseList')}
-                    accessibilityState={{ expanded: !leftSidebarCollapsed }}
+                    accessibilityLabel={t('lmc.common.expandList')}
+                    accessibilityState={{ expanded: !zenMode }}
                 >
-                    <Ionicons name={leftSidebarCollapsed ? 'menu-outline' : 'albums-outline'} size={22} color={theme.colors.header.tint} />
+                    <YulorIcon name="panel-left" size={19} color={theme.colors.header.tint} strokeWidth={1.75} />
                 </Pressable>
                 {/* Detail screens (message, files, info) have no back button of their own on desktop; this one is always available. */}
-                <Pressable onPress={handleBack} disabled={!canGoBackEffective} hitSlop={10} style={{ borderRadius: 8, width: 28, height: 28, alignItems: 'center', justifyContent: 'center', opacity: canGoBackEffective ? 1 : 0.3 }}>
+                <Pressable
+                    onPress={handleBack}
+                    disabled={!canGoBackEffective}
+                    hitSlop={10}
+                    style={{ borderRadius: 8, width: 30, height: 30, alignItems: 'center', justifyContent: 'center', opacity: canGoBackEffective ? 1 : 0.3 }}
+                >
                     <Ionicons name="chevron-back" size={20} color={theme.colors.header.tint} />
                 </Pressable>
                 {Platform.OS === 'web' && (
-                    <Pressable onPress={handleForward} disabled={!canGoForwardEffective} hitSlop={10} style={{ borderRadius: 8, width: 28, height: 28, alignItems: 'center', justifyContent: 'center', opacity: canGoForwardEffective ? 1 : 0.3 }}>
+                    <Pressable
+                        onPress={handleForward}
+                        disabled={!canGoForwardEffective}
+                        hitSlop={10}
+                        style={{ borderRadius: 8, width: 30, height: 30, alignItems: 'center', justifyContent: 'center', opacity: canGoForwardEffective ? 1 : 0.3 }}
+                    >
                         <Ionicons name="chevron-forward" size={20} color={theme.colors.header.tint} />
                     </Pressable>
                 )}

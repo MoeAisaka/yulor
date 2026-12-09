@@ -18,7 +18,7 @@ export const LocalSettingsSchema = z.object({
     verboseLogging: z.boolean().describe('Log all network requests and responses'),
     leftSidebarCollapsed: z.boolean().describe('Collapse only the conversation list'),
     chatWideMode: z.boolean().describe('Use available conversation width on wide screens'),
-    zenMode: z.boolean().describe('Hide all sidebars and non-essential UI for focused work'),
+    zenMode: z.boolean().describe('Collapse the desktop left sidebar for focused work'),
     // Right file sidebar: which panels the user has opened and which is active.
     // Persisted so the layout survives reloads and long absences.
     sidebarPanelsOpen: z.array(z.enum(['changes', 'allFiles', 'search', 'problems', 'sideChat'])).describe('Open right-sidebar panels, in tab order'),

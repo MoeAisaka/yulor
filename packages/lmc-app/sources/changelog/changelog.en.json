@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.59 — Fix Blurred Toasts Behind Modals & Image Preview Zoom Reset While Dragging",
+  "latestTitle": "Yulor 2.2.60 — Persistent Desktop Sidebar Toggle Button & Left-Sidebar-Only Focus Mode",
   "entries": [
+    {
+      "title": "Yulor 2.2.60 — Persistent Desktop Sidebar Toggle Button & Left-Sidebar-Only Focus Mode",
+      "summary": "2026-12-09 · Kept the desktop sidebar expanded by default while making the collapse/expand sidebar toggle button permanently accessible in both states, and scoped Focus Mode strictly to collapsing the desktop left sidebar without hiding composer controls or right split panes.",
+      "markdown": "- **Always-Reachable Sidebar Collapse & Expand Toggle (`SidebarView.tsx`, `SidebarNavigator.tsx`)**:\n  - Kept the desktop sidebar expanded by default and added a persistent Collapse Sidebar (`panel-left`) action button to the sidebar header row so users can collapse in one click without opening Settings.\n  - Aligned the collapsed-state top-left `PersistentHeader` to viewport-fixed `DESKTOP_HEADER_HEIGHT` on Web with the matching `panel-left` Expand Sidebar button, fixing stale hardcoded icon and accessibility labels.\n- **Clean Focus Mode Scope (`AgentInput.tsx`, `SessionView.tsx`, `MobileHeaderToolbox.tsx`, `newSessionSidebarLayout.ts`, `useBrowserNavigationShortcuts.ts`)**:\n  - Collapsing the left sidebar now preserves all composer controls (file/image attachments, clipboard paste, model/effort/permission selector, prompt assistant) on both desktop and mobile as well as desktop right split panes (interactive panels, plan review, live preview, shared terminal, remote browser, and files/diff sidebar).\n  - Offset wide-screen left-gutter status banners cleanly below the persistent expand button when collapsed, and stopped `Escape` from unexpectedly re-expanding the sidebar."
+    },
     {
       "title": "Yulor 2.2.59 — Fix Blurred Toasts Behind Modals & Image Preview Zoom Reset While Dragging",
       "summary": "2026-12-09 · Fixed toast notifications appearing blurred and unclickable behind open static modals (such as Settings) on Web, and fixed zoomed image previews randomly resetting back to 100% when panning vertically with a mouse.",

@@ -230,7 +230,6 @@ export const SessionView = React.memo((props: { id: string }) => {
     const showBrowserInSplit = Boolean(!isSharedRestricted && openBrowserSessionId === sessionId);
     const showRightSplitPane = Platform.OS === 'web'
         && windowWidth >= 960
-        && !zenMode
         && (Boolean(visibleSplitSessionId) || Boolean(pinnedArtifact) || showPlanInSplit || showPreviewInSplit || showTerminalInSplit || showBrowserInSplit);
 
     // Auto-sync live interactive panels pushed via present_interactive_panel into the desktop split pane
@@ -282,47 +281,47 @@ export const SessionView = React.memo((props: { id: string }) => {
 
     const handleOpenPlanReview = React.useCallback(() => {
         if (!liveActivePlan) return;
-        if (Platform.OS === 'web' && windowWidth >= 960 && !zenMode) {
+        if (Platform.OS === 'web' && windowWidth >= 960) {
             openPlanPane(sessionId);
         } else {
             openPlanReviewDialog(sessionId);
         }
-    }, [liveActivePlan, windowWidth, zenMode, openPlanPane, sessionId]);
+    }, [liveActivePlan, windowWidth, openPlanPane, sessionId]);
 
     const handleOpenPreview = React.useCallback(() => {
         if (isSharedRestricted) return;
-        if (Platform.OS === 'web' && windowWidth >= 960 && !zenMode) {
+        if (Platform.OS === 'web' && windowWidth >= 960) {
             if (openPreviewSessionId === sessionId) closePreviewPane();
             else openPreviewPane(sessionId);
         } else {
             openLivePreviewDialog(sessionId);
         }
-    }, [isSharedRestricted, windowWidth, zenMode, openPreviewSessionId, sessionId, closePreviewPane, openPreviewPane]);
+    }, [isSharedRestricted, windowWidth, openPreviewSessionId, sessionId, closePreviewPane, openPreviewPane]);
 
     const handleOpenTerminal = React.useCallback(() => {
         if (isSharedRestricted) return;
-        if (Platform.OS === 'web' && windowWidth >= 960 && !zenMode) {
+        if (Platform.OS === 'web' && windowWidth >= 960) {
             if (openTerminalSessionId === sessionId) closeTerminalPane();
             else openTerminalPane(sessionId);
         } else {
             openSharedTerminalDialog(sessionId);
         }
-    }, [isSharedRestricted, windowWidth, zenMode, openTerminalSessionId, sessionId, closeTerminalPane, openTerminalPane]);
+    }, [isSharedRestricted, windowWidth, openTerminalSessionId, sessionId, closeTerminalPane, openTerminalPane]);
 
     const handleOpenBrowser = React.useCallback(() => {
         if (isSharedRestricted) return;
-        if (Platform.OS === 'web' && windowWidth >= 960 && !zenMode) {
+        if (Platform.OS === 'web' && windowWidth >= 960) {
             if (openBrowserSessionId === sessionId) closeBrowserPane();
             else openBrowserPane(sessionId);
         } else {
             openRemoteBrowserDialog(sessionId);
         }
-    }, [isSharedRestricted, windowWidth, zenMode, openBrowserSessionId, sessionId, closeBrowserPane, openBrowserPane]);
+    }, [isSharedRestricted, windowWidth, openBrowserSessionId, sessionId, closeBrowserPane, openBrowserPane]);
 
     // Auto-open terminal pane on desktop when agent explicitly requests human handoff
     const lastHandoffTerminalRef = React.useRef<string>('');
     React.useEffect(() => {
-        if (Platform.OS !== 'web' || windowWidth < 960 || zenMode || isSharedRestricted) return;
+        if (Platform.OS !== 'web' || windowWidth < 960 || isSharedRestricted) return;
         if (liveTerminal?.status === 'awaiting_handoff') {
             const key = `${sessionId}:${liveTerminal.id}:${liveTerminal.updatedAt}`;
             if (lastHandoffTerminalRef.current !== key) {
@@ -330,12 +329,12 @@ export const SessionView = React.memo((props: { id: string }) => {
                 openTerminalPane(sessionId);
             }
         }
-    }, [sessionId, liveTerminal?.id, liveTerminal?.status, liveTerminal?.updatedAt, windowWidth, zenMode, isSharedRestricted, openTerminalPane]);
+    }, [sessionId, liveTerminal?.id, liveTerminal?.status, liveTerminal?.updatedAt, windowWidth, isSharedRestricted, openTerminalPane]);
 
     // Auto-open isolated remote browser pane when agent requests login/2FA handoff
     const lastHandoffBrowserRef = React.useRef<string>('');
     React.useEffect(() => {
-        if (Platform.OS !== 'web' || windowWidth < 960 || zenMode || isSharedRestricted) return;
+        if (Platform.OS !== 'web' || windowWidth < 960 || isSharedRestricted) return;
         if (liveBrowserHandoff?.status === 'awaiting_handoff') {
             const key = `${sessionId}:${liveBrowserHandoff.id}:${liveBrowserHandoff.updatedAt}`;
             if (lastHandoffBrowserRef.current !== key) {
@@ -343,12 +342,12 @@ export const SessionView = React.memo((props: { id: string }) => {
                 openBrowserPane(sessionId);
             }
         }
-    }, [sessionId, liveBrowserHandoff?.id, liveBrowserHandoff?.status, liveBrowserHandoff?.updatedAt, windowWidth, zenMode, isSharedRestricted, openBrowserPane]);
+    }, [sessionId, liveBrowserHandoff?.id, liveBrowserHandoff?.status, liveBrowserHandoff?.updatedAt, windowWidth, isSharedRestricted, openBrowserPane]);
     const [resourceBrowser, setResourceBrowser] = React.useState(false);
     const [sidebarExpanded, setSidebarExpanded] = React.useState(false);
     const [searchFocusSeq, setSearchFocusSeq] = React.useState(0);
     React.useEffect(() => { setSidebarExpanded(false); setResourceBrowser(false); }, [sessionId]);
-    const showSidebar = canShowSidebar && !zenMode && sidebarExpanded;
+    const showSidebar = canShowSidebar && sidebarExpanded;
 
     // Match left sidebar width: 30% of window, clamped to 250–360px
     const sidebarWidth = Math.min(windowWidth - 32, 340);
@@ -762,7 +761,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     <SidebarIcon name={chatWideMode ? 'contract-outline' : 'expand-outline'} size={20} color={theme.colors.header.tint} />
                 </Pressable>
             )}
-            {canShowSidebar && !zenMode && (
+            {canShowSidebar && (
                 <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={showSidebar ? t('lmc.common.closeResources') : t('lmc.common.openResources')}
@@ -914,7 +913,6 @@ export const SessionView = React.memo((props: { id: string }) => {
                                         browserAwaitingHandoff={liveBrowserHandoff?.status === 'awaiting_handoff'}
                                         onOpenBrowser={handleOpenBrowser}
                                         canShowSidebar={canShowSidebar}
-                                        zenMode={zenMode}
                                         filesActive={showSidebar}
                                         onToggleFiles={handleToggleSidebar}
                                         onOpenMarketplace={() => openLmcSettings('marketplace')}
@@ -976,11 +974,14 @@ export const SessionView = React.memo((props: { id: string }) => {
                         zIndex: 1050,
                         gap: 8,
                         ...(paneHasGutter
-                            // Flush to the pane edge on purpose: the sidebar's
-                            // own 8pt padding already sits to the left of it, so
-                            // the visible gap between the two cards matches the
-                            // 8pt the sidebar puts between its own.
-                            ? { top: safeArea.top + STATUS_CARD_INSET, left: 0, width: statusCardWidth }
+                            // Flush to the pane edge when the sidebar is expanded (its
+                            // 8pt padding provides the gutter); when collapsed, clear
+                            // the persistent top-left sidebar toggle header cleanly.
+                            ? {
+                                top: safeArea.top + (zenMode ? DESKTOP_HEADER_HEIGHT + 8 : STATUS_CARD_INSET),
+                                left: zenMode ? 16 : 0,
+                                width: statusCardWidth,
+                            }
                             : {
                                 top: safeArea.top + mobileHeaderHeight + 8 + (inChatSearchOpen ? 56 : 0),
                                 left: 0,
@@ -1388,7 +1389,6 @@ export function SessionViewLoaded({
     const { messages, isLoaded } = useSessionMessages(sessionId);
     const pendingCommunications = useSessionPendingCommunications(sessionId);
     const acknowledgedCliVersions = useLocalSetting('acknowledgedCliVersions');
-    const zenMode = useSetting('zenMode');
     // Match AgentInput's viewport breakpoint, including a narrow web browser.
     const sessionInputHorizontalPadding = inputWindowWidth > 700 ? 12 : 8;
     const chatListTopContentInset = embedded || (isLandscape && deviceType === 'phone')
@@ -2037,7 +2037,6 @@ export function SessionViewLoaded({
                 turnElapsed={turnElapsed}
                 reserveUsageRow
                 alwaysShowContextSize={alwaysShowContextSize}
-                zenMode={zenMode}
                 showStatusDetails={showBottomDockDetails}
                 sessionStatusGitBranch={statusBarGitBranch ?? 'main'}
                 sessionStatusGitChanges={statusBarGitChanges}

@@ -1762,8 +1762,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         <View style={styles.actionButtonsContainer}>
             <View style={{ flexDirection: 'column', flex: 1, gap: 2 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    {props.zenMode && <View style={{ flex: 1 }} />}
-                    {!props.zenMode && <View style={styles.actionButtonsLeft}>
+                    <View style={styles.actionButtonsLeft}>
                         {(props.onPickFiles || props.onPickImages) && (
                             <ComposerPlusSheet
                                 hasSelectedImages={(props.selectedImages?.length ?? 0) > 0}
@@ -1822,18 +1821,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             </Pressable>
                         )}
 
-                    </View>}
+                    </View>
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                        {!props.zenMode && (
-                            <ComposerPromptAssistant
-                                hasText={hasText}
-                                getDraftText={getLiveComposerText}
-                                onApplyPrompt={replaceComposerText}
-                                buttonStyle={styles.lmcIconButton}
-                                engine={props.metadata?.flavor ?? props.agentType}
-                            />
-                        )}
+                        <ComposerPromptAssistant
+                            hasText={hasText}
+                            getDraftText={getLiveComposerText}
+                            onApplyPrompt={replaceComposerText}
+                            buttonStyle={styles.lmcIconButton}
+                            engine={props.metadata?.flavor ?? props.agentType}
+                        />
                         <Shaker ref={shakerRef} style={{ flexShrink: 0 }}>
                             <View
                                 {...(Platform.OS === 'web'
@@ -2178,7 +2175,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         styles.actionButtonsContainer,
                         styles.mobileActionButtonsContainer,
                     ]}>
-                        {!props.zenMode && props.onPickImages && (
+                        {props.onPickImages && (
                             <BubblePressable
                     interaction="control"
                                 onPress={props.onPickImages}
@@ -2196,7 +2193,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 />
                             </BubblePressable>
                         )}
-                        {!props.zenMode && clipboardImage.available && (
+                        {clipboardImage.available && (
                             <BubblePressable
                     interaction="control"
                                 onPress={() => { void clipboardImage.paste(); }}
@@ -2217,7 +2214,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             permission mode is the one control here that changes
                             what the agent may do to the machine. Matches the
                             same chip in the Home composer. */}
-                        {!props.zenMode && (permissionSettingsGroups.length > 0 || (!useNativeSettingsMenus && (canOpenSettingsPanel || Boolean(composerSummary)))) && (
+                        {(permissionSettingsGroups.length > 0 || (!useNativeSettingsMenus && (canOpenSettingsPanel || Boolean(composerSummary)))) && (
                             useNativeSettingsMenus ? (
                                 <NativeSettingsMenu
                                     accessibilityLabel={permissionSettingsGroups[0]?.label}
@@ -2259,50 +2256,46 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             )
                         )}
 
-                        {!props.zenMode ? (
-                            <>
-                                {/* Pushes model/effort right, so the effort chip
-                                    sits against the send button and the pair does
-                                    not drift when either label changes width. */}
-                                <View style={{ flex: 1 }} />
-                                {useNativeSettingsMenus && modelSettingsGroup ? (
-                                    <NativeSettingsMenu
-                                        accessibilityLabel={t('agentInput.model.title')}
-                                        groups={[modelSettingsGroup, ...(fastSettingsGroup ? [fastSettingsGroup] : [])]}
-                                        flat={!fastSettingsGroup}
-                                        triggerLabel={modelLabel}
-                                        triggerAlignment="trailing"
-                                        style={styles.mobileModelMenuFrame}
-                                    >
-                                        <View style={styles.mobileModelMenuContent}>
-                                            {renderModelValue()}
-                                        </View>
-                                    </NativeSettingsMenu>
-                                ) : null}
+                        {/* Pushes model/effort right, so the effort chip
+                            sits against the send button and the pair does
+                            not drift when either label changes width. */}
+                        <View style={{ flex: 1 }} />
+                        {useNativeSettingsMenus && modelSettingsGroup ? (
+                            <NativeSettingsMenu
+                                accessibilityLabel={t('agentInput.model.title')}
+                                groups={[modelSettingsGroup, ...(fastSettingsGroup ? [fastSettingsGroup] : [])]}
+                                flat={!fastSettingsGroup}
+                                triggerLabel={modelLabel}
+                                triggerAlignment="trailing"
+                                style={styles.mobileModelMenuFrame}
+                            >
+                                <View style={styles.mobileModelMenuContent}>
+                                    {renderModelValue()}
+                                </View>
+                            </NativeSettingsMenu>
+                        ) : null}
 
-                                {/* The separator lives between the two chips rather
-                                    than inside the effort label, which would wrap
-                                    it onto its own line in a narrow trigger. */}
-                                {effortSettingsGroup && useNativeSettingsMenus && (
-                                    <Text style={styles.mobileModeSeparator}>·</Text>
-                                )}
+                        {/* The separator lives between the two chips rather
+                            than inside the effort label, which would wrap
+                            it onto its own line in a narrow trigger. */}
+                        {effortSettingsGroup && useNativeSettingsMenus && (
+                            <Text style={styles.mobileModeSeparator}>·</Text>
+                        )}
 
-                                {effortSettingsGroup && useNativeSettingsMenus && (
-                                    <NativeSettingsMenu
-                                        accessibilityLabel={t('agentInput.effort.title')}
-                                        groups={[effortSettingsGroup]}
-                                        flat
-                                        triggerLabel={effortLabel ?? t('agentInput.effort.title')}
-                                        triggerAlignment="leading"
-                                        style={styles.mobileEffortMenuFrame}
-                                    >
-                                        <View style={styles.mobileEffortMenuContent}>
-                                            {renderEffortValue()}
-                                        </View>
-                                    </NativeSettingsMenu>
-                                )}
-                            </>
-                        ) : <View style={{ flex: 1 }} />}
+                        {effortSettingsGroup && useNativeSettingsMenus && (
+                            <NativeSettingsMenu
+                                accessibilityLabel={t('agentInput.effort.title')}
+                                groups={[effortSettingsGroup]}
+                                flat
+                                triggerLabel={effortLabel ?? t('agentInput.effort.title')}
+                                triggerAlignment="leading"
+                                style={styles.mobileEffortMenuFrame}
+                            >
+                                <View style={styles.mobileEffortMenuContent}>
+                                    {renderEffortValue()}
+                                </View>
+                            </NativeSettingsMenu>
+                        )}
 
                         {!compactMobileComposer && props.agentType && props.onAgentClick && (
                             <BubblePressable
@@ -2320,15 +2313,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             </BubblePressable>
                         )}
 
-                        {!props.zenMode && (
-                            <ComposerPromptAssistant
-                                hasText={hasText}
-                                getDraftText={getLiveComposerText}
-                                onApplyPrompt={replaceComposerText}
-                                buttonStyle={styles.mobileIconButton}
-                                engine={props.metadata?.flavor ?? props.agentType}
-                            />
-                        )}
+                        <ComposerPromptAssistant
+                            hasText={hasText}
+                            getDraftText={getLiveComposerText}
+                            onApplyPrompt={replaceComposerText}
+                            buttonStyle={styles.mobileIconButton}
+                            engine={props.metadata?.flavor ?? props.agentType}
+                        />
 
                             <Shaker ref={shakerRef}>
                             <View

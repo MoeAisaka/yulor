@@ -8,8 +8,6 @@ import {
     getMouseNavigationDirection,
 } from '@/navigation/browserNavigation';
 import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
-import { storage } from '@/sync/storage';
-import { sync } from '@/sync/sync';
 import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import * as React from 'react';
 import { Platform } from 'react-native';
@@ -37,15 +35,6 @@ function runRouteForward(): boolean {
     return true;
 }
 
-function exitZenMode(): boolean {
-    const state = storage.getState();
-    if (!state.settings.zenMode) {
-        return false;
-    }
-    sync.applySettings({ zenMode: false });
-    return true;
-}
-
 export function useBrowserNavigationShortcuts() {
     const router = useRouter();
     const pathname = usePathname();
@@ -64,9 +53,8 @@ export function useBrowserNavigationShortcuts() {
         syncRoutePathname(routeKey);
     }, [routeKey, syncRoutePathname]);
 
-    const runBack = React.useCallback((options: { exitZen: boolean }) => {
+    const runBack = React.useCallback(() => {
         if (dismissTopModal()) return true;
-        if (options.exitZen && exitZenMode()) return true;
         if (useOverlayNav.getState().back()) return true;
         return runRouteBack(router);
     }, [dismissTopModal, router]);
@@ -80,7 +68,7 @@ export function useBrowserNavigationShortcuts() {
             if (getKeyboardNavigationDirection(event) !== 'back') {
                 return;
             }
-            if (runBack({ exitZen: true })) {
+            if (runBack()) {
                 event.preventDefault();
                 event.stopPropagation();
             }
@@ -93,7 +81,7 @@ export function useBrowserNavigationShortcuts() {
             }
 
             const handled = direction === 'back'
-                ? runBack({ exitZen: false })
+                ? runBack()
                 : runRouteForward();
             if (handled) {
                 mouseNavigationHandledRef.current = true;

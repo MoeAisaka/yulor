@@ -28,7 +28,7 @@ export interface MobileToolboxStateInput {
     browserActive: boolean;
     browserAwaitingHandoff: boolean;
     canShowSidebar: boolean;
-    zenMode: boolean;
+    zenMode?: boolean;
     filesActive: boolean;
 }
 
@@ -60,7 +60,7 @@ export function resolveMobileToolboxDotTone(state: MobileToolboxStateInput): Mob
     if (
         state.inChatSearchOpen
         || (allowWorkbench && (state.previewActive || state.terminalActive || state.browserActive))
-        || (state.canShowSidebar && !state.zenMode && state.filesActive)
+        || (state.canShowSidebar && state.filesActive)
     ) {
         return 'active';
     }
@@ -116,7 +116,7 @@ export function buildMobileToolboxItems(props: MobileHeaderToolboxProps): Mobile
         );
     }
 
-    if (props.canShowSidebar && !props.zenMode) {
+    if (props.canShowSidebar) {
         items.push({
             id: 'files',
             icon: 'folder-outline',

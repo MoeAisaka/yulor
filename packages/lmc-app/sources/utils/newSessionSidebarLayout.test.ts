@@ -26,14 +26,14 @@ describe('getNewSessionSidebarLayout', () => {
         }).showSidebar).toBe(false);
     });
 
-    it('disables the sidebar in zen mode', () => {
+    it('keeps the right sidebar available in focus mode (zenMode only collapses desktop left sidebar)', () => {
         expect(getNewSessionSidebarLayout({
             platform: 'web',
             isMac: false,
             fileDiffsSidebarEnabled: true,
             zenMode: true,
             windowWidth: 1200,
-        }).showSidebar).toBe(false);
+        }).showSidebar).toBe(true);
     });
 
     it('disables the sidebar below the minimum width', () => {
