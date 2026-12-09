@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.49 — 修复个人配置跨版本同步被旧端误重置为默认值的问题并新增服务端防清空保护",
+  "latestTitle": "Yulor 2.2.50 — 账号菜单新增通用外部额度标签扩展（原生支持 Streamable HTTP MCP 与 HTTP JSON 数据源）",
   "entries": [
+    {
+      "title": "Yulor 2.2.50 — 账号菜单新增通用外部额度标签扩展（原生支持 Streamable HTTP MCP 与 HTTP JSON 数据源）",
+      "summary": "2026-12-09 · 新增完全解耦的通用外部额度标签扩展协议：服务端可通过 `YULOR_EXTERNAL_QUOTA_TABS` 环境变量按角色挂载外部 Streamable HTTP MCP 工具（`tools/call` + `structuredContent`）或 HTTP JSON 额度源，账号菜单自动呈现多标签切换、进度条、低余量高亮与手动刷新；未配置或无权限账号保持纯 AI 额度单视图，开源仓库零业务耦合。",
+      "markdown": "- **通用外部额度扩展接口（`externalQuotaRoutes.ts`）**：新增 `GET /v1/lmc/quota/external-tabs` 与 `GET /v1/lmc/quota/external-tabs/:tabId`，支持在部署环境变量中配置外部 `mcp`（JSON-RPC 2.0 `tools/call`，读取标准 `structuredContent`）或 `http` 数据源，严格校验角色权限并透传鉴权令牌、按 Zod Schema 校验返回卡片结构。\n- **账号菜单多标签卡片组件（`ExternalQuotaPanel.tsx` + `useExternalQuotaTabs.ts`）**：当当前账号拥有可用的外部额度扩展标签时，账号菜单自动以平滑切换标签呈现「AI 额度」与各外部额度卡片（支持图标、余量/总量、进度条状态色、左右元信息、过期/陈旧标注、手动刷新与轻量缓存）；未配置时与普通成员视图完全无感。"
+    },
     {
       "title": "Yulor 2.2.49 — 修复个人配置跨版本同步被旧端误重置为默认值的问题并新增服务端防清空保护",
       "summary": "2026-12-09 · 根治旧版本客户端在拉取包含新字段/新枚举值（如 `cron` 定时任务）的云端个人设置时，因整对象校验失败而把语言、会话重命名、项目头像、排序、宽屏与个性化偏好全部回退为默认值并写回服务端覆盖云端配置的问题，同时新增服务端批量清空熔断保护。",

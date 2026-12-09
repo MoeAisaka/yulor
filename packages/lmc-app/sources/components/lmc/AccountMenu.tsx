@@ -13,7 +13,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { openLmcSettings, type LmcSettingsSection } from './settings/LmcSettingsDialog';
 import { t } from '@/text';
-import { AccountQuotaCards } from './AccountQuotaCards';
+import { ExternalQuotaPanel } from './ExternalQuotaPanel';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useProfile } from '@/sync/storage';
@@ -82,7 +82,7 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
 
 const AccountMenuQuotaSection = React.memo(function AccountMenuQuotaSection() {
     const quota = useAccountQuota({ enabled: true });
-    return <AccountQuotaCards {...quota} onRefresh={quota.refresh} />;
+    return <ExternalQuotaPanel {...quota} onRefresh={quota.refresh} />;
 });
 
 /**

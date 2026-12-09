@@ -28,6 +28,7 @@ import { attachmentRoutes } from "./routes/attachmentRoutes";
 import { fileAssetRoutes } from "./routes/fileAssetRoutes";
 import { fileShareRoutes } from "./routes/fileShareRoutes";
 import { projectRoutes } from "./routes/projectRoutes";
+import { externalQuotaRoutes } from "./routes/externalQuotaRoutes";
 import { isLocalStorage, getLocalFilesDir, readLocalFile } from "@/storage/files";
 import * as path from "path";
 import * as fs from "fs";
@@ -141,6 +142,7 @@ export async function startApi(opts: StartApiOptions = {}) {
     fileAssetRoutes(typed);
     fileShareRoutes(typed);
     projectRoutes(typed);
+    externalQuotaRoutes(typed);
 
     // Static webapp (self-host mode)
     if (opts.staticDir) {

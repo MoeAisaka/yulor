@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.49 — Prevent Cross-Version Settings Wipe with Field-Level Parsing & Server-Side Bulk-Wipe Guard",
+  "latestTitle": "Yulor 2.2.50 — Generic External Quota Tabs in Account Menu (Streamable HTTP MCP & HTTP JSON Providers)",
   "entries": [
+    {
+      "title": "Yulor 2.2.50 — Generic External Quota Tabs in Account Menu (Streamable HTTP MCP & HTTP JSON Providers)",
+      "summary": "2026-12-09 · Added a fully decoupled, operator-configurable External Quota Tabs extension for the Account Menu: servers can attach role-scoped Streamable HTTP MCP tools (`tools/call` returning `structuredContent`) or HTTP JSON quota feeds via `YULOR_EXTERNAL_QUOTA_TABS`, rendering tabbed quota cards with progress bars, low-quota highlights, and manual refresh while keeping unconfigured deployments and regular members on the clean AI Quota view.",
+      "markdown": "- **Generic External Quota Provider Proxy (`externalQuotaRoutes.ts`)**: Added `GET /v1/lmc/quota/external-tabs` and `GET /v1/lmc/quota/external-tabs/:tabId`, reading `YULOR_EXTERNAL_QUOTA_TABS` to query external `mcp` (JSON-RPC 2.0 `tools/call` with standard `structuredContent`) or `http` endpoints with strict role gating, optional Bearer forwarding, and Zod payload validation.\n- **Tabbed Account Menu Widget (`ExternalQuotaPanel.tsx` + `useExternalQuotaTabs.ts`)**: Automatically switches the Account Menu quota section to a segmented tab view (`AI Quota` + authorized external tabs) with progress bars, warning/stale tones, metadata rows, manual refresh, and lightweight session caching; renders AI Quota directly when no external tabs are configured or authorized."
+    },
     {
       "title": "Yulor 2.2.49 — Prevent Cross-Version Settings Wipe with Field-Level Parsing & Server-Side Bulk-Wipe Guard",
       "summary": "2026-12-09 · Fixed a cross-version sync bug where an older unrefreshed client encountering a newer settings enum value (such as `cron` scheduled routines) failed whole-object Zod parsing, reset all known preferences (UI language, custom session renames, project avatars, sort order, wide mode, and appearance) to defaults, and overwrote cloud settings; added a server-side bulk-wipe guard to reject stale-client overwrites.",
