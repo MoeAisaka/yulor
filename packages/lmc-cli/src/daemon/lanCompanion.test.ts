@@ -517,14 +517,22 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(Buffer.from(b64, 'base64').toString('utf16le')).toBe('& (Join-Path $env:USERPROFILE ".yulor-companion\\install.ps1")');
     });
 
-    it('uses UTF-16LE -EncodedCommand (runWinPowerShell) and single-quoted C# MemberDefinition in Windows desktop/clipboard handlers', () => {
+    it('uses UTF-16LE -EncodedCommand (runWinPowerShell), Win32 SendInput C# here-string, and macOS CoreGraphics JXA for complete human desktop interaction', () => {
         const script = buildYulorCompanionScript();
-        expect(script).toContain('function runWinPowerShell(ps, options = {})');
+        expect(script).toContain('async function runWinPowerShell(ps, options = {})');
         expect(script).toContain("'-EncodedCommand', encoded");
-        expect(script).toContain("Add-Type -MemberDefinition '[DllImport(\\\"user32.dll\\\")]");
+        expect(script).toContain("'-ExecutionPolicy', 'Bypass', '-File', tmpPs1");
+        expect(script).toContain("Add-Type -MemberDefinition '[StructLayout(LayoutKind.Sequential)]");
         expect(script).not.toContain('Add-Type -MemberDefinition "[DllImport(');
         expect(script).toContain('await runWinPowerShell(ps, { timeout: 15_000 })');
-        expect(script).toContain('await runWinPowerShell(dpiPreamble');
+        expect(script).toContain('await runWinPowerShell(ps, { timeout: 45_000');
+        expect(script).toContain('SendInput(uint nInputs, INPUT[] pInputs, int cbSize)');
+        expect(script).toContain('0x1000u'); // MOUSEEVENTF_HWHEEL horizontal scroll
+        expect(script).toContain('0x0004u'); // KEYEVENTF_UNICODE literal Unicode typing
+        expect(script).toContain('CGEventCreateScrollWheelEvent2');
+        expect(script).toContain('CGEventKeyboardSetUnicodeString');
+        expect(script).toContain('kCGMouseEventClickState');
+        expect(script).toContain('function runLinuxDesktopSteps(steps)');
     });
 
     it('enforces member-controlled v1.2.0 security policy, high-risk command guard, self-tamper block, allowedRoots, local audit log, and policy.lock', async () => {
@@ -771,5 +779,186 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         const lockedBody = await lockedUpd.json() as any;
         expect(lockedBody.policyLocked).toBe(true);
         unlinkSync(lockFile);
+    }, 25_000);
+
+    it('exposes complete v1.3.0 desktop human-interaction actions, validates parameters, runs non-destructive live desktop RPCs, and redacts typed text in audit logs', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-desktop-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const userSshDir = join(root, 'user-ssh');
+        const workspaceDir = join(root, 'host-workspace');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(userSshDir, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                alias: 'desktop-pc',
+                port,
+                bindHost: '127.0.0.1',
+                authToken,
+                allowedHosts: ['127.0.0.1', '::1'],
+            }),
+            'utf8',
+        );
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start in time')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+            proc.stderr?.on('data', (chunk) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion stderr: ${String(chunk)}`));
+            });
+            proc.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion exited early (${code})`));
+            });
+        });
+
+        writeSharedLanDevices(join(userSshDir, 'lan-devices.json'), [
+            {
+                alias: 'desktop-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'tester',
+                os: process.platform === 'win32' ? 'windows' : 'macos',
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: YULOR_COMPANION_VERSION,
+                    port,
+                    authToken,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ]);
+
+        // 1. /health reports v1.3.0 and full desktopActions catalog
+        const health = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'desktop-pc',
+            action: 'health',
+        });
+        expect(health.ok).toBe(true);
+        expect(health.data?.version).toBe(YULOR_COMPANION_VERSION);
+        const actions = (health.data?.desktopActions ?? []) as string[];
+        for (const required of [
+            'click', 'double_click', 'triple_click', 'right_click', 'middle_click',
+            'move', 'hover', 'mouse_down', 'mouse_up', 'drag', 'scroll',
+            'type', 'key', 'hotkey', 'key_down', 'key_up',
+            'focus_window', 'window_manage', 'cursor_pos', 'wait', 'sequence',
+        ]) {
+            expect(actions).toContain(required);
+        }
+
+        // 2. Non-destructive live desktop RPCs (windows list + cursor_pos + wait + sequence)
+        if (process.platform === 'darwin' || process.platform === 'win32') {
+            const wins = await invokeLanCompanionAction({
+                userSshDir,
+                workspaceRoot: workspaceDir,
+                alias: 'desktop-pc',
+                action: 'desktop_windows',
+            });
+            expect(wins.ok).toBe(true);
+            expect(Array.isArray(wins.data?.windows)).toBe(true);
+
+            const seq = await invokeLanCompanionAction({
+                userSshDir,
+                workspaceRoot: workspaceDir,
+                alias: 'desktop-pc',
+                action: 'desktop_action',
+                params: {
+                    kind: 'sequence',
+                    steps: [
+                        { kind: 'cursor_pos' },
+                        { kind: 'wait', ms: 30 },
+                        { kind: 'cursor_pos' },
+                    ],
+                },
+            });
+            expect(seq.ok).toBe(true);
+            expect(seq.data?.kind).toBe('sequence');
+            expect(seq.data?.count).toBe(3);
+            const stepResults = (seq.data?.results ?? []) as any[];
+            expect(typeof stepResults[0]?.x).toBe('number');
+            expect(typeof stepResults[0]?.y).toBe('number');
+            expect(stepResults[1]?.ms).toBe(30);
+        }
+
+        // 3. Input validation guards
+        const badScroll = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'desktop-pc',
+            action: 'desktop_action',
+            params: { kind: 'scroll', deltaY: 0, deltaX: 0 },
+        });
+        expect(badScroll.ok).toBe(false);
+        expect(badScroll.error).toContain('zero scroll');
+
+        const badDrag = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'desktop-pc',
+            action: 'desktop_action',
+            params: { kind: 'drag', x: 100, y: 100 },
+        });
+        expect(badDrag.ok).toBe(false);
+        expect(badDrag.error).toContain('drag requires');
+
+        const badKind = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'desktop-pc',
+            action: 'desktop_action',
+            params: { kind: 'teleport_screen' },
+        });
+        expect(badKind.ok).toBe(false);
+        expect(badKind.error).toContain('Unsupported desktop action kind');
+
+        // 4. Policy allowDesktop=false blocks desktop_action & audit redacts typed text
+        const headers = { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' };
+        await fetch(`http://127.0.0.1:${port}/rpc/policy/update`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ policy: { allowDesktop: false } }),
+        });
+        const blockedType = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'desktop-pc',
+            action: 'desktop_action',
+            params: { kind: 'type', text: 'SUPER_SECRET_PASSWORD_12345' },
+        });
+        expect(blockedType.ok).toBe(false);
+
+        const auditRes = await fetch(`http://127.0.0.1:${port}/rpc/audit/recent`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ limit: 20 }),
+        });
+        const auditBody = await auditRes.json() as any;
+        const typeEntry = (auditBody.entries ?? []).find((e: any) => e.endpoint === '/rpc/desktop/action' && String(e.summary).startsWith('type('));
+        expect(typeEntry).toBeTruthy();
+        expect(typeEntry.summary).toBe('type(len=27)');
+        expect(JSON.stringify(auditBody)).not.toContain('SUPER_SECRET_PASSWORD_12345');
     }, 25_000);
 });

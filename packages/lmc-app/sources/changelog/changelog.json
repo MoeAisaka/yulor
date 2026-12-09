@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.60 — 桌面侧栏收起/展开按钮双态常驻 & 专注模式收口为仅折叠左侧栏",
+  "latestTitle": "Yulor 2.2.61 — Yulor Companion v1.3.0 补齐跨平台完整人工桌面操作（平滑上下/左右滑动、拖拽、全键位快捷键、Unicode 输入与窗口管理，Agent 1.2.233）",
   "entries": [
+    {
+      "title": "Yulor 2.2.61 — Yulor Companion v1.3.0 补齐跨平台完整人工桌面操作（平滑上下/左右滑动、拖拽、全键位快捷键、Unicode 输入与窗口管理，Agent 1.2.233）",
+      "summary": "2026-12-09 · 全面升级局域网 SSH 增强组件至 `Yulor Companion v1.3.0`（Agent `1.2.233`）：在 Windows（Win32 `SendInput`）、macOS（原生 `CoreGraphics` JXA）与 Linux（`xdotool`）补齐完整人工鼠标/键盘/窗口模拟能力，彻底消除原先缺失的滑动、拖拽、macOS 鼠标/快捷键及 Windows `SendKeys` 中文与特殊字符缺陷。",
+      "markdown": "- **完整跨平台人工桌面操控（`Yulor Companion v1.3.0`）**：\n  - **平滑上下/左右滑动（`scroll`）**：统一支持直观的 `direction`（`up`/`down`/`left`/`right`）+ `amount` 与原始 `deltaY`/`deltaX`，自动分段平滑滚动（`steps` + `delayMs`），补齐 Windows 水平滚轮（`MOUSEEVENTF_HWHEEL`）、macOS 双轴 `CGEventCreateScrollWheelEvent2` 与 Linux 滚轮，并支持带修饰键滚动缩放（如 `Ctrl/Cmd + Scroll`）；\n  - **完整鼠标动作与平滑拖拽（`drag` / `click` / `double_click` / `triple_click` / `right_click` / `middle_click` / `move` / `hover` / `mouse_down` / `mouse_up` / `cursor_pos`）**：补齐平滑路径拖拽（滚动条、滑块、文字框选、拖放）、按住/松开、中键/三击、修饰键点击与指针坐标查询；\n  - **硬件级快捷键与无损 Unicode / 中文输入（`key` / `hotkey` / `key_down` / `key_up` / `type`）**：Windows 彻底替换脆弱的 WinForms `SendKeys`，改用 Win32 `SendInput` 虚拟键码 + `KEYEVENTF_UNICODE`（完整支持 `Ctrl/Alt/Shift/Win`、方向键、`PgUp/PgDn/Home/End/F1-F12`、连按 `repeat`、`+^%~(){}` 特殊符号与中文输入，支持 `clearFirst`/`submit`/保剪贴板自动粘贴）；macOS 补齐 `CoreGraphics` 全键位快捷键、Unicode 输入与无障碍权限状态提示；\n  - **窗口几何信息、窗口管理、区域截图与原子动作序列（`desktop_windows` / `desktop_screenshot` / `window_manage` / `wait` / `sequence`）**：支持获取窗口坐标/焦点/最小化状态、最小化/最大化/恢复/关闭/移动/调整窗口大小、区域或指定窗口截图、修正 macOS Retina 逻辑坐标 1:1 映射，并支持在单次 RPC 内连续执行最多 40 步人工动作序列；审计日志自动脱敏输入正文（仅记 `type(len=N)`）。\n- **版本检测同步升级至 `v1.3.0`（`LanSshGuideDialog.tsx` + `sharedUserEnv.ts`）**：旧版增强组件电脑将在「设置 → 设备 → 连接个人电脑」自动显示「有新版 v1.3.0」引导一键更新。"
+    },
     {
       "title": "Yulor 2.2.60 — 桌面侧栏收起/展开按钮双态常驻 & 专注模式收口为仅折叠左侧栏",
       "summary": "2026-12-09 · 保持桌面左侧栏默认展开，同时在侧栏标题栏与收起后的顶部悬浮栏双态常驻一键收起/展开按钮；并将「专注模式」行为严格收口为仅折叠桌面左侧栏，不再隐藏输入框工具栏（上传/模型与思考层级选择/提示词助手）或禁用右侧分屏与文件栏。",

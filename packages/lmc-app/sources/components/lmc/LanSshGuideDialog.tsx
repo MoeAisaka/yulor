@@ -72,7 +72,7 @@ interface LanSshDraftRow {
 }
 
 const MAX_DRAFT_ROWS = 10;
-const LATEST_COMPANION_VERSION = '1.2.0';
+const LATEST_COMPANION_VERSION = '1.3.0';
 
 function compareSemver(a: string, b: string): number {
     const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
