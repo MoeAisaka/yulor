@@ -84,7 +84,7 @@ vi.mock('@/app/events/eventRouter', () => ({
 }));
 vi.mock('@/utils/log', () => ({ log: vi.fn() }));
 
-import { registerAdminOpsRoutes } from './adminOpsRoutes';
+import { registerAdminOpsRoutes, resolveAdminSessionTitle } from './adminOpsRoutes';
 
 function buildApp(auth: { userId: string; runtimeScope?: { sessionId: string; machineId: string } }) {
     const app = Fastify();
@@ -278,5 +278,25 @@ describe('Admin Ops Control Plane Routes', () => {
         expect(mocks.clearSessionUpdates).toHaveBeenCalledWith('s-member-idle');
         expect(mocks.emitEphemeral).toHaveBeenCalled();
         expect(mocks.auditCreate).toHaveBeenCalled();
+    });
+
+    it('resolves admin session title prioritizing owner metadata.customName over summary.text and name', () => {
+        expect(resolveAdminSessionTitle({
+            customName: '成员自定义名',
+            summary: { text: 'AI 自动标题' },
+            name: '初始名',
+        })).toEqual({ title: '成员自定义名', isCustomTitle: true });
+
+        expect(resolveAdminSessionTitle({
+            customName: '   ',
+            summary: { text: 'AI 自动标题' },
+            name: '初始名',
+        })).toEqual({ title: 'AI 自动标题', isCustomTitle: false });
+
+        expect(resolveAdminSessionTitle({
+            name: '初始名',
+        })).toEqual({ title: '初始名', isCustomTitle: false });
+
+        expect(resolveAdminSessionTitle(null)).toEqual({ title: null, isCustomTitle: false });
     });
 });

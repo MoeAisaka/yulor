@@ -9,6 +9,15 @@ it('keeps the user name ahead of changing CLI summaries and falls back to metada
     expect(getSessionName({ ...session, metadata: { ...session.metadata!, summary: { text: 'CLI title 2', updatedAt: 1 } } })).toBe('长期项目');
     expect(getSessionName({ ...session, customName: null })).toBe('CLI title 1');
     expect(getSessionName({ ...session, customName: null, metadata: { path: '', host: '', name: '共享设备新建会话' } as Session['metadata'] })).toBe('共享设备新建会话');
+    // Admin viewing a member's shared session sees metadata.customName even if CLI summary changed later,
+    // while an admin's own local remark (session.customName) still wins locally.
+    const memberRenamed = {
+        id: 'm1',
+        customName: null,
+        metadata: { path: '', host: '', customName: '成员自定义名', summary: { text: 'AI 后续自动标题', updatedAt: 2 }, name: '初始名' },
+    } as unknown as Session;
+    expect(getSessionName(memberRenamed)).toBe('成员自定义名');
+    expect(getSessionName({ ...memberRenamed, customName: '管理员本地备注' })).toBe('管理员本地备注');
 });
 it('parses pre-claim shared-device session metadata before path and host are populated', () => {
     const parsed = MetadataSchema.parse({

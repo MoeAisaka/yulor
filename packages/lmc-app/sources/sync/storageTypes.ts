@@ -445,6 +445,8 @@ export const MetadataSchema = z.object({
         updatedAt: z.number(),
     }).passthrough().optional(),
     transferredFromAccountId: z.string().optional(),
+    /** Canonical owner-authored custom session name, synced to admins & collaborators viewing shared sessions. */
+    customName: z.string().max(200).nullable().optional(),
     // Passthrough so read-modify-write metadata updates from this app never
     // drop fields written by newer CLI or app versions.
 }).passthrough().transform((metadata) => {

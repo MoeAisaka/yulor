@@ -22,6 +22,8 @@ export interface AdminMachineSessionItem {
     username: string | null;
     adminNote: string | null;
     role: string;
+    title: string | null;
+    isCustomTitle: boolean;
     isOwnerSession: boolean;
     isSelf: boolean;
     engine: string | null;
@@ -58,6 +60,18 @@ function normalizeEngine(meta: Record<string, unknown> | null, fallback?: string
         ? meta.flavor.trim()
         : (typeof fallback === 'string' && fallback.trim() ? fallback.trim() : null);
     return raw;
+}
+
+export function resolveAdminSessionTitle(meta: Record<string, unknown> | null): { title: string | null; isCustomTitle: boolean } {
+    if (!meta) return { title: null, isCustomTitle: false };
+    const customName = typeof meta.customName === 'string' ? meta.customName.trim() : '';
+    if (customName) return { title: customName.slice(0, 200), isCustomTitle: true };
+    const summaryObj = meta.summary && typeof meta.summary === 'object' ? (meta.summary as Record<string, unknown>) : null;
+    const summaryText = typeof summaryObj?.text === 'string' ? summaryObj.text.trim() : '';
+    if (summaryText) return { title: summaryText.slice(0, 200), isCustomTitle: false };
+    const metaName = typeof meta.name === 'string' ? meta.name.trim() : '';
+    if (metaName) return { title: metaName.slice(0, 200), isCustomTitle: false };
+    return { title: null, isCustomTitle: false };
 }
 
 async function requireActiveAdmin(request: { userId: string; runtimeScope?: unknown }) {
@@ -222,12 +236,15 @@ export async function loadAdminMachineSessionsSnapshot(
         const rssBytes = live.rssBytes > 0 ? live.rssBytes : (daemonSessionRss[c.id] ?? 0);
         const stale = Boolean(machineVersion && version && version !== machineVersion);
         const acct = accountById.get(c.accountId);
+        const { title, isCustomTitle } = resolveAdminSessionTitle(meta);
         sessions.push({
             sessionId: c.id,
             accountId: c.accountId,
             username: acct?.username ?? null,
             adminNote: policyMap[c.accountId]?.adminNote ?? null,
             role: acct?.role ?? 'member',
+            title,
+            isCustomTitle,
             isOwnerSession: !isShared,
             isSelf: c.accountId === actorUserId,
             engine,

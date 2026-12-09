@@ -7,6 +7,8 @@ export interface AdminMachineSessionItem {
     username: string | null;
     adminNote: string | null;
     role: string;
+    title?: string | null;
+    isCustomTitle?: boolean;
     isOwnerSession: boolean;
     isSelf: boolean;
     engine: string | null;

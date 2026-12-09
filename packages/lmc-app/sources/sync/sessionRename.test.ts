@@ -9,11 +9,17 @@ vi.mock('@/modal', () => ({ Modal: { prompt, alert } }));
 vi.mock('./sync', () => ({ sync: { applySettings } }));
 vi.mock('./ops', () => ({ sessionRenameMetadata }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
-import { promptSessionRename } from './sessionRename';
+import {
+    promptSessionRename,
+    resetOwnedSessionNameBackfillStateForTesting,
+    resetSessionCustomName,
+    syncOwnedSessionNameOverrides,
+} from './sessionRename';
 import type { Session } from './storageTypes';
 const session = { id: 's', customName: '手动名称', metadata: { summary: { text: 'CLI title' } } } as Session;
 beforeEach(() => {
     vi.clearAllMocks();
+    resetOwnedSessionNameBackfillStateForTesting();
     sessionRenameMetadata.mockResolvedValue(undefined);
 });
 it('prefills the manual name, saves account override, and syncs metadata for owned sessions', async () => {
@@ -42,4 +48,44 @@ it.each([null, '', ' ', '字'.repeat(201)])('does not change a saved name on can
     expect(applySettings).not.toHaveBeenCalled();
     expect(sessionRenameMetadata).not.toHaveBeenCalled();
     if (value !== null) expect(alert).toHaveBeenCalled();
+});
+it('clears metadata.customName when resetting owned session name, while keeping shared reset local-only', async () => {
+    await resetSessionCustomName(session);
+    expect(applySettings).toHaveBeenCalledWith({ sessionNameOverrides: { s: null } });
+    expect(sessionRenameMetadata).toHaveBeenCalledWith('s', null);
+
+    vi.clearAllMocks();
+    const sharedSession = { ...session, id: 's-shared', shared: { ownerAccountId: 'm1', actions: ['read'] } } as unknown as Session;
+    await resetSessionCustomName(sharedSession);
+    expect(applySettings).toHaveBeenCalledWith({ sessionNameOverrides: { 's-shared': null } });
+    expect(sessionRenameMetadata).not.toHaveBeenCalled();
+});
+it('backfills legacy owned sessionNameOverrides into metadata once without touching inbound shared sessions', async () => {
+    const ownedLegacy = { id: 's-old', metadata: { summary: { text: 'AI title' } } } as Session;
+    const ownedAlreadySynced = { id: 's-synced', metadata: { customName: '已同步名', summary: { text: 'AI title' } } } as Session;
+    const ownedCleared = { id: 's-clear', metadata: { customName: '待清除名' } } as Session;
+    const sharedInbound = { id: 's-in', shared: { ownerAccountId: 'm1', actions: ['read'] }, metadata: { summary: { text: 'member' } } } as unknown as Session;
+    const sessions = {
+        's-old': ownedLegacy,
+        's-synced': ownedAlreadySynced,
+        's-clear': ownedCleared,
+        's-in': sharedInbound,
+    };
+    const overrides = {
+        's-old': '历史自定义名',
+        's-synced': '已同步名',
+        's-clear': null,
+        's-in': '管理员本地备注',
+    };
+    const first = await syncOwnedSessionNameOverrides(sessions, overrides);
+    expect(first).toBe(2);
+    expect(sessionRenameMetadata).toHaveBeenCalledTimes(2);
+    expect(sessionRenameMetadata).toHaveBeenCalledWith('s-old', '历史自定义名');
+    expect(sessionRenameMetadata).toHaveBeenCalledWith('s-clear', null);
+
+    // Second pass with identical state is a no-op (deduped).
+    sessionRenameMetadata.mockClear();
+    const second = await syncOwnedSessionNameOverrides(sessions, overrides);
+    expect(second).toBe(0);
+    expect(sessionRenameMetadata).not.toHaveBeenCalled();
 });

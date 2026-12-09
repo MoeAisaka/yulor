@@ -9,6 +9,7 @@ import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
 import { lmcColors } from './lmcColors';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
+import { storage } from '@/sync/storage';
 import {
     adminArchiveSingleSession,
     adminRefreshMachineStaleSessions,
@@ -263,6 +264,10 @@ export const AdminMachineSessionsDialog = React.memo(function AdminMachineSessio
 
                             {group.sessions.map((item) => {
                                 const working = Boolean(busyIds[item.sessionId]);
+                                const localSession = storage.getState().sessions[item.sessionId];
+                                const localCustomTitle = localSession?.customName?.trim() || null;
+                                const displayTitle = localCustomTitle || item.title?.trim() || null;
+                                const showCustomBadge = Boolean(localCustomTitle || item.isCustomTitle);
                                 return (
                                     <View
                                         key={item.sessionId}
@@ -280,8 +285,20 @@ export const AdminMachineSessionsDialog = React.memo(function AdminMachineSessio
                                         }}
                                     >
                                         <View style={{ flex: 1, minWidth: 200, gap: 3 }}>
+                                            {displayTitle ? (
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                        {displayTitle}
+                                                    </Text>
+                                                    {showCustomBadge && (
+                                                        <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5, backgroundColor: `${colors.brand}16` }}>
+                                                            <Text style={{ fontSize: 10, color: colors.brand, ...Typography.default('semiBold') }}>自定义</Text>
+                                                        </View>
+                                                    )}
+                                                </View>
+                                            ) : null}
                                             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                                <Text style={{ ...Typography.mono(), fontSize: 12, color: theme.colors.text }}>
+                                                <Text style={{ ...Typography.mono(), fontSize: 11.5, color: displayTitle ? theme.colors.textSecondary : theme.colors.text }}>
                                                     {item.sessionId.slice(0, 14)}…
                                                 </Text>
                                                 <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6, backgroundColor: colors.subtle }}>

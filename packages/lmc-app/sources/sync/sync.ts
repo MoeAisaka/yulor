@@ -1151,6 +1151,19 @@ class Sync {
             ? applySettings(serverSettings, this.pendingSettings)
             : serverSettings;
         storage.getState().applySettings(merged, version);
+        this.scheduleOwnedSessionNameBackfill();
+    }
+
+    private scheduleOwnedSessionNameBackfill = () => {
+        const state = storage.getState();
+        const overrides = state.settings?.sessionNameOverrides;
+        if (!overrides || Object.keys(overrides).length === 0) return;
+        void import('./sessionRename')
+            .then(({ syncOwnedSessionNameOverrides }) => {
+                const latest = storage.getState();
+                return syncOwnedSessionNameOverrides(latest.sessions, latest.settings?.sessionNameOverrides);
+            })
+            .catch(() => {});
     }
 
     applySettings = (delta: Partial<Settings>) => {
@@ -1516,6 +1529,7 @@ class Sync {
             thinking: s.active ? (current[s.id]?.thinking ?? false) : false,
             thinkingAt: s.active ? (current[s.id]?.thinkingAt ?? 0) : 0,
         })));
+        this.scheduleOwnedSessionNameBackfill();
         log.log(`📥 fetchSessions completed - processed ${decryptedSessions.length} sessions`);
 
     }

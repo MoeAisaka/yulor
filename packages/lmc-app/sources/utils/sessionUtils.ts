@@ -95,7 +95,10 @@ export function useSessionStatus(session: Session): SessionStatus {
  * Returns the last segment of the path, or 'unknown' if no path is available.
  */
 export function getSessionName(session: Session): string {
-    if (session.customName?.trim()) return session.customName;
+    if (session.customName?.trim()) return session.customName.trim();
+    if (session.metadata?.customName?.trim()) {
+        return session.metadata.customName.trim();
+    }
     if (session.metadata?.summary?.text?.trim()) {
         return session.metadata.summary.text;
     }

@@ -8,7 +8,7 @@ import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { checkSessionAuthentication } from '@/sync/engineAuthentication';
 import { formatSessionRefreshNotice, refreshSessionCli } from '@/sync/sessionConfiguration';
 import { refreshProgress } from '@/sync/sessionRefreshProgress';
-import { promptSessionRename } from '@/sync/sessionRename';
+import { promptSessionRename, resetSessionCustomName } from '@/sync/sessionRename';
 import { UnsupportedCodexEffortError } from '@/components/modelModeOptions';
 import * as React from 'react';
 import { Platform } from 'react-native';
@@ -211,8 +211,8 @@ export function useSessionQuickActions(
         void promptSessionRename(session);
     }, [session]);
     const resetSessionName = React.useCallback(() => {
-        sync.applySettings({ sessionNameOverrides: { [session.id]: null } });
-    }, [session.id]);
+        void resetSessionCustomName(session);
+    }, [session]);
 
     const copySessionMetadata = React.useCallback(() => {
         void (async () => {

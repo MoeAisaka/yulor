@@ -1041,11 +1041,20 @@ export async function sessionSetAgentMail(sessionId: string, enabled: boolean): 
     await sessionUpdateMetadata(sessionId, (metadata) => ({ ...metadata, agentMail: enabled }));
 }
 
-export async function sessionRenameMetadata(sessionId: string, name: string): Promise<void> {
+export async function sessionRenameMetadata(sessionId: string, name: string | null): Promise<void> {
+    if (name === null) {
+        await sessionUpdateMetadata(sessionId, (metadata) => {
+            const next = { ...metadata };
+            delete next.customName;
+            return next;
+        });
+        return;
+    }
     const trimmed = name.trim();
     if (!trimmed) return;
     await sessionUpdateMetadata(sessionId, (metadata) => ({
         ...metadata,
+        customName: trimmed,
         name: trimmed,
         summary: {
             ...(metadata.summary && typeof metadata.summary === 'object' ? (metadata.summary as Record<string, unknown>) : {}),
