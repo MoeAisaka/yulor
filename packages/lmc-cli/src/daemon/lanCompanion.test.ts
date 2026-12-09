@@ -522,7 +522,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(script).toContain('async function runWinPowerShell(ps, options = {})');
         expect(script).toContain("'-EncodedCommand', encoded");
         expect(script).toContain("'-ExecutionPolicy', 'Bypass', '-File', tmpPs1");
-        expect(script).toContain("Add-Type -MemberDefinition '[StructLayout(LayoutKind.Sequential)]");
+        expect(script).toContain('public class YulorCap');
         expect(script).not.toContain('Add-Type -MemberDefinition "[DllImport(');
         expect(script).toContain('await runWinPowerShell(ps, { timeout: 15_000 })');
         expect(script).toContain('await runWinPowerShell(ps, { timeout: 45_000');
@@ -532,7 +532,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(script).toContain('CGEventCreateScrollWheelEvent2');
         expect(script).toContain('CGEventKeyboardSetUnicodeString');
         expect(script).toContain('kCGMouseEventClickState');
-        expect(script).toContain('function runLinuxDesktopSteps(steps, allowClipboard)');
+        expect(script).toContain('function runLinuxDesktopSteps(steps, allowClipboard, opts = {})');
         expect(script).toContain('function runLinuxWaylandSteps(steps, linuxEnv, allowClipboard)');
         expect(script).toContain('function detectLinuxDesktopTools()');
         expect(script).toContain('function parseImageDimensions(buf)');
@@ -970,5 +970,178 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(typeEntry).toBeTruthy();
         expect(typeEntry.summary).toBe('type(len=27)');
         expect(JSON.stringify(auditBody)).not.toContain('SUPER_SECRET_PASSWORD_12345');
+    }, 25_000);
+
+    it('exposes v1.4.0 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
+        expect(YULOR_COMPANION_VERSION).toBe('1.4.0');
+        const generated = buildYulorCompanionScript();
+        // Verify cross-platform non-intrusive primitives exist in generated script
+        expect(generated).toContain('PrintWindow');
+        expect(generated).toContain('UIAutomationClient');
+        expect(generated).toContain('GetLastInputInfo');
+        expect(generated).toContain('CGEventSourceSecondsSinceLastEventType');
+        expect(generated).toContain('screencapture');
+        expect(generated).toContain('AXPress');
+        expect(generated).toContain('pyatspi');
+        expect(generated).toContain('xprintidle');
+        expect(generated).toContain('/rpc/desktop/ui_inspect');
+        expect(generated).toContain('/rpc/desktop/ui_action');
+        expect(generated).toContain('/rpc/browser/action');
+
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-v140-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const userSshDir = join(root, 'user-ssh');
+        const workspaceDir = join(root, 'host-workspace');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(userSshDir, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, generated, 'utf8');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                alias: 'bg-pc',
+                port,
+                bindHost: '127.0.0.1',
+                authToken,
+                allowedHosts: ['127.0.0.1', '::1'],
+            }),
+            'utf8',
+        );
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start in time')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+            proc.stderr?.on('data', (chunk) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion stderr: ${String(chunk)}`));
+            });
+            proc.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion exited early (${code})`));
+            });
+        });
+
+        writeSharedLanDevices(join(userSshDir, 'lan-devices.json'), [
+            {
+                alias: 'bg-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'tester',
+                os: process.platform === 'win32' ? 'windows' : (process.platform === 'darwin' ? 'macos' : 'linux'),
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: YULOR_COMPANION_VERSION,
+                    port,
+                    authToken,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ]);
+
+        // 1. /health exposes v1.4.0 nonIntrusive metadata and new capabilities
+        const health = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'bg-pc',
+            action: 'health',
+        });
+        expect(health.ok).toBe(true);
+        expect(health.data?.version).toBe('1.4.0');
+        expect((health.data?.capabilities as string[])).toContain('browser_action');
+        expect((health.data?.nonIntrusive as any)?.browserCdpControl).toBe(true);
+        if (health.data?.desktopAvailable) {
+            expect((health.data?.capabilities as string[])).toContain('desktop_ui_inspect');
+            expect((health.data?.capabilities as string[])).toContain('desktop_ui_action');
+            expect((health.data?.nonIntrusive as any)?.backgroundScreenshot).toBe(true);
+            expect((health.data?.nonIntrusive as any)?.humanIdleGate).toBe(true);
+            expect((health.data?.nonIntrusive as any)?.cursorRestoration).toBe(true);
+        }
+
+        // 2. Parameter validation & graceful errors without moving cursor or focusing windows
+        const badUiOp = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'bg-pc',
+            action: 'desktop_ui_action',
+            params: { op: 'fly_to_moon' },
+        });
+        expect(badUiOp.ok).toBe(false);
+        expect(badUiOp.error).toContain('Unsupported desktop_ui_action op');
+
+        const badBrowserOp = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'bg-pc',
+            action: 'browser_action',
+            params: { op: 'hack_browser' },
+        });
+        expect(badBrowserOp.ok).toBe(false);
+        expect(badBrowserOp.error).toContain('Unsupported browser_action op');
+
+        const badNewTabScheme = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'bg-pc',
+            action: 'browser_action',
+            params: { op: 'new_tab', url: 'file:///etc/passwd' },
+        });
+        expect(badNewTabScheme.ok).toBe(false);
+        expect(badNewTabScheme.error).toContain('http://');
+
+        // 3. Policy gating & audit redaction for browser_action and desktop_ui_action
+        const headers = { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' };
+        await fetch(`http://127.0.0.1:${port}/rpc/policy/update`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ policy: { allowDesktop: false, allowBrowser: false } }),
+        });
+
+        const blockedUi = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'bg-pc',
+            action: 'desktop_ui_action',
+            params: { op: 'set_value', text: 'TOP_SECRET_UIA_VALUE_999' },
+        });
+        expect(blockedUi.ok).toBe(false);
+
+        const blockedBrowser = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'bg-pc',
+            action: 'browser_action',
+            params: { op: 'fill', selector: '#pwd', text: 'TOP_SECRET_CDP_TOKEN_888' },
+        });
+        expect(blockedBrowser.ok).toBe(false);
+
+        const auditRes = await fetch(`http://127.0.0.1:${port}/rpc/audit/recent`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ limit: 30 }),
+        });
+        const auditBody = await auditRes.json() as any;
+        const auditRaw = JSON.stringify(auditBody);
+        expect(auditRaw).toContain('/rpc/desktop/ui_action');
+        expect(auditRaw).toContain('/rpc/browser/action');
+        expect(auditRaw).not.toContain('TOP_SECRET_UIA_VALUE_999');
+        expect(auditRaw).not.toContain('TOP_SECRET_CDP_TOKEN_888');
     }, 25_000);
 });

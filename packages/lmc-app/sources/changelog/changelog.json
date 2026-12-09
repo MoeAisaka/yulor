@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.65 — 修复新建会话顶部设备切换白底胶囊在新设备上线/顺序变化时错位",
+  "latestTitle": "Yulor 2.2.66 — Yulor Companion v1.4.0 后台无感操控：零焦点窗口截图、原生 UI 自动化、CDP 后台浏览器与人工操作避让保护（Agent 1.2.236）",
   "entries": [
+    {
+      "title": "Yulor 2.2.66 — Yulor Companion v1.4.0 后台无感操控：零焦点窗口截图、原生 UI 自动化、CDP 后台浏览器与人工操作避让保护（Agent 1.2.236）",
+      "summary": "2026-12-09 · 将个人电脑增强组件升级至 `Yulor Companion v1.4.0`（Agent `1.2.236`），全面落地三层「不抢鼠标、不抢焦点」后台优先架构：后台定向窗口截图、原生 UI 控件树检查与无焦点操作、本机 Chrome/Edge CDP 全量后台操作，以及硬件模拟兜底前的人工操作空闲避让与鼠标/焦点自动归位。",
+      "markdown": "- **第一层：零焦点后台窗口截图与原生 UI 自动化（`desktop_screenshot` / `desktop_ui_inspect` / `desktop_ui_action`）**：\n  - `desktop_screenshot` 指定 `windowTitle`/`hwnd`/`pid`/`app` 时默认开启 `background: true`：Windows 优先调用 `PrintWindow(PW_RENDERFULLCONTENT)`（带空白帧检测并自动回退屏幕抓取），macOS 调用 CoreGraphics `screencapture -x -o -l <windowId>`，Linux X11 优先 `import -window <wid>`，即使目标窗口被遮挡也可直接截屏且不置顶抢焦点；\n  - 新增 `/rpc/desktop/ui_inspect`（Windows `UIAutomationClient`、macOS `System Events` AX、Linux `pyatspi` AT-SPI2）与 `/rpc/desktop/ui_action`（`invoke`/`click`/`set_value`/`toggle`/`select`/`expand`/`collapse`/`scroll` 及后台 `post_click`/`post_scroll`/`post_key`），不移动鼠标指针、不切换前台焦点即可完成原生按钮触发、文本赋值与滚动，并自动过滤密码框内容防止明文泄露。\n- **第二层：本机浏览器零焦点 CDP 后台操控（`browser_action`）**：\n  - 新增 `/rpc/browser/action`（受 `policy.allowBrowser` 策略管控），直连本机 `127.0.0.1:<cdpPort>` Chrome/Edge 调试协议，支持后台 `navigate`、`snapshot`（含密码脱敏与稳定选择器）、`click`、`fill`/`type`（兼容 React/Vue 受控输入框）、`scroll`、`press_key`、`screenshot`（宿主机自动落盘 `.yulor-companion-captures/`）、`eval`、`new_tab` 与 `close_tab`，全程不置顶浏览器窗口、不占用系统鼠标。\n- **第三层：硬件模拟人工避让门禁与指针/焦点自动归位（`desktop_action`）**：\n  - 当必须回退硬件级 `desktop_action` 时，默认开启 `respectUserInput: true` 空闲检测（Windows `GetLastInputInfo`、macOS `CGEventSourceSecondsSinceLastEventType`、Linux `xprintidle`），并内置「自操作与真人操作区分」防止连续步骤误判；若用户正在移动鼠标或打字，自动等待（`waitForIdleMs`）或优雅中止返回 `userActive: true` 而不打断工作；\n  - 点击/拖拽/滚动类操作默认启用 `restoreCursor: true`（可选 `restoreFocus: true`），执行完毕后在 `finally` 中自动将鼠标指针瞬间归位，最大限度减少对桌面操作的干扰。\n- **版本检测与提示同步升级至 `v1.4.0`（`LanSshGuideDialog.tsx` + `sharedUserEnv.ts` + `toolSchemas.ts`）**：已有增强组件个人电脑将在「设置 → 设备 → 连接个人电脑」自动显示 `v1.4.0` 一键更新入口，Agent 共享规则与工具描述同步引导优先走后台无感链路。"
+    },
     {
       "title": "Yulor 2.2.65 — 修复新建会话顶部设备切换白底胶囊在新设备上线/顺序变化时错位",
       "summary": "2026-12-09 · 修复新建会话页顶部设备切换条在有新设备上线插入或列表排序变化时，因 Web 端 `onLayout`（基于 `ResizeObserver`）不响应纯横坐标位移导致白底选中胶囊停留在旧坐标错位覆盖其他设备名的问题。",

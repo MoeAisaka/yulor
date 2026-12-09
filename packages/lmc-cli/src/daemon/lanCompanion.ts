@@ -581,6 +581,7 @@ function detectLinuxDesktopTools() {
     wmctrl: Boolean(linuxFindBin('wmctrl')),
     xprop: Boolean(linuxFindBin('xprop')),
     xrandr: Boolean(linuxFindBin('xrandr')),
+    xprintidle: Boolean(linuxFindBin('xprintidle')),
     ydotool: Boolean(linuxFindBin('ydotool')),
     wtype: Boolean(linuxFindBin('wtype')),
     scrot: Boolean(linuxFindBin('scrot')),
@@ -592,6 +593,7 @@ function detectLinuxDesktopTools() {
     xclip: Boolean(linuxFindBin('xclip')),
     xsel: Boolean(linuxFindBin('xsel')),
     wlClipboard: Boolean(linuxFindBin('wl-paste') && linuxFindBin('wl-copy')),
+    python3: Boolean(linuxFindBin('python3')),
   };
 }
 
@@ -1246,6 +1248,7 @@ async function handlePreviewInspect(body) {
       '--no-first-run',
       '--no-default-browser-check',
       '--hide-scrollbars',
+      ...(process.platform === 'linux' ? ['--password-store=basic', '--disable-dev-shm-usage'] : []),
       '--remote-debugging-port=' + cdpPort,
       '--user-data-dir=' + tmpProfile,
       '--window-size=' + width + ',' + height,
@@ -1692,6 +1695,7 @@ async function handleDesktopScreenshot(config, body) {
   const quality = Math.min(95, Math.max(50, Math.round(Number(body?.quality) || 85)));
   const fullResolution = body?.fullResolution === true;
   const maxWidth = fullResolution ? 0 : Math.min(3840, Math.max(640, Math.round(Number(body?.maxWidth) || 1600)));
+  const background = body?.background !== false;
   const rawRegion = body?.region && typeof body.region === 'object' ? body.region : null;
   const region = rawRegion
     && Number.isFinite(Number(rawRegion.x))
@@ -1708,50 +1712,137 @@ async function handleDesktopScreenshot(config, body) {
       }
     : null;
   const targetWindowTitle = typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '';
+  const targetApp = typeof body?.app === 'string' ? body.app.trim() : '';
   const targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
-  const targetHwnd = Number.isFinite(Number(body?.hwnd)) && Number(body?.hwnd) !== 0 ? Math.trunc(Number(body.hwnd)) : 0;
+  const rawHwnd = body?.hwnd ?? body?.windowId;
+  const targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
   const ext = format === 'png' ? '.png' : '.jpg';
   const tmpImg = path.join(os.tmpdir(), 'yulor-desktop-' + process.pid + '-' + Date.now() + ext);
   try {
-    let meta = { nativeWidth: 0, nativeHeight: 0, virtualLeft: 0, virtualTop: 0, imageWidth: 0, imageHeight: 0 };
+    let meta = { nativeWidth: 0, nativeHeight: 0, virtualLeft: 0, virtualTop: 0, imageWidth: 0, imageHeight: 0, captureMode: 'screen' };
     if (process.platform === 'win32') {
       const capSpecB64 = Buffer.from(JSON.stringify({
         region,
         windowTitle: targetWindowTitle,
+        app: targetApp,
         pid: targetPid,
         hwnd: targetHwnd,
+        background,
       }), 'utf8').toString('base64');
       const ps = [
         '$ErrorActionPreference = "Stop";',
         '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;',
         'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
-        "Add-Type -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; } [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; } [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\\"user32.dll\\")] public static extern bool SetProcessDPIAware(); [DllImport(\\"user32.dll\\")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access); [DllImport(\\"user32.dll\\")] public static extern bool CloseDesktop(IntPtr h); [DllImport(\\"user32.dll\\")] public static extern bool GetCursorPos(out POINT p); [DllImport(\\"user32.dll\\")] public static extern bool GetWindowRect(IntPtr h, out RECT r);' -Name DpiDesk -Namespace Win;",
-        'try { if (-not [Win.DpiDesk]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [Win.DpiDesk]::SetProcessDPIAware() | Out-Null } } catch { try { [Win.DpiDesk]::SetProcessDPIAware() | Out-Null } catch {} }',
-        '$hDesk = [Win.DpiDesk]::OpenInputDesktop(0, $false, 0x0100);',
+        "$cs = @'",
+        'using System;',
+        'using System.Diagnostics;',
+        'using System.Drawing;',
+        'using System.Runtime.InteropServices;',
+        'using System.Text;',
+        'namespace Win {',
+        '  public class YulorCap {',
+        '    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }',
+        '    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }',
+        '    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+        '    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val);',
+        '    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();',
+        '    [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);',
+        '    [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);',
+        '    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);',
+        '    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);',
+        '    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);',
+        '    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+        '    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+        '    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);',
+        '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
+        '    [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);',
+        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
+        '    public static IntPtr FindWindow(long hwnd, int pid, string app, string title) {',
+        '      if (hwnd != 0) return new IntPtr(hwnd);',
+        '      IntPtr found = IntPtr.Zero;',
+        '      string appNorm = string.IsNullOrEmpty(app) ? "" : app.ToLowerInvariant().Replace(".exe", "");',
+        '      EnumWindows((h, l) => {',
+        '        if (!IsWindowVisible(h)) return true;',
+        '        uint wpid = 0; GetWindowThreadProcessId(h, out wpid);',
+        '        if (pid > 0 && (int)wpid != pid) return true;',
+        '        int len = GetWindowTextLength(h);',
+        '        var sb = new StringBuilder(Math.Max(1, len + 1));',
+        '        if (len > 0) GetWindowText(h, sb, sb.Capacity);',
+        '        string wtitle = sb.ToString();',
+        '        if (!string.IsNullOrEmpty(title) && wtitle.IndexOf(title, StringComparison.OrdinalIgnoreCase) < 0) return true;',
+        '        if (!string.IsNullOrEmpty(appNorm)) {',
+        '          string pname = "";',
+        '          try { pname = Process.GetProcessById((int)wpid).ProcessName.ToLowerInvariant(); } catch {}',
+        '          if (pname != appNorm && pname.IndexOf(appNorm, StringComparison.OrdinalIgnoreCase) < 0) return true;',
+        '        }',
+        '        if (len == 0 && pid == 0 && string.IsNullOrEmpty(appNorm)) return true;',
+        '        found = h; return false;',
+        '      }, IntPtr.Zero);',
+        '      return found;',
+        '    }',
+        '    public static bool IsBlankBitmap(Bitmap bmp) {',
+        '      if (bmp == null || bmp.Width <= 0 || bmp.Height <= 0) return true;',
+        '      int cols = Math.Min(7, bmp.Width); int rows = Math.Min(7, bmp.Height);',
+        '      for (int r = 0; r < rows; r++) {',
+        '        int y = (int)Math.Floor((r + 0.5) * bmp.Height / rows);',
+        '        if (y >= bmp.Height) y = bmp.Height - 1;',
+        '        for (int c = 0; c < cols; c++) {',
+        '          int x = (int)Math.Floor((c + 0.5) * bmp.Width / cols);',
+        '          if (x >= bmp.Width) x = bmp.Width - 1;',
+        '          Color px = bmp.GetPixel(x, y);',
+        '          if (px.A > 0 && (px.R > 0 || px.G > 0 || px.B > 0)) return false;',
+        '        }',
+        '      }',
+        '      return true;',
+        '    }',
+        '    public static bool CaptureBackgroundWindow(IntPtr hWnd, Bitmap bmp) {',
+        '      if (hWnd == IntPtr.Zero || IsIconic(hWnd)) return false;',
+        '      using (var g = Graphics.FromImage(bmp)) {',
+        '        IntPtr hdc = g.GetHdc();',
+        '        bool ok = false;',
+        '        try {',
+        '          ok = PrintWindow(hWnd, hdc, 2u);',
+        '          if (!ok) ok = PrintWindow(hWnd, hdc, 0u);',
+        '        } finally { g.ReleaseHdc(hdc); }',
+        '        if (!ok) return false;',
+        '      }',
+        '      return !IsBlankBitmap(bmp);',
+        '    }',
+        '  }',
+        '}',
+        "'@",
+        'Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Windows.Forms,System.Drawing;',
+        'try { if (-not [Win.YulorCap]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [Win.YulorCap]::SetProcessDPIAware() | Out-Null } } catch { try { [Win.YulorCap]::SetProcessDPIAware() | Out-Null } catch {} }',
+        '$hDesk = [Win.YulorCap]::OpenInputDesktop(0, $false, 0x0100);',
         'if ($hDesk -eq [IntPtr]::Zero) { Write-Output "DESKTOP_LOCKED"; exit 0 }',
-        '[Win.DpiDesk]::CloseDesktop($hDesk) | Out-Null;',
+        '[Win.YulorCap]::CloseDesktop($hDesk) | Out-Null;',
         '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen;',
         'if ($b.Width -le 0 -or $b.Height -le 0) { Write-Output "DESKTOP_LOCKED"; exit 0 }',
         '$spec = ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + capSpecB64 + '")));',
         '$capX = $b.Left; $capY = $b.Top; $capW = $b.Width; $capH = $b.Height;',
+        '$targetH = [IntPtr]::Zero; $captureMode = "screen"; $bgFallback = $false;',
         'if ($null -ne $spec.region) {',
         '  $capX = [int]$spec.region.x; $capY = [int]$spec.region.y; $capW = [int]$spec.region.width; $capH = [int]$spec.region.height;',
-        '} elseif ($spec.hwnd -ne 0 -or $spec.pid -gt 0 -or ($spec.windowTitle -and $spec.windowTitle.Length -gt 0)) {',
-        '  $targetH = [IntPtr]::Zero;',
-        '  if ($spec.hwnd -ne 0) { $targetH = [IntPtr][long]$spec.hwnd }',
-        '  elseif ($spec.pid -gt 0) { $p = Get-Process -Id ([int]$spec.pid) -ErrorAction SilentlyContinue; if ($p) { $targetH = $p.MainWindowHandle } }',
-        '  else { $p = Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.IndexOf([string]$spec.windowTitle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1; if ($p) { $targetH = $p.MainWindowHandle } }',
+        '} elseif ($spec.hwnd -ne 0 -or $spec.pid -gt 0 -or ($spec.windowTitle -and $spec.windowTitle.Length -gt 0) -or ($spec.app -and $spec.app.Length -gt 0)) {',
+        '  $targetH = [Win.YulorCap]::FindWindow([long]$spec.hwnd, [int]$spec.pid, [string]$spec.app, [string]$spec.windowTitle);',
         '  if ($targetH -ne [IntPtr]::Zero) {',
-        '    $wr = New-Object Win.DpiDesk+RECT;',
-        '    if ([Win.DpiDesk]::GetWindowRect($targetH, [ref]$wr) -and ($wr.Right - $wr.Left) -ge 16 -and ($wr.Bottom - $wr.Top) -ge 16) {',
+        '    $wr = New-Object Win.YulorCap+RECT;',
+        '    if ([Win.YulorCap]::GetWindowRect($targetH, [ref]$wr) -and ($wr.Right - $wr.Left) -ge 16 -and ($wr.Bottom - $wr.Top) -ge 16) {',
         '      $capX = $wr.Left; $capY = $wr.Top; $capW = $wr.Right - $wr.Left; $capH = $wr.Bottom - $wr.Top;',
         '    }',
         '  }',
         '}',
         '$raw = New-Object System.Drawing.Bitmap($capW, $capH);',
-        '$g = [System.Drawing.Graphics]::FromImage($raw);',
-        '$g.CopyFromScreen($capX, $capY, 0, 0, $raw.Size);',
-        '$g.Dispose();',
+        '$usedBg = $false;',
+        'if ($spec.background -and $null -eq $spec.region -and $targetH -ne [IntPtr]::Zero) {',
+        '  $usedBg = [Win.YulorCap]::CaptureBackgroundWindow($targetH, $raw);',
+        '  if ($usedBg) { $captureMode = "print_window" } else { $bgFallback = $true }',
+        '}',
+        'if (-not $usedBg) {',
+        '  $g = [System.Drawing.Graphics]::FromImage($raw);',
+        '  $g.CopyFromScreen($capX, $capY, 0, 0, $raw.Size);',
+        '  $g.Dispose();',
+        '}',
         '$tw = $capW; $th = $capH;',
         '$maxW = ' + maxWidth + ';',
         'if ($maxW -gt 0 -and $capW -gt $maxW) { $tw = $maxW; $th = [Math]::Max(1, [int][Math]::Round($capH * ($maxW / [double]$capW))) }',
@@ -1767,8 +1858,11 @@ async function handleDesktopScreenshot(config, body) {
           ? '$outBmp.Save(' + JSON.stringify(tmpImg) + ', [System.Drawing.Imaging.ImageFormat]::Png);'
           : '$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1; $ep = New-Object System.Drawing.Imaging.EncoderParameters(1); $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]' + quality + '); $outBmp.Save(' + JSON.stringify(tmpImg) + ', $codec, $ep);',
         '$outBmp.Dispose();',
-        '$cp = New-Object Win.DpiDesk+POINT; [Win.DpiDesk]::GetCursorPos([ref]$cp) | Out-Null;',
-        'Write-Output (ConvertTo-Json -Compress @{ nativeWidth=$capW; nativeHeight=$capH; virtualLeft=$capX; virtualTop=$capY; imageWidth=$tw; imageHeight=$th; cursor=@{ x=$cp.X; y=$cp.Y } });',
+        '$cp = New-Object Win.YulorCap+POINT; [Win.YulorCap]::GetCursorPos([ref]$cp) | Out-Null;',
+        '$outObj = @{ nativeWidth=$capW; nativeHeight=$capH; virtualLeft=$capX; virtualTop=$capY; imageWidth=$tw; imageHeight=$th; captureMode=$captureMode; cursor=@{ x=$cp.X; y=$cp.Y } };',
+        'if ($targetH -ne [IntPtr]::Zero) { $outObj.hwnd = $targetH.ToInt64() }',
+        'if ($bgFallback) { $outObj.backgroundFallback = $true }',
+        'Write-Output (ConvertTo-Json -Compress $outObj);',
       ].join('\\n');
       const { stdout } = await runWinPowerShell(ps, { timeout: 15_000 });
       const trimmed = String(stdout || '').trim();
@@ -1777,43 +1871,90 @@ async function handleDesktopScreenshot(config, body) {
       }
       try { meta = { ...meta, ...JSON.parse(trimmed.split(/\\r?\\n/).pop() || '{}') }; } catch {}
     } else if (process.platform === 'darwin') {
-      // Query logical display bounds & cursor in CoreGraphics top-left points so scaleX/scaleY map 1:1 to desktop_action even on Retina displays.
+      // Query logical display bounds, cursor, and optional window target in CoreGraphics top-left points so scaleX/scaleY map 1:1 to desktop_action even on Retina displays.
       let logicalInfo = null;
+      let matchedWin = null;
       try {
+        const winQuery = JSON.stringify({ hwnd: targetHwnd, pid: targetPid, app: targetApp, windowTitle: targetWindowTitle });
         const infoJxa = [
           'ObjC.import("CoreGraphics");',
           'ObjC.import("AppKit");',
-          'const mainB = $.CGDisplayBounds($.CGMainDisplayID());',
-          'const mainH = mainB.size.height;',
-          'const screens = $.NSScreen.screens;',
-          'let minX = mainB.origin.x, minY = mainB.origin.y, maxX = mainB.origin.x + mainB.size.width, maxY = mainB.origin.y + mainB.size.height;',
-          'for (let i = 0; i < screens.count; i++) {',
-          '  const f = screens.objectAtIndex(i).frame;',
-          '  const gx = f.origin.x; const gy = mainH - (f.origin.y + f.size.height);',
-          '  if (gx < minX) minX = gx; if (gy < minY) minY = gy;',
-          '  if (gx + f.size.width > maxX) maxX = gx + f.size.width;',
-          '  if (gy + f.size.height > maxY) maxY = gy + f.size.height;',
+          'function run(argv) {',
+          '  const q = JSON.parse(argv[0]);',
+          '  const mainB = $.CGDisplayBounds($.CGMainDisplayID());',
+          '  const mainH = mainB.size.height;',
+          '  const screens = $.NSScreen.screens;',
+          '  let minX = mainB.origin.x, minY = mainB.origin.y, maxX = mainB.origin.x + mainB.size.width, maxY = mainB.origin.y + mainB.size.height;',
+          '  for (let i = 0; i < screens.count; i++) {',
+          '    const f = screens.objectAtIndex(i).frame;',
+          '    const gx = f.origin.x; const gy = mainH - (f.origin.y + f.size.height);',
+          '    if (gx < minX) minX = gx; if (gy < minY) minY = gy;',
+          '    if (gx + f.size.width > maxX) maxX = gx + f.size.width;',
+          '    if (gy + f.size.height > maxY) maxY = gy + f.size.height;',
+          '  }',
+          '  const loc = $.NSEvent.mouseLocation;',
+          '  let matched = null;',
+          '  if (q.hwnd || q.pid || q.app || q.windowTitle) {',
+          '    const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID);',
+          '    const list = ObjC.deepUnwrap(ObjC.castRefToObject(raw)) || [];',
+          '    const appSub = String(q.app || "").toLowerCase();',
+          '    const titleSub = String(q.windowTitle || "").toLowerCase();',
+          '    for (const w of list) {',
+          '      if (w.kCGWindowLayer !== 0) continue;',
+          '      const wid = Number(w.kCGWindowNumber) || 0;',
+          '      const wpid = Number(w.kCGWindowOwnerPID) || 0;',
+          '      const wa = String(w.kCGWindowOwnerName || "");',
+          '      const wt = String(w.kCGWindowName || "");',
+          '      const b = w.kCGWindowBounds || {};',
+          '      const bw = Math.round(Number(b.Width) || 0); const bh = Math.round(Number(b.Height) || 0);',
+          '      if (bw < 16 || bh < 16) continue;',
+          '      if (q.hwnd && wid !== q.hwnd) continue;',
+          '      if (q.pid && wpid !== q.pid) continue;',
+          '      if (appSub && !wa.toLowerCase().includes(appSub)) continue;',
+          '      if (titleSub && !wt.toLowerCase().includes(titleSub) && !wa.toLowerCase().includes(titleSub)) continue;',
+          '      matched = { windowId: wid, pid: wpid, app: wa, title: wt, bounds: { x: Math.round(Number(b.X) || 0), y: Math.round(Number(b.Y) || 0), width: bw, height: bh } };',
+          '      break;',
+          '    }',
+          '  }',
+          '  return JSON.stringify({ virtualLeft: Math.round(minX), virtualTop: Math.round(minY), logicalWidth: Math.round(maxX - minX), logicalHeight: Math.round(maxY - minY), cursor: { x: Math.round(loc.x), y: Math.round(mainH - loc.y) }, matched });',
           '}',
-          'const loc = $.NSEvent.mouseLocation;',
-          'JSON.stringify({ virtualLeft: Math.round(minX), virtualTop: Math.round(minY), logicalWidth: Math.round(maxX - minX), logicalHeight: Math.round(maxY - minY), cursor: { x: Math.round(loc.x), y: Math.round(mainH - loc.y) } });',
         ].join('\\n');
-        const { stdout: infoOut } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', infoJxa], { timeout: 5000 });
+        const { stdout: infoOut } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', infoJxa, '--', winQuery], { timeout: 5000 });
         logicalInfo = JSON.parse(infoOut.trim());
+        matchedWin = logicalInfo?.matched || null;
       } catch {}
-      const scArgs = ['-x', '-t', format === 'png' ? 'png' : 'jpg'];
-      if (region) {
-        scArgs.push('-R', region.x + ',' + region.y + ',' + region.width + ',' + region.height);
+      let effectiveRegion = region;
+      let capturedViaWindow = false;
+      if (!region && matchedWin && background) {
+        try {
+          await execFileAsync('/usr/sbin/screencapture', ['-x', '-o', '-l', String(matchedWin.windowId), '-t', format === 'png' ? 'png' : 'jpg', tmpImg], { timeout: 15_000 });
+          if (existsSync(tmpImg)) {
+            capturedViaWindow = true;
+            meta.captureMode = 'cg_window';
+            meta.windowId = matchedWin.windowId;
+          }
+        } catch {
+          meta.backgroundFallback = true;
+        }
       }
-      scArgs.push(tmpImg);
-      await execFileAsync('/usr/sbin/screencapture', scArgs, { timeout: 15_000 });
+      if (!capturedViaWindow) {
+        if (!effectiveRegion && matchedWin?.bounds) effectiveRegion = matchedWin.bounds;
+        const scArgs = ['-x', '-t', format === 'png' ? 'png' : 'jpg'];
+        if (effectiveRegion) {
+          scArgs.push('-R', effectiveRegion.x + ',' + effectiveRegion.y + ',' + effectiveRegion.width + ',' + effectiveRegion.height);
+        }
+        scArgs.push(tmpImg);
+        await execFileAsync('/usr/sbin/screencapture', scArgs, { timeout: 15_000 });
+      }
       try {
         const { stdout: dimRaw } = await execFileAsync('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', tmpImg], { timeout: 5000 });
         const w = Number((dimRaw.match(/pixelWidth:\\s*(\\d+)/) || [])[1]) || 0;
         const h = Number((dimRaw.match(/pixelHeight:\\s*(\\d+)/) || [])[1]) || 0;
-        meta.virtualLeft = region ? region.x : (logicalInfo?.virtualLeft ?? 0);
-        meta.virtualTop = region ? region.y : (logicalInfo?.virtualTop ?? 0);
-        meta.nativeWidth = region ? region.width : (logicalInfo?.logicalWidth || w);
-        meta.nativeHeight = region ? region.height : (logicalInfo?.logicalHeight || h);
+        const activeBounds = capturedViaWindow ? matchedWin.bounds : effectiveRegion;
+        meta.virtualLeft = activeBounds ? activeBounds.x : (logicalInfo?.virtualLeft ?? 0);
+        meta.virtualTop = activeBounds ? activeBounds.y : (logicalInfo?.virtualTop ?? 0);
+        meta.nativeWidth = activeBounds ? activeBounds.width : (logicalInfo?.logicalWidth || w);
+        meta.nativeHeight = activeBounds ? activeBounds.height : (logicalInfo?.logicalHeight || h);
         meta.pixelWidth = w;
         meta.pixelHeight = h;
         meta.imageWidth = w;
@@ -1840,13 +1981,14 @@ async function handleDesktopScreenshot(config, body) {
       } catch {}
       let capRegion = region;
       let targetWid = targetHwnd ? ('0x' + targetHwnd.toString(16)) : '';
-      if (!capRegion && (targetWindowTitle || targetPid || targetHwnd)) {
+      if (!capRegion && (targetWindowTitle || targetApp || targetPid || targetHwnd)) {
         try {
           const winRes = await handleDesktopWindows(config);
           if (winRes.ok && Array.isArray(winRes.windows)) {
             const match = winRes.windows.find((w) => {
               if (targetHwnd && String(w.hwnd || '').toLowerCase() === ('0x' + targetHwnd.toString(16)).toLowerCase()) return true;
               if (targetPid && Number(w.pid) === targetPid) return true;
+              if (targetApp && String(w.app || '').toLowerCase().includes(targetApp.toLowerCase())) return true;
               if (targetWindowTitle && String(w.title || '').toLowerCase().includes(targetWindowTitle.toLowerCase())) return true;
               return false;
             });
@@ -1859,7 +2001,20 @@ async function handleDesktopScreenshot(config, body) {
       }
       let captured = false;
       const capErrors = [];
-      if (linuxInfo.waylandDisplay && linuxFindBin('grim')) {
+      if (!region && targetWid && background && linuxInfo.display && /^0x[0-9a-f]+$/i.test(targetWid) && linuxFindBin('import')) {
+        try {
+          const iArgs = ['-window', targetWid];
+          if (format === 'jpeg') iArgs.push('-quality', String(quality));
+          iArgs.push(tmpImg);
+          await execFileAsync('import', iArgs, { timeout: 15_000, env: linuxEnv });
+          captured = existsSync(tmpImg);
+          if (captured) {
+            meta.captureMode = 'x11_window';
+            meta.hwnd = targetWid;
+          }
+        } catch (e) { capErrors.push('import(window): ' + String(e.message || e)); }
+      }
+      if (!captured && linuxInfo.waylandDisplay && linuxFindBin('grim')) {
         try {
           const gArgs = [];
           if (capRegion) gArgs.push('-g', capRegion.x + ',' + capRegion.y + ' ' + capRegion.width + 'x' + capRegion.height);
@@ -2132,8 +2287,140 @@ function summarizeDesktopActionForAudit(body) {
   return kind;
 }
 
-async function runWinDesktopSteps(steps) {
-  const payloadB64 = Buffer.from(JSON.stringify(steps), 'utf8').toString('base64');
+let lastCompanionInputAt = 0;
+let lastCompanionCursor = null;
+
+function hasHardwareInputStep(steps) {
+  return steps.some((s) => {
+    if (!s || s.kind === 'cursor_pos' || s.kind === 'wait') return false;
+    if (s.kind === 'window_manage' && ['minimize', 'maximize', 'close', 'move', 'resize'].includes(s.op)) return false;
+    return true;
+  });
+}
+
+function shouldDefaultRestoreCursor(steps) {
+  let movesCursor = false;
+  let lastCursorKind = '';
+  for (const s of steps) {
+    if (!s) continue;
+    if (s.kind === 'move') {
+      movesCursor = true;
+      lastCursorKind = 'move';
+    } else if (s.kind === 'drag') {
+      movesCursor = true;
+      lastCursorKind = 'drag';
+    } else if ((s.kind === 'click' || s.kind === 'scroll' || s.kind === 'mouse_down' || s.kind === 'mouse_up') && s.x !== null && s.y !== null) {
+      movesCursor = true;
+      lastCursorKind = s.kind;
+    }
+  }
+  return movesCursor && lastCursorKind !== 'move';
+}
+
+async function getUserInputState() {
+  try {
+    if (process.platform === 'win32') {
+      const ps = [
+        '$ErrorActionPreference = "Stop";',
+        "$cs = @'",
+        'using System;',
+        'using System.Runtime.InteropServices;',
+        'namespace Win {',
+        '  public class YulorIdle {',
+        '    [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }',
+        '    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }',
+        '    [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);',
+        '    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);',
+        '    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+        '    [DllImport("kernel32.dll")] public static extern uint GetTickCount();',
+        '    public static long GetIdleMs() {',
+        '      var lii = new LASTINPUTINFO(); lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));',
+        '      if (!GetLastInputInfo(ref lii)) return -1;',
+        '      uint now = GetTickCount();',
+        '      return (long)unchecked(now - lii.dwTime);',
+        '    }',
+        '  }',
+        '}',
+        "'@",
+        'Add-Type -TypeDefinition $cs;',
+        '$idle = [Win.YulorIdle]::GetIdleMs();',
+        '$p = New-Object Win.YulorIdle+POINT; [Win.YulorIdle]::GetCursorPos([ref]$p) | Out-Null;',
+        '$fg = [Win.YulorIdle]::GetForegroundWindow().ToInt64();',
+        'Write-Output (ConvertTo-Json -Compress @{ ok=($idle -ge 0); idleMs=$idle; cursor=@{ x=$p.X; y=$p.Y }; fgHwnd=$fg });',
+      ].join('\\n');
+      const { stdout } = await runWinPowerShell(ps, { timeout: 6000 });
+      const parsed = JSON.parse(String(stdout || '').trim().split(/\\r?\\n/).pop() || '{}');
+      if (parsed && typeof parsed.idleMs === 'number' && parsed.idleMs >= 0) {
+        return { ok: true, idleMs: parsed.idleMs, cursor: parsed.cursor || null, fgHwnd: parsed.fgHwnd || 0 };
+      }
+      return { ok: false, supported: true };
+    }
+    if (process.platform === 'darwin') {
+      const jxa = [
+        'ObjC.import("CoreGraphics");',
+        'ObjC.import("AppKit");',
+        'const sec = $.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF);',
+        'const mainH = $.CGDisplayBounds($.CGMainDisplayID()).size.height;',
+        'const l = $.NSEvent.mouseLocation;',
+        'JSON.stringify({ ok: Number.isFinite(sec) && sec >= 0, idleMs: Math.round(sec * 1000), cursor: { x: Math.round(l.x), y: Math.round(mainH - l.y) } });',
+      ].join('\\n');
+      const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 5000 });
+      const parsed = JSON.parse(String(stdout || '').trim() || '{}');
+      if (parsed && parsed.ok && typeof parsed.idleMs === 'number') {
+        return { ok: true, idleMs: parsed.idleMs, cursor: parsed.cursor || null };
+      }
+      return { ok: false, supported: true };
+    }
+    const linuxInfo = resolveLinuxDisplayEnv();
+    const linuxEnv = linuxInfo.env;
+    let cursor = null;
+    if (linuxFindBin('xdotool')) {
+      try {
+        const { stdout } = await execFileAsync('xdotool', ['getmouselocation', '--shell'], { timeout: 2500, env: linuxEnv });
+        const x = Number((stdout.match(/X=(-?\\d+)/) || [])[1]);
+        const y = Number((stdout.match(/Y=(-?\\d+)/) || [])[1]);
+        if (Number.isFinite(x) && Number.isFinite(y)) cursor = { x, y };
+      } catch {}
+    }
+    if (linuxFindBin('xprintidle')) {
+      try {
+        const { stdout } = await execFileAsync('xprintidle', [], { timeout: 2500, env: linuxEnv });
+        const idleMs = Number(String(stdout || '').trim());
+        if (Number.isFinite(idleMs) && idleMs >= 0) {
+          return { ok: true, idleMs, cursor };
+        }
+      } catch {}
+    }
+    return { ok: false, supported: false, cursor };
+  } catch {
+    return { ok: false, supported: false };
+  }
+}
+
+function isHumanActiveNow(state, minIdleMs) {
+  if (!state || !state.ok || !Number.isFinite(state.idleMs)) return false;
+  if (state.idleMs >= minIdleMs) return false;
+  const now = Date.now();
+  const dtSinceSelf = now - lastCompanionInputAt;
+  if (lastCompanionInputAt > 0 && dtSinceSelf >= 0 && dtSinceSelf <= Math.max(minIdleMs + 800, 3000)) {
+    const estimatedInputAt = now - state.idleMs;
+    const cursorMovedByHuman = Boolean(
+      lastCompanionCursor && state.cursor
+      && Math.hypot(state.cursor.x - lastCompanionCursor.x, state.cursor.y - lastCompanionCursor.y) > 8,
+    );
+    if (!cursorMovedByHuman && estimatedInputAt <= lastCompanionInputAt + 250) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function runWinDesktopSteps(steps, opts = {}) {
+  const payloadB64 = Buffer.from(JSON.stringify({
+    steps,
+    restoreCursor: Boolean(opts?.restoreCursor),
+    restoreFocus: Boolean(opts?.restoreFocus),
+  }), 'utf8').toString('base64');
   const ps = [
     '$ErrorActionPreference = "Stop";',
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;',
@@ -2346,9 +2633,16 @@ async function runWinDesktopSteps(steps) {
     "'@",
     'Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Windows.Forms,System.Drawing;',
     '[Win.YulorInput]::InitDpi();',
-    '$stepsRaw = ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + payloadB64 + '")));',
+    '$payload = ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + payloadB64 + '")));',
+    '$stepsRaw = $payload.steps;',
     '$steps = if ($stepsRaw -is [System.Array]) { $stepsRaw } else { @($stepsRaw) };',
+    '$restoreCur = [bool]$payload.restoreCursor;',
+    '$restoreFg = [bool]$payload.restoreFocus;',
+    '$origCur = New-Object Win.YulorInput+POINT; [Win.YulorInput]::GetCursorPos([ref]$origCur) | Out-Null;',
+    '$origFg = [Win.YulorInput]::GetForegroundWindow();',
+    '$curRestored = $false; $fgRestored = $false;',
     '$results = @();',
+    'try {',
     'foreach ($s in $steps) {',
     '  $k = [string]$s.kind;',
     '  if ($k -eq "cursor_pos") {',
@@ -2435,15 +2729,28 @@ async function runWinDesktopSteps(steps) {
     '    $results += @{ ok=$wOk; kind=[string]$s.origKind; op=[string]$s.op; windowTitle=[string]$s.windowTitle };',
     '  }',
     '}',
-    'Write-Output (ConvertTo-Json -InputObject $results -Depth 4 -Compress);',
+    '} finally {',
+    '  if ($restoreCur) { try { [Win.YulorInput]::MoveTo($origCur.X, $origCur.Y); $curRestored = $true } catch {} }',
+    '  if ($restoreFg -and $origFg -ne [IntPtr]::Zero -and [Win.YulorInput]::GetForegroundWindow() -ne $origFg) {',
+    '    try { [Win.YulorInput]::ManageWindow($origFg.ToInt64(), 0, "", "", "focus", $null, $null, $null, $null) | Out-Null; $fgRestored = $true } catch {}',
+    '  }',
+    '}',
+    '$endCur = New-Object Win.YulorInput+POINT; [Win.YulorInput]::GetCursorPos([ref]$endCur) | Out-Null;',
+    'Write-Output (ConvertTo-Json -InputObject @{ results=$results; finalCursor=@{ x=$endCur.X; y=$endCur.Y }; cursorRestored=$curRestored; focusRestored=$fgRestored } -Depth 5 -Compress);',
   ].join('\\n');
   const { stdout } = await runWinPowerShell(ps, { timeout: 45_000, maxBuffer: 512 * 1024 });
   const trimmed = String(stdout || '').trim();
-  const parsed = trimmed ? JSON.parse(trimmed.split(/\\r?\\n/).pop() || '[]') : [];
-  return Array.isArray(parsed) ? parsed : [parsed];
+  const parsed = trimmed ? JSON.parse(trimmed.split(/\\r?\\n/).pop() || '{}') : {};
+  const results = Array.isArray(parsed.results) ? parsed.results : (parsed.results ? [parsed.results] : []);
+  return {
+    results,
+    finalCursor: parsed.finalCursor || null,
+    cursorRestored: Boolean(parsed.cursorRestored),
+    focusRestored: Boolean(parsed.focusRestored),
+  };
 }
 
-async function runMacDesktopSteps(steps) {
+async function runMacDesktopSteps(steps, opts = {}) {
   const jxa = [
     'ObjC.import("CoreGraphics");',
     'ObjC.import("AppKit");',
@@ -2586,9 +2893,16 @@ async function runMacDesktopSteps(steps) {
     '  return Boolean(ra);',
     '}',
     'function run(argv) {',
-    '  const steps = JSON.parse(argv[0]);',
+    '  const payload = JSON.parse(argv[0]);',
+    '  const steps = Array.isArray(payload.steps) ? payload.steps : [];',
+    '  const restoreCursor = Boolean(payload.restoreCursor);',
+    '  const restoreFocus = Boolean(payload.restoreFocus);',
+    '  const origCur = getCursor();',
+    '  const origApp = restoreFocus ? $.NSWorkspace.sharedWorkspace.frontmostApplication : null;',
+    '  let cursorRestored = false; let focusRestored = false;',
     '  const accessibilityGranted = Boolean($.AXIsProcessTrusted());',
     '  const results = [];',
+    '  try {',
     '  for (const s of steps) {',
     '    const k = s.kind;',
     '    if (k === "cursor_pos") {',
@@ -2670,13 +2984,27 @@ async function runMacDesktopSteps(steps) {
     '      results.push({ ok: wOk, kind: s.origKind, op: s.op, windowTitle: s.windowTitle || s.app });',
     '    }',
     '  }',
-    '  return JSON.stringify({ accessibilityGranted, results });',
+    '  } finally {',
+    '    if (restoreCursor) { try { $.CGWarpMouseCursorPosition($.CGPointMake(origCur.x, origCur.y)); cursorRestored = true; } catch {} }',
+    '    if (restoreFocus && origApp) { try { origApp.activateWithOptions($.NSApplicationActivateIgnoringOtherApps); focusRestored = true; } catch {} }',
+    '  }',
+    '  return JSON.stringify({ accessibilityGranted, results, finalCursor: getCursor(), cursorRestored, focusRestored });',
     '}',
   ].join('\\n');
-  const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', jxa, '--', JSON.stringify(steps)], { timeout: 45_000, maxBuffer: 512 * 1024 });
+  const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', jxa, '--', JSON.stringify({
+    steps,
+    restoreCursor: Boolean(opts?.restoreCursor),
+    restoreFocus: Boolean(opts?.restoreFocus),
+  })], { timeout: 45_000, maxBuffer: 512 * 1024 });
   const parsed = JSON.parse(String(stdout || '').trim() || '{}');
   const results = Array.isArray(parsed.results) ? parsed.results : [];
-  return { results, accessibilityGranted: parsed.accessibilityGranted !== false };
+  return {
+    results,
+    accessibilityGranted: parsed.accessibilityGranted !== false,
+    finalCursor: parsed.finalCursor || null,
+    cursorRestored: Boolean(parsed.cursorRestored),
+    focusRestored: Boolean(parsed.focusRestored),
+  };
 }
 
 function mapLinuxKey(tok) {
@@ -2876,13 +3204,14 @@ async function runLinuxWaylandSteps(steps, linuxEnv, allowClipboard) {
   return results;
 }
 
-async function runLinuxDesktopSteps(steps, allowClipboard) {
+async function runLinuxDesktopSteps(steps, allowClipboard, opts = {}) {
   const linuxInfo = resolveLinuxDisplayEnv();
   const linuxEnv = linuxInfo.env;
   const hasXdotool = Boolean(linuxFindBin('xdotool'));
   const hasWmctrl = Boolean(linuxFindBin('wmctrl'));
   if (!hasXdotool && linuxInfo.waylandDisplay) {
-    return runLinuxWaylandSteps(steps, linuxEnv, allowClipboard);
+    const results = await runLinuxWaylandSteps(steps, linuxEnv, allowClipboard);
+    return { results, finalCursor: null, cursorRestored: false, focusRestored: false };
   }
   if (!hasXdotool) {
     throw new Error('Linux desktop_action requires xdotool (X11/XWayland: sudo apt install xdotool wmctrl) or ydotool (Wayland).');
@@ -2909,7 +3238,18 @@ async function runLinuxDesktopSteps(steps, allowClipboard) {
       if (i < st && per > 0) await new Promise((r) => setTimeout(r, per));
     }
   };
+  const origCur = opts?.restoreCursor ? await getCursorLinux().catch(() => null) : null;
+  let origWin = '';
+  if (opts?.restoreFocus) {
+    try {
+      const { stdout } = await execFileAsync('xdotool', ['getactivewindow'], { timeout: 3000, env: linuxEnv });
+      origWin = String(stdout || '').trim();
+    } catch {}
+  }
+  let cursorRestored = false;
+  let focusRestored = false;
   const results = [];
+  try {
   for (const s of steps) {
     const k = s.kind;
     const btnNum = s.button === 'right' ? '3' : (s.button === 'middle' ? '2' : '1');
@@ -3078,7 +3418,22 @@ async function runLinuxDesktopSteps(steps, allowClipboard) {
       results.push({ ok: true, kind: s.origKind, op: s.op, hwnd: hexWid, windowTitle: s.windowTitle || s.app });
     }
   }
-  return results;
+  } finally {
+    if (opts?.restoreCursor && origCur) {
+      try {
+        await execFileAsync('xdotool', ['mousemove', String(origCur.x), String(origCur.y)], { timeout: 4000, env: linuxEnv });
+        cursorRestored = true;
+      } catch {}
+    }
+    if (opts?.restoreFocus && origWin) {
+      try {
+        await execFileAsync('xdotool', ['windowactivate', origWin], { timeout: 4000, env: linuxEnv });
+        focusRestored = true;
+      } catch {}
+    }
+  }
+  const finalCursor = await getCursorLinux().catch(() => null);
+  return { results, finalCursor, cursorRestored, focusRestored };
 }
 
 async function handleDesktopAction(config, body) {
@@ -3104,30 +3459,82 @@ async function handleDesktopAction(config, body) {
     if (res.error) return { ok: false, error: isSequence ? 'Step ' + i + ': ' + res.error : res.error };
     normalized.push(res.step);
   }
+  const intrusive = hasHardwareInputStep(normalized);
+  const respectUserInput = body?.respectUserInput !== false && intrusive;
+  const minIdleMs = Math.round(clampNum(body?.minIdleMs ?? 1500, 200, 30_000, 1500));
+  const waitForIdleMs = Math.round(clampNum(body?.waitForIdleMs ?? 4000, 0, 20_000, 4000));
+  const restoreCursor = typeof body?.restoreCursor === 'boolean' ? body.restoreCursor : shouldDefaultRestoreCursor(normalized);
+  const restoreFocus = body?.restoreFocus === true;
+
+  if (respectUserInput) {
+    const gateStart = Date.now();
+    let lastState = await getUserInputState();
+    while (isHumanActiveNow(lastState, minIdleMs)) {
+      const elapsed = Date.now() - gateStart;
+      if (elapsed >= waitForIdleMs) {
+        return {
+          ok: false,
+          userActive: true,
+          idleMs: lastState.idleMs,
+          minIdleMs,
+          waitedMs: elapsed,
+          error: 'User is currently active on this PC (idle ' + lastState.idleMs + 'ms < ' + minIdleMs + 'ms). Aborted hardware input to avoid interrupting the user; retry once idle, use background desktop_ui_action/browser_action, or pass respectUserInput:false only with explicit user confirmation.',
+        };
+      }
+      await new Promise((r) => setTimeout(r, Math.min(350, Math.max(50, waitForIdleMs - elapsed))));
+      lastState = await getUserInputState();
+    }
+  }
+
+  const runOpts = { restoreCursor, restoreFocus };
   try {
     if (process.platform === 'win32') {
-      const results = await runWinDesktopSteps(normalized);
-      if (isSequence) {
-        return { ok: results.every((r) => r && r.ok !== false), kind: 'sequence', count: results.length, results };
+      const runRes = await runWinDesktopSteps(normalized, runOpts);
+      if (intrusive) {
+        lastCompanionInputAt = Date.now();
+        lastCompanionCursor = runRes.finalCursor || null;
       }
-      return results[0] || { ok: true, kind: rawKind };
+      const restoreMeta = {
+        ...(runRes.cursorRestored ? { cursorRestored: true } : {}),
+        ...(runRes.focusRestored ? { focusRestored: true } : {}),
+      };
+      if (isSequence) {
+        return { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, ...restoreMeta, results: runRes.results };
+      }
+      return { ...(runRes.results[0] || { ok: true, kind: rawKind }), ...restoreMeta };
     }
     if (process.platform === 'darwin') {
-      const { results, accessibilityGranted } = await runMacDesktopSteps(normalized);
-      const warning = !accessibilityGranted && normalized.some((s) => s.kind !== 'cursor_pos' && s.kind !== 'wait')
+      const runRes = await runMacDesktopSteps(normalized, runOpts);
+      if (intrusive) {
+        lastCompanionInputAt = Date.now();
+        lastCompanionCursor = runRes.finalCursor || null;
+      }
+      const warning = !runRes.accessibilityGranted && normalized.some((s) => s.kind !== 'cursor_pos' && s.kind !== 'wait')
         ? 'macOS Accessibility permission is not granted for Node/Yulor Companion; grant it in System Settings -> Privacy & Security -> Accessibility for synthetic mouse/keyboard events to take effect.'
         : undefined;
+      const restoreMeta = {
+        ...(runRes.cursorRestored ? { cursorRestored: true } : {}),
+        ...(runRes.focusRestored ? { focusRestored: true } : {}),
+      };
       if (isSequence) {
-        return { ok: results.every((r) => r && r.ok !== false), kind: 'sequence', count: results.length, accessibilityGranted, ...(warning ? { warning } : {}), results };
+        return { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, accessibilityGranted: runRes.accessibilityGranted, ...restoreMeta, ...(warning ? { warning } : {}), results: runRes.results };
       }
-      return { ...(results[0] || { ok: true, kind: rawKind }), accessibilityGranted, ...(warning ? { warning } : {}) };
+      return { ...(runRes.results[0] || { ok: true, kind: rawKind }), accessibilityGranted: runRes.accessibilityGranted, ...restoreMeta, ...(warning ? { warning } : {}) };
     }
     try {
-      const results = await runLinuxDesktopSteps(normalized, config.allowClipboard);
-      if (isSequence) {
-        return { ok: results.every((r) => r && r.ok !== false), kind: 'sequence', count: results.length, results };
+      const runRes = await runLinuxDesktopSteps(normalized, config.allowClipboard, runOpts);
+      if (intrusive) {
+        lastCompanionInputAt = Date.now();
+        lastCompanionCursor = runRes.finalCursor || null;
       }
-      return results[0] || { ok: true, kind: rawKind };
+      const restoreMeta = {
+        ...(runRes.cursorRestored ? { cursorRestored: true } : {}),
+        ...(runRes.focusRestored ? { focusRestored: true } : {}),
+      };
+      if (isSequence) {
+        return { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, ...restoreMeta, results: runRes.results };
+      }
+      return { ...(runRes.results[0] || { ok: true, kind: rawKind }), ...restoreMeta };
     } catch (err) {
       return { ok: false, error: 'Linux desktop_action failed: ' + String(err.message || err) };
     }
@@ -3211,6 +3618,1317 @@ async function handleBrowserTabs(config, body) {
   }
 }
 
+async function handleDesktopUiInspect(config, body) {
+  if (!config.allowDesktop) return { ok: false, blocked: true, error: 'Desktop control is disabled in companion config' };
+  const rawHwnd = body?.hwnd ?? body?.windowId;
+  const targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
+  const targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
+  const targetApp = typeof body?.app === 'string' ? body.app.trim() : '';
+  const targetWindowTitle = typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '';
+  const maxDepth = Math.round(clampNum(body?.maxDepth ?? 5, 1, 10, 5));
+  const maxNodes = Math.round(clampNum(body?.maxNodes ?? 120, 10, 400, 120));
+  const query = typeof body?.query === 'string' ? body.query.trim().toLowerCase() : '';
+
+  try {
+    if (process.platform === 'win32') {
+      const specB64 = Buffer.from(JSON.stringify({
+        hwnd: targetHwnd,
+        pid: targetPid,
+        app: targetApp,
+        windowTitle: targetWindowTitle,
+        maxDepth,
+        maxNodes,
+        query,
+      }), 'utf8').toString('base64');
+      const ps = [
+        '$ErrorActionPreference = "Stop";',
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;',
+        'Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase;',
+        "$cs = @'",
+        'using System;',
+        'using System.Collections.Generic;',
+        'using System.Diagnostics;',
+        'using System.Runtime.InteropServices;',
+        'using System.Text;',
+        'using System.Windows;',
+        'using System.Windows.Automation;',
+        'namespace Win {',
+        '  public class YulorUiaInspect {',
+        '    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+        '    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }',
+        '    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val);',
+        '    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();',
+        '    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+        '    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+        '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
+        '    [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);',
+        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
+        '    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);',
+        '    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+        '    public static IntPtr FindWindow(long hwnd, int pid, string app, string title) {',
+        '      if (hwnd != 0) return new IntPtr(hwnd);',
+        '      if (pid == 0 && string.IsNullOrEmpty(app) && string.IsNullOrEmpty(title)) return GetForegroundWindow();',
+        '      IntPtr found = IntPtr.Zero;',
+        '      string appNorm = string.IsNullOrEmpty(app) ? "" : app.ToLowerInvariant().Replace(".exe", "");',
+        '      EnumWindows((h, l) => {',
+        '        if (!IsWindowVisible(h)) return true;',
+        '        uint wpid = 0; GetWindowThreadProcessId(h, out wpid);',
+        '        if (pid > 0 && (int)wpid != pid) return true;',
+        '        int len = GetWindowTextLength(h);',
+        '        var sb = new StringBuilder(Math.Max(1, len + 1));',
+        '        if (len > 0) GetWindowText(h, sb, sb.Capacity);',
+        '        string wtitle = sb.ToString();',
+        '        if (!string.IsNullOrEmpty(title) && wtitle.IndexOf(title, StringComparison.OrdinalIgnoreCase) < 0) return true;',
+        '        if (!string.IsNullOrEmpty(appNorm)) {',
+        '          string pname = "";',
+        '          try { pname = Process.GetProcessById((int)wpid).ProcessName.ToLowerInvariant(); } catch {}',
+        '          if (pname != appNorm && pname.IndexOf(appNorm, StringComparison.OrdinalIgnoreCase) < 0) return true;',
+        '        }',
+        '        if (len == 0 && pid == 0 && string.IsNullOrEmpty(appNorm)) return true;',
+        '        found = h; return false;',
+        '      }, IntPtr.Zero);',
+        '      return found;',
+        '    }',
+        '    class QItem { public AutomationElement El; public int Depth; public int[] Path; }',
+        '    public static Dictionary<string, object> Inspect(long hwnd, int pid, string app, string title, int maxDepth, int maxNodes, string query) {',
+        '      try { if (!SetProcessDpiAwarenessContext((IntPtr)(-4))) SetProcessDPIAware(); } catch { try { SetProcessDPIAware(); } catch {} }',
+        '      IntPtr target = FindWindow(hwnd, pid, app, title);',
+        '      if (target == IntPtr.Zero) return new Dictionary<string, object> { {"ok", false}, {"error", "Target window not found"} };',
+        '      AutomationElement root = null;',
+        '      try { root = AutomationElement.FromHandle(target); } catch (Exception ex) { return new Dictionary<string, object> { {"ok", false}, {"error", "UIAutomation FromHandle failed: " + ex.Message} }; }',
+        '      if (root == null) return new Dictionary<string, object> { {"ok", false}, {"error", "UIAutomation root unavailable for window"} };',
+        '      uint wpid = 0; GetWindowThreadProcessId(target, out wpid);',
+        '      int tlen = GetWindowTextLength(target); var tsb = new StringBuilder(Math.Max(1, tlen + 1)); if (tlen > 0) GetWindowText(target, tsb, tsb.Capacity);',
+        '      RECT wr; GetWindowRect(target, out wr);',
+        '      var winInfo = new Dictionary<string, object> { {"hwnd", target.ToInt64()}, {"pid", (int)wpid}, {"title", tsb.ToString()}, {"bounds", new Dictionary<string, object> { {"x", wr.Left}, {"y", wr.Top}, {"width", Math.Max(0, wr.Right - wr.Left)}, {"height", Math.Max(0, wr.Bottom - wr.Top)} }} };',
+        '      var nodes = new List<Dictionary<string, object>>();',
+        '      var q = new Queue<QItem>();',
+        '      q.Enqueue(new QItem { El = root, Depth = 0, Path = new int[0] });',
+        '      var walker = TreeWalker.ControlViewWalker;',
+        '      int scanned = 0; int maxScan = Math.Max(maxNodes * 5, 600); bool truncated = false;',
+        '      while (q.Count > 0) {',
+        '        if (nodes.Count >= maxNodes || scanned >= maxScan) { truncated = true; break; }',
+        '        var cur = q.Dequeue(); scanned++;',
+        '        string name = ""; string ctype = ""; string aid = ""; string cls = ""; bool enabled = true; bool offscreen = false; bool focused = false; bool isPwd = false; string val = null;',
+        '        Dictionary<string, object> bounds = null;',
+        '        var pats = new List<string>();',
+        '        try {',
+        '          var c = cur.El.Current;',
+        '          name = (c.Name ?? "").Trim(); if (name.Length > 160) name = name.Substring(0, 160);',
+        '          ctype = c.ControlType != null ? c.ControlType.ProgrammaticName.Replace("ControlType.", "") : "";',
+        '          aid = (c.AutomationId ?? "").Trim();',
+        '          cls = (c.ClassName ?? "").Trim();',
+        '          enabled = c.IsEnabled; offscreen = c.IsOffscreen; focused = c.HasKeyboardFocus; isPwd = c.IsPassword;',
+        '          Rect br = c.BoundingRectangle;',
+        '          if (!br.IsEmpty && !double.IsInfinity(br.Width) && !double.IsInfinity(br.Height) && br.Width > 0 && br.Height > 0) {',
+        '            bounds = new Dictionary<string, object> { {"x", (int)Math.Round(br.X)}, {"y", (int)Math.Round(br.Y)}, {"width", (int)Math.Round(br.Width)}, {"height", (int)Math.Round(br.Height)} };',
+        '          }',
+        '          foreach (var p in cur.El.GetSupportedPatterns()) {',
+        '            if (p == InvokePattern.Pattern) pats.Add("Invoke");',
+        '            else if (p == ValuePattern.Pattern) {',
+        '              pats.Add("Value");',
+        '              if (!isPwd) { try { object po; if (cur.El.TryGetCurrentPattern(ValuePattern.Pattern, out po)) { string v = ((ValuePattern)po).Current.Value; if (v != null) val = v.Length > 160 ? v.Substring(0, 160) : v; } } catch {} }',
+        '            }',
+        '            else if (p == TogglePattern.Pattern) pats.Add("Toggle");',
+        '            else if (p == SelectionItemPattern.Pattern) pats.Add("SelectionItem");',
+        '            else if (p == ExpandCollapsePattern.Pattern) pats.Add("ExpandCollapse");',
+        '            else if (p == ScrollPattern.Pattern) pats.Add("Scroll");',
+        '          }',
+        '        } catch { continue; }',
+        '        bool matches = string.IsNullOrEmpty(query) || name.ToLowerInvariant().Contains(query) || aid.ToLowerInvariant().Contains(query) || ctype.ToLowerInvariant().Contains(query) || cls.ToLowerInvariant().Contains(query);',
+        '        if (matches && (cur.Depth == 0 || !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(aid) || pats.Count > 0)) {',
+        '          var item = new Dictionary<string, object> { {"index", nodes.Count}, {"depth", cur.Depth}, {"path", cur.Path}, {"controlType", ctype}, {"name", name}, {"automationId", aid}, {"enabled", enabled}, {"offscreen", offscreen}, {"focused", focused}, {"patterns", pats} };',
+        '          if (!string.IsNullOrEmpty(cls)) item["className"] = cls;',
+        '          if (bounds != null) item["bounds"] = bounds;',
+        '          if (val != null) item["value"] = val;',
+        '          if (isPwd) item["isPassword"] = true;',
+        '          nodes.Add(item);',
+        '        }',
+        '        if (cur.Depth < maxDepth) {',
+        '          try {',
+        '            var child = walker.GetFirstChild(cur.El); int ci = 0;',
+        '            while (child != null && ci < 80) {',
+        '              var cp = new int[cur.Path.Length + 1]; Array.Copy(cur.Path, cp, cur.Path.Length); cp[cur.Path.Length] = ci;',
+        '              q.Enqueue(new QItem { El = child, Depth = cur.Depth + 1, Path = cp });',
+        '              child = walker.GetNextSibling(child); ci++;',
+        '            }',
+        '          } catch {}',
+        '        }',
+        '      }',
+        '      return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"window", winInfo}, {"count", nodes.Count}, {"truncated", truncated}, {"nodes", nodes} };',
+        '    }',
+        '  }',
+        '}',
+        "'@",
+        'Add-Type -TypeDefinition $cs -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase;',
+        '$s = ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + specB64 + '")));',
+        '$res = [Win.YulorUiaInspect]::Inspect([long]$s.hwnd, [int]$s.pid, [string]$s.app, [string]$s.windowTitle, [int]$s.maxDepth, [int]$s.maxNodes, [string]$s.query);',
+        'Write-Output (ConvertTo-Json -InputObject $res -Depth 6 -Compress);',
+      ].join('\\n');
+      const { stdout } = await runWinPowerShell(ps, { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 });
+      const trimmed = String(stdout || '').trim();
+      return trimmed ? JSON.parse(trimmed.split(/\\r?\\n/).pop() || '{}') : { ok: false, error: 'Empty UIA inspect response' };
+    }
+    if (process.platform === 'darwin') {
+      const jxa = [
+        'ObjC.import("CoreGraphics");',
+        'ObjC.import("AppKit");',
+        'ObjC.import("ApplicationServices");',
+        'function axAttr(el, name) {',
+        '  const r = Ref();',
+        '  if ($.AXUIElementCopyAttributeValue(el, $(name), r) !== 0 || !r[0]) return null;',
+        '  return r[0];',
+        '}',
+        'function axStr(el, name) {',
+        '  const v = axAttr(el, name);',
+        '  if (!v) return "";',
+        '  try { const u = ObjC.unwrap(ObjC.castRefToObject(v)); return (u === null || u === undefined) ? "" : String(u); } catch { return ""; }',
+        '}',
+        'function axBool(el, name, defVal) {',
+        '  const v = axAttr(el, name);',
+        '  if (!v) return defVal;',
+        '  try { return Boolean(ObjC.unwrap(ObjC.castRefToObject(v))); } catch { return defVal; }',
+        '}',
+        'function axBounds(el) {',
+        '  const p = axAttr(el, "AXPosition"); const sz = axAttr(el, "AXSize");',
+        '  if (!p || !sz) return null;',
+        '  try {',
+        '    const dp = String(ObjC.castRefToObject(p).description.js || "");',
+        '    const ds = String(ObjC.castRefToObject(sz).description.js || "");',
+        '    const mx = dp.match(/x:(-?[0-9.]+)[ ]+y:(-?[0-9.]+)/);',
+        '    const ms = ds.match(/w:(-?[0-9.]+)[ ]+h:(-?[0-9.]+)/);',
+        '    if (mx && ms) {',
+        '      const w = Math.round(Number(ms[1])); const h = Math.round(Number(ms[2]));',
+        '      if (w > 0 && h > 0) return { x: Math.round(Number(mx[1])), y: Math.round(Number(mx[2])), width: w, height: h };',
+        '    }',
+        '  } catch {}',
+        '  return null;',
+        '}',
+        'function axActions(el) {',
+        '  const r = Ref();',
+        '  if ($.AXUIElementCopyActionNames(el, r) !== 0 || !r[0]) return [];',
+        '  try { return (ObjC.deepUnwrap(ObjC.castRefToObject(r[0])) || []).map(String).filter(Boolean).slice(0, 8); } catch { return []; }',
+        '}',
+        'function run(argv) {',
+        '  const s = JSON.parse(argv[0]);',
+        '  const accessibilityGranted = Boolean($.AXIsProcessTrusted());',
+        '  let pid = Number(s.pid) || 0;',
+        '  let procName = "";',
+        '  const appSub = String(s.app || "").toLowerCase();',
+        '  const titleSub = String(s.windowTitle || "").toLowerCase();',
+        '  if (!pid && (s.hwnd || appSub || titleSub)) {',
+        '    const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID);',
+        '    const wins = ObjC.deepUnwrap(ObjC.castRefToObject(raw)) || [];',
+        '    for (const w of wins) {',
+        '      if (w.kCGWindowLayer !== 0) continue;',
+        '      if (s.hwnd && Number(w.kCGWindowNumber) !== s.hwnd) continue;',
+        '      const wa = String(w.kCGWindowOwnerName || "").toLowerCase();',
+        '      const wt = String(w.kCGWindowName || "").toLowerCase();',
+        '      if (appSub && !wa.includes(appSub)) continue;',
+        '      if (titleSub && !wt.includes(titleSub) && !wa.includes(titleSub)) continue;',
+        '      pid = Number(w.kCGWindowOwnerPID) || 0; procName = String(w.kCGWindowOwnerName || ""); break;',
+        '    }',
+        '  }',
+        '  if (!pid) { const f = $.NSWorkspace.sharedWorkspace.frontmostApplication; pid = f ? Number(f.processIdentifier) : 0; procName = f ? String(ObjC.unwrap(f.localizedName) || "") : ""; }',
+        '  if (!pid) return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "Target window/process not found" });',
+        '  if (!procName) { try { const ra = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid); if (ra) procName = String(ObjC.unwrap(ra.localizedName) || ""); } catch {} }',
+        '  const appEl = $.AXUIElementCreateApplication(pid);',
+        '  let rootEl = appEl; let winTitle = "";',
+        '  const winsRef = axAttr(appEl, "AXWindows");',
+        '  const axWins = winsRef ? ObjC.castRefToObject(winsRef) : null;',
+        '  if (axWins && Number(axWins.count) > 0) {',
+        '    let chosen = axWins.objectAtIndex(0);',
+        '    if (titleSub) {',
+        '      for (let i = 0; i < Number(axWins.count); i++) {',
+        '        const w = axWins.objectAtIndex(i);',
+        '        if (axStr(w, "AXTitle").toLowerCase().includes(titleSub)) { chosen = w; break; }',
+        '      }',
+        '    }',
+        '    rootEl = chosen; winTitle = axStr(chosen, "AXTitle");',
+        '  }',
+        '  const nodes = [];',
+        '  const q = [{ el: rootEl, depth: 0, path: [] }];',
+        '  let scanned = 0; const maxScan = Math.max(s.maxNodes * 4, 400); let truncated = false;',
+        '  const deadline = Date.now() + 8000;',
+        '  while (q.length > 0) {',
+        '    if (nodes.length >= s.maxNodes || scanned >= maxScan || Date.now() > deadline) { truncated = true; break; }',
+        '    const cur = q.shift(); scanned++;',
+        '    const role = axStr(cur.el, "AXRole");',
+        '    const subrole = axStr(cur.el, "AXSubrole");',
+        '    const name = (axStr(cur.el, "AXTitle") || axStr(cur.el, "AXDescription") || "").trim().slice(0, 160);',
+        '    const desc = axStr(cur.el, "AXDescription").trim().slice(0, 120);',
+        '    const isPwd = role === "AXSecureTextField" || subrole === "AXSecureTextField";',
+        '    let val = null;',
+        '    if (!isPwd) { const rawV = axStr(cur.el, "AXValue"); if (rawV) val = rawV.slice(0, 160); }',
+        '    const enabled = axBool(cur.el, "AXEnabled", true);',
+        '    const bounds = axBounds(cur.el);',
+        '    const actions = axActions(cur.el);',
+        '    const matchQ = !s.query || name.toLowerCase().includes(s.query) || role.toLowerCase().includes(s.query) || desc.toLowerCase().includes(s.query) || subrole.toLowerCase().includes(s.query);',
+        '    if (matchQ && (cur.depth === 0 || name || desc || actions.length > 0)) {',
+        '      const item = { index: nodes.length, depth: cur.depth, path: cur.path, role, name, enabled, actions };',
+        '      if (subrole) item.subrole = subrole;',
+        '      if (desc && desc !== name) item.description = desc;',
+        '      if (bounds) item.bounds = bounds;',
+        '      if (val !== null) item.value = val;',
+        '      if (isPwd) item.isPassword = true;',
+        '      nodes.push(item);',
+        '    }',
+        '    if (cur.depth < s.maxDepth && Date.now() < deadline) {',
+        '      const kidsRef = axAttr(cur.el, "AXChildren");',
+        '      const kids = kidsRef ? ObjC.castRefToObject(kidsRef) : null;',
+        '      if (kids) {',
+        '        const lim = Math.min(Number(kids.count), 60);',
+        '        for (let i = 0; i < lim; i++) q.push({ el: kids.objectAtIndex(i), depth: cur.depth + 1, path: cur.path.concat([i]) });',
+        '      }',
+        '    }',
+        '  }',
+        '  return JSON.stringify({ ok: true, backend: "ax", accessibilityGranted, window: { pid, app: procName, title: winTitle }, count: nodes.length, truncated, nodes });',
+        '}',
+      ].join('\\n');
+      const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', jxa, '--', JSON.stringify({
+        hwnd: targetHwnd, pid: targetPid, app: targetApp, windowTitle: targetWindowTitle, maxDepth, maxNodes, query,
+      })], { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 });
+      return JSON.parse(String(stdout || '').trim() || '{}');
+    }
+    const linuxInfo = resolveLinuxDisplayEnv();
+    if (!linuxFindBin('python3')) {
+      return { ok: false, backend: 'atspi', error: 'Linux desktop_ui_inspect requires python3 and python3-pyatspi (install via: sudo apt install python3-pyatspi at-spi2-core), or use browser_action (CDP) for web apps.' };
+    }
+    const py = [
+      'import json, sys',
+      'try:',
+      '  import pyatspi',
+      'except Exception as e:',
+      '  print(json.dumps({"ok": False, "backend": "atspi", "error": "Linux desktop_ui_inspect requires python3-pyatspi (sudo apt install python3-pyatspi at-spi2-core): " + str(e)}))',
+      '  sys.exit(0)',
+      'spec = json.loads(sys.argv[1])',
+      'desktop = pyatspi.Registry.getDesktop(0)',
+      'target_pid = int(spec.get("pid") or 0)',
+      'app_sub = (spec.get("app") or "").lower()',
+      'title_sub = (spec.get("windowTitle") or "").lower()',
+      'query = (spec.get("query") or "").lower()',
+      'max_depth = int(spec.get("maxDepth") or 5)',
+      'max_nodes = int(spec.get("maxNodes") or 120)',
+      'root = None; win_meta = {}',
+      'for app in desktop:',
+      '  if app is None: continue',
+      '  try:',
+      '    apid = app.get_process_id()',
+      '    aname = (app.name or "")',
+      '  except Exception: continue',
+      '  if target_pid and apid != target_pid: continue',
+      '  if app_sub and app_sub not in aname.lower(): continue',
+      '  for i in range(app.childCount):',
+      '    try: w = app.getChildAtIndex(i)',
+      '    except Exception: continue',
+      '    if w is None: continue',
+      '    wtitle = (w.name or "")',
+      '    if title_sub and title_sub not in wtitle.lower() and title_sub not in aname.lower(): continue',
+      '    if not target_pid and not app_sub and not title_sub:',
+      '      try:',
+      '        st = w.getState()',
+      '        if not st.contains(pyatspi.STATE_ACTIVE): continue',
+      '      except Exception: continue',
+      '    root = w; win_meta = {"pid": apid, "app": aname, "title": wtitle}; break',
+      '  if root is not None: break',
+      'if root is None and not target_pid and not app_sub and not title_sub:',
+      '  for app in desktop:',
+      '    if app is None or app.childCount == 0: continue',
+      '    try: w = app.getChildAtIndex(0)',
+      '    except Exception: continue',
+      '    if w is not None: root = w; win_meta = {"pid": app.get_process_id(), "app": app.name or "", "title": w.name or ""}; break',
+      'if root is None:',
+      '  print(json.dumps({"ok": False, "backend": "atspi", "error": "Target accessible window not found via AT-SPI2"}))',
+      '  sys.exit(0)',
+      'nodes = []; q = [(root, 0, [])]; scanned = 0; max_scan = max(max_nodes * 4, 400); truncated = False',
+      'while q:',
+      '  if len(nodes) >= max_nodes or scanned >= max_scan: truncated = True; break',
+      '  el, depth, path_idx = q.pop(0); scanned += 1',
+      '  try:',
+      '    name = (el.name or "").strip()[:160]',
+      '    role = el.getRoleName() or ""',
+      '    desc = (el.description or "").strip()[:120]',
+      '  except Exception: continue',
+      '  is_pwd = "password" in role.lower()',
+      '  val = None; actions = []; bounds = None; enabled = True',
+      '  try:',
+      '    st = el.getState(); enabled = st.contains(pyatspi.STATE_ENABLED)',
+      '  except Exception: pass',
+      '  try:',
+      '    act = el.queryAction()',
+      '    for ai in range(min(act.nActions, 8)): actions.append(act.getName(ai))',
+      '  except Exception: pass',
+      '  if not is_pwd:',
+      '    try:',
+      '      txt = el.queryText(); tlen = min(txt.characterCount, 160)',
+      '      if tlen > 0: val = txt.getText(0, tlen)',
+      '    except Exception: pass',
+      '  try:',
+      '    comp = el.queryComponent(); ext = comp.getExtents(pyatspi.DESKTOP_COORDS)',
+      '    if ext.width > 0 and ext.height > 0: bounds = {"x": ext.x, "y": ext.y, "width": ext.width, "height": ext.height}',
+      '  except Exception: pass',
+      '  if (not query or query in name.lower() or query in role.lower() or query in desc.lower()) and (depth == 0 or name or desc or actions):',
+      '    item = {"index": len(nodes), "depth": depth, "path": path_idx, "role": role, "name": name, "enabled": enabled, "actions": actions}',
+      '    if desc: item["description"] = desc',
+      '    if bounds: item["bounds"] = bounds',
+      '    if val is not None: item["value"] = val',
+      '    if is_pwd: item["isPassword"] = True',
+      '    nodes.append(item)',
+      '  if depth < max_depth:',
+      '    try:',
+      '      cc = min(el.childCount, 60)',
+      '      for ci in range(cc):',
+      '        ch = el.getChildAtIndex(ci)',
+      '        if ch is not None: q.append((ch, depth + 1, path_idx + [ci]))',
+      '    except Exception: pass',
+      'print(json.dumps({"ok": True, "backend": "atspi", "window": win_meta, "count": len(nodes), "truncated": truncated, "nodes": nodes}))',
+    ].join('\\n');
+    const { stdout } = await execFileAsync('python3', ['-c', py, JSON.stringify({
+      pid: targetPid, app: targetApp, windowTitle: targetWindowTitle, maxDepth, maxNodes, query,
+    })], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024, env: linuxInfo.env });
+    return JSON.parse(String(stdout || '').trim() || '{}');
+  } catch (err) {
+    return { ok: false, error: 'desktop_ui_inspect failed: ' + String(err.message || err) };
+  }
+}
+
+async function handleDesktopUiAction(config, body) {
+  if (!config.allowDesktop) return { ok: false, blocked: true, error: 'Desktop control is disabled in companion config' };
+  const op = String(body?.op || body?.kind || 'invoke').trim().toLowerCase();
+  const allowedOps = ['invoke', 'click', 'set_value', 'type', 'toggle', 'select', 'expand', 'collapse', 'scroll', 'post_click', 'post_scroll', 'post_key'];
+  if (!allowedOps.includes(op)) {
+    return { ok: false, error: 'Unsupported desktop_ui_action op: ' + op + ' (allowed: ' + allowedOps.join(', ') + ')' };
+  }
+  const rawHwnd = body?.hwnd ?? body?.windowId;
+  const targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
+  const targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
+  const targetApp = typeof body?.app === 'string' ? body.app.trim() : '';
+  const targetWindowTitle = typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '';
+  const pathArr = Array.isArray(body?.path) ? body.path.map((n) => Math.trunc(Number(n))).filter((n) => Number.isInteger(n) && n >= 0) : null;
+  const automationId = typeof body?.automationId === 'string' ? body.automationId.trim() : '';
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  const controlType = typeof body?.controlType === 'string' ? body.controlType.trim() : (typeof body?.role === 'string' ? body.role.trim() : '');
+  const matchIndex = Math.max(0, Math.trunc(Number(body?.index) || 0));
+  const text = typeof body?.text === 'string' ? body.text : (typeof body?.value === 'string' ? body.value : '');
+  const direction = typeof body?.direction === 'string' ? body.direction.trim().toLowerCase() : 'down';
+  const amount = Math.round(clampNum(body?.amount ?? 3, 1, 50, 3));
+  const x = Number.isFinite(Number(body?.x)) ? Math.round(Number(body.x)) : null;
+  const y = Number.isFinite(Number(body?.y)) ? Math.round(Number(body.y)) : null;
+  const clientCoords = body?.clientCoords === true;
+  const button = normalizeMouseButton(body?.button, 'left');
+  const doubleClick = body?.doubleClick === true;
+  const allowPostMessage = body?.allowPostMessage === true;
+  const keys = op === 'post_key' ? normalizeDesktopKeySpec(body?.keys ?? body?.key ?? body?.text) : [];
+
+  try {
+    if (process.platform === 'win32') {
+      const specB64 = Buffer.from(JSON.stringify({
+        op,
+        hwnd: targetHwnd,
+        pid: targetPid,
+        app: targetApp,
+        windowTitle: targetWindowTitle,
+        path: pathArr,
+        automationId,
+        name,
+        controlType,
+        index: matchIndex,
+        text,
+        direction,
+        amount,
+        x,
+        y,
+        clientCoords,
+        button,
+        doubleClick,
+        allowPostMessage,
+        keys,
+      }), 'utf8').toString('base64');
+      const ps = [
+        '$ErrorActionPreference = "Stop";',
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;',
+        'Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase;',
+        "$cs = @'",
+        'using System;',
+        'using System.Collections.Generic;',
+        'using System.Diagnostics;',
+        'using System.Runtime.InteropServices;',
+        'using System.Text;',
+        'using System.Threading;',
+        'using System.Windows;',
+        'using System.Windows.Automation;',
+        'namespace Win {',
+        '  public class YulorUiaAct {',
+        '    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+        '    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }',
+        '    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val);',
+        '    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();',
+        '    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+        '    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+        '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
+        '    [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);',
+        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
+        '    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+        '    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);',
+        '    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);',
+        '    public static IntPtr FindWindow(long hwnd, int pid, string app, string title) {',
+        '      if (hwnd != 0) return new IntPtr(hwnd);',
+        '      if (pid == 0 && string.IsNullOrEmpty(app) && string.IsNullOrEmpty(title)) return GetForegroundWindow();',
+        '      IntPtr found = IntPtr.Zero;',
+        '      string appNorm = string.IsNullOrEmpty(app) ? "" : app.ToLowerInvariant().Replace(".exe", "");',
+        '      EnumWindows((h, l) => {',
+        '        if (!IsWindowVisible(h)) return true;',
+        '        uint wpid = 0; GetWindowThreadProcessId(h, out wpid);',
+        '        if (pid > 0 && (int)wpid != pid) return true;',
+        '        int len = GetWindowTextLength(h);',
+        '        var sb = new StringBuilder(Math.Max(1, len + 1));',
+        '        if (len > 0) GetWindowText(h, sb, sb.Capacity);',
+        '        string wtitle = sb.ToString();',
+        '        if (!string.IsNullOrEmpty(title) && wtitle.IndexOf(title, StringComparison.OrdinalIgnoreCase) < 0) return true;',
+        '        if (!string.IsNullOrEmpty(appNorm)) {',
+        '          string pname = "";',
+        '          try { pname = Process.GetProcessById((int)wpid).ProcessName.ToLowerInvariant(); } catch {}',
+        '          if (pname != appNorm && pname.IndexOf(appNorm, StringComparison.OrdinalIgnoreCase) < 0) return true;',
+        '        }',
+        '        if (len == 0 && pid == 0 && string.IsNullOrEmpty(appNorm)) return true;',
+        '        found = h; return false;',
+        '      }, IntPtr.Zero);',
+        '      return found;',
+        '    }',
+        '    public static IntPtr MakeLParam(int lo, int hi) { return new IntPtr(((hi & 0xFFFF) << 16) | (lo & 0xFFFF)); }',
+        '    public static ushort KeyToVk(string k) {',
+        '      if (string.IsNullOrEmpty(k)) return 0;',
+        '      switch (k) {',
+        '        case "enter": return 0x0D; case "tab": return 0x09; case "escape": return 0x1B;',
+        '        case "space": return 0x20; case "backspace": return 0x08; case "delete": return 0x2E;',
+        '        case "up": return 0x26; case "down": return 0x28; case "left": return 0x25; case "right": return 0x27;',
+        '        case "home": return 0x24; case "end": return 0x23; case "pageup": return 0x21; case "pagedown": return 0x22;',
+        '      }',
+        '      if (k.Length == 1) { char c = char.ToUpperInvariant(k[0]); if ((c >= 65 && c <= 90) || (c >= 48 && c <= 57)) return (ushort)c; }',
+        '      if (k.StartsWith("f") && k.Length <= 3) { int n; if (int.TryParse(k.Substring(1), out n) && n >= 1 && n <= 24) return (ushort)(0x6F + n); }',
+        '      return 0;',
+        '    }',
+        '    public static void PostClick(IntPtr hWnd, int x, int y, bool clientCoords, string button, bool dbl) {',
+        '      POINT pt = new POINT { X = x, Y = y };',
+        '      if (!clientCoords) ScreenToClient(hWnd, ref pt);',
+        '      IntPtr lp = MakeLParam(pt.X, pt.Y);',
+        '      uint dn = button == "right" ? 0x0204u : 0x0201u;',
+        '      uint up = button == "right" ? 0x0205u : 0x0202u;',
+        '      IntPtr wp = new IntPtr(button == "right" ? 0x0002 : 0x0001);',
+        '      PostMessage(hWnd, dn, wp, lp); Thread.Sleep(20); PostMessage(hWnd, up, IntPtr.Zero, lp);',
+        '      if (dbl && button != "right") { Thread.Sleep(35); PostMessage(hWnd, 0x0203u, wp, lp); Thread.Sleep(20); PostMessage(hWnd, up, IntPtr.Zero, lp); }',
+        '    }',
+        '    public static void PostScroll(IntPtr hWnd, int x, int y, string dir, int amount) {',
+        '      int delta = amount * 120;',
+        '      bool horiz = (dir == "left" || dir == "right");',
+        '      if (dir == "down" || dir == "left") delta = -delta;',
+        '      uint msg = horiz ? 0x020Eu : 0x020Au;',
+        '      IntPtr wp = new IntPtr((delta & 0xFFFF) << 16);',
+        '      IntPtr lp = MakeLParam(x, y);',
+        '      PostMessage(hWnd, msg, wp, lp);',
+        '    }',
+        '    public static AutomationElement FindControl(AutomationElement root, int[] path, string aid, string name, string ctype, int targetIdx) {',
+        '      var walker = TreeWalker.ControlViewWalker;',
+        '      if (path != null) {',
+        '        AutomationElement cur = root;',
+        '        for (int i = 0; i < path.Length && cur != null; i++) {',
+        '          AutomationElement ch = walker.GetFirstChild(cur);',
+        '          for (int k = 0; k < path[i] && ch != null; k++) ch = walker.GetNextSibling(ch);',
+        '          cur = ch;',
+        '        }',
+        '        return cur;',
+        '      }',
+        '      var q = new Queue<AutomationElement>(); q.Enqueue(root);',
+        '      int matched = 0; int scanned = 0;',
+        '      string aidL = (aid ?? "").ToLowerInvariant();',
+        '      string nameL = (name ?? "").ToLowerInvariant();',
+        '      string ctL = (ctype ?? "").ToLowerInvariant();',
+        '      while (q.Count > 0 && scanned < 1200) {',
+        '        var el = q.Dequeue(); scanned++;',
+        '        try {',
+        '          var c = el.Current;',
+        '          string eAid = (c.AutomationId ?? "").ToLowerInvariant();',
+        '          string eName = (c.Name ?? "").ToLowerInvariant();',
+        '          string eCt = (c.ControlType != null ? c.ControlType.ProgrammaticName.Replace("ControlType.", "") : "").ToLowerInvariant();',
+        '          bool ok = true;',
+        '          if (!string.IsNullOrEmpty(aidL) && eAid != aidL) ok = false;',
+        '          if (!string.IsNullOrEmpty(nameL) && !eName.Contains(nameL)) ok = false;',
+        '          if (!string.IsNullOrEmpty(ctL) && eCt != ctL) ok = false;',
+        '          if (ok && (!string.IsNullOrEmpty(aidL) || !string.IsNullOrEmpty(nameL) || !string.IsNullOrEmpty(ctL))) {',
+        '            if (matched == targetIdx) return el;',
+        '            matched++;',
+        '          }',
+        '          var ch = walker.GetFirstChild(el); int ci = 0;',
+        '          while (ch != null && ci < 80) { q.Enqueue(ch); ch = walker.GetNextSibling(ch); ci++; }',
+        '        } catch {}',
+        '      }',
+        '      return null;',
+        '    }',
+        '    public static Dictionary<string, object> Act(string op, long hwnd, int pid, string app, string title, int[] path, string aid, string name, string ctype, int idx, string text, string dir, int amount, int? x, int? y, bool clientCoords, string button, bool dbl, bool allowPost, string[] keys) {',
+        '      try { if (!SetProcessDpiAwarenessContext((IntPtr)(-4))) SetProcessDPIAware(); } catch { try { SetProcessDPIAware(); } catch {} }',
+        '      IntPtr target = FindWindow(hwnd, pid, app, title);',
+        '      if (target == IntPtr.Zero) return new Dictionary<string, object> { {"ok", false}, {"error", "Target window not found"} };',
+        '      if (op == "post_click") {',
+        '        if (!x.HasValue || !y.HasValue) return new Dictionary<string, object> { {"ok", false}, {"error", "post_click requires x and y"} };',
+        '        PostClick(target, x.Value, y.Value, clientCoords, button, dbl);',
+        '        return new Dictionary<string, object> { {"ok", true}, {"backend", "post_message"}, {"op", op}, {"hwnd", target.ToInt64()}, {"zeroFocus", true} };',
+        '      }',
+        '      if (op == "post_scroll") {',
+        '        PostScroll(target, x ?? 0, y ?? 0, dir, amount);',
+        '        return new Dictionary<string, object> { {"ok", true}, {"backend", "post_message"}, {"op", op}, {"hwnd", target.ToInt64()}, {"direction", dir}, {"amount", amount}, {"zeroFocus", true} };',
+        '      }',
+        '      if (op == "post_key") {',
+        '        if (keys == null || keys.Length == 0) return new Dictionary<string, object> { {"ok", false}, {"error", "post_key requires key(s)"} };',
+        '        int sent = 0;',
+        '        foreach (var k in keys) { ushort vk = KeyToVk(k); if (vk != 0) { PostMessage(target, 0x0100u, new IntPtr(vk), IntPtr.Zero); Thread.Sleep(15); PostMessage(target, 0x0101u, new IntPtr(vk), IntPtr.Zero); sent++; } }',
+        '        if (sent == 0) return new Dictionary<string, object> { {"ok", false}, {"error", "Unrecognized key(s) for post_key"} };',
+        '        return new Dictionary<string, object> { {"ok", true}, {"backend", "post_message"}, {"op", op}, {"hwnd", target.ToInt64()}, {"sent", sent}, {"zeroFocus", true} };',
+        '      }',
+        '      AutomationElement root = null;',
+        '      try { root = AutomationElement.FromHandle(target); } catch (Exception ex) { return new Dictionary<string, object> { {"ok", false}, {"error", "UIAutomation FromHandle failed: " + ex.Message} }; }',
+        '      if (root == null) return new Dictionary<string, object> { {"ok", false}, {"error", "UIAutomation root unavailable"} };',
+        '      AutomationElement el = (path != null || !string.IsNullOrEmpty(aid) || !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(ctype)) ? FindControl(root, path, aid, name, ctype, idx) : root;',
+        '      if (el == null) return new Dictionary<string, object> { {"ok", false}, {"error", "Matching UI control not found; call desktop_ui_inspect first to get exact path/automationId/name."} };',
+        '      string elName = ""; try { elName = el.Current.Name ?? ""; } catch {}',
+        '      object patObj;',
+        '      if (op == "invoke" || op == "click") {',
+        '        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out patObj)) { ((InvokePattern)patObj).Invoke(); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "Invoke"}, {"op", op}, {"name", elName}, {"zeroFocus", true} }; }',
+        '        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out patObj)) { ((TogglePattern)patObj).Toggle(); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "Toggle"}, {"op", op}, {"name", elName}, {"zeroFocus", true} }; }',
+        '        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj)) { ((SelectionItemPattern)patObj).Select(); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "SelectionItem"}, {"op", op}, {"name", elName}, {"zeroFocus", true} }; }',
+        '        if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out patObj)) { var ec = (ExpandCollapsePattern)patObj; if (ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ec.Expand(); else ec.Collapse(); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "ExpandCollapse"}, {"op", op}, {"name", elName}, {"zeroFocus", true} }; }',
+        '        if (allowPost) {',
+        '          Rect br = el.Current.BoundingRectangle;',
+        '          if (!br.IsEmpty && br.Width > 0 && br.Height > 0) {',
+        '            PostClick(target, (int)Math.Round(br.X + br.Width / 2.0), (int)Math.Round(br.Y + br.Height / 2.0), false, button, dbl);',
+        '            return new Dictionary<string, object> { {"ok", true}, {"backend", "post_message"}, {"op", op}, {"name", elName}, {"zeroFocus", true} };',
+        '          }',
+        '        }',
+        '        return new Dictionary<string, object> { {"ok", false}, {"error", "Control does not support Invoke/Toggle/SelectionItem UIA patterns; pass allowPostMessage:true or fall back to desktop_action."} };',
+        '      }',
+        '      if (op == "set_value" || op == "type") {',
+        '        if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patObj)) { ((ValuePattern)patObj).SetValue(text ?? ""); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "Value"}, {"op", op}, {"name", elName}, {"length", (text ?? "").Length}, {"zeroFocus", true} }; }',
+        '        return new Dictionary<string, object> { {"ok", false}, {"error", "Control does not support ValuePattern.SetValue; use browser_action for web inputs or desktop_action."} };',
+        '      }',
+        '      if (op == "toggle") {',
+        '        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out patObj)) { var tp = (TogglePattern)patObj; tp.Toggle(); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "Toggle"}, {"op", op}, {"name", elName}, {"state", tp.Current.ToggleState.ToString()}, {"zeroFocus", true} }; }',
+        '        return new Dictionary<string, object> { {"ok", false}, {"error", "Control does not support TogglePattern."} };',
+        '      }',
+        '      if (op == "select") {',
+        '        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj)) { ((SelectionItemPattern)patObj).Select(); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "SelectionItem"}, {"op", op}, {"name", elName}, {"zeroFocus", true} }; }',
+        '        return new Dictionary<string, object> { {"ok", false}, {"error", "Control does not support SelectionItemPattern."} };',
+        '      }',
+        '      if (op == "expand" || op == "collapse") {',
+        '        if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out patObj)) { var ec = (ExpandCollapsePattern)patObj; if (op == "expand") ec.Expand(); else ec.Collapse(); return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "ExpandCollapse"}, {"op", op}, {"name", elName}, {"zeroFocus", true} }; }',
+        '        return new Dictionary<string, object> { {"ok", false}, {"error", "Control does not support ExpandCollapsePattern."} };',
+        '      }',
+        '      if (op == "scroll") {',
+        '        if (el.TryGetCurrentPattern(ScrollPattern.Pattern, out patObj)) {',
+        '          var sp = (ScrollPattern)patObj;',
+        '          var hAmt = dir == "left" ? ScrollAmount.SmallDecrement : (dir == "right" ? ScrollAmount.SmallIncrement : ScrollAmount.NoAmount);',
+        '          var vAmt = dir == "up" ? ScrollAmount.SmallDecrement : (dir == "down" ? ScrollAmount.SmallIncrement : ScrollAmount.NoAmount);',
+        '          for (int i = 0; i < Math.Min(amount, 20); i++) sp.Scroll(hAmt, vAmt);',
+        '          return new Dictionary<string, object> { {"ok", true}, {"backend", "uia"}, {"pattern", "Scroll"}, {"op", op}, {"direction", dir}, {"amount", amount}, {"zeroFocus", true} };',
+        '        }',
+        '        Rect br = el.Current.BoundingRectangle;',
+        '        int sx = x ?? ((!br.IsEmpty && br.Width > 0) ? (int)Math.Round(br.X + br.Width / 2.0) : 0);',
+        '        int sy = y ?? ((!br.IsEmpty && br.Height > 0) ? (int)Math.Round(br.Y + br.Height / 2.0) : 0);',
+        '        PostScroll(target, sx, sy, dir, amount);',
+        '        return new Dictionary<string, object> { {"ok", true}, {"backend", "post_message"}, {"op", op}, {"direction", dir}, {"amount", amount}, {"zeroFocus", true} };',
+        '      }',
+        '      return new Dictionary<string, object> { {"ok", false}, {"error", "Unsupported op"} };',
+        '    }',
+        '  }',
+        '}',
+        "'@",
+        'Add-Type -TypeDefinition $cs -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase;',
+        '$s = ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + specB64 + '")));',
+        '$pArr = if ($null -ne $s.path) { [int[]]@($s.path) } else { $null };',
+        '$kArr = if ($null -ne $s.keys) { [string[]]@($s.keys) } else { [string[]]@() };',
+        '$nx = if ($null -ne $s.x) { [int]$s.x } else { $null };',
+        '$ny = if ($null -ne $s.y) { [int]$s.y } else { $null };',
+        '$res = [Win.YulorUiaAct]::Act([string]$s.op, [long]$s.hwnd, [int]$s.pid, [string]$s.app, [string]$s.windowTitle, $pArr, [string]$s.automationId, [string]$s.name, [string]$s.controlType, [int]$s.index, [string]$s.text, [string]$s.direction, [int]$s.amount, $nx, $ny, [bool]$s.clientCoords, [string]$s.button, [bool]$s.doubleClick, [bool]$s.allowPostMessage, $kArr);',
+        'Write-Output (ConvertTo-Json -InputObject $res -Depth 5 -Compress);',
+      ].join('\\n');
+      const { stdout } = await runWinPowerShell(ps, { timeout: 20_000, maxBuffer: 1024 * 1024 });
+      const trimmed = String(stdout || '').trim();
+      return trimmed ? JSON.parse(trimmed.split(/\\r?\\n/).pop() || '{}') : { ok: false, error: 'Empty UIA action response' };
+    }
+    if (process.platform === 'darwin') {
+      if (op === 'post_click' || op === 'post_scroll' || op === 'post_key') {
+        return { ok: false, backend: 'ax', error: 'macOS does not support Win32 PostMessage; use AX desktop_ui_action (invoke/set_value/toggle/select) or browser_action (CDP).' };
+      }
+      const jxa = [
+        'ObjC.import("CoreGraphics");',
+        'ObjC.import("AppKit");',
+        'ObjC.import("ApplicationServices");',
+        'function axAttr(el, name) {',
+        '  const r = Ref();',
+        '  if ($.AXUIElementCopyAttributeValue(el, $(name), r) !== 0 || !r[0]) return null;',
+        '  return r[0];',
+        '}',
+        'function axStr(el, name) {',
+        '  const v = axAttr(el, name);',
+        '  if (!v) return "";',
+        '  try { const u = ObjC.unwrap(ObjC.castRefToObject(v)); return (u === null || u === undefined) ? "" : String(u); } catch { return ""; }',
+        '}',
+        'function run(argv) {',
+        '  const s = JSON.parse(argv[0]);',
+        '  const accessibilityGranted = Boolean($.AXIsProcessTrusted());',
+        '  let pid = Number(s.pid) || 0;',
+        '  const appSub = String(s.app || "").toLowerCase();',
+        '  const titleSub = String(s.windowTitle || "").toLowerCase();',
+        '  if (!pid && (s.hwnd || appSub || titleSub)) {',
+        '    const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID);',
+        '    const wins = ObjC.deepUnwrap(ObjC.castRefToObject(raw)) || [];',
+        '    for (const w of wins) {',
+        '      if (w.kCGWindowLayer !== 0) continue;',
+        '      if (s.hwnd && Number(w.kCGWindowNumber) !== s.hwnd) continue;',
+        '      const wa = String(w.kCGWindowOwnerName || "").toLowerCase();',
+        '      const wt = String(w.kCGWindowName || "").toLowerCase();',
+        '      if (appSub && !wa.includes(appSub)) continue;',
+        '      if (titleSub && !wt.includes(titleSub) && !wa.includes(titleSub)) continue;',
+        '      pid = Number(w.kCGWindowOwnerPID) || 0; break;',
+        '    }',
+        '  }',
+        '  if (!pid) { const f = $.NSWorkspace.sharedWorkspace.frontmostApplication; pid = f ? Number(f.processIdentifier) : 0; }',
+        '  if (!pid) return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "Target window/process not found" });',
+        '  const appEl = $.AXUIElementCreateApplication(pid);',
+        '  let rootEl = appEl;',
+        '  const winsRef = axAttr(appEl, "AXWindows");',
+        '  const axWins = winsRef ? ObjC.castRefToObject(winsRef) : null;',
+        '  if (axWins && Number(axWins.count) > 0) {',
+        '    let chosen = axWins.objectAtIndex(0);',
+        '    if (titleSub) {',
+        '      for (let i = 0; i < Number(axWins.count); i++) {',
+        '        const w = axWins.objectAtIndex(i);',
+        '        if (axStr(w, "AXTitle").toLowerCase().includes(titleSub)) { chosen = w; break; }',
+        '      }',
+        '    }',
+        '    rootEl = chosen;',
+        '  }',
+        '  let targetEl = null;',
+        '  if (Array.isArray(s.path)) {',
+        '    targetEl = rootEl;',
+        '    for (const idx of s.path) {',
+        '      const kidsRef = axAttr(targetEl, "AXChildren");',
+        '      const kids = kidsRef ? ObjC.castRefToObject(kidsRef) : null;',
+        '      if (!kids || idx < 0 || idx >= Number(kids.count)) { targetEl = null; break; }',
+        '      targetEl = kids.objectAtIndex(idx);',
+        '    }',
+        '  } else if (s.name || s.controlType) {',
+        '    const nameL = String(s.name || "").toLowerCase();',
+        '    const roleL = String(s.controlType || "").toLowerCase();',
+        '    const q = [rootEl]; let scanned = 0; let matched = 0; const deadline = Date.now() + 8000;',
+        '    while (q.length > 0 && scanned < 800 && Date.now() < deadline) {',
+        '      const cur = q.shift(); scanned++;',
+        '      const rn = axStr(cur, "AXTitle").toLowerCase();',
+        '      const rd = axStr(cur, "AXDescription").toLowerCase();',
+        '      const rr = axStr(cur, "AXRole").toLowerCase();',
+        '      const rs = axStr(cur, "AXSubrole").toLowerCase();',
+        '      const okName = !nameL || rn.includes(nameL) || rd.includes(nameL);',
+        '      const okRole = !roleL || rr === roleL || rr.includes(roleL) || rs.includes(roleL);',
+        '      if (okName && okRole && (nameL || roleL)) {',
+        '        if (matched === s.index) { targetEl = cur; break; }',
+        '        matched++;',
+        '      }',
+        '      const kidsRef = axAttr(cur, "AXChildren");',
+        '      const kids = kidsRef ? ObjC.castRefToObject(kidsRef) : null;',
+        '      if (kids) { for (let i = 0; i < Math.min(Number(kids.count), 60); i++) q.push(kids.objectAtIndex(i)); }',
+        '    }',
+        '  } else { targetEl = rootEl; }',
+        '  if (!targetEl) return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "Matching AX UI element not found" });',
+        '  if (s.op === "invoke" || s.op === "click" || s.op === "toggle") {',
+        '    const rc = $.AXUIElementPerformAction(targetEl, $("AXPress"));',
+        '    if (rc === 0) return JSON.stringify({ ok: true, backend: "ax", op: s.op, action: "AXPress", accessibilityGranted, zeroFocus: true });',
+        '    return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "AXPress failed with AXError " + rc });',
+        '  }',
+        '  if (s.op === "set_value" || s.op === "type") {',
+        '    const rc = $.AXUIElementSetAttributeValue(targetEl, $("AXValue"), $(s.text));',
+        '    if (rc === 0) return JSON.stringify({ ok: true, backend: "ax", op: s.op, length: s.text.length, accessibilityGranted, zeroFocus: true });',
+        '    return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "AXValue set failed with AXError " + rc });',
+        '  }',
+        '  if (s.op === "select") {',
+        '    let rc = $.AXUIElementSetAttributeValue(targetEl, $("AXSelected"), $(true));',
+        '    if (rc !== 0) rc = $.AXUIElementPerformAction(targetEl, $("AXPress"));',
+        '    if (rc === 0) return JSON.stringify({ ok: true, backend: "ax", op: s.op, accessibilityGranted, zeroFocus: true });',
+        '    return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "AX select failed with AXError " + rc });',
+        '  }',
+        '  if (s.op === "expand" || s.op === "collapse") {',
+        '    const rc = $.AXUIElementSetAttributeValue(targetEl, $("AXDisclosing"), $(s.op === "expand"));',
+        '    if (rc === 0) return JSON.stringify({ ok: true, backend: "ax", op: s.op, accessibilityGranted, zeroFocus: true });',
+        '    return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "AXDisclosing failed with AXError " + rc });',
+        '  }',
+        '  return JSON.stringify({ ok: false, backend: "ax", accessibilityGranted, error: "Unsupported macOS AX op: " + s.op });',
+        '}',
+      ].join('\\n');
+      const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', jxa, '--', JSON.stringify({
+        op, hwnd: targetHwnd, pid: targetPid, app: targetApp, windowTitle: targetWindowTitle,
+        path: pathArr, name, controlType, index: matchIndex, text,
+      })], { timeout: 15_000 });
+      return JSON.parse(String(stdout || '').trim() || '{}');
+    }
+    const linuxInfo = resolveLinuxDisplayEnv();
+    const linuxEnv = linuxInfo.env;
+    if (op === 'post_click' || op === 'post_scroll' || op === 'post_key') {
+      if (!linuxFindBin('xdotool')) {
+        return { ok: false, backend: 'x11', error: 'Linux ' + op + ' requires xdotool (sudo apt install xdotool).' };
+      }
+      let wid = targetHwnd ? String(targetHwnd) : '';
+      if (!wid) {
+        const strategies = [];
+        if (targetPid) strategies.push(['search', '--onlyvisible', '--pid', String(targetPid)], ['search', '--pid', String(targetPid)]);
+        if (targetWindowTitle) strategies.push(['search', '--onlyvisible', '--name', targetWindowTitle], ['search', '--name', targetWindowTitle]);
+        if (targetApp) strategies.push(['search', '--onlyvisible', '--class', targetApp], ['search', '--class', targetApp]);
+        for (const args of strategies) {
+          try {
+            const { stdout } = await execFileAsync('xdotool', args, { timeout: 4000, env: linuxEnv });
+            wid = stdout.trim().split(/\\r?\\n/).find(Boolean) || '';
+            if (wid) break;
+          } catch {}
+        }
+      }
+      if (!wid) return { ok: false, backend: 'x11', error: 'Target X11 window not found for ' + op };
+      if (op === 'post_click') {
+        const btnNum = button === 'right' ? '3' : (button === 'middle' ? '2' : '1');
+        await execFileAsync('xdotool', ['click', '--window', wid, '--repeat', doubleClick ? '2' : '1', btnNum], { timeout: 6000, env: linuxEnv });
+        return { ok: true, backend: 'x11_window', op, hwnd: wid, zeroFocus: true };
+      }
+      if (op === 'post_scroll') {
+        const btnNum = direction === 'up' ? '4' : (direction === 'down' ? '5' : (direction === 'left' ? '6' : '7'));
+        await execFileAsync('xdotool', ['click', '--window', wid, '--repeat', String(amount), btnNum], { timeout: 8000, env: linuxEnv });
+        return { ok: true, backend: 'x11_window', op, hwnd: wid, direction, amount, zeroFocus: true };
+      }
+      const mapped = keys.map(mapLinuxKey);
+      if (!mapped.length) return { ok: false, backend: 'x11', error: 'post_key requires valid key(s)' };
+      await execFileAsync('xdotool', ['key', '--window', wid, '--clearmodifiers', mapped.join('+')], { timeout: 6000, env: linuxEnv });
+      return { ok: true, backend: 'x11_window', op, hwnd: wid, keys, zeroFocus: true };
+    }
+    if (!linuxFindBin('python3')) {
+      return { ok: false, backend: 'atspi', error: 'Linux desktop_ui_action requires python3-pyatspi, or use post_click/post_scroll/post_key or browser_action (CDP).' };
+    }
+    const pyAct = [
+      'import json, sys',
+      'try:',
+      '  import pyatspi',
+      'except Exception as e:',
+      '  print(json.dumps({"ok": False, "backend": "atspi", "error": "Linux desktop_ui_action requires python3-pyatspi: " + str(e)}))',
+      '  sys.exit(0)',
+      's = json.loads(sys.argv[1])',
+      'desktop = pyatspi.Registry.getDesktop(0)',
+      'target_pid = int(s.get("pid") or 0); app_sub = (s.get("app") or "").lower(); title_sub = (s.get("windowTitle") or "").lower()',
+      'root = None',
+      'for app in desktop:',
+      '  if app is None: continue',
+      '  try: apid = app.get_process_id(); aname = app.name or ""',
+      '  except Exception: continue',
+      '  if target_pid and apid != target_pid: continue',
+      '  if app_sub and app_sub not in aname.lower(): continue',
+      '  for i in range(app.childCount):',
+      '    try: w = app.getChildAtIndex(i)',
+      '    except Exception: continue',
+      '    if w is None: continue',
+      '    wtitle = w.name or ""',
+      '    if title_sub and title_sub not in wtitle.lower() and title_sub not in aname.lower(): continue',
+      '    root = w; break',
+      '  if root is not None: break',
+      'if root is None: print(json.dumps({"ok": False, "backend": "atspi", "error": "Target accessible window not found"})); sys.exit(0)',
+      'el = None',
+      'if isinstance(s.get("path"), list):',
+      '  el = root',
+      '  for idx in s["path"]:',
+      '    try: el = el.getChildAtIndex(int(idx))',
+      '    except Exception: el = None; break',
+      'else:',
+      '  name_l = (s.get("name") or "").lower(); role_l = (s.get("controlType") or "").lower(); want_idx = int(s.get("index") or 0)',
+      '  q = [root]; scanned = 0; matched = 0',
+      '  while q and scanned < 800:',
+      '    cur = q.pop(0); scanned += 1',
+      '    try: cn = (cur.name or "").lower(); cr = (cur.getRoleName() or "").lower()',
+      '    except Exception: continue',
+      '    if (not name_l or name_l in cn) and (not role_l or role_l in cr) and (name_l or role_l):',
+      '      if matched == want_idx: el = cur; break',
+      '      matched += 1',
+      '    try:',
+      '      for ci in range(min(cur.childCount, 60)):',
+      '        ch = cur.getChildAtIndex(ci)',
+      '        if ch is not None: q.append(ch)',
+      '    except Exception: pass',
+      'if el is None: print(json.dumps({"ok": False, "backend": "atspi", "error": "Matching AT-SPI2 UI control not found"})); sys.exit(0)',
+      'op = s.get("op")',
+      'try:',
+      '  if op in ("invoke", "click", "toggle", "select"):',
+      '    act = el.queryAction()',
+      '    if act.nActions > 0: act.doAction(0); print(json.dumps({"ok": True, "backend": "atspi", "op": op, "action": act.getName(0), "zeroFocus": True}))',
+      '    else: print(json.dumps({"ok": False, "backend": "atspi", "error": "Control exposes no AT-SPI2 actions"}))',
+      '  elif op in ("set_value", "type"):',
+      '    et = el.queryEditableText(); et.setTextContents(s.get("text") or "")',
+      '    print(json.dumps({"ok": True, "backend": "atspi", "op": op, "length": len(s.get("text") or ""), "zeroFocus": True}))',
+      '  else:',
+      '    print(json.dumps({"ok": False, "backend": "atspi", "error": "Unsupported AT-SPI2 op: " + str(op)}))',
+      'except Exception as e:',
+      '  print(json.dumps({"ok": False, "backend": "atspi", "error": "AT-SPI2 action failed: " + str(e)}))',
+    ].join('\\n');
+    const { stdout } = await execFileAsync('python3', ['-c', pyAct, JSON.stringify({
+      op, pid: targetPid, app: targetApp, windowTitle: targetWindowTitle,
+      path: pathArr, name, controlType, index: matchIndex, text,
+    })], { timeout: 15_000, env: linuxEnv });
+    return JSON.parse(String(stdout || '').trim() || '{}');
+  } catch (err) {
+    return { ok: false, error: 'desktop_ui_action failed: ' + String(err.message || err) };
+  }
+}
+
+async function handleBrowserAction(config, body) {
+  if (!config.allowBrowser) return { ok: false, blocked: true, error: 'Local browser control is disabled in companion config' };
+  if (typeof globalThis.WebSocket !== 'function') {
+    return { ok: false, error: 'Companion Node.js runtime lacks native WebSocket (requires Node 22+ or Node 20 with WebSocket).' };
+  }
+  const op = String(body?.op || body?.action || 'snapshot').trim().toLowerCase();
+  const allowedOps = ['navigate', 'snapshot', 'click', 'fill', 'type', 'scroll', 'press_key', 'screenshot', 'eval', 'new_tab', 'close_tab'];
+  if (!allowedOps.includes(op)) {
+    return { ok: false, error: 'Unsupported browser_action op: ' + op + ' (allowed: ' + allowedOps.join(', ') + ')' };
+  }
+  const cdpPort = Number.isInteger(Number(body?.cdpPort)) && Number(body?.cdpPort) >= 1024 && Number(body?.cdpPort) <= 65535
+    ? Number(body.cdpPort)
+    : 9222;
+  const baseHttp = 'http://127.0.0.1:' + cdpPort;
+
+  if (op === 'new_tab') {
+    const rawUrl = typeof body?.url === 'string' && body.url.trim() ? body.url.trim() : 'about:blank';
+    if (!/^(https?:|about:blank)/i.test(rawUrl)) {
+      return { ok: false, error: 'new_tab only allows http://, https://, or about:blank URLs.' };
+    }
+    try {
+      const targetEndpoint = baseHttp + '/json/new?' + encodeURIComponent(rawUrl);
+      let r = await fetch(targetEndpoint, { method: 'PUT', signal: AbortSignal.timeout(4000) });
+      if (r.status === 405) r = await fetch(targetEndpoint, { method: 'GET', signal: AbortSignal.timeout(4000) });
+      if (!r.ok) return { ok: false, cdpPort, error: 'CDP new_tab HTTP ' + r.status };
+      const tab = await r.json();
+      return { ok: true, op: 'new_tab', cdpPort, zeroFocus: true, tab: { id: tab.id, title: tab.title, url: tab.url } };
+    } catch (err) {
+      return { ok: false, cdpPort, error: 'CDP new_tab failed (is Chrome running with --remote-debugging-port=' + cdpPort + '?): ' + String(err.message || err) };
+    }
+  }
+
+  let targets;
+  try {
+    const r = await fetch(baseHttp + '/json/list', { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return { ok: false, cdpPort, error: 'Local Chrome CDP HTTP ' + r.status };
+    targets = await r.json();
+  } catch (err) {
+    return {
+      ok: false,
+      cdpPort,
+      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Launch Chrome with --remote-debugging-port=' + cdpPort + ' for zero-focus background browser control.',
+      detail: String(err.message || err),
+    };
+  }
+  const pages = (Array.isArray(targets) ? targets : []).filter((t) => t.type === 'page');
+  const tabId = typeof body?.tabId === 'string' ? body.tabId.trim() : '';
+  const urlSub = typeof body?.urlContains === 'string' ? body.urlContains.trim().toLowerCase() : '';
+  const titleSub = typeof body?.titleContains === 'string' ? body.titleContains.trim().toLowerCase() : '';
+  let target = null;
+  if (tabId) target = pages.find((t) => t.id === tabId) || null;
+  else if (urlSub || titleSub) {
+    target = pages.find((t) => {
+      if (urlSub && !String(t.url || '').toLowerCase().includes(urlSub)) return false;
+      if (titleSub && !String(t.title || '').toLowerCase().includes(titleSub)) return false;
+      return true;
+    }) || null;
+  } else {
+    target = pages.find((t) => t.webSocketDebuggerUrl) || pages[0] || null;
+  }
+  if (!target) {
+    return { ok: false, cdpPort, error: 'No matching browser page tab found; call browser_tabs first or pass op="new_tab".' };
+  }
+
+  if (op === 'close_tab') {
+    try {
+      const r = await fetch(baseHttp + '/json/close/' + encodeURIComponent(target.id), { signal: AbortSignal.timeout(3000) });
+      return { ok: r.ok, op: 'close_tab', cdpPort, tabId: target.id, zeroFocus: true };
+    } catch (err) {
+      return { ok: false, cdpPort, error: 'CDP close_tab failed: ' + String(err.message || err) };
+    }
+  }
+
+  if (!target.webSocketDebuggerUrl) {
+    return { ok: false, cdpPort, tabId: target.id, error: 'Target tab does not expose webSocketDebuggerUrl (it may already be attached by DevTools).' };
+  }
+
+  const ws = new globalThis.WebSocket(target.webSocketDebuggerUrl);
+  let msgId = 1;
+  const pending = new Map();
+  try {
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('CDP WebSocket open timeout')), 4500);
+      ws.addEventListener('open', () => { clearTimeout(t); res(); });
+      ws.addEventListener('error', (e) => { clearTimeout(t); rej(new Error(e?.message || 'CDP WebSocket error')); });
+    });
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (typeof msg.id === 'number' && pending.has(msg.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message || 'CDP protocol error'));
+        else p.resolve(msg.result);
+      }
+    });
+    const send = (method, params = {}, ms = 10_000) => new Promise((res, rej) => {
+      const id = msgId++;
+      const t = setTimeout(() => { pending.delete(id); rej(new Error('CDP timeout: ' + method)); }, ms);
+      pending.set(id, { resolve: (v) => { clearTimeout(t); res(v); }, reject: (e) => { clearTimeout(t); rej(e); } });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    const evalJson = async (fnSource, argObj) => {
+      const expr = '(' + fnSource + ')(' + JSON.stringify(argObj) + ')';
+      const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, 12_000);
+      if (r?.exceptionDetails) {
+        const msg = r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'Page script exception';
+        throw new Error(String(msg).slice(0, 300));
+      }
+      return r?.result?.value;
+    };
+
+    if (op === 'navigate') {
+      const navUrl = typeof body?.url === 'string' ? body.url.trim() : '';
+      if (!navUrl || !/^(https?:|about:blank)/i.test(navUrl)) {
+        return { ok: false, error: 'navigate requires a valid http://, https://, or about:blank url.' };
+      }
+      await send('Page.enable');
+      const nav = await send('Page.navigate', { url: navUrl }, 15_000);
+      if (nav?.errorText) return { ok: false, op, tabId: target.id, error: 'Navigation failed: ' + nav.errorText };
+      const waitMs = Math.round(clampNum(body?.waitMs ?? 800, 0, 15_000, 800));
+      if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+      const meta = await evalJson('function() { return { title: document.title || "", url: location.href || "", readyState: document.readyState }; }', {});
+      return { ok: true, op, cdpPort, tabId: target.id, zeroFocus: true, ...meta };
+    }
+
+    if (op === 'snapshot') {
+      const maxElements = Math.round(clampNum(body?.maxElements ?? 120, 10, 300, 120));
+      const maxTextChars = Math.round(clampNum(body?.maxTextChars ?? 6000, 200, 24_000, 6000));
+      const query = typeof body?.query === 'string' ? body.query.trim().toLowerCase() : '';
+      const snapFn = [
+        'function(cfg) {',
+        '  const cssEsc = (s) => (typeof CSS !== "undefined" && typeof CSS.escape === "function") ? CSS.escape(String(s)) : String(s);',
+        '  const makeSel = (el) => {',
+        '    if (el.id) return "#" + cssEsc(el.id);',
+        '    const dt = el.getAttribute("data-testid") || el.getAttribute("data-test");',
+        '    if (dt) return "[data-testid=" + JSON.stringify(dt) + "]";',
+        '    const nm = el.getAttribute("name");',
+        '    if (nm) return el.tagName.toLowerCase() + "[name=" + JSON.stringify(nm) + "]";',
+        '    const parts = []; let cur = el; let depth = 0;',
+        '    while (cur && cur.nodeType === 1 && depth < 5) {',
+        '      let seg = cur.tagName.toLowerCase();',
+        '      if (cur.id) { parts.unshift("#" + cssEsc(cur.id)); break; }',
+        '      const parent = cur.parentElement;',
+        '      if (parent) {',
+        '        const sibs = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);',
+        '        if (sibs.length > 1) seg += ":nth-of-type(" + (sibs.indexOf(cur) + 1) + ")";',
+        '      }',
+        '      parts.unshift(seg); cur = parent; depth++;',
+        '    }',
+        '    return parts.join(" > ");',
+        '  };',
+        '  const rawEls = Array.from(document.querySelectorAll("a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[contenteditable=true]"));',
+        '  const elements = [];',
+        '  for (const el of rawEls) {',
+        '    if (elements.length >= cfg.maxElements) break;',
+        '    const rect = el.getBoundingClientRect();',
+        '    const st = getComputedStyle(el);',
+        '    const visible = st.visibility !== "hidden" && st.display !== "none" && rect.width > 0 && rect.height > 0;',
+        '    if (!visible) continue;',
+        '    const tag = el.tagName.toLowerCase();',
+        '    const type = (el.getAttribute("type") || "").toLowerCase();',
+        '    const role = el.getAttribute("role") || "";',
+        '    const text = (el.innerText || el.textContent || "").replace(/\\\\s+/g, " ").trim().slice(0, 120);',
+        '    const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim().slice(0, 120);',
+        '    const placeholder = (el.getAttribute("placeholder") || "").trim().slice(0, 80);',
+        '    const isPwd = type === "password";',
+        '    const val = (tag === "input" || tag === "textarea" || tag === "select") ? (isPwd ? "[redacted]" : String(el.value || "").slice(0, 120)) : "";',
+        '    const href = tag === "a" ? String(el.getAttribute("href") || "").slice(0, 180) : "";',
+        '    const hay = (text + " " + aria + " " + placeholder + " " + role + " " + tag + " " + href).toLowerCase();',
+        '    if (cfg.query && !hay.includes(cfg.query)) continue;',
+        '    const item = { ref: elements.length, tag, selector: makeSel(el), rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } };',
+        '    if (role) item.role = role;',
+        '    if (type) item.type = type;',
+        '    if (text) item.text = text;',
+        '    if (aria) item.ariaLabel = aria;',
+        '    if (placeholder) item.placeholder = placeholder;',
+        '    if (val) item.value = val;',
+        '    if (href) item.href = href;',
+        '    if (el.disabled) item.disabled = true;',
+        '    elements.push(item);',
+        '  }',
+        '  const bodyText = (document.body ? (document.body.innerText || "") : "").replace(/\\\\s+/g, " ").trim().slice(0, cfg.maxTextChars);',
+        '  return {',
+        '    title: document.title || "",',
+        '    url: location.href || "",',
+        '    viewport: { width: window.innerWidth, height: window.innerHeight },',
+        '    scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY), height: document.documentElement.scrollHeight },',
+        '    textExcerpt: bodyText,',
+        '    elementCount: elements.length,',
+        '    elements,',
+        '  };',
+        '}',
+      ].join('\\n');
+      const snap = await evalJson(snapFn, { maxElements, maxTextChars, query });
+      return { ok: true, op, cdpPort, tabId: target.id, zeroFocus: true, ...snap };
+    }
+
+    if (op === 'click') {
+      const selector = typeof body?.selector === 'string' ? body.selector.trim() : '';
+      const textMatch = typeof body?.text === 'string' ? body.text.trim() : '';
+      const button = normalizeMouseButton(body?.button, 'left');
+      const clickCount = Math.round(clampNum(body?.clickCount ?? (body?.doubleClick ? 2 : 1), 1, 3, 1));
+      const domClick = body?.domClick === true;
+      let cx = Number.isFinite(Number(body?.x)) ? Number(body.x) : null;
+      let cy = Number.isFinite(Number(body?.y)) ? Number(body.y) : null;
+      let matchedDesc = null;
+      if (selector || textMatch) {
+        const findFn = [
+          'function(cfg) {',
+          '  let el = null;',
+          '  if (cfg.selector) el = document.querySelector(cfg.selector);',
+          '  if (!el && cfg.text) {',
+          '    const want = cfg.text.toLowerCase();',
+          '    const all = Array.from(document.querySelectorAll("a,button,input,label,[role=button],[role=link],[role=tab],[role=menuitem],span,div"));',
+          '    el = all.find((n) => { const r = n.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return false; const t = (n.innerText || n.textContent || n.getAttribute("aria-label") || "").replace(/\\\\s+/g, " ").trim().toLowerCase(); return t === want || t.includes(want); }) || null;',
+          '  }',
+          '  if (!el) return { found: false };',
+          '  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });',
+          '  const r = el.getBoundingClientRect();',
+          '  if (cfg.domClick) { el.click(); return { found: true, domClicked: true, tag: el.tagName.toLowerCase(), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; }',
+          '  return { found: true, tag: el.tagName.toLowerCase(), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };',
+          '}',
+        ].join('\\n');
+        const info = await evalJson(findFn, { selector, text: textMatch, domClick });
+        if (!info?.found) return { ok: false, op, tabId: target.id, error: 'Element not found for selector/text: ' + (selector || textMatch) };
+        cx = info.x;
+        cy = info.y;
+        matchedDesc = info.tag;
+        if (info.domClicked) {
+          return { ok: true, op, cdpPort, tabId: target.id, method: 'dom', tag: matchedDesc, x: cx, y: cy, zeroFocus: true };
+        }
+      }
+      if (cx === null || cy === null) return { ok: false, op, error: 'browser_action click requires selector, text, or x/y coordinates.' };
+      const btnMask = button === 'right' ? 2 : (button === 'middle' ? 4 : 1);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
+      for (let c = 1; c <= clickCount; c += 1) {
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button, buttons: btnMask, clickCount: c });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button, buttons: 0, clickCount: c });
+      }
+      return { ok: true, op, cdpPort, tabId: target.id, method: 'cdp', ...(matchedDesc ? { tag: matchedDesc } : {}), x: cx, y: cy, button, clickCount, zeroFocus: true };
+    }
+
+    if (op === 'fill' || op === 'type') {
+      const selector = typeof body?.selector === 'string' ? body.selector.trim() : '';
+      const text = typeof body?.text === 'string' ? body.text : (typeof body?.value === 'string' ? body.value : '');
+      const clearFirst = typeof body?.clearFirst === 'boolean' ? body.clearFirst : (op === 'fill');
+      const useKeyEvents = body?.useKeyEvents === true || op === 'type';
+      const submit = body?.submit === true;
+      if (text.length > 32_768) return { ok: false, op, error: 'fill/type text exceeds 32768 character limit' };
+      const fillFn = [
+        'function(cfg) {',
+        '  const el = cfg.selector ? document.querySelector(cfg.selector) : document.activeElement;',
+        '  if (!el || el === document.body) return { ok: false, error: "Target input element not found (pass selector)" };',
+        '  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });',
+        '  el.focus();',
+        '  const tag = el.tagName.toLowerCase();',
+        '  if (cfg.useKeyEvents) {',
+        '    if (cfg.clearFirst) {',
+        '      if (tag === "input" || tag === "textarea") {',
+        '        const proto = tag === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;',
+        '        const desc = Object.getOwnPropertyDescriptor(proto, "value");',
+        '        if (desc && desc.set) desc.set.call(el, ""); else el.value = "";',
+        '        el.dispatchEvent(new Event("input", { bubbles: true }));',
+        '      } else if (el.isContentEditable) { el.textContent = ""; }',
+        '    }',
+        '    return { ok: true, needInsert: true, tag };',
+        '  }',
+        '  if (tag === "input" || tag === "textarea") {',
+        '    const proto = tag === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;',
+        '    const desc = Object.getOwnPropertyDescriptor(proto, "value");',
+        '    const nextVal = cfg.clearFirst ? cfg.text : (String(el.value || "") + cfg.text);',
+        '    if (desc && desc.set) desc.set.call(el, nextVal); else el.value = nextVal;',
+        '    el.dispatchEvent(new Event("input", { bubbles: true }));',
+        '    el.dispatchEvent(new Event("change", { bubbles: true }));',
+        '    return { ok: true, needInsert: false, tag, length: nextVal.length };',
+        '  }',
+        '  if (tag === "select") {',
+        '    el.value = cfg.text;',
+        '    el.dispatchEvent(new Event("change", { bubbles: true }));',
+        '    return { ok: true, needInsert: false, tag, length: cfg.text.length };',
+        '  }',
+        '  if (el.isContentEditable) {',
+        '    if (cfg.clearFirst) el.textContent = cfg.text; else el.textContent = (el.textContent || "") + cfg.text;',
+        '    el.dispatchEvent(new Event("input", { bubbles: true }));',
+        '    return { ok: true, needInsert: false, tag, length: cfg.text.length };',
+        '  }',
+        '  return { ok: true, needInsert: true, tag };',
+        '}',
+      ].join('\\n');
+      const fRes = await evalJson(fillFn, { selector, text, clearFirst, useKeyEvents });
+      if (!fRes?.ok) return { ok: false, op, tabId: target.id, error: fRes?.error || 'Failed to focus/fill element' };
+      if (fRes.needInsert && text) {
+        await send('Input.insertText', { text });
+      }
+      if (submit) {
+        await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      }
+      return { ok: true, op, cdpPort, tabId: target.id, tag: fRes.tag, length: text.length, submitted: submit, zeroFocus: true };
+    }
+
+    if (op === 'scroll') {
+      const selector = typeof body?.selector === 'string' ? body.selector.trim() : '';
+      const dir = typeof body?.direction === 'string' ? body.direction.trim().toLowerCase() : '';
+      const amount = Math.round(clampNum(body?.amount ?? 480, 10, 10_000, 480));
+      let deltaX = Number.isFinite(Number(body?.deltaX)) ? Math.round(Number(body.deltaX)) : 0;
+      let deltaY = Number.isFinite(Number(body?.deltaY)) ? Math.round(Number(body.deltaY)) : 0;
+      if (dir === 'down') deltaY = amount;
+      else if (dir === 'up') deltaY = -amount;
+      else if (dir === 'right') deltaX = amount;
+      else if (dir === 'left') deltaX = -amount;
+      else if (deltaX === 0 && deltaY === 0 && !body?.toTop && !body?.toBottom) deltaY = amount;
+
+      if (body?.toTop || body?.toBottom || selector) {
+        const scrollRes = await evalJson([
+          'function(cfg) {',
+          '  const target = cfg.selector ? document.querySelector(cfg.selector) : null;',
+          '  if (cfg.selector && !target) return { ok: false, error: "Scroll container not found: " + cfg.selector };',
+          '  if (target) {',
+          '    if (cfg.toTop) target.scrollTop = 0;',
+          '    else if (cfg.toBottom) target.scrollTop = target.scrollHeight;',
+          '    else target.scrollBy(cfg.deltaX, cfg.deltaY);',
+          '    return { ok: true, scrollX: Math.round(target.scrollLeft), scrollY: Math.round(target.scrollTop) };',
+          '  }',
+          '  if (cfg.toTop) window.scrollTo(0, 0);',
+          '  else if (cfg.toBottom) window.scrollTo(0, document.documentElement.scrollHeight);',
+          '  return { ok: true, scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY) };',
+          '}',
+        ].join('\\n'), { selector, deltaX, deltaY, toTop: body?.toTop === true, toBottom: body?.toBottom === true });
+        if (!scrollRes?.ok) return { ok: false, op, tabId: target.id, error: scrollRes?.error || 'Scroll failed' };
+        return { ok: true, op, cdpPort, tabId: target.id, ...scrollRes, zeroFocus: true };
+      }
+      const beforeAndScroll = await evalJson([
+        'function(cfg) {',
+        '  const bx = Math.round(window.scrollX); const by = Math.round(window.scrollY);',
+        '  window.scrollBy({ left: cfg.deltaX, top: cfg.deltaY, behavior: "instant" });',
+        '  const ax = Math.round(window.scrollX); const ay = Math.round(window.scrollY);',
+        '  return { moved: ax !== bx || ay !== by, scrollX: ax, scrollY: ay, vx: Math.round(window.innerWidth / 2), vy: Math.round(window.innerHeight / 2) };',
+        '}',
+      ].join('\\n'), { deltaX, deltaY });
+      if (beforeAndScroll?.moved) {
+        return { ok: true, op, cdpPort, tabId: target.id, deltaX, deltaY, scrollX: beforeAndScroll.scrollX, scrollY: beforeAndScroll.scrollY, zeroFocus: true };
+      }
+      await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: beforeAndScroll?.vx || 400, y: beforeAndScroll?.vy || 300, deltaX, deltaY });
+      await new Promise((r) => setTimeout(r, 80));
+      const pos = await evalJson('function() { return { scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY) }; }', {});
+      return { ok: true, op, cdpPort, tabId: target.id, deltaX, deltaY, ...pos, zeroFocus: true };
+    }
+
+    if (op === 'press_key') {
+      const rawKey = String(body?.key || body?.keys || '').trim();
+      if (!rawKey) return { ok: false, op, error: 'press_key requires key (e.g. "Enter", "Tab", "Escape", "ArrowDown")' };
+      const mods = normalizeModifiersList(body?.modifiers);
+      let modMask = 0;
+      if (mods.includes('alt') || mods.includes('ralt')) modMask |= 1;
+      if (mods.includes('ctrl') || mods.includes('rctrl')) modMask |= 2;
+      if (mods.includes('cmd') || mods.includes('win')) modMask |= 4;
+      if (mods.includes('shift')) modMask |= 8;
+      const keyMap = {
+        enter: { key: 'Enter', code: 'Enter', vk: 13 },
+        tab: { key: 'Tab', code: 'Tab', vk: 9 },
+        escape: { key: 'Escape', code: 'Escape', vk: 27 },
+        esc: { key: 'Escape', code: 'Escape', vk: 27 },
+        backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
+        delete: { key: 'Delete', code: 'Delete', vk: 46 },
+        space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
+        arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+        up: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+        arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+        down: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+        arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+        left: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+        arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+        right: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+        home: { key: 'Home', code: 'Home', vk: 36 },
+        end: { key: 'End', code: 'End', vk: 35 },
+        pageup: { key: 'PageUp', code: 'PageUp', vk: 33 },
+        pagedown: { key: 'PageDown', code: 'PageDown', vk: 34 },
+      };
+      const spec = keyMap[rawKey.toLowerCase()] || {
+        key: rawKey,
+        code: rawKey.length === 1 && /[a-zA-Z]/.test(rawKey) ? ('Key' + rawKey.toUpperCase()) : rawKey,
+        vk: rawKey.length === 1 ? rawKey.toUpperCase().charCodeAt(0) : 0,
+        ...(rawKey.length === 1 && modMask === 0 ? { text: rawKey } : {}),
+      };
+      await send('Input.dispatchKeyEvent', {
+        type: spec.text ? 'keyDown' : 'rawKeyDown',
+        key: spec.key,
+        code: spec.code,
+        modifiers: modMask,
+        windowsVirtualKeyCode: spec.vk,
+        nativeVirtualKeyCode: spec.vk,
+        ...(spec.text ? { text: spec.text } : {}),
+      });
+      await send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: spec.key,
+        code: spec.code,
+        modifiers: modMask,
+        windowsVirtualKeyCode: spec.vk,
+        nativeVirtualKeyCode: spec.vk,
+      });
+      return { ok: true, op, cdpPort, tabId: target.id, key: spec.key, modifiers: mods, zeroFocus: true };
+    }
+
+    if (op === 'screenshot') {
+      const format = body?.format === 'jpeg' ? 'jpeg' : 'png';
+      const quality = format === 'jpeg' ? Math.min(95, Math.max(50, Math.round(Number(body?.quality) || 85))) : undefined;
+      const fullPage = body?.fullPage === true;
+      const shot = await send('Page.captureScreenshot', {
+        format,
+        ...(quality ? { quality } : {}),
+        ...(fullPage ? { captureBeyondViewport: true } : {}),
+      }, 15_000);
+      if (!shot?.data) return { ok: false, op, tabId: target.id, error: 'CDP captureScreenshot returned empty data' };
+      const buf = Buffer.from(shot.data, 'base64');
+      return {
+        ok: true,
+        op,
+        cdpPort,
+        tabId: target.id,
+        url: target.url,
+        title: target.title,
+        mime: format === 'jpeg' ? 'image/jpeg' : 'image/png',
+        format,
+        bytes: buf.length,
+        base64: shot.data,
+        zeroFocus: true,
+      };
+    }
+
+    if (op === 'eval') {
+      const expression = typeof body?.expression === 'string' ? body.expression : '';
+      if (!expression.trim()) return { ok: false, op, error: 'eval requires non-empty expression' };
+      if (expression.length > 32_768) return { ok: false, op, error: 'eval expression exceeds 32KB limit' };
+      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, 12_000);
+      if (r?.exceptionDetails) {
+        return { ok: false, op, tabId: target.id, error: String(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'Eval exception').slice(0, 400) };
+      }
+      return { ok: true, op, cdpPort, tabId: target.id, url: target.url, value: r?.result?.value ?? null, zeroFocus: true };
+    }
+
+    return { ok: false, error: 'Unsupported browser_action op: ' + op };
+  } catch (err) {
+    return { ok: false, op, cdpPort, tabId: target.id, error: 'browser_action failed: ' + String(err.message || err) };
+  } finally {
+    try { ws.close(); } catch {}
+  }
+}
+
 const config = loadConfig();
 mkdirSync(BASE_DIR, { recursive: true });
 writeFileSync(PID_PATH, String(process.pid) + '\\n', 'utf8');
@@ -3260,13 +4978,20 @@ const server = http.createServer(async (req, res) => {
         auditLogPath: AUDIT_PATH,
         ...(desktopAvailable ? { desktopActions: SUPPORTED_DESKTOP_ACTIONS } : {}),
         ...(process.platform === 'linux' ? { desktopTools: detectLinuxDesktopTools() } : {}),
+        nonIntrusive: {
+          backgroundScreenshot: desktopAvailable,
+          nativeUiAutomation: desktopAvailable,
+          browserCdpControl: Boolean(policy.allowBrowser),
+          humanIdleGate: desktopAvailable,
+          cursorRestoration: desktopAvailable,
+        },
         capabilities: [
           'fs_list', 'fs_read', 'fs_search', 'git', 'preview_inspect',
           ...(policy.allowFsWrite ? ['fs_write', 'fs_edit'] : []),
           ...(policy.allowExec ? ['exec', 'exec_start', 'exec_poll', 'exec_kill'] : []),
-          ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_action'] : []),
+          ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_ui_inspect', 'desktop_ui_action', 'desktop_action'] : []),
           ...(policy.allowClipboard ? ['clipboard_read', 'clipboard_write'] : []),
-          ...(policy.allowBrowser ? ['browser_tabs'] : []),
+          ...(policy.allowBrowser ? ['browser_tabs', 'browser_action'] : []),
         ],
       });
     }
@@ -3340,7 +5065,15 @@ const server = http.createServer(async (req, res) => {
       case '/rpc/desktop/windows': result = await handleDesktopWindows(policy); break;
       case '/rpc/desktop/screenshot':
         result = await handleDesktopScreenshot(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: 'desktop_screenshot', reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: 'desktop_screenshot' + (result.captureMode ? ' (' + result.captureMode + ')' : ''), reason: result.ok ? undefined : result.error });
+        break;
+      case '/rpc/desktop/ui_inspect':
+        result = await handleDesktopUiInspect(policy, body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_inspect ' + String(body?.windowTitle || body?.app || body?.hwnd || 'foreground').slice(0, 80), reason: result.ok ? undefined : result.error });
+        break;
+      case '/rpc/desktop/ui_action':
+        result = await handleDesktopUiAction(policy, body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_action ' + String(body?.op || body?.kind || 'invoke').slice(0, 40), reason: result.ok ? undefined : result.error });
         break;
       case '/rpc/desktop/action':
         result = await handleDesktopAction(policy, body);
@@ -3355,6 +5088,10 @@ const server = http.createServer(async (req, res) => {
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_write' });
         break;
       case '/rpc/browser/tabs': result = await handleBrowserTabs(policy, body); break;
+      case '/rpc/browser/action':
+        result = await handleBrowserAction(policy, body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'browser_action ' + String(body?.op || body?.action || 'snapshot').slice(0, 40), reason: result.ok ? undefined : result.error });
+        break;
       default:
         return sendJson(res, 404, { ok: false, error: 'Unknown companion RPC endpoint: ' + urlPath });
     }
@@ -4573,10 +6310,13 @@ export type LanCompanionAction =
     | 'preview_inspect'
     | 'desktop_windows'
     | 'desktop_screenshot'
+    | 'desktop_ui_inspect'
+    | 'desktop_ui_action'
     | 'desktop_action'
     | 'clipboard_read'
     | 'clipboard_write'
     | 'browser_tabs'
+    | 'browser_action'
     | 'sync_to_workspace'
     | 'sync_from_workspace';
 
@@ -4594,10 +6334,13 @@ const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_t
     preview_inspect: '/rpc/preview/inspect',
     desktop_windows: '/rpc/desktop/windows',
     desktop_screenshot: '/rpc/desktop/screenshot',
+    desktop_ui_inspect: '/rpc/desktop/ui_inspect',
+    desktop_ui_action: '/rpc/desktop/ui_action',
     desktop_action: '/rpc/desktop/action',
     clipboard_read: '/rpc/clipboard/read',
     clipboard_write: '/rpc/clipboard/write',
     browser_tabs: '/rpc/browser/tabs',
+    browser_action: '/rpc/browser/action',
 };
 
 function resolveConfinedWorkspacePath(
@@ -4812,7 +6555,7 @@ export async function invokeLanCompanionAction(opts: {
         }
         // Persist large JPEG/PNG screenshots into the host session workspace instead of dumping
         // raw base64 into the LLM text stream, so Read / publish_file work seamlessly.
-        const rawB64 = opts.action === 'desktop_screenshot'
+        const rawB64 = opts.action === 'desktop_screenshot' || opts.action === 'browser_action'
             ? (typeof data.base64 === 'string' ? data.base64 : null)
             : opts.action === 'preview_inspect'
                 ? (typeof data.screenshotBase64 === 'string' ? data.screenshotBase64 : null)
