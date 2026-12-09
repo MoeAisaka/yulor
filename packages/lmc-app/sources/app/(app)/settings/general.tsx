@@ -9,11 +9,31 @@ import { useSettingMutable } from '@/sync/storage';
 import { useUpdates } from '@/hooks/useUpdates';
 import { SettingsMenuHost, SettingsSelect, type SelectOption } from '@/components/lmc/SettingsSelect';
 import { t, getLanguageNativeName, SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE, type SupportedLanguage } from '@/text';
+import {
+    getWebNotificationPermission,
+    requestWebNotificationPermission,
+    sendTestSessionNotification,
+    type WebNotificationPermission,
+} from '@/utils/sessionCompletionNotifications';
 
 export default function GeneralSettingsScreen() {
     const { reloadApp } = useUpdates();
     const [preferredLanguage, setPreferredLanguage] = useSettingMutable('preferredLanguage');
     const [commandPaletteEnabled, setCommandPaletteEnabled] = useSettingMutable('commandPaletteEnabled');
+    const [sessionCompletionNotifications, setSessionCompletionNotifications] = useSettingMutable('sessionCompletionNotifications');
+    const [webPermission, setWebPermission] = React.useState<WebNotificationPermission>(() => getWebNotificationPermission());
+    const [testFeedback, setTestFeedback] = React.useState<string | null>(null);
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const refreshPerm = () => setWebPermission(getWebNotificationPermission());
+        refreshPerm();
+        if (typeof window !== 'undefined') {
+            window.addEventListener('focus', refreshPerm);
+            return () => window.removeEventListener('focus', refreshPerm);
+        }
+    }, []);
+
     // No automatic option: a center serves English until someone picks a
     // language, so "follow the device" would only ever mean English.
     const language: SupportedLanguage = SUPPORTED_LANGUAGE_CODES.includes(preferredLanguage as SupportedLanguage)
@@ -34,6 +54,44 @@ export default function GeneralSettingsScreen() {
         setTimeout(() => reloadApp(), 100);
     };
 
+    const handleToggleSessionNotifications = (next: boolean) => {
+        setSessionCompletionNotifications(next);
+        setTestFeedback(null);
+        if (next && Platform.OS === 'web' && getWebNotificationPermission() === 'default') {
+            void requestWebNotificationPermission().then((perm) => {
+                setWebPermission(perm);
+            });
+        }
+    };
+
+    const handleNotificationAction = () => {
+        setTestFeedback(null);
+        void sendTestSessionNotification().then((res) => {
+            setWebPermission(getWebNotificationPermission());
+            if (res === 'sent') {
+                setTestFeedback(t('localFeatures.sessionNotificationTestSent'));
+            } else if (res === 'denied') {
+                setTestFeedback(t('localFeatures.sessionNotificationPermissionDenied'));
+            }
+        });
+    };
+
+    const notificationSubtitle = !sessionCompletionNotifications
+        ? t('localFeatures.sessionNotificationDisabled')
+        : Platform.OS !== 'web'
+            ? t('localFeatures.sessionNotificationNativeEnabled')
+            : webPermission === 'granted'
+                ? t('localFeatures.sessionNotificationWebGranted')
+                : webPermission === 'denied'
+                    ? t('localFeatures.sessionNotificationPermissionDenied')
+                    : webPermission === 'unsupported'
+                        ? t('localFeatures.sessionNotificationUnsupported')
+                        : t('localFeatures.sessionNotificationWebPending');
+
+    const showWebNotificationAction = Platform.OS === 'web'
+        && sessionCompletionNotifications
+        && (webPermission === 'default' || webPermission === 'granted');
+
     return (
         <SettingsMenuHost>
             <ItemList style={{ paddingTop: 0 }}>
@@ -51,6 +109,35 @@ export default function GeneralSettingsScreen() {
                         }
                         showDivider={false}
                     />
+                </ItemGroup>
+                <ItemGroup
+                    title={t('localFeatures.sessionNotificationSection')}
+                    footer={t('localFeatures.sessionNotificationFooter')}
+                >
+                    <Item
+                        title={t('localFeatures.sessionNotificationTitle')}
+                        subtitle={notificationSubtitle}
+                        icon={<SettingsRowIcon name="notifications-outline" tone="accent" />}
+                        rightElement={
+                            <Switch
+                                value={sessionCompletionNotifications}
+                                onValueChange={handleToggleSessionNotifications}
+                            />
+                        }
+                        showChevron={false}
+                        showDivider={showWebNotificationAction}
+                    />
+                    {showWebNotificationAction && (
+                        <Item
+                            title={webPermission === 'granted'
+                                ? t('localFeatures.sessionNotificationTestAction')
+                                : t('localFeatures.sessionNotificationRequestAction')}
+                            subtitle={testFeedback ?? undefined}
+                            icon={<SettingsRowIcon name={webPermission === 'granted' ? 'paper-plane-outline' : 'shield-checkmark-outline'} />}
+                            onPress={handleNotificationAction}
+                            showDivider={false}
+                        />
+                    )}
                 </ItemGroup>
                 {Platform.OS === 'web' && (
                     <ItemGroup>

@@ -29,6 +29,10 @@ import { delay } from '@/utils/time';
 import { ActivityUpdateAccumulator } from './reducer/activityUpdateAccumulator';
 import { randomUUID } from 'expo-crypto';
 import * as Notifications from 'expo-notifications';
+import {
+    handleSessionCompletionNotifications,
+    maybeRequestNotificationPermissionOnUserGesture,
+} from '@/utils/sessionCompletionNotifications';
 import { Platform, AppState, type AppStateStatus } from 'react-native';
 import { isRunningOnMac } from '@/utils/platform';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
@@ -830,6 +834,9 @@ class Sync {
     }
 
     async sendMessage(sessionId: string, text: string, options?: SendMessageOptions) {
+        maybeRequestNotificationPermissionOnUserGesture(
+            storage.getState().settings.sessionCompletionNotifications !== false,
+        );
 
         // The session and its encryption key both come from the sessions list.
         // A session spawned seconds ago can still be missing from the last
@@ -3683,10 +3690,27 @@ class Sync {
     private applySessions = (sessions: (Omit<Session, "presence"> & {
         presence?: "online" | number;
     })[]) => {
-        const active = storage.getState().getActiveSessions();
-        storage.getState().applySessions(sessions);
-        const newActive = storage.getState().getActiveSessions();
+        const preState = storage.getState();
+        const active = preState.getActiveSessions();
+        const prevSessions: Record<string, Session | undefined> = {};
+        const updatedSessionIds: string[] = [];
+        for (const s of sessions) {
+            prevSessions[s.id] = preState.sessions[s.id];
+            updatedSessionIds.push(s.id);
+        }
+        preState.applySessions(sessions);
+        const nextState = storage.getState();
+        const newActive = nextState.getActiveSessions();
         this.applySessionDiff(active, newActive);
+        if (nextState.isDataReady && updatedSessionIds.length > 0) {
+            handleSessionCompletionNotifications({
+                prevSessions,
+                nextSessions: nextState.sessions,
+                updatedSessionIds,
+                currentViewingSessionId: nextState.currentViewingSessionId,
+                enabled: nextState.settings.sessionCompletionNotifications !== false,
+            });
+        }
     }
 
     private applySessionDiff = (active: Session[], newActive: Session[]) => {

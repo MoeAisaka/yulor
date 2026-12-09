@@ -105,6 +105,7 @@ export const SettingsSchema = z.object({
     chatWideMode: z.boolean().describe('Use available conversation width on wide screens'),
     zenMode: z.boolean().describe('Hide all sidebars and non-essential UI for focused work'),
     commandPaletteEnabled: z.boolean().describe('Enable CMD+K command palette (web only)'),
+    sessionCompletionNotifications: z.boolean().describe('Show browser or system notification when a session completes a task'),
     markdownCopyV2: z.boolean().describe('Replace native paragraph selection with long-press modal for full markdown copy'),
     onboardingTourStage: z.enum([
         'none',
@@ -201,6 +202,7 @@ export const settingsDefaults: Settings = {
     chatWideMode: false,
     zenMode: false,
     commandPaletteEnabled: false,
+    sessionCompletionNotifications: true,
     markdownCopyV2: false,
     onboardingTourStage: 'none',
     dismissedCLIWarnings: { perMachine: {}, global: {} },

@@ -186,7 +186,13 @@ export function LmcSettingsDialog({
     // Results navigate to existing controls instead of mounting every pane
     // (and starting device/account requests) for a search.
     const terms: Record<LmcSettingsSection, string[]> = {
-        general: [t('settingsLanguage.currentLanguage'), t('settingsFeatures.commandPalette')],
+        general: [
+            t('settingsLanguage.currentLanguage'),
+            t('settingsFeatures.commandPalette'),
+            t('localFeatures.sessionNotificationSection'),
+            t('localFeatures.sessionNotificationTitle'),
+            '通知', '系统通知', '浏览器通知', '完成通知', 'Notification', 'Notifications',
+        ],
         appearance: [
             t('lmc.settings.appearance'), t('settings.appearance'), t('personalization.title'),
             '记忆', 'Memory', 'Nowledge Mem', 'nmem', '风格', '语气', '自定义指令', 'Tone', 'Custom Instructions',

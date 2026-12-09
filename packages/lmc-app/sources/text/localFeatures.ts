@@ -261,7 +261,22 @@ export const localFeatureEnglish = {
     "fastModeUnsupported": "Unavailable for the current model",
     "fastModeUnsupportedEngine": "Unavailable for this CLI",
     "permissionResetDefault": "Reset to default",
-    "permissionUsingDefault": "Default"
+    "permissionUsingDefault": "Default",
+    "sessionNotificationSection": "Notifications",
+    "sessionNotificationFooter": "Delivers a browser or OS system notification when a background session finishes a turn. Click the notification to jump straight to that session.",
+    "sessionNotificationTitle": "Session completion notifications",
+    "sessionNotificationDisabled": "Off — no browser or system notifications when sessions finish",
+    "sessionNotificationNativeEnabled": "On — sends a system notification when a session finishes in the background",
+    "sessionNotificationWebGranted": "On — browser notification permission granted",
+    "sessionNotificationWebPending": "On — browser permission will be requested when you send a task or authorize below",
+    "sessionNotificationPermissionDenied": "Blocked by browser — allow notifications for this site in browser settings",
+    "sessionNotificationUnsupported": "Browser notifications are not supported in this environment",
+    "sessionNotificationRequestAction": "Enable browser notification permission",
+    "sessionNotificationTestAction": "Send test notification",
+    "sessionNotificationTestSent": "Test notification sent",
+    "sessionNotificationCompletedBody": "Session completed — click to view",
+    "sessionNotificationTestNotificationTitle": "Yulor · Notifications ready",
+    "sessionNotificationTestNotificationBody": "You will be notified here whenever a session finishes."
 };
 
 export const localFeatureZhHans = {
@@ -527,7 +542,22 @@ export const localFeatureZhHans = {
     "fastModeUnsupported": "当前模型不支持极速模式",
     "fastModeUnsupportedEngine": "当前 CLI 不支持极速模式",
     "permissionResetDefault": "恢复默认",
-    "permissionUsingDefault": "默认"
+    "permissionUsingDefault": "默认",
+    "sessionNotificationSection": "通知",
+    "sessionNotificationFooter": "当后台会话或非当前查看的会话完成回复时，通过浏览器 / 系统通知提醒；点击通知可直接跳转到对应会话。",
+    "sessionNotificationTitle": "会话完成通知",
+    "sessionNotificationDisabled": "已关闭 · 会话完成时不再弹出浏览器或系统通知",
+    "sessionNotificationNativeEnabled": "已开启 · 后台运行时通过系统通知提醒会话完成",
+    "sessionNotificationWebGranted": "已开启 · 浏览器系统通知权限已授权",
+    "sessionNotificationWebPending": "已开启 · 首次发送任务或点击下方按钮即可授权浏览器通知",
+    "sessionNotificationPermissionDenied": "浏览器已拦截通知权限 · 请在浏览器地址栏站点设置中设为允许",
+    "sessionNotificationUnsupported": "当前浏览器环境不支持系统通知",
+    "sessionNotificationRequestAction": "授权浏览器系统通知",
+    "sessionNotificationTestAction": "发送测试通知",
+    "sessionNotificationTestSent": "已发送测试通知",
+    "sessionNotificationCompletedBody": "会话已完成，点击查看",
+    "sessionNotificationTestNotificationTitle": "Yulor · 通知已就绪",
+    "sessionNotificationTestNotificationBody": "会话完成时会通过系统通知在这里提醒你。"
 };
 
 export const localFeatureZhHant = {
@@ -792,5 +822,20 @@ export const localFeatureZhHant = {
     "fastModeUnsupported": "目前模型不支援極速模式",
     "fastModeUnsupportedEngine": "目前 CLI 不支援極速模式",
     "permissionResetDefault": "恢復預設",
-    "permissionUsingDefault": "預設"
+    "permissionUsingDefault": "預設",
+    "sessionNotificationSection": "通知",
+    "sessionNotificationFooter": "當背景工作階段或非目前檢視的工作階段完成回覆時，透過瀏覽器 / 系統通知提醒；點擊通知可直接跳轉至對應工作階段。",
+    "sessionNotificationTitle": "工作階段完成通知",
+    "sessionNotificationDisabled": "已關閉 · 工作階段完成時不再顯示瀏覽器或系統通知",
+    "sessionNotificationNativeEnabled": "已開啟 · 背景執行時透過系統通知提醒完成",
+    "sessionNotificationWebGranted": "已開啟 · 瀏覽器系統通知權限已授權",
+    "sessionNotificationWebPending": "已開啟 · 首次發送任務或點擊下方按鈕即可授權瀏覽器通知",
+    "sessionNotificationPermissionDenied": "瀏覽器已封鎖通知權限 · 請在瀏覽器網址列網站設定中設為允許",
+    "sessionNotificationUnsupported": "目前瀏覽器環境不支援系統通知",
+    "sessionNotificationRequestAction": "授權瀏覽器系統通知",
+    "sessionNotificationTestAction": "發送測試通知",
+    "sessionNotificationTestSent": "已發送測試通知",
+    "sessionNotificationCompletedBody": "工作階段已完成，點擊查看",
+    "sessionNotificationTestNotificationTitle": "Yulor · 通知已就緒",
+    "sessionNotificationTestNotificationBody": "工作階段完成時會透過系統通知在這裡提醒你。"
 };

@@ -224,6 +224,7 @@ describe('settings', () => {
                 chatWideMode: false,
                 zenMode: false,
                 commandPaletteEnabled: false,
+                sessionCompletionNotifications: true,
                 markdownCopyV2: false,
                 onboardingTourStage: 'none',
                 projectAvatarOverrides: {},

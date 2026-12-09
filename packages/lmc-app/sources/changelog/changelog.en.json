@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.53 — Member Custom Session Renames Synced to Admin Views & Readable Session Titles in Admin Governance Modal",
+  "latestTitle": "Yulor 2.2.54 — Session Completion Browser & System Notifications (On by Default with Toggle & Test Action)",
   "entries": [
+    {
+      "title": "Yulor 2.2.54 — Session Completion Browser & System Notifications (On by Default with Toggle & Test Action)",
+      "summary": "2026-12-09 · Added cross-platform Session Completion Notifications (enabled by default, configurable under Settings -> General -> Notifications with one-click authorization and test action): sends a native browser/OS system notification whenever an owned background or non-active session finishes its turn, focuses and opens the session on click, and suppresses noise from initial hydration, worker subagents, side chats, and background shared sessions.",
+      "markdown": "- **Session Completion Notification Engine (`sessionCompletionNotifications.ts` + `sync.ts`)**:\n  - Detects real `thinking: true -> false` completion transitions for online sessions with zero pending permission prompts, skipping initial boot sync, worker subagents, side chats, and background inbound shared sessions, with cooldown deduplication.\n  - Fires native browser/OS notifications (Web Notification API on desktop browsers, local `expo-notifications` on mobile) whenever the tab is hidden, the window is unfocused, or another session is open; clicking the notification focuses the window and navigates straight to the completed session.\n  - Requests Web Notification permission once inside a user send gesture when enabled by default, never re-nagging if dismissed or denied.\n- **Settings Toggle & Test Action (`settings.ts`, `general.tsx`, `LmcSettingsDialog.tsx`)**: Added synced `sessionCompletionNotifications` preference (default `true`) under Settings -> General -> Notifications with live permission status feedback, one-click browser permission authorization, and a Send Test Notification action."
+    },
     {
       "title": "Yulor 2.2.53 — Member Custom Session Renames Synced to Admin Views & Readable Session Titles in Admin Governance Modal",
       "summary": "2026-12-09 · Added a dedicated `metadata.customName` field in encrypted session metadata for owner-authored session titles (immune to subsequent AI `change_title` overwrites and cleared on reset), added automatic background backfill for legacy and offline member renames, and surfaced readable session titles with custom badges in the Admin Active Sessions Governance modal.",
