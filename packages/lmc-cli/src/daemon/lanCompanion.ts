@@ -483,6 +483,146 @@ function detectBrowserBinary() {
   return null;
 }
 
+const LINUX_BIN_CACHE = new Map();
+
+function linuxFindBin(name) {
+  if (LINUX_BIN_CACHE.has(name)) return LINUX_BIN_CACHE.get(name);
+  const dirs = ['/usr/bin', '/usr/local/bin', '/bin', '/snap/bin', path.join(HOME_DIR, '.local', 'bin')];
+  const envPath = String(process.env.PATH || '').split(':').filter(Boolean);
+  for (const d of [...envPath, ...dirs]) {
+    const p = path.join(d, name);
+    try {
+      if (existsSync(p) && statSync(p).isFile()) {
+        LINUX_BIN_CACHE.set(name, p);
+        return p;
+      }
+    } catch {}
+  }
+  LINUX_BIN_CACHE.set(name, null);
+  return null;
+}
+
+function resolveLinuxDisplayEnv() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  const runtimeDir = process.env.XDG_RUNTIME_DIR || ('/run/user/' + uid);
+  let display = String(process.env.DISPLAY || '').trim();
+  let waylandDisplay = String(process.env.WAYLAND_DISPLAY || '').trim();
+  if (!waylandDisplay) {
+    if (existsSync(path.join(runtimeDir, 'wayland-0'))) {
+      waylandDisplay = 'wayland-0';
+    } else {
+      try {
+        if (existsSync(runtimeDir)) {
+          const wl = readdirSync(runtimeDir).filter((n) => /^wayland-\\d+$/.test(n)).sort();
+          if (wl.length > 0) waylandDisplay = wl[0];
+        }
+      } catch {}
+    }
+  }
+  if (!display) {
+    try {
+      if (existsSync('/tmp/.X11-unix')) {
+        const sockets = readdirSync('/tmp/.X11-unix')
+          .filter((n) => /^X\\d+$/.test(n))
+          .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+        const owned = sockets.filter((n) => {
+          try { return statSync(path.join('/tmp/.X11-unix', n)).uid === uid; } catch { return false; }
+        });
+        const chosen = owned[0] || sockets[0];
+        if (chosen) display = ':' + chosen.slice(1);
+      }
+    } catch {}
+  }
+  let xauthority = String(process.env.XAUTHORITY || '').trim();
+  if (!xauthority || !existsSync(xauthority)) {
+    xauthority = '';
+    const pickNewest = (dir, re) => {
+      try {
+        if (!existsSync(dir)) return '';
+        const matches = readdirSync(dir)
+          .filter((n) => re.test(n))
+          .map((n) => {
+            const full = path.join(dir, n);
+            try { return { full, mtime: statSync(full).mtimeMs }; } catch { return null; }
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.mtime - a.mtime);
+        return matches[0]?.full || '';
+      } catch { return ''; }
+    };
+    xauthority = pickNewest(runtimeDir, /^\\.mutter-Xwaylandauth\\./)
+      || pickNewest(runtimeDir, /^xauth_/)
+      || (existsSync(path.join(runtimeDir, 'gdm', 'Xauthority')) ? path.join(runtimeDir, 'gdm', 'Xauthority') : '')
+      || (existsSync(path.join(HOME_DIR, '.Xauthority')) ? path.join(HOME_DIR, '.Xauthority') : '');
+  }
+  let dbus = String(process.env.DBUS_SESSION_BUS_ADDRESS || '').trim();
+  if (!dbus && existsSync(path.join(runtimeDir, 'bus'))) {
+    dbus = 'unix:path=' + path.join(runtimeDir, 'bus');
+  }
+  const env = {
+    ...process.env,
+    ...(display ? { DISPLAY: display } : {}),
+    ...(waylandDisplay ? { WAYLAND_DISPLAY: waylandDisplay } : {}),
+    ...(xauthority ? { XAUTHORITY: xauthority } : {}),
+    ...(existsSync(runtimeDir) ? { XDG_RUNTIME_DIR: runtimeDir } : {}),
+    ...(dbus ? { DBUS_SESSION_BUS_ADDRESS: dbus } : {}),
+  };
+  const displayServer = waylandDisplay && !display ? 'wayland' : (display && waylandDisplay ? 'xwayland' : (display ? 'x11' : 'headless'));
+  return { display, waylandDisplay, xauthority, runtimeDir, dbus, displayServer, env };
+}
+
+function detectLinuxDesktopTools() {
+  const info = resolveLinuxDisplayEnv();
+  return {
+    displayServer: info.displayServer,
+    display: info.display || null,
+    waylandDisplay: info.waylandDisplay || null,
+    xdotool: Boolean(linuxFindBin('xdotool')),
+    wmctrl: Boolean(linuxFindBin('wmctrl')),
+    xprop: Boolean(linuxFindBin('xprop')),
+    xrandr: Boolean(linuxFindBin('xrandr')),
+    ydotool: Boolean(linuxFindBin('ydotool')),
+    wtype: Boolean(linuxFindBin('wtype')),
+    scrot: Boolean(linuxFindBin('scrot')),
+    grim: Boolean(linuxFindBin('grim')),
+    imagemagickImport: Boolean(linuxFindBin('import')),
+    gnomeScreenshot: Boolean(linuxFindBin('gnome-screenshot')),
+    spectacle: Boolean(linuxFindBin('spectacle')),
+    xfce4Screenshooter: Boolean(linuxFindBin('xfce4-screenshooter')),
+    xclip: Boolean(linuxFindBin('xclip')),
+    xsel: Boolean(linuxFindBin('xsel')),
+    wlClipboard: Boolean(linuxFindBin('wl-paste') && linuxFindBin('wl-copy')),
+  };
+}
+
+function parseImageDimensions(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 24) return { width: 0, height: 0 };
+  // PNG signature: 89 50 4E 47 0D 0A 1A 0A -> IHDR width/height at offsets 16/20
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  // JPEG SOI: FF D8 -> scan markers for SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buf.length) {
+      if (buf[offset] !== 0xff) { offset += 1; continue; }
+      while (offset < buf.length && buf[offset] === 0xff) offset += 1;
+      if (offset >= buf.length) break;
+      const marker = buf[offset++];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) break;
+      const isSof = (marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && offset + 7 <= buf.length) {
+        return { height: buf.readUInt16BE(offset + 3), width: buf.readUInt16BE(offset + 5) };
+      }
+      offset += segLen;
+    }
+  }
+  return { width: 0, height: 0 };
+}
+
 function detectDesktopAvailable(config) {
   if (!config.allowDesktop) return false;
   if (process.platform === 'darwin') return true;
@@ -492,7 +632,8 @@ function detectDesktopAvailable(config) {
     if (sn === 'services') return false;
     return true;
   }
-  return Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  const info = resolveLinuxDisplayEnv();
+  return Boolean(info.display || info.waylandDisplay);
 }
 
 function readJsonBody(req) {
@@ -1397,24 +1538,152 @@ async function handleDesktopWindows(config) {
     const windows = stdout.trim() ? JSON.parse(stdout.trim()) : [];
     return { ok: true, count: windows.length, windows };
   }
-  try {
-    const { stdout } = await execFileAsync('wmctrl', ['-lpG'], { timeout: 8000 });
-    const lines = stdout.trim().split(/\\r?\\n/).filter(Boolean);
-    const windows = lines.map((line) => {
-      const m = line.match(/^(\\S+)\\s+(-?\\d+)\\s+(\\d+)\\s+(-?\\d+)\\s+(-?\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+(.*)$/);
-      if (!m) return { raw: line };
-      return {
-        hwnd: m[1],
-        pid: Number(m[3]),
-        bounds: { x: Number(m[4]), y: Number(m[5]), width: Number(m[6]), height: Number(m[7]) },
-        app: m[8],
-        title: m[9],
-      };
-    });
-    return { ok: true, count: windows.length, windows };
-  } catch {
-    return { ok: false, error: 'wmctrl not installed on Linux desktop' };
+  const linuxInfo = resolveLinuxDisplayEnv();
+  const linuxEnv = linuxInfo.env;
+  const readProcName = (pid) => {
+    try { return readFileSync('/proc/' + pid + '/comm', 'utf8').trim(); } catch { return ''; }
+  };
+  // Wayland native compositors (Hyprland / Sway)
+  if (linuxInfo.waylandDisplay && linuxFindBin('hyprctl')) {
+    try {
+      const { stdout } = await execFileAsync('hyprctl', ['clients', '-j'], { timeout: 6000, env: linuxEnv });
+      const clients = JSON.parse(stdout || '[]');
+      const windows = (Array.isArray(clients) ? clients : []).map((c) => ({
+        hwnd: String(c.address || ''),
+        pid: Number(c.pid) || 0,
+        app: String(c.class || c.initialClass || readProcName(c.pid) || ''),
+        title: String(c.title || ''),
+        bounds: {
+          x: Math.round(Number(c.at?.[0]) || 0),
+          y: Math.round(Number(c.at?.[1]) || 0),
+          width: Math.round(Number(c.size?.[0]) || 0),
+          height: Math.round(Number(c.size?.[1]) || 0),
+        },
+        minimized: Boolean(c.hidden),
+        maximized: Boolean(c.fullscreen),
+        focused: Boolean(c.focusHistoryID === 0),
+      }));
+      return { ok: true, count: windows.length, displayServer: linuxInfo.displayServer, windows };
+    } catch {}
   }
+  if (linuxInfo.waylandDisplay && linuxFindBin('swaymsg')) {
+    try {
+      const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_tree'], { timeout: 6000, env: linuxEnv });
+      const tree = JSON.parse(stdout || '{}');
+      const windows = [];
+      const walkTree = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (node.pid && node.name && node.rect) {
+          windows.push({
+            hwnd: String(node.id || ''),
+            pid: Number(node.pid) || 0,
+            app: String(node.app_id || node.window_properties?.class || readProcName(node.pid) || ''),
+            title: String(node.name || ''),
+            bounds: { x: Number(node.rect.x) || 0, y: Number(node.rect.y) || 0, width: Number(node.rect.width) || 0, height: Number(node.rect.height) || 0 },
+            minimized: false,
+            maximized: Boolean(node.fullscreen_mode),
+            focused: Boolean(node.focused),
+          });
+        }
+        for (const child of [...(node.nodes || []), ...(node.floating_nodes || [])]) walkTree(child);
+      };
+      walkTree(tree);
+      return { ok: true, count: windows.length, displayServer: linuxInfo.displayServer, windows };
+    } catch {}
+  }
+  // X11 active window id
+  let activeIdNum = 0;
+  if (linuxFindBin('xdotool')) {
+    try {
+      const { stdout } = await execFileAsync('xdotool', ['getactivewindow'], { timeout: 4000, env: linuxEnv });
+      activeIdNum = Number(String(stdout || '').trim()) || 0;
+    } catch {}
+  }
+  if (!activeIdNum && linuxFindBin('xprop')) {
+    try {
+      const { stdout } = await execFileAsync('xprop', ['-root', '_NET_ACTIVE_WINDOW'], { timeout: 4000, env: linuxEnv });
+      const m = String(stdout || '').match(/0x[0-9a-fA-F]+/);
+      if (m) activeIdNum = parseInt(m[0], 16) || 0;
+    } catch {}
+  }
+  const hasXprop = Boolean(linuxFindBin('xprop'));
+  const inspectX11State = async (wid) => {
+    if (!hasXprop) return { minimized: false, maximized: false };
+    try {
+      const { stdout } = await execFileAsync('xprop', ['-id', String(wid), '_NET_WM_STATE'], { timeout: 2000, env: linuxEnv });
+      const s = String(stdout || '');
+      return {
+        minimized: s.includes('_NET_WM_STATE_HIDDEN'),
+        maximized: s.includes('_NET_WM_STATE_MAXIMIZED_HORZ') || s.includes('_NET_WM_STATE_MAXIMIZED_VERT') || s.includes('_NET_WM_STATE_FULLSCREEN'),
+      };
+    } catch {
+      return { minimized: false, maximized: false };
+    }
+  };
+  if (linuxFindBin('wmctrl')) {
+    try {
+      const { stdout } = await execFileAsync('wmctrl', ['-lpGx'], { timeout: 8000, env: linuxEnv });
+      const lines = stdout.trim().split(/\\r?\\n/).filter(Boolean);
+      const windows = [];
+      for (const line of lines) {
+        const m = line.match(/^(0x[0-9a-fA-F]+)\\s+(-?\\d+)\\s+(\\d+)\\s+(-?\\d+)\\s+(-?\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+\\S+\\s*(.*)$/);
+        if (!m) continue;
+        const widNum = parseInt(m[1], 16) || 0;
+        const pid = Number(m[3]) || 0;
+        const wmClass = m[8] === 'N/A' ? '' : (m[8].split('.').pop() || m[8]);
+        const st = await inspectX11State(m[1]);
+        windows.push({
+          hwnd: m[1],
+          pid,
+          app: wmClass || readProcName(pid),
+          title: m[9],
+          bounds: { x: Number(m[4]), y: Number(m[5]), width: Number(m[6]), height: Number(m[7]) },
+          minimized: st.minimized,
+          maximized: st.maximized,
+          focused: activeIdNum > 0 && widNum === activeIdNum,
+        });
+      }
+      return { ok: true, count: windows.length, displayServer: linuxInfo.displayServer, windows };
+    } catch {}
+  }
+  if (linuxFindBin('xdotool')) {
+    try {
+      const { stdout } = await execFileAsync('xdotool', ['search', '--onlyvisible', '--name', '.'], { timeout: 8000, env: linuxEnv });
+      const ids = stdout.trim().split(/\\r?\\n/).filter(Boolean).slice(0, 60);
+      const windows = [];
+      for (const id of ids) {
+        try {
+          const [nameRes, pidRes, geomRes] = await Promise.all([
+            execFileAsync('xdotool', ['getwindowname', id], { timeout: 2000, env: linuxEnv }).catch(() => ({ stdout: '' })),
+            execFileAsync('xdotool', ['getwindowpid', id], { timeout: 2000, env: linuxEnv }).catch(() => ({ stdout: '0' })),
+            execFileAsync('xdotool', ['getwindowgeometry', '--shell', id], { timeout: 2000, env: linuxEnv }).catch(() => ({ stdout: '' })),
+          ]);
+          const title = String(nameRes.stdout || '').trim();
+          const pid = Number(String(pidRes.stdout || '').trim()) || 0;
+          const g = String(geomRes.stdout || '');
+          const x = Number((g.match(/X=(-?\\d+)/) || [])[1]) || 0;
+          const y = Number((g.match(/Y=(-?\\d+)/) || [])[1]) || 0;
+          const width = Number((g.match(/WIDTH=(\\d+)/) || [])[1]) || 0;
+          const height = Number((g.match(/HEIGHT=(\\d+)/) || [])[1]) || 0;
+          if (!title || width < 20 || height < 20) continue;
+          const widNum = Number(id) || 0;
+          const st = await inspectX11State(id);
+          windows.push({
+            hwnd: '0x' + widNum.toString(16),
+            pid,
+            app: readProcName(pid),
+            title,
+            bounds: { x, y, width, height },
+            minimized: st.minimized,
+            maximized: st.maximized,
+            focused: activeIdNum > 0 && widNum === activeIdNum,
+          });
+        } catch {}
+      }
+      return { ok: true, count: windows.length, displayServer: linuxInfo.displayServer, windows };
+    } catch {}
+  }
+  return { ok: false, error: 'Linux desktop_windows requires wmctrl or xdotool (X11), or hyprctl/swaymsg (Wayland). Install via: sudo apt install xdotool wmctrl' };
 }
 
 async function handleDesktopScreenshot(config, body) {
@@ -1558,10 +1827,131 @@ async function handleDesktopScreenshot(config, body) {
         }
       } catch {}
     } else {
+      const linuxInfo = resolveLinuxDisplayEnv();
+      const linuxEnv = linuxInfo.env;
+      // Lock-screen detection via systemd loginctl / gnome-screensaver
       try {
-        await execFileAsync('scrot', [tmpImg], { timeout: 15_000 });
-      } catch {
-        await execFileAsync('gnome-screenshot', ['-f', tmpImg], { timeout: 15_000 });
+        if (linuxFindBin('loginctl') && process.env.XDG_SESSION_ID) {
+          const { stdout: locked } = await execFileAsync('loginctl', ['show-session', String(process.env.XDG_SESSION_ID), '-p', 'LockedHint', '--value'], { timeout: 3000, env: linuxEnv });
+          if (String(locked || '').trim().toLowerCase() === 'yes') {
+            return { ok: false, desktopLocked: true, error: 'Linux desktop session is locked; ask the user to unlock first.' };
+          }
+        }
+      } catch {}
+      let capRegion = region;
+      let targetWid = targetHwnd ? ('0x' + targetHwnd.toString(16)) : '';
+      if (!capRegion && (targetWindowTitle || targetPid || targetHwnd)) {
+        try {
+          const winRes = await handleDesktopWindows(config);
+          if (winRes.ok && Array.isArray(winRes.windows)) {
+            const match = winRes.windows.find((w) => {
+              if (targetHwnd && String(w.hwnd || '').toLowerCase() === ('0x' + targetHwnd.toString(16)).toLowerCase()) return true;
+              if (targetPid && Number(w.pid) === targetPid) return true;
+              if (targetWindowTitle && String(w.title || '').toLowerCase().includes(targetWindowTitle.toLowerCase())) return true;
+              return false;
+            });
+            if (match?.bounds && match.bounds.width >= 16 && match.bounds.height >= 16) {
+              capRegion = { x: match.bounds.x, y: match.bounds.y, width: match.bounds.width, height: match.bounds.height };
+              if (match.hwnd) targetWid = String(match.hwnd);
+            }
+          }
+        } catch {}
+      }
+      let captured = false;
+      const capErrors = [];
+      if (linuxInfo.waylandDisplay && linuxFindBin('grim')) {
+        try {
+          const gArgs = [];
+          if (capRegion) gArgs.push('-g', capRegion.x + ',' + capRegion.y + ' ' + capRegion.width + 'x' + capRegion.height);
+          if (format === 'jpeg') gArgs.push('-t', 'jpeg', '-q', String(quality));
+          else gArgs.push('-t', 'png');
+          gArgs.push(tmpImg);
+          await execFileAsync('grim', gArgs, { timeout: 15_000, env: linuxEnv });
+          captured = existsSync(tmpImg);
+        } catch (e) { capErrors.push('grim: ' + String(e.message || e)); }
+      }
+      if (!captured && linuxFindBin('scrot')) {
+        try {
+          const sArgs = [];
+          if (capRegion) sArgs.push('-a', capRegion.x + ',' + capRegion.y + ',' + capRegion.width + ',' + capRegion.height);
+          if (format === 'jpeg') sArgs.push('-q', String(quality));
+          sArgs.push(tmpImg);
+          await execFileAsync('scrot', sArgs, { timeout: 15_000, env: linuxEnv });
+          captured = existsSync(tmpImg);
+        } catch (e) { capErrors.push('scrot: ' + String(e.message || e)); }
+      }
+      if (!captured && linuxFindBin('import')) {
+        try {
+          const iArgs = ['-window', targetWid && !region ? targetWid : 'root'];
+          if (capRegion && (!targetWid || region)) {
+            iArgs.push('-crop', capRegion.width + 'x' + capRegion.height + '+' + Math.max(0, capRegion.x) + '+' + Math.max(0, capRegion.y), '+repage');
+          }
+          if (format === 'jpeg') iArgs.push('-quality', String(quality));
+          iArgs.push(tmpImg);
+          await execFileAsync('import', iArgs, { timeout: 15_000, env: linuxEnv });
+          captured = existsSync(tmpImg);
+        } catch (e) { capErrors.push('import: ' + String(e.message || e)); }
+      }
+      if (!captured && linuxFindBin('gnome-screenshot')) {
+        try {
+          await execFileAsync('gnome-screenshot', ['-f', tmpImg], { timeout: 15_000, env: linuxEnv });
+          captured = existsSync(tmpImg);
+        } catch (e) { capErrors.push('gnome-screenshot: ' + String(e.message || e)); }
+      }
+      if (!captured && linuxFindBin('spectacle')) {
+        try {
+          await execFileAsync('spectacle', ['-b', '-n', '-f', '-o', tmpImg], { timeout: 15_000, env: linuxEnv });
+          captured = existsSync(tmpImg);
+        } catch (e) { capErrors.push('spectacle: ' + String(e.message || e)); }
+      }
+      if (!captured && linuxFindBin('xfce4-screenshooter')) {
+        try {
+          await execFileAsync('xfce4-screenshooter', ['-f', '-s', tmpImg], { timeout: 15_000, env: linuxEnv });
+          captured = existsSync(tmpImg);
+        } catch (e) { capErrors.push('xfce4-screenshooter: ' + String(e.message || e)); }
+      }
+      if (!captured) {
+        return { ok: false, error: 'Linux desktop_screenshot requires scrot, grim (Wayland), imagemagick (import), gnome-screenshot, or spectacle. Errors: ' + capErrors.join('; ') };
+      }
+      const rawDims = parseImageDimensions(readFileSync(tmpImg));
+      meta.virtualLeft = capRegion ? capRegion.x : 0;
+      meta.virtualTop = capRegion ? capRegion.y : 0;
+      meta.nativeWidth = capRegion ? capRegion.width : rawDims.width;
+      meta.nativeHeight = capRegion ? capRegion.height : rawDims.height;
+      meta.imageWidth = rawDims.width;
+      meta.imageHeight = rawDims.height;
+      if (maxWidth > 0 && rawDims.width > maxWidth) {
+        const resizedImg = tmpImg + '.scaled' + ext;
+        let scaled = false;
+        if (linuxFindBin('convert')) {
+          try {
+            const cArgs = [tmpImg, '-resize', maxWidth + 'x', ...(format === 'jpeg' ? ['-quality', String(quality)] : []), resizedImg];
+            await execFileAsync('convert', cArgs, { timeout: 10_000, env: linuxEnv });
+            scaled = existsSync(resizedImg);
+          } catch {}
+        }
+        if (!scaled && linuxFindBin('ffmpeg')) {
+          try {
+            await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', tmpImg, '-vf', 'scale=' + maxWidth + ':-1', resizedImg], { timeout: 10_000, env: linuxEnv });
+            scaled = existsSync(resizedImg);
+          } catch {}
+        }
+        if (scaled) {
+          renameSync(resizedImg, tmpImg);
+          const scaledDims = parseImageDimensions(readFileSync(tmpImg));
+          if (scaledDims.width > 0) {
+            meta.imageWidth = scaledDims.width;
+            meta.imageHeight = scaledDims.height;
+          }
+        }
+      }
+      if (linuxFindBin('xdotool')) {
+        try {
+          const { stdout: curOut } = await execFileAsync('xdotool', ['getmouselocation', '--shell'], { timeout: 3000, env: linuxEnv });
+          const cx = Number((curOut.match(/X=(-?\\d+)/) || [])[1]);
+          const cy = Number((curOut.match(/Y=(-?\\d+)/) || [])[1]);
+          if (Number.isFinite(cx) && Number.isFinite(cy)) meta.cursor = { x: cx, y: cy };
+        } catch {}
       }
     }
     const buf = readFileSync(tmpImg);
@@ -2296,6 +2686,7 @@ function mapLinuxKey(tok) {
     space: 'space', backspace: 'BackSpace', delete: 'Delete', insert: 'Insert',
     up: 'Up', down: 'Down', left: 'Left', right: 'Right', home: 'Home', end: 'End',
     pageup: 'Page_Up', pagedown: 'Page_Down', capslock: 'Caps_Lock', printscreen: 'Print',
+    volumeup: 'XF86AudioRaiseVolume', volumedown: 'XF86AudioLowerVolume', volumemute: 'XF86AudioMute',
     '-': 'minus', '=': 'equal', '+': 'plus', '[': 'bracketleft', ']': 'bracketright',
     '\\\\': 'backslash', ';': 'semicolon', "'": 'apostrophe', ',': 'comma', '.': 'period', '/': 'slash', '\\u0060': 'grave',
   };
@@ -2304,77 +2695,387 @@ function mapLinuxKey(tok) {
   return tok;
 }
 
-async function runLinuxDesktopSteps(steps) {
+const LINUX_EVDEV_CODES = {
+  escape: 1, '1': 2, '2': 3, '3': 4, '4': 5, '5': 6, '6': 7, '7': 8, '8': 9, '9': 10, '0': 11,
+  '-': 12, '=': 13, '+': 13, backspace: 14, tab: 15, q: 16, w: 17, e: 18, r: 19, t: 20, y: 21,
+  u: 22, i: 23, o: 24, p: 25, '[': 26, ']': 27, enter: 28, ctrl: 29, a: 30, s: 31, d: 32, f: 33,
+  g: 34, h: 35, j: 36, k: 37, l: 38, ';': 39, "'": 40, '\\u0060': 41, shift: 42, '\\\\': 43,
+  z: 44, x: 45, c: 46, v: 47, b: 48, n: 49, m: 50, ',': 51, '.': 52, '/': 53, alt: 56, space: 57,
+  capslock: 58, f1: 59, f2: 60, f3: 61, f4: 62, f5: 63, f6: 64, f7: 65, f8: 66, f9: 67, f10: 68,
+  f11: 87, f12: 88, rctrl: 97, ralt: 100, home: 102, up: 103, pageup: 104, left: 105, right: 106,
+  end: 107, down: 108, pagedown: 109, insert: 110, delete: 111, volumemute: 113, volumedown: 114,
+  volumeup: 115, cmd: 125, win: 125,
+};
+
+async function readLinuxClipboardRaw(env) {
+  const info = resolveLinuxDisplayEnv();
+  const candidates = info.waylandDisplay
+    ? [['wl-paste', ['--no-newline']], ['xclip', ['-o', '-selection', 'clipboard']], ['xsel', ['--clipboard', '--output']]]
+    : [['xclip', ['-o', '-selection', 'clipboard']], ['xsel', ['--clipboard', '--output']], ['wl-paste', ['--no-newline']]];
+  let lastErr = 'No Linux clipboard tool found (install xclip, xsel, or wl-clipboard)';
+  for (const [bin, args] of candidates) {
+    if (!linuxFindBin(bin)) continue;
+    try {
+      const { stdout } = await execFileAsync(bin, args, { timeout: 5000, maxBuffer: 512 * 1024, env });
+      return { ok: true, text: String(stdout || '') };
+    } catch (e) {
+      lastErr = bin + ': ' + String(e.message || e);
+    }
+  }
+  return { ok: false, error: lastErr };
+}
+
+async function writeLinuxClipboardRaw(text, env) {
+  const info = resolveLinuxDisplayEnv();
+  const candidates = info.waylandDisplay
+    ? [['wl-copy', []], ['xclip', ['-i', '-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]]
+    : [['xclip', ['-i', '-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']], ['wl-copy', []]];
+  let lastErr = 'No Linux clipboard tool found (install xclip, xsel, or wl-clipboard)';
+  for (const [bin, args] of candidates) {
+    if (!linuxFindBin(bin)) continue;
+    try {
+      const proc = spawn(bin, args, { stdio: ['pipe', 'ignore', 'ignore'], env });
+      proc.stdin.end(text, 'utf8');
+      await new Promise((res, rej) => {
+        proc.on('exit', (c) => (c === 0 ? res() : rej(new Error(bin + ' exit ' + c))));
+        proc.on('error', rej);
+      });
+      return { ok: true, backend: bin };
+    } catch (e) {
+      lastErr = bin + ': ' + String(e.message || e);
+    }
+  }
+  return { ok: false, error: lastErr };
+}
+
+async function runLinuxWaylandSteps(steps, linuxEnv, allowClipboard) {
+  const hasYdotool = Boolean(linuxFindBin('ydotool'));
+  const hasWtype = Boolean(linuxFindBin('wtype'));
+  if (!hasYdotool && !hasWtype) {
+    throw new Error('Wayland desktop_action requires ydotool (mouse/keys) and/or wtype (typing), or XWayland + xdotool.');
+  }
   const results = [];
   for (const s of steps) {
     const k = s.kind;
-    const btnNum = s.button === 'right' ? '3' : (s.button === 'middle' ? '2' : '1');
-    if (k === 'cursor_pos') {
-      const { stdout } = await execFileAsync('xdotool', ['getmouselocation', '--shell'], { timeout: 5000 });
-      const x = Number((stdout.match(/X=(-?\\d+)/) || [])[1]) || 0;
-      const y = Number((stdout.match(/Y=(-?\\d+)/) || [])[1]) || 0;
-      results.push({ ok: true, kind: 'cursor_pos', x, y });
-    } else if (k === 'wait') {
+    if (k === 'wait') {
       await new Promise((r) => setTimeout(r, s.ms));
       results.push({ ok: true, kind: 'wait', ms: s.ms });
+    } else if (k === 'cursor_pos') {
+      results.push({ ok: true, kind: 'cursor_pos', x: 0, y: 0, note: 'Wayland does not expose global pointer coordinates without compositor IPC' });
     } else if (k === 'move') {
-      await execFileAsync('xdotool', ['mousemove', '--sync', String(s.x), String(s.y)], { timeout: 8000 });
+      if (!hasYdotool) throw new Error('move requires ydotool on Wayland');
+      await execFileAsync('ydotool', ['mousemove', '--absolute', '-x', String(s.x), '-y', String(s.y)], { timeout: 8000, env: linuxEnv });
       results.push({ ok: true, kind: 'move', x: s.x, y: s.y });
-    } else if (k === 'click') {
-      const args = [];
-      if (s.x !== null && s.y !== null) args.push('mousemove', '--sync', String(s.x), String(s.y));
-      for (const m of s.modifiers) args.push('keydown', mapLinuxKey(m));
-      args.push('click', '--repeat', String(s.clicks), '--delay', '45', btnNum);
-      for (let i = s.modifiers.length - 1; i >= 0; i -= 1) args.push('keyup', mapLinuxKey(s.modifiers[i]));
-      await execFileAsync('xdotool', args, { timeout: 10_000 });
-      results.push({ ok: true, kind: s.origKind, x: s.x, y: s.y, button: s.button, clicks: s.clicks });
-    } else if (k === 'mouse_down' || k === 'mouse_up') {
-      const args = [];
-      if (s.x !== null && s.y !== null) args.push('mousemove', '--sync', String(s.x), String(s.y));
-      args.push(k === 'mouse_down' ? 'mousedown' : 'mouseup', btnNum);
-      await execFileAsync('xdotool', args, { timeout: 8000 });
-      results.push({ ok: true, kind: k, x: s.x, y: s.y, button: s.button });
+    } else if (k === 'click' || k === 'mouse_down' || k === 'mouse_up') {
+      if (!hasYdotool) throw new Error(k + ' requires ydotool on Wayland');
+      if (s.x !== null && s.y !== null) {
+        await execFileAsync('ydotool', ['mousemove', '--absolute', '-x', String(s.x), '-y', String(s.y)], { timeout: 8000, env: linuxEnv });
+      }
+      const btnHex = s.button === 'right' ? 1 : (s.button === 'middle' ? 2 : 0);
+      const downHex = '0x' + (0x40 | btnHex).toString(16);
+      const upHex = '0x' + (0x80 | btnHex).toString(16);
+      const clickHex = '0x' + (0xc0 | btnHex).toString(16);
+      if (k === 'mouse_down') {
+        await execFileAsync('ydotool', ['click', downHex], { timeout: 5000, env: linuxEnv });
+        results.push({ ok: true, kind: k, x: s.x, y: s.y, button: s.button });
+      } else if (k === 'mouse_up') {
+        await execFileAsync('ydotool', ['click', upHex], { timeout: 5000, env: linuxEnv });
+        results.push({ ok: true, kind: k, x: s.x, y: s.y, button: s.button });
+      } else {
+        await execFileAsync('ydotool', ['click', '--repeat', String(s.clicks), '--next-delay', '45', clickHex], { timeout: 10_000, env: linuxEnv });
+        results.push({ ok: true, kind: s.origKind, x: s.x, y: s.y, button: s.button, clicks: s.clicks });
+      }
     } else if (k === 'drag') {
-      await execFileAsync('xdotool', ['mousemove', '--sync', String(s.x), String(s.y), 'mousedown', btnNum], { timeout: 8000 });
+      if (!hasYdotool) throw new Error('drag requires ydotool on Wayland');
+      const btnHex = s.button === 'right' ? 1 : (s.button === 'middle' ? 2 : 0);
+      await execFileAsync('ydotool', ['mousemove', '--absolute', '-x', String(s.x), '-y', String(s.y)], { timeout: 6000, env: linuxEnv });
+      await execFileAsync('ydotool', ['click', '0x' + (0x40 | btnHex).toString(16)], { timeout: 5000, env: linuxEnv });
       const st = Math.max(2, s.steps);
       const per = Math.max(5, Math.round(s.durationMs / st));
       for (let i = 1; i <= st; i += 1) {
         const nx = Math.round(s.x + ((s.toX - s.x) * i) / st);
         const ny = Math.round(s.y + ((s.toY - s.y) * i) / st);
-        await execFileAsync('xdotool', ['mousemove', '--sync', String(nx), String(ny)], { timeout: 5000 });
+        await execFileAsync('ydotool', ['mousemove', '--absolute', '-x', String(nx), '-y', String(ny)], { timeout: 5000, env: linuxEnv });
         if (i < st) await new Promise((r) => setTimeout(r, per));
       }
-      await execFileAsync('xdotool', ['mouseup', btnNum], { timeout: 5000 });
+      await execFileAsync('ydotool', ['click', '0x' + (0x80 | btnHex).toString(16)], { timeout: 5000, env: linuxEnv });
       results.push({ ok: true, kind: 'drag', x: s.x, y: s.y, toX: s.toX, toY: s.toY, button: s.button, steps: st });
     } else if (k === 'scroll') {
-      if (s.x !== null && s.y !== null) await execFileAsync('xdotool', ['mousemove', '--sync', String(s.x), String(s.y)], { timeout: 5000 });
-      const clicksY = Math.max(0, Math.round(Math.abs(s.deltaY) / 120)) || (s.deltaY !== 0 ? 1 : 0);
-      const clicksX = Math.max(0, Math.round(Math.abs(s.deltaX) / 120)) || (s.deltaX !== 0 ? 1 : 0);
-      if (clicksY > 0) await execFileAsync('xdotool', ['click', '--repeat', String(clicksY), '--delay', String(Math.max(15, s.delayMs)), s.deltaY > 0 ? '4' : '5'], { timeout: 10_000 });
-      if (clicksX > 0) await execFileAsync('xdotool', ['click', '--repeat', String(clicksX), '--delay', String(Math.max(15, s.delayMs)), s.deltaX > 0 ? '7' : '6'], { timeout: 10_000 });
-      results.push({ ok: true, kind: 'scroll', direction: s.direction, deltaY: s.deltaY, deltaX: s.deltaX, steps: Math.max(clicksY, clicksX) });
+      if (!hasYdotool) throw new Error('scroll requires ydotool on Wayland');
+      if (s.x !== null && s.y !== null) {
+        await execFileAsync('ydotool', ['mousemove', '--absolute', '-x', String(s.x), '-y', String(s.y)], { timeout: 6000, env: linuxEnv });
+      }
+      const st = Math.max(1, s.steps);
+      const clicksY = Math.round(s.deltaY / 120) || (s.deltaY > 0 ? 1 : (s.deltaY < 0 ? -1 : 0));
+      const clicksX = Math.round(s.deltaX / 120) || (s.deltaX > 0 ? 1 : (s.deltaX < 0 ? -1 : 0));
+      let remY = clicksY; let remX = clicksX;
+      for (let i = 1; i <= st; i += 1) {
+        const dy = i === st ? remY : Math.round(clicksY / st);
+        const dx = i === st ? remX : Math.round(clicksX / st);
+        remY -= dy; remX -= dx;
+        if (dy !== 0 || dx !== 0) {
+          await execFileAsync('ydotool', ['mousemove', '--wheel', '-x', String(dx), '-y', String(dy)], { timeout: 5000, env: linuxEnv });
+        }
+        if (i < st && s.delayMs > 0) await new Promise((r) => setTimeout(r, s.delayMs));
+      }
+      results.push({ ok: true, kind: 'scroll', direction: s.direction, deltaY: s.deltaY, deltaX: s.deltaX, steps: st });
     } else if (k === 'type') {
-      if (s.clearFirst) await execFileAsync('xdotool', ['key', 'ctrl+a', 'BackSpace'], { timeout: 5000 });
-      await execFileAsync('xdotool', ['type', '--clearmodifiers', '--delay', String(Math.max(1, s.delayMs)), '--', s.text], { timeout: 15_000 });
-      if (s.submit) await execFileAsync('xdotool', ['key', 'Return'], { timeout: 5000 });
-      results.push({ ok: true, kind: 'type', length: s.text.length });
+      if (s.clearFirst && hasYdotool) {
+        await execFileAsync('ydotool', ['key', '29:1', '30:1', '30:0', '29:0', '14:1', '14:0'], { timeout: 5000, env: linuxEnv });
+      }
+      let pasted = false;
+      const hasNonAscii = /[^\\x20-\\x7e\\r\\n\\t]/.test(s.text);
+      if ((s.paste || hasNonAscii) && allowClipboard !== false && hasYdotool) {
+        const prev = await readLinuxClipboardRaw(linuxEnv);
+        const wr = await writeLinuxClipboardRaw(s.text, linuxEnv);
+        if (wr.ok) {
+          await new Promise((r) => setTimeout(r, 25));
+          await execFileAsync('ydotool', ['key', '29:1', '47:1', '47:0', '29:0'], { timeout: 5000, env: linuxEnv });
+          await new Promise((r) => setTimeout(r, 90));
+          if (prev.ok) await writeLinuxClipboardRaw(prev.text, linuxEnv);
+          pasted = true;
+        }
+      }
+      if (!pasted) {
+        if (hasWtype) await execFileAsync('wtype', ['-d', String(s.delayMs || 0), '--', s.text], { timeout: 15_000, env: linuxEnv });
+        else await execFileAsync('ydotool', ['type', '--key-delay', String(s.delayMs || 12), '--', s.text], { timeout: 15_000, env: linuxEnv });
+      }
+      if (s.submit && hasYdotool) {
+        await execFileAsync('ydotool', ['key', '28:1', '28:0'], { timeout: 5000, env: linuxEnv });
+      }
+      results.push({ ok: true, kind: 'type', length: s.text.length, pasted });
     } else if (k === 'key' || k === 'hotkey' || k === 'key_down' || k === 'key_up') {
-      const combo = s.keys.map(mapLinuxKey).join('+');
-      const cmd = k === 'key_down' ? 'keydown' : (k === 'key_up' ? 'keyup' : 'key');
-      const args = cmd === 'key' ? ['key', '--repeat', String(s.repeat), '--delay', String(s.delayMs), combo] : [cmd, combo];
-      await execFileAsync('xdotool', args, { timeout: 10_000 });
+      if (!hasYdotool) throw new Error(k + ' requires ydotool on Wayland');
+      const codes = s.keys.map((t) => LINUX_EVDEV_CODES[t]).filter((c) => typeof c === 'number');
+      if (!codes.length) { results.push({ ok: false, kind: k, error: 'Unrecognized Wayland key(s): ' + s.keys.join('+') }); continue; }
+      if (k === 'key_down') {
+        await execFileAsync('ydotool', ['key', ...codes.map((c) => c + ':1')], { timeout: 6000, env: linuxEnv });
+      } else if (k === 'key_up') {
+        await execFileAsync('ydotool', ['key', ...codes.slice().reverse().map((c) => c + ':0')], { timeout: 6000, env: linuxEnv });
+      } else {
+        const seq = [...codes.map((c) => c + ':1'), ...codes.slice().reverse().map((c) => c + ':0')];
+        for (let r = 0; r < s.repeat; r += 1) {
+          await execFileAsync('ydotool', ['key', ...seq], { timeout: 6000, env: linuxEnv });
+          if (r + 1 < s.repeat && s.delayMs > 0) await new Promise((r2) => setTimeout(r2, s.delayMs));
+        }
+      }
       results.push({ ok: true, kind: k, keys: s.keys, repeat: s.repeat });
     } else if (k === 'window_manage') {
-      const searchArgs = s.pid ? ['search', '--pid', String(s.pid)] : ['search', '--name', s.windowTitle || s.app];
-      const { stdout } = await execFileAsync('xdotool', searchArgs, { timeout: 8000 });
-      const wid = stdout.trim().split(/\\r?\\n/).find(Boolean);
-      if (!wid) { results.push({ ok: false, kind: s.origKind, op: s.op }); continue; }
-      if (s.op === 'minimize') await execFileAsync('xdotool', ['windowminimize', wid], { timeout: 5000 });
-      else if (s.op === 'close') await execFileAsync('xdotool', ['windowclose', wid], { timeout: 5000 });
-      else if (s.op === 'move' && s.x !== null && s.y !== null) await execFileAsync('xdotool', ['windowmove', wid, String(s.x), String(s.y)], { timeout: 5000 });
-      else if (s.op === 'resize' && s.width !== null && s.height !== null) await execFileAsync('xdotool', ['windowsize', wid, String(s.width), String(s.height)], { timeout: 5000 });
-      else await execFileAsync('xdotool', ['windowactivate', '--sync', wid], { timeout: 5000 });
-      results.push({ ok: true, kind: s.origKind, op: s.op, windowTitle: s.windowTitle || s.app });
+      let ok = false;
+      if (linuxFindBin('hyprctl') && s.windowTitle) {
+        try {
+          if (s.op === 'focus') await execFileAsync('hyprctl', ['dispatch', 'focuswindow', 'title:' + s.windowTitle], { timeout: 5000, env: linuxEnv });
+          else if (s.op === 'close') await execFileAsync('hyprctl', ['dispatch', 'closewindow', 'title:' + s.windowTitle], { timeout: 5000, env: linuxEnv });
+          else if (s.op === 'maximize') await execFileAsync('hyprctl', ['dispatch', 'fullscreen', '1'], { timeout: 5000, env: linuxEnv });
+          ok = true;
+        } catch {}
+      }
+      results.push({ ok, kind: s.origKind, op: s.op, windowTitle: s.windowTitle || s.app });
+    }
+  }
+  return results;
+}
+
+async function runLinuxDesktopSteps(steps, allowClipboard) {
+  const linuxInfo = resolveLinuxDisplayEnv();
+  const linuxEnv = linuxInfo.env;
+  const hasXdotool = Boolean(linuxFindBin('xdotool'));
+  const hasWmctrl = Boolean(linuxFindBin('wmctrl'));
+  if (!hasXdotool && linuxInfo.waylandDisplay) {
+    return runLinuxWaylandSteps(steps, linuxEnv, allowClipboard);
+  }
+  if (!hasXdotool) {
+    throw new Error('Linux desktop_action requires xdotool (X11/XWayland: sudo apt install xdotool wmctrl) or ydotool (Wayland).');
+  }
+  const getCursorLinux = async () => {
+    const { stdout } = await execFileAsync('xdotool', ['getmouselocation', '--shell'], { timeout: 5000, env: linuxEnv });
+    return {
+      x: Number((stdout.match(/X=(-?\\d+)/) || [])[1]) || 0,
+      y: Number((stdout.match(/Y=(-?\\d+)/) || [])[1]) || 0,
+    };
+  };
+  const smoothMoveLinux = async (toX, toY, numSteps, durationMs) => {
+    const st = Math.max(1, numSteps || 1);
+    if (st <= 1) {
+      await execFileAsync('xdotool', ['mousemove', String(toX), String(toY)], { timeout: 8000, env: linuxEnv });
+      return;
+    }
+    const cur = await getCursorLinux();
+    const per = Math.max(5, Math.round((durationMs || 0) / st));
+    for (let i = 1; i <= st; i += 1) {
+      const nx = Math.round(cur.x + ((toX - cur.x) * i) / st);
+      const ny = Math.round(cur.y + ((toY - cur.y) * i) / st);
+      await execFileAsync('xdotool', ['mousemove', String(nx), String(ny)], { timeout: 5000, env: linuxEnv });
+      if (i < st && per > 0) await new Promise((r) => setTimeout(r, per));
+    }
+  };
+  const results = [];
+  for (const s of steps) {
+    const k = s.kind;
+    const btnNum = s.button === 'right' ? '3' : (s.button === 'middle' ? '2' : '1');
+    if (k === 'cursor_pos') {
+      const cur = await getCursorLinux();
+      results.push({ ok: true, kind: 'cursor_pos', x: cur.x, y: cur.y });
+    } else if (k === 'wait') {
+      await new Promise((r) => setTimeout(r, s.ms));
+      results.push({ ok: true, kind: 'wait', ms: s.ms });
+    } else if (k === 'move') {
+      await smoothMoveLinux(s.x, s.y, s.steps, s.durationMs);
+      results.push({ ok: true, kind: 'move', x: s.x, y: s.y });
+    } else if (k === 'click') {
+      if (s.x !== null && s.y !== null) {
+        await execFileAsync('xdotool', ['mousemove', String(s.x), String(s.y)], { timeout: 8000, env: linuxEnv });
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      for (const m of s.modifiers) await execFileAsync('xdotool', ['keydown', mapLinuxKey(m)], { timeout: 4000, env: linuxEnv });
+      if (s.holdMs > 50) {
+        for (let c = 0; c < s.clicks; c += 1) {
+          await execFileAsync('xdotool', ['mousedown', btnNum], { timeout: 4000, env: linuxEnv });
+          await new Promise((r) => setTimeout(r, s.holdMs));
+          await execFileAsync('xdotool', ['mouseup', btnNum], { timeout: 4000, env: linuxEnv });
+          if (c + 1 < s.clicks) await new Promise((r) => setTimeout(r, 45));
+        }
+      } else {
+        await execFileAsync('xdotool', ['click', '--repeat', String(s.clicks), '--delay', '45', btnNum], { timeout: 10_000, env: linuxEnv });
+      }
+      for (let i = s.modifiers.length - 1; i >= 0; i -= 1) await execFileAsync('xdotool', ['keyup', mapLinuxKey(s.modifiers[i])], { timeout: 4000, env: linuxEnv });
+      const cur = await getCursorLinux();
+      results.push({ ok: true, kind: s.origKind, x: cur.x, y: cur.y, button: s.button, clicks: s.clicks });
+    } else if (k === 'mouse_down' || k === 'mouse_up') {
+      if (s.x !== null && s.y !== null) {
+        await execFileAsync('xdotool', ['mousemove', String(s.x), String(s.y)], { timeout: 8000, env: linuxEnv });
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      if (k === 'mouse_down') {
+        for (const m of s.modifiers) await execFileAsync('xdotool', ['keydown', mapLinuxKey(m)], { timeout: 4000, env: linuxEnv });
+      }
+      await execFileAsync('xdotool', [k === 'mouse_down' ? 'mousedown' : 'mouseup', btnNum], { timeout: 6000, env: linuxEnv });
+      if (k === 'mouse_up') {
+        for (let i = s.modifiers.length - 1; i >= 0; i -= 1) await execFileAsync('xdotool', ['keyup', mapLinuxKey(s.modifiers[i])], { timeout: 4000, env: linuxEnv });
+      }
+      const cur = await getCursorLinux();
+      results.push({ ok: true, kind: k, x: cur.x, y: cur.y, button: s.button });
+    } else if (k === 'drag') {
+      await execFileAsync('xdotool', ['mousemove', String(s.x), String(s.y)], { timeout: 8000, env: linuxEnv });
+      await new Promise((r) => setTimeout(r, 15));
+      for (const m of s.modifiers) await execFileAsync('xdotool', ['keydown', mapLinuxKey(m)], { timeout: 4000, env: linuxEnv });
+      await execFileAsync('xdotool', ['mousedown', btnNum], { timeout: 5000, env: linuxEnv });
+      await new Promise((r) => setTimeout(r, 30));
+      const st = Math.max(2, s.steps);
+      const per = Math.max(5, Math.round(s.durationMs / st));
+      for (let i = 1; i <= st; i += 1) {
+        const nx = Math.round(s.x + ((s.toX - s.x) * i) / st);
+        const ny = Math.round(s.y + ((s.toY - s.y) * i) / st);
+        await execFileAsync('xdotool', ['mousemove', String(nx), String(ny)], { timeout: 5000, env: linuxEnv });
+        if (i < st) await new Promise((r) => setTimeout(r, per));
+      }
+      await new Promise((r) => setTimeout(r, 25));
+      await execFileAsync('xdotool', ['mouseup', btnNum], { timeout: 5000, env: linuxEnv });
+      for (let i = s.modifiers.length - 1; i >= 0; i -= 1) await execFileAsync('xdotool', ['keyup', mapLinuxKey(s.modifiers[i])], { timeout: 4000, env: linuxEnv });
+      results.push({ ok: true, kind: 'drag', x: s.x, y: s.y, toX: s.toX, toY: s.toY, button: s.button, steps: st });
+    } else if (k === 'scroll') {
+      if (s.x !== null && s.y !== null) {
+        await execFileAsync('xdotool', ['mousemove', String(s.x), String(s.y)], { timeout: 5000, env: linuxEnv });
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      for (const m of s.modifiers) await execFileAsync('xdotool', ['keydown', mapLinuxKey(m)], { timeout: 4000, env: linuxEnv });
+      const clicksY = Math.max(0, Math.round(Math.abs(s.deltaY) / 120)) || (s.deltaY !== 0 ? 1 : 0);
+      const clicksX = Math.max(0, Math.round(Math.abs(s.deltaX) / 120)) || (s.deltaX !== 0 ? 1 : 0);
+      const tickDelay = String(Math.max(15, s.delayMs));
+      if (clicksY > 0) await execFileAsync('xdotool', ['click', '--repeat', String(clicksY), '--delay', tickDelay, s.deltaY > 0 ? '4' : '5'], { timeout: 12_000, env: linuxEnv });
+      if (clicksX > 0) await execFileAsync('xdotool', ['click', '--repeat', String(clicksX), '--delay', tickDelay, s.deltaX > 0 ? '7' : '6'], { timeout: 12_000, env: linuxEnv });
+      for (let i = s.modifiers.length - 1; i >= 0; i -= 1) await execFileAsync('xdotool', ['keyup', mapLinuxKey(s.modifiers[i])], { timeout: 4000, env: linuxEnv });
+      results.push({ ok: true, kind: 'scroll', direction: s.direction, deltaY: s.deltaY, deltaX: s.deltaX, steps: Math.max(clicksY, clicksX) });
+    } else if (k === 'type') {
+      if (s.clearFirst) await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+a', 'BackSpace'], { timeout: 5000, env: linuxEnv });
+      let pasted = false;
+      const hasNonAscii = /[^\\x20-\\x7e\\r\\n\\t]/.test(s.text);
+      if ((s.paste || hasNonAscii) && allowClipboard !== false) {
+        const prev = await readLinuxClipboardRaw(linuxEnv);
+        const wr = await writeLinuxClipboardRaw(s.text, linuxEnv);
+        if (wr.ok) {
+          await new Promise((r) => setTimeout(r, 25));
+          await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { timeout: 5000, env: linuxEnv });
+          await new Promise((r) => setTimeout(r, 90));
+          if (prev.ok) await writeLinuxClipboardRaw(prev.text, linuxEnv);
+          pasted = true;
+        }
+      }
+      if (!pasted) {
+        const lines = s.text.split(/\\r\\n|\\r|\\n/);
+        for (let li = 0; li < lines.length; li += 1) {
+          if (lines[li]) {
+            await execFileAsync('xdotool', ['type', '--clearmodifiers', '--delay', String(Math.max(1, s.delayMs)), '--', lines[li]], { timeout: 15_000, env: linuxEnv });
+          }
+          if (li + 1 < lines.length) {
+            await execFileAsync('xdotool', ['key', '--clearmodifiers', 'Return'], { timeout: 5000, env: linuxEnv });
+          }
+        }
+      }
+      if (s.submit) await execFileAsync('xdotool', ['key', '--clearmodifiers', 'Return'], { timeout: 5000, env: linuxEnv });
+      results.push({ ok: true, kind: 'type', length: s.text.length, pasted });
+    } else if (k === 'key' || k === 'hotkey' || k === 'key_down' || k === 'key_up') {
+      const mapped = s.keys.map(mapLinuxKey);
+      const combo = mapped.join('+');
+      if (k === 'key_down') {
+        await execFileAsync('xdotool', ['keydown', combo], { timeout: 8000, env: linuxEnv });
+      } else if (k === 'key_up') {
+        await execFileAsync('xdotool', ['keyup', combo], { timeout: 8000, env: linuxEnv });
+      } else if (s.holdMs > 50) {
+        for (let r = 0; r < s.repeat; r += 1) {
+          for (const mk of mapped) await execFileAsync('xdotool', ['keydown', mk], { timeout: 4000, env: linuxEnv });
+          await new Promise((r2) => setTimeout(r2, s.holdMs));
+          for (let i = mapped.length - 1; i >= 0; i -= 1) await execFileAsync('xdotool', ['keyup', mapped[i]], { timeout: 4000, env: linuxEnv });
+          if (r + 1 < s.repeat && s.delayMs > 0) await new Promise((r2) => setTimeout(r2, s.delayMs));
+        }
+      } else {
+        await execFileAsync('xdotool', ['key', '--clearmodifiers', '--repeat', String(s.repeat), '--delay', String(s.delayMs), combo], { timeout: 10_000, env: linuxEnv });
+      }
+      results.push({ ok: true, kind: k, keys: s.keys, repeat: s.repeat });
+    } else if (k === 'window_manage') {
+      let wid = '';
+      if (s.hwnd) {
+        wid = String(s.hwnd);
+      } else {
+        const searchStrategies = [];
+        if (s.pid) searchStrategies.push(['search', '--onlyvisible', '--pid', String(s.pid)], ['search', '--pid', String(s.pid)]);
+        if (s.windowTitle) searchStrategies.push(['search', '--onlyvisible', '--name', s.windowTitle], ['search', '--name', s.windowTitle]);
+        if (s.app) searchStrategies.push(['search', '--onlyvisible', '--class', s.app], ['search', '--class', s.app]);
+        for (const args of searchStrategies) {
+          try {
+            const { stdout } = await execFileAsync('xdotool', args, { timeout: 5000, env: linuxEnv });
+            wid = stdout.trim().split(/\\r?\\n/).find(Boolean) || '';
+            if (wid) break;
+          } catch {}
+        }
+      }
+      if (!wid) { results.push({ ok: false, kind: s.origKind, op: s.op, windowTitle: s.windowTitle || s.app }); continue; }
+      const hexWid = wid.startsWith('0x') ? wid : ('0x' + Number(wid).toString(16));
+      if (s.op === 'minimize') {
+        await execFileAsync('xdotool', ['windowminimize', wid], { timeout: 5000, env: linuxEnv });
+      } else if (s.op === 'maximize') {
+        if (hasWmctrl) await execFileAsync('wmctrl', ['-i', '-r', hexWid, '-b', 'add,maximized_vert,maximized_horz'], { timeout: 5000, env: linuxEnv });
+        else {
+          await execFileAsync('xdotool', ['windowactivate', wid], { timeout: 5000, env: linuxEnv });
+          await new Promise((r) => setTimeout(r, 30));
+          await execFileAsync('xdotool', ['key', '--clearmodifiers', 'alt+F10'], { timeout: 5000, env: linuxEnv });
+        }
+      } else if (s.op === 'restore') {
+        if (hasWmctrl) {
+          await execFileAsync('wmctrl', ['-i', '-r', hexWid, '-b', 'remove,maximized_vert,maximized_horz,hidden'], { timeout: 5000, env: linuxEnv }).catch(() => {});
+        }
+        await execFileAsync('xdotool', ['windowactivate', wid], { timeout: 5000, env: linuxEnv });
+      } else if (s.op === 'close') {
+        if (hasWmctrl) await execFileAsync('wmctrl', ['-i', '-c', hexWid], { timeout: 5000, env: linuxEnv });
+        else await execFileAsync('xdotool', ['windowclose', wid], { timeout: 5000, env: linuxEnv });
+      } else if (s.op === 'move' || s.op === 'resize') {
+        if (s.x !== null && s.y !== null) await execFileAsync('xdotool', ['windowmove', wid, String(s.x), String(s.y)], { timeout: 5000, env: linuxEnv });
+        if (s.width !== null && s.height !== null) await execFileAsync('xdotool', ['windowsize', wid, String(s.width), String(s.height)], { timeout: 5000, env: linuxEnv });
+      } else {
+        if (hasWmctrl) await execFileAsync('wmctrl', ['-i', '-a', hexWid], { timeout: 5000, env: linuxEnv }).catch(() => execFileAsync('xdotool', ['windowactivate', wid], { timeout: 5000, env: linuxEnv }));
+        else await execFileAsync('xdotool', ['windowactivate', wid], { timeout: 5000, env: linuxEnv });
+      }
+      results.push({ ok: true, kind: s.origKind, op: s.op, hwnd: hexWid, windowTitle: s.windowTitle || s.app });
     }
   }
   return results;
@@ -2422,13 +3123,13 @@ async function handleDesktopAction(config, body) {
       return { ...(results[0] || { ok: true, kind: rawKind }), accessibilityGranted, ...(warning ? { warning } : {}) };
     }
     try {
-      const results = await runLinuxDesktopSteps(normalized);
+      const results = await runLinuxDesktopSteps(normalized, config.allowClipboard);
       if (isSequence) {
         return { ok: results.every((r) => r && r.ok !== false), kind: 'sequence', count: results.length, results };
       }
       return results[0] || { ok: true, kind: rawKind };
     } catch (err) {
-      return { ok: false, error: 'Linux desktop_action requires xdotool (e.g. sudo apt install xdotool): ' + String(err.message || err) };
+      return { ok: false, error: 'Linux desktop_action failed: ' + String(err.message || err) };
     }
   } catch (err) {
     return { ok: false, error: 'Desktop action failed: ' + String(err.message || err) };
@@ -2449,8 +3150,9 @@ async function handleClipboardRead(policy) {
       const text = String(stdout || '').slice(0, 256 * 1024);
       return { ok: true, text, bytes: Buffer.byteLength(text, 'utf8') };
     }
-    const { stdout } = await execFileAsync('xclip', ['-o', '-selection', 'clipboard'], { timeout: 5000, maxBuffer: 512 * 1024 });
-    const text = String(stdout || '').slice(0, 256 * 1024);
+    const linuxClip = await readLinuxClipboardRaw(resolveLinuxDisplayEnv().env);
+    if (!linuxClip.ok) return { ok: false, error: 'Clipboard read failed: ' + linuxClip.error };
+    const text = linuxClip.text.slice(0, 256 * 1024);
     return { ok: true, text, bytes: Buffer.byteLength(text, 'utf8') };
   } catch (err) {
     return { ok: false, error: 'Clipboard read failed: ' + String(err.message || err) };
@@ -2478,10 +3180,9 @@ async function handleClipboardWrite(policy, body) {
       await new Promise((res, rej) => { proc.on('exit', (c) => (c === 0 ? res() : rej(new Error('pbcopy exit ' + c)))); proc.on('error', rej); });
       return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };
     }
-    const proc = spawn('xclip', ['-i', '-selection', 'clipboard'], { stdio: ['pipe', 'ignore', 'ignore'] });
-    proc.stdin.end(text, 'utf8');
-    await new Promise((res, rej) => { proc.on('exit', (c) => (c === 0 ? res() : rej(new Error('xclip exit ' + c)))); proc.on('error', rej); });
-    return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };
+    const linuxClipW = await writeLinuxClipboardRaw(text, resolveLinuxDisplayEnv().env);
+    if (!linuxClipW.ok) return { ok: false, error: 'Clipboard write failed: ' + linuxClipW.error };
+    return { ok: true, bytes: Buffer.byteLength(text, 'utf8'), backend: linuxClipW.backend };
   } catch (err) {
     return { ok: false, error: 'Clipboard write failed: ' + String(err.message || err) };
   }
@@ -2558,6 +3259,7 @@ const server = http.createServer(async (req, res) => {
         policyLocked,
         auditLogPath: AUDIT_PATH,
         ...(desktopAvailable ? { desktopActions: SUPPORTED_DESKTOP_ACTIONS } : {}),
+        ...(process.platform === 'linux' ? { desktopTools: detectLinuxDesktopTools() } : {}),
         capabilities: [
           'fs_list', 'fs_read', 'fs_search', 'git', 'preview_inspect',
           ...(policy.allowFsWrite ? ['fs_write', 'fs_edit'] : []),
@@ -2844,23 +3546,38 @@ function buildPosixInstallSh(targetOs: 'macos' | 'linux'): string {
         ...commonHeader,
         'UNIT_DIR="$HOME/.config/systemd/user"',
         'UNIT="$UNIT_DIR/yulor-companion.service"',
+        'GUI_DISPLAY="${DISPLAY:-}"',
+        'if [ -z "$GUI_DISPLAY" ] && [ -S /tmp/.X11-unix/X0 ]; then GUI_DISPLAY=":0"; fi',
+        'GUI_WAYLAND="${WAYLAND_DISPLAY:-}"',
+        'UID_NUM="$(id -u)"',
+        'GUI_RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$UID_NUM}"',
+        'if [ -z "$GUI_WAYLAND" ] && [ -S "$GUI_RUNTIME/wayland-0" ]; then GUI_WAYLAND="wayland-0"; fi',
+        'GUI_XAUTH="${XAUTHORITY:-}"',
+        'if [ -z "$GUI_XAUTH" ] || [ ! -f "$GUI_XAUTH" ]; then',
+        '  GUI_XAUTH="$(ls -t "$GUI_RUNTIME"/.mutter-Xwaylandauth.* "$GUI_RUNTIME"/xauth_* "$GUI_RUNTIME/gdm/Xauthority" "$HOME/.Xauthority" 2>/dev/null | head -n 1 || true)"',
+        'fi',
         'if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then',
         '  mkdir -p "$UNIT_DIR"',
         '  cat > "$UNIT" <<EOF',
         '[Unit]',
         'Description=Yulor Zero-Credential Companion',
-        'After=network.target',
+        'After=network.target graphical-session.target',
         '[Service]',
         'ExecStart=$NODE_BIN $BASE/yulor-companion.mjs',
+        'PassEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS',
         'Restart=on-failure',
         'RestartSec=3',
         '[Install]',
         'WantedBy=default.target',
         'EOF',
+        '  [ -n "$GUI_DISPLAY" ] && sed -i "/^ExecStart=/a Environment=DISPLAY=$GUI_DISPLAY" "$UNIT" 2>/dev/null || true',
+        '  [ -n "$GUI_WAYLAND" ] && sed -i "/^ExecStart=/a Environment=WAYLAND_DISPLAY=$GUI_WAYLAND" "$UNIT" 2>/dev/null || true',
+        '  [ -n "$GUI_XAUTH" ] && sed -i "/^ExecStart=/a Environment=XAUTHORITY=$GUI_XAUTH" "$UNIT" 2>/dev/null || true',
+        '  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS 2>/dev/null || true',
         '  systemctl --user daemon-reload',
         '  systemctl --user enable --now yulor-companion.service',
         'else',
-        '  nohup "$NODE_BIN" "$BASE/yulor-companion.mjs" >"$BASE/companion.log" 2>"$BASE/companion.err.log" </dev/null &',
+        '  DISPLAY="$GUI_DISPLAY" WAYLAND_DISPLAY="$GUI_WAYLAND" XAUTHORITY="$GUI_XAUTH" nohup "$NODE_BIN" "$BASE/yulor-companion.mjs" >"$BASE/companion.log" 2>"$BASE/companion.err.log" </dev/null &',
         'fi',
         'echo "YULOR_COMPANION_INSTALLED node=$NODE_BIN"',
         '',

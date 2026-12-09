@@ -532,7 +532,17 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(script).toContain('CGEventCreateScrollWheelEvent2');
         expect(script).toContain('CGEventKeyboardSetUnicodeString');
         expect(script).toContain('kCGMouseEventClickState');
-        expect(script).toContain('function runLinuxDesktopSteps(steps)');
+        expect(script).toContain('function runLinuxDesktopSteps(steps, allowClipboard)');
+        expect(script).toContain('function runLinuxWaylandSteps(steps, linuxEnv, allowClipboard)');
+        expect(script).toContain('function detectLinuxDesktopTools()');
+        expect(script).toContain('function parseImageDimensions(buf)');
+        expect(script).toContain('wl-paste');
+        expect(script).toContain('xsel');
+        expect(script).toContain('grim');
+        expect(script).toContain('maximized_vert,maximized_horz');
+        expect(script).toContain('mutter-Xwaylandauth');
+        expect(script).toContain('xauth_');
+        expect(script).not.toContain("'--sync'");
     });
 
     it('enforces member-controlled v1.2.0 security policy, high-risk command guard, self-tamper block, allowedRoots, local audit log, and policy.lock', async () => {

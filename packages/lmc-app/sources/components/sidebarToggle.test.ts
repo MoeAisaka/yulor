@@ -26,6 +26,9 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigatorSrc).toContain("name=\"panel-left\"");
         expect(navigatorSrc).toContain('setZenMode(false)');
         expect(navigatorSrc).not.toContain('const leftSidebarCollapsed = false');
+        expect(navigatorSrc).toContain("lmcSidebarPanel: zenMode ? 'collapsed' : 'open'");
+        expect(navigatorSrc).toContain("sceneStyle: { viewTransitionName: 'lmc-main' }");
+        expect(navigatorSrc).toContain("lmcSidebarToggle: 'true'");
     });
 
     it('scopes focus mode strictly to collapsing the desktop left sidebar without hiding composer controls or right split panes', () => {

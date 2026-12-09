@@ -27,6 +27,23 @@ import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 
+const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
+    const zenMode = useSetting('zenMode');
+    return (
+        <View
+            style={{ flex: 1, width }}
+            // Keep data-lmc-sidebar-panel="open" only while expanded so SIDEBAR_MOTION_CSS
+            // attaches view-transition-name: lmc-sidebar strictly during open->collapsed /
+            // collapsed->open transitions, sliding the full sheet cleanly without squishing.
+            {...(Platform.OS === 'web'
+                ? ({ dataSet: { lmcSidebarPanel: zenMode ? 'collapsed' : 'open' } } as any)
+                : {})}
+        >
+            <SidebarView />
+        </View>
+    );
+});
+
 export const SidebarNavigator = React.memo(() => {
     const auth = useAuth();
     const { theme } = useUnistyles();
@@ -79,6 +96,9 @@ export const SidebarNavigator = React.memo(() => {
                 width: drawerWidth,
                 overflow: 'hidden' as const,
             } as any,
+            // Naming the scene inside screenOptions lets the View Transitions API
+            // glide the chat pane smoothly in sync with the sidebar without reflowing messages.
+            ...(Platform.OS === 'web' ? { sceneStyle: { viewTransitionName: 'lmc-main' } as any } : {}),
             swipeEnabled: false,
             drawerActiveTintColor: 'transparent',
             drawerInactiveTintColor: 'transparent',
@@ -88,13 +108,7 @@ export const SidebarNavigator = React.memo(() => {
     }, [isDesktopLayout, drawerWidth, theme.colors.surface]);
 
     const drawerContent = React.useCallback(
-        // One view-transition name across both states lets the browser morph the
-        // sidebar into the rail instead of cross-fading two unrelated boxes.
-        () => (
-            <View style={{ flex: 1, width: fullDrawerWidth }}>
-                <SidebarView />
-            </View>
-        ),
+        () => <DesktopSidebarSlot width={fullDrawerWidth} />,
         [fullDrawerWidth]
     );
 
@@ -103,10 +117,6 @@ export const SidebarNavigator = React.memo(() => {
             <Drawer
                 screenOptions={drawerNavigationOptions}
                 drawerContent={isDesktopLayout ? drawerContent : undefined}
-                // Naming the scene lets the browser morph the chat pane when the
-                // sidebar resizes; without it the whole page cross-fades and the
-                // content appears to jump to its new position.
-                {...(Platform.OS === 'web' ? { sceneStyle: { viewTransitionName: 'lmc-main' } as any } : {})}
             />
             {/* Persistent header overlay — always visible on desktop, same position regardless of zen mode */}
             {isDesktopLayout && !showSidebar && <PersistentHeader />}
@@ -187,7 +197,14 @@ const PersistentHeader = React.memo(() => {
             <View
                 style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 pointerEvents="auto"
-                {...(inTauri ? { dataSet: { tauriDragRegion: 'false' } } : {})}
+                {...(Platform.OS === 'web'
+                    ? ({
+                        dataSet: {
+                            lmcSidebarToggle: 'true',
+                            ...(inTauri ? { tauriDragRegion: 'false' } : {}),
+                        },
+                    } as any)
+                    : (inTauri ? { dataSet: { tauriDragRegion: 'false' } } : {}))}
             >
                 <Pressable
                     testID="sidebar-toggle-button"

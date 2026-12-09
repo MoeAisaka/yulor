@@ -13,6 +13,7 @@ import { YulorLogo } from '../YulorLogo';
 import { useSetting, useSettingMutable } from '@/sync/storage';
 import { PERSONALIZATION_PRESETS, matchingPersonalizationPreset, accentColors, type Personalization, type PersonalizationPreset } from '@/sync/personalization';
 import { resolveUserMessageBubbleColor } from '@/utils/userMessageBubbleColor';
+import { runSidebarTransition } from '@/utils/sidebarMotion';
 import { t } from '@/text';
 
 type LabelKey = keyof typeof import('@/text/_default').en.personalization;
@@ -102,7 +103,7 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
                 title={t('personalization.contentWidth')} value={wide ? 'wide' : value.contentWidth}
                 options={(['reading', 'standard', 'wide'] as const).map(key => key === 'standard' ? { value: key, label: t('personalization.normal') } : option(key))}
                 onChange={next => { setWide(next === 'wide'); if (next !== 'wide') update('contentWidth', next); }} />} />
-            <Item title={t('personalization.zen')} subtitle={t('personalization.zenHint')} showChevron={false} rightElement={<Switch value={zen} onValueChange={setZen} />} />
+            <Item title={t('personalization.zen')} subtitle={t('personalization.zenHint')} showChevron={false} rightElement={<Switch value={zen} onValueChange={(next) => runSidebarTransition(() => setZen(next))} />} />
         </ItemGroup>
         <ItemGroup>
             <Item title={t('personalization.reset')} subtitle={t('personalization.resetHint')} subtitleLines={0} showChevron={false} titleStyle={{ color: theme.colors.textLink }} onPress={onReset} />

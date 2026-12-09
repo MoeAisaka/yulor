@@ -38,7 +38,7 @@ export const SHARED_RULES_BEGIN = '<!-- YULOR-SHARED-GLOBAL-RULES BEGIN -->';
 export const SHARED_RULES_END = '<!-- YULOR-SHARED-GLOBAL-RULES END -->';
 export const SHARED_LAN_DEVICES_BEGIN = '<!-- YULOR-LAN-DEVICES BEGIN -->';
 export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
-export const LATEST_YULOR_COMPANION_VERSION = '1.3.0';
+export const LATEST_YULOR_COMPANION_VERSION = '1.3.1';
 
 export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
 

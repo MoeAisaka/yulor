@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.61 — Yulor Companion v1.3.0 补齐跨平台完整人工桌面操作（平滑上下/左右滑动、拖拽、全键位快捷键、Unicode 输入与窗口管理，Agent 1.2.233）",
+  "latestTitle": "Yulor 2.2.62 — 侧栏收起/展开 60fps 优雅滑入滑出动效 & Linux 增强组件全能力追平（Companion v1.3.1 / Agent 1.2.234）",
   "entries": [
+    {
+      "title": "Yulor 2.2.62 — 侧栏收起/展开 60fps 优雅滑入滑出动效 & Linux 增强组件全能力追平（Companion v1.3.1 / Agent 1.2.234）",
+      "summary": "2026-12-09 · 修复桌面侧栏收起/展开无动效问题，实现 GPU 侧栏整片滑入滑出、主对话区防拉伸居中平滑位移与收起态顶部按钮交错入场动效；同步将 Linux `Yulor Companion` 升级至 `v1.3.1`（Agent `1.2.234`），在 X11 与 Wayland 上全面追平 Windows / macOS 桌面操控、截图、窗口管理与剪贴板能力。",
+      "markdown": "- **桌面侧栏优雅收起/展开动效（`SidebarNavigator.tsx` + `sidebarMotion.web.ts` + `PersonalizationSettings.tsx`）**：\n  - 修复原先 `sceneStyle` 误传为 `<Drawer>` 顶层属性被忽略、以及侧栏容器未绑定 `view-transition-name: lmc-sidebar` 导致收起/展开生硬跳变的问题；\n  - 通过 `data-lmc-sidebar-panel=\"open\"` 与 `data-lmc-sidebar-toggle=\"true\"` 仅在过渡瞬间激活 View Transitions GPU 图层：侧栏整片顺滑向左滑出/从左滑入（零压扁变形），主画布以 `object-fit: none; object-position: center top` 平滑过渡到新居中位置（零文本拉伸、零消息列表重排卡顿），收起态左上角展开按钮交错柔和浮现，并在设置页开关「专注模式」时共享同一动效，完整遵循「动效：关闭 / 柔和 / 完整」与系统减弱动态效果偏好。\n- **Linux 增强组件全能力追平 Windows / macOS（`Yulor Companion v1.3.1` / `Agent 1.2.234`）**：\n  - **X11 + Wayland 双栈桌面操控**：补齐 `xdotool` / `wmctrl`（X11/XWayland）与 `ydotool` / `wtype`（纯 Wayland）全套人工操作（平滑插值 `move`/`hover`、`click`/`double_click`/`triple_click`/`right_click`/`middle_click` 含长按 `holdMs` 与修饰键、`mouse_down`/`mouse_up`、带修饰键平滑 `drag`、上下+左右滚轮 `scroll` 含修饰键缩放、`type` 自动保剪贴板 `Ctrl+V` 无损输入中文/Unicode、全键位含多媒体键 `key`/`hotkey`/`key_down`/`key_up`、以及 `focus`/`minimize`/`maximize`/`restore`/`close`/`move`/`resize` 全 7 项窗口管理）；\n  - **Linux 窗口列表、截图与剪贴板全面补齐**：`desktop_windows` 支持 `wmctrl -lpGx` / `xdotool` / `hyprctl` / `swaymsg` 返回结构化坐标/焦点/最小化/最大化状态；`desktop_screenshot` 支持 `loginctl` 锁屏检测、区域与指定窗口截图、`grim`/`scrot`/`import`/`gnome-screenshot`/`spectacle`/`xfce4-screenshooter` 自动回退、纯 Node PNG/JPEG 尺寸解析与按 `maxWidth` 缩放及指针坐标回传；剪贴板自动适配 `wl-clipboard`、`xclip` 与 `xsel`；\n  - **systemd 图形环境自动透传与工具探测**：Linux 安装脚本自动采集并导入 `DISPLAY`/`WAYLAND_DISPLAY`/`XAUTHORITY`/`XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`，并在 `/health` 返回 `desktopTools` 可用性清单。"
+    },
     {
       "title": "Yulor 2.2.61 — Yulor Companion v1.3.0 补齐跨平台完整人工桌面操作（平滑上下/左右滑动、拖拽、全键位快捷键、Unicode 输入与窗口管理，Agent 1.2.233）",
       "summary": "2026-12-09 · 全面升级局域网 SSH 增强组件至 `Yulor Companion v1.3.0`（Agent `1.2.233`）：在 Windows（Win32 `SendInput`）、macOS（原生 `CoreGraphics` JXA）与 Linux（`xdotool`）补齐完整人工鼠标/键盘/窗口模拟能力，彻底消除原先缺失的滑动、拖拽、macOS 鼠标/快捷键及 Windows `SendKeys` 中文与特殊字符缺陷。",
