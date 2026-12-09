@@ -47,17 +47,21 @@ export interface AdminBatchRefreshResult {
     results: Array<{ sessionId: string; username: string | null; status: string; error?: string }>;
 }
 
-function authHeaders(): Record<string, string> | null {
+function authHeaders(withJsonBody = false): Record<string, string> | null {
     const creds = sync.getCredentials();
     if (!creds?.token) return null;
-    return {
-        Authorization: `Bearer ${creds.token}`,
-        'Content-Type': 'application/json',
-    };
+    return withJsonBody
+        ? {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+        }
+        : {
+            Authorization: `Bearer ${creds.token}`,
+        };
 }
 
 export async function fetchAdminMachineSessions(machineId: string): Promise<AdminMachineSessionsSnapshot> {
-    const headers = authHeaders();
+    const headers = authHeaders(false);
     if (!headers) throw new Error('尚未登录');
     const base = getServerUrl().replace(/\/$/, '');
     const res = await fetch(`${base}/v1/lmc/admin/machines/${encodeURIComponent(machineId)}/sessions`, {
@@ -74,7 +78,7 @@ export async function adminRefreshMachineStaleSessions(
     machineId: string,
     opts?: { scope?: 'all' | 'owner' | 'shared'; onlyStale?: boolean; includeBusy?: boolean; excludeSessionIds?: string[] },
 ): Promise<AdminBatchRefreshResult> {
-    const headers = authHeaders();
+    const headers = authHeaders(true);
     if (!headers) throw new Error('尚未登录');
     const base = getServerUrl().replace(/\/$/, '');
     const res = await fetch(`${base}/v1/lmc/admin/machines/${encodeURIComponent(machineId)}/refresh-stale-sessions`, {
@@ -96,7 +100,7 @@ export async function adminRefreshSingleSession(
     sessionId: string,
     opts?: { forceIfBusy?: boolean },
 ): Promise<{ ok: boolean; status: string; error?: string }> {
-    const headers = authHeaders();
+    const headers = authHeaders(true);
     if (!headers) throw new Error('尚未登录');
     const base = getServerUrl().replace(/\/$/, '');
     const res = await fetch(`${base}/v1/lmc/admin/sessions/${encodeURIComponent(sessionId)}/refresh`, {
@@ -110,12 +114,13 @@ export async function adminRefreshSingleSession(
 }
 
 export async function adminArchiveSingleSession(sessionId: string): Promise<{ ok: boolean }> {
-    const headers = authHeaders();
+    const headers = authHeaders(true);
     if (!headers) throw new Error('尚未登录');
     const base = getServerUrl().replace(/\/$/, '');
     const res = await fetch(`${base}/v1/lmc/admin/sessions/${encodeURIComponent(sessionId)}/archive`, {
         method: 'POST',
         headers,
+        body: JSON.stringify({}),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.63 — 排队消息在线编辑（编辑期暂停自动发送）、侧栏 1:1 同步动效、黑夜模式公式/表格自适应修复 & 空闲会话自动休眠脱离（Agent 1.2.235）",
+  "latestTitle": "Yulor 2.2.64 — 修复管理员「活跃会话治理」点击归档报 FastifyError",
   "entries": [
+    {
+      "title": "Yulor 2.2.64 — 修复管理员「活跃会话治理」点击归档报 FastifyError",
+      "summary": "2026-12-09 · 修复管理员在「活跃会话治理」弹窗点击单个会话「归档」时，因 `POST .../archive` 携带 `Content-Type: application/json` 却未发送 JSON 请求体导致 Fastify 返回 400 `FastifyError` 的问题。",
+      "markdown": "- **修复管理员归档接口空 JSON 请求体报错（`adminOpsApi.ts`）**：为 `adminArchiveSingleSession` 补齐 `body: JSON.stringify({})`，并让 `GET` 请求不再附加冗余 `Content-Type: application/json` 头，点击「归档」即可正常停掉旧会话并释放宿主机名额与内存。"
+    },
     {
       "title": "Yulor 2.2.63 — 排队消息在线编辑（编辑期暂停自动发送）、侧栏 1:1 同步动效、黑夜模式公式/表格自适应修复 & 空闲会话自动休眠脱离（Agent 1.2.235）",
       "summary": "2026-12-09 · 新增排队消息在线编辑功能（进入编辑态即暂停自动发送且不被合批，保存或取消退出编辑态后自动重新入队）；修复桌面侧栏收起/展开正文异步滞后；彻底修复黑夜模式 KaTeX 公式黑字与原生亮色滚动条、Markdown 表格自动撑满容器宽度；全账号开启 15 分钟空闲 `agy acp` 自动休眠与 4 小时空闲守护会话自动脱离活跃态（Agent `1.2.235`）。",

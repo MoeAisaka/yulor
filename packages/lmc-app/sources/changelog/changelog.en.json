@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.63 — Inline Queued Message Editing (Auto-Send Pause), Lockstep Sidebar Motion, Dark-Mode Math & Responsive Tables, Universal Idle ACP Sleep & Session Auto-Detach (Agent 1.2.235)",
+  "latestTitle": "Yulor 2.2.64 — Fix FastifyError When Archiving a Session in Admin Active Sessions Governance",
   "entries": [
+    {
+      "title": "Yulor 2.2.64 — Fix FastifyError When Archiving a Session in Admin Active Sessions Governance",
+      "summary": "2026-12-09 · Fixed a 400 `FastifyError` when clicking Archive in the Admin Active Sessions Governance dialog caused by sending `Content-Type: application/json` with an empty POST body.",
+      "markdown": "- **Fix Empty JSON Body on Admin Session Archive (`adminOpsApi.ts`)**: Added `body: JSON.stringify({})` to `adminArchiveSingleSession` and omitted `Content-Type: application/json` on `GET` requests so archiving any stale or idle session cleanly terminates the runner and releases host memory."
+    },
     {
       "title": "Yulor 2.2.63 — Inline Queued Message Editing (Auto-Send Pause), Lockstep Sidebar Motion, Dark-Mode Math & Responsive Tables, Universal Idle ACP Sleep & Session Auto-Detach (Agent 1.2.235)",
       "summary": "2026-12-09 · Added inline editing for queued messages (pausing auto-send and batching while editing, and automatically re-queuing on save or cancel); replaced asynchronous View Transitions with 1:1 lockstep desktop sidebar sliding; fixed dark-mode KaTeX formula text/scrollbars and container-adaptive Markdown table widths; enabled universal 15m idle ACP hibernation and 4h safe idle session auto-detach (Agent `1.2.235`).",
