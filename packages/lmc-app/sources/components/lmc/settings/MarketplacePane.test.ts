@@ -286,6 +286,7 @@ vi.mock('@/sync/storage', () => ({
 }));
 vi.mock('@/sync/sessionConfiguration', () => ({
     refreshSessionCli: refreshSessionCliMock,
+    formatSessionRefreshNotice: () => 'refreshed',
 }));
 vi.mock('../workspaceBusStore', () => ({
     useWorkspaceBus: { getState: () => ({ insertIntoComposer: vi.fn() }) },

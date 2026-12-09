@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.51 — 用量总览「并发与会话」卡补齐实时内存占用 & 成员用量列表默认收起",
+  "latestTitle": "Yulor 2.2.52 — 能力市场防密码自动填充与 URL 校验、共享会话刷新精准反馈、隔离浏览器自愈 & Worker 防历史任务邮件喷发（Agent 1.2.231）",
   "entries": [
+    {
+      "title": "Yulor 2.2.52 — 能力市场防密码自动填充与 URL 校验、共享会话刷新精准反馈、隔离浏览器自愈 & Worker 防历史任务邮件喷发（Agent 1.2.231）",
+      "summary": "2026-12-09 · 根治 Web 端浏览器密码自动填充污染能力市场 MCP 地址/密钥导致远程 MCP 静默失效的问题，服务端新增 URL 字段强校验与历史异常值标注；修复共享设备会话刷新完成后仍误弹「已排队等待空闲」提示的问题；Agent 1.2.231 新增隔离浏览器 `DevToolsActivePort` 进程自愈、Antigravity 多会话 `mcp_config.json` 原子防互踩，以及 Worker 单回合任务精准收口，彻底杜绝历史遗留 `dispatched` 任务邮件喷发。",
+      "markdown": "- **能力市场防浏览器自动填充与 URL 字段校验（`MarketplaceOverlay.tsx` + `store.ts`）**：\n  - Web 端密钥输入框不再渲染触发浏览器登录密码自动填充的原生 `type=\"password\"`，改用 `-webkit-text-security` 视觉遮罩、明文切换按钮与禁用自动填充属性，杜绝成员保存配置时被浏览器偷偷填入账号登录密码；\n  - 服务端在保存 `target=\"url\"` 字段时强制校验合法 `http://` / `https://` 或 `${secret:KEY}` 占位符，并在视图层对已落盘的历史非法 URL（零明文泄露）自动标红为「格式无效 · 需重填」，不再误显绿勾「已启用」。\n- **共享设备会话刷新状态精准提示（`deviceRuns.ts` + `sessionConfiguration.ts`）**：`POST /v1/lmc/runtime/:id/refresh` 在完成旧进程退出与新进程拉起后返回 `status: \"applied\"`，前端全部刷新入口区分「会话配置已刷新，最新 MCP、技能与规则已生效」与直连会话的「已排队，等待会话空闲后应用」。\n- **共享成员隔离浏览器自愈 & 多会话 `mcp_config.json` 防互踩（Agent `1.2.231`）**：`sharedBrowserManager` 在 `browser-instance.json` 缺失时优先通过 `<profileDir>/DevToolsActivePort` 与专属端口探测复用已存活 Chrome 实例，消除 12 秒启动超时与 `yulor-browser` 丢失；`syncWorkspaceMcpConfig` 改为临时文件原子替换，且在 Antigravity ACP 子进程运行期间不再反复覆写同账号共享的 `mcp_config.json`。\n- **Worker 防历史任务邮件喷发（`activeTaskTarget.ts` + `workerUnreportedTurn.ts` + `workerFailure.ts` + `quota.ts`）**：三引擎（Antigravity / Codex / Claude Code）统一追踪本回合实际下发的 `[task]` 目标，单回合结束或报错/额度受限时最多仅回报当前 1 个活跃任务；非任务回合绝不再扫盘补发历史遗留的 `dispatched` 任务。"
+    },
     {
       "title": "Yulor 2.2.51 — 用量总览「并发与会话」卡补齐实时内存占用 & 成员用量列表默认收起",
       "summary": "2026-12-09 · 在用量总览的「并发与会话」KPI 卡及成员页顶部全队汇总栏补齐实时内存占用（RSS）指标（随全队/本人视角自动切换）；同步将成员用量列表改为默认全部收起，按需点选展开详情，界面更清爽紧凑。",

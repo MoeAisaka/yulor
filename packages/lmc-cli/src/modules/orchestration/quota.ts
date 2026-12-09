@@ -1,6 +1,7 @@
 import type { Metadata } from '@/api/types';
 import { boardOf, boardUpdate } from './board';
 import { formatReportEnvelope } from './envelope';
+import { selectActiveDispatchedTask } from './activeTaskTarget';
 
 /**
  * A worker that runs out of quota cannot say so itself: the model that would
@@ -41,25 +42,25 @@ export function createQuotaReporter(port: QuotaReporterPort) {
             const now = port.now?.() ?? Date.now();
             const brief = detail.replace(/\s+/g, ' ').trim().slice(0, 300);
             const recentlyReported = (id: string) => reported.has(id) && now - reported.get(id)! < QUOTA_REPORT_COOLDOWN_MS;
-            const open = boardOf(orchestration).filter((entry) => entry.state === 'dispatched');
-            if (open.length === 0) {
+            const target = selectActiveDispatchedTask(boardOf(orchestration));
+            if (!target) {
                 if (!recentlyReported('*')) {
                     await port.sendMail(hubId, `[notice] worker ${port.selfId} hit an engine quota or rate limit and has stopped: ${brief}`);
                     reported.set('*', now);
                 }
                 return true;
             }
-            for (const entry of open) {
-                if (recentlyReported(entry.id)) continue;
+            if (!recentlyReported(target.id)) {
                 const text = formatReportEnvelope({
-                    id: entry.id, attempt: entry.attempt, status: 'blocked',
-                    fields: { dispatch: entry.dispatchId, summary: 'Stopped by the engine\'s quota or rate limit before finishing; not retrying on my own.', blocked: `quota — ${brief}` },
+                    id: target.id, attempt: target.attempt, status: 'blocked',
+                    fields: { dispatch: target.dispatchId, summary: 'Stopped by the engine\'s quota or rate limit before finishing; not retrying on my own.', blocked: `quota — ${brief}` },
                 });
                 const sent = await port.sendMail(hubId, text);
-                if (!sent.ok) continue;
-                reported.set(entry.id, now);
-                const update = boardUpdate(text, hubId, now);
-                if (update) await port.updateMetadata(update).catch(() => undefined);
+                if (sent.ok) {
+                    reported.set(target.id, now);
+                    const update = boardUpdate(text, hubId, now);
+                    if (update) await port.updateMetadata(update).catch(() => undefined);
+                }
             }
             return true;
         },

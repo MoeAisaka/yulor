@@ -246,11 +246,11 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
         if (!activeSessionId || refreshingSession) return;
         setRefreshingSession(true);
         try {
-            const { refreshSessionCli } = await import('@/sync/sessionConfiguration');
-            await refreshSessionCli(activeSessionId);
+            const { formatSessionRefreshNotice, refreshSessionCli } = await import('@/sync/sessionConfiguration');
+            const res = await refreshSessionCli(activeSessionId);
             setHasLocalChange(false);
             onCloseSettings?.();
-            Modal.alert(t('localFeatures.refreshConfiguration'), t('localFeatures.configQueued'));
+            Modal.alert(t('localFeatures.refreshConfiguration'), formatSessionRefreshNotice(res?.status));
         } catch (err) {
             Modal.alert(
                 zh ? '刷新失败' : 'Refresh Failed',

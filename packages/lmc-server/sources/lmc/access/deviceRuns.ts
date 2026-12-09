@@ -1407,7 +1407,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             }
 
             await dispatchSharedDeviceRun(sessionId, { refresh: true });
-            return { status: 'queued', type: 'success', sessionId };
+            return { status: 'applied', type: 'success', sessionId };
         });
         // Server-mediated Fork (and Side Chat) for members' own sessions running on shared devices:
         // verifies ownership & machine/engine authorization, invokes the host daemon's native

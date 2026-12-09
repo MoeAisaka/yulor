@@ -53,6 +53,8 @@ export type ReliableMailLifecycleEvent = 'task' | 'review-accepted' | 'review-re
 export interface ReliableMailLifecycleMeta {
     createdAt?: number;
     taskId?: string;
+    attempt?: number;
+    dispatchId?: string;
 }
 
 export async function processReliableMail(
@@ -118,7 +120,12 @@ export async function processReliableMail(
     } else {
         await session.sendUserTextMessage(formatIncomingMail(message, receipt.relation), undefined, { localId });
         if (receipt.relation === 'hub' && envelope?.kind === 'task') {
-            onLifecycleEvent?.('task', { createdAt: message.createdAt, taskId: envelope.id });
+            onLifecycleEvent?.('task', {
+                createdAt: message.createdAt,
+                taskId: envelope.id,
+                attempt: envelope.attempt,
+                dispatchId: envelope.fields.dispatch,
+            });
         } else {
             onLifecycleEvent?.('user', { createdAt: message.createdAt });
         }

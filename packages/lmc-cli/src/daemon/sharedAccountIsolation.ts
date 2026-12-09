@@ -11,6 +11,7 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    renameSync,
     rmSync,
     rmdirSync,
     statSync,
@@ -1729,7 +1730,15 @@ export function prepareAgySharedAccountIsolation(
                 },
             },
         };
-        writeFileSync(mcpConfigPath, JSON.stringify(merged, null, 2), { mode: 0o600 });
+        const serialized = JSON.stringify(merged, null, 2);
+        const tmpPath = `${mcpConfigPath}.${process.pid}.${Date.now()}.tmp`;
+        try {
+            writeFileSync(tmpPath, serialized, { mode: 0o600 });
+            renameSync(tmpPath, mcpConfigPath);
+        } catch {
+            try { unlinkSync(tmpPath); } catch {}
+            writeFileSync(mcpConfigPath, serialized, { mode: 0o600 });
+        }
         const nextManagedMcps = Object.keys(managedAgyServers);
         if (nextManagedMcps.length > 0 || previousManagedMcps.size > 0) {
             writeFileSync(managedMcpsManifest, JSON.stringify(nextManagedMcps, null, 2), { mode: 0o600 });

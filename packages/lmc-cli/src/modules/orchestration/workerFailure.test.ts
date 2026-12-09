@@ -30,4 +30,24 @@ describe('worker terminal failure reporting', () => {
         expect(sendMail).toHaveBeenCalledTimes(2);
         expect(await createWorkerFailureReporter({ selfId: 'H', metadata: () => ({ orchestration: { role: 'hub', workers: [] } } as any), updateMetadata: async () => {}, sendMail }).onFailure('error')).toBe(false);
     });
+
+    it('reports at most one active task even when stale historical dispatched entries remain on the board', async () => {
+        let metadata = {
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'H', boundAt: 1 },
+                board: [
+                    { id: 'current', dispatchId: 'd-cur', attempt: 1, state: 'dispatched', counterpart: 'H', title: 'cur', firstAt: 200, updatedAt: 200 },
+                    { id: 'stale-1', dispatchId: 'd-old-1', attempt: 1, state: 'dispatched', counterpart: 'H', title: 'old1', firstAt: 100, updatedAt: 100 },
+                    { id: 'stale-2', dispatchId: 'd-old-2', attempt: 1, state: 'dispatched', counterpart: 'H', title: 'old2', firstAt: 50, updatedAt: 50 },
+                ],
+            },
+        } as any;
+        const sendMail = vi.fn(async (_to: string, _text: string) => ({ ok: true as const }));
+        const reporter = createWorkerFailureReporter({ selfId: 'W', metadata: () => metadata, updateMetadata: async u => { metadata = u(metadata); }, sendMail });
+        reporter.observeTurnPrompt('[task current · attempt 1]\ndispatch  d-cur\ngoal  run\nacceptance  ok');
+        expect(await reporter.onFailure('429 quota exceeded')).toBe(true);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(sendMail.mock.calls[0][1]).toContain('[report current · attempt 1 · blocked]');
+    });
 });

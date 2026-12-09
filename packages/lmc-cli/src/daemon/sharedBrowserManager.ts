@@ -476,6 +476,18 @@ async function probeRunningBrowser(port: number): Promise<string | null> {
     return info.webSocketDebuggerUrl;
 }
 
+function readDevToolsActivePort(profileDir: string): number | null {
+    const filePath = join(profileDir, 'DevToolsActivePort');
+    if (!existsSync(filePath)) return null;
+    try {
+        const firstLine = readFileSync(filePath, 'utf8').split(/\r?\n/)[0]?.trim() ?? '';
+        const parsed = Number.parseInt(firstLine, 10);
+        return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
 async function launchIsolatedBrowser(
     accountId: string,
     opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string } = {},
@@ -519,7 +531,40 @@ async function launchIsolatedBrowser(
                 }
             }
         } catch {
-            // Stale state file; relaunch below.
+            // Stale state file; attempt profile recovery or relaunch below.
+        }
+    }
+
+    const preferredPort = accountId === OWNER_BROWSER_KEY
+        ? undefined
+        : deriveSharedAccountPortRange(accountId, resolvedLmcHome).end;
+
+    // Self-heal when `browser-instance.json` is missing or stale while Chrome is still alive
+    // on this profileDir (Windows Chrome hands off to the existing SingletonLock process instead
+    // of opening a new debugging port, which otherwise causes a 12s timeout and drops yulor-browser).
+    const recoveryPorts: number[] = [];
+    const activePortFromProfile = readDevToolsActivePort(profileDir);
+    if (activePortFromProfile) recoveryPorts.push(activePortFromProfile);
+    if (preferredPort && !recoveryPorts.includes(preferredPort)) recoveryPorts.push(preferredPort);
+    for (const candidatePort of recoveryPorts) {
+        const ws = await probeRunningBrowser(candidatePort);
+        if (ws) {
+            const now = Date.now();
+            writeBrowserStateAtomic(statePath, {
+                port: candidatePort,
+                wsEndpoint: ws,
+                profileDir,
+                startedAt: now,
+                lastActivityAt: now,
+            });
+            logger.debug(`[sharedBrowserManager] Recovered existing isolated browser for ${accountId} on 127.0.0.1:${candidatePort}`);
+            return {
+                accountId,
+                port: candidatePort,
+                browserUrl: `http://127.0.0.1:${candidatePort}`,
+                wsEndpoint: ws,
+                profileDir,
+            };
         }
     }
 
@@ -527,9 +572,6 @@ async function launchIsolatedBrowser(
         throw new Error('未在宿主机找到可用的 Chrome / Chromium 浏览器，无法启动隔离浏览器');
     }
 
-    const preferredPort = accountId === OWNER_BROWSER_KEY
-        ? undefined
-        : deriveSharedAccountPortRange(accountId, resolvedLmcHome).end;
     const port = await allocatePreferredOrFreeLocalPort(preferredPort);
     const hostBrowserAntiRisk = resolveHostNetworkBrowserOptions(resolvedLmcHome);
     applyChromeProfileAntiRiskPreferences(profileDir, hostBrowserAntiRisk.blockGeolocation);

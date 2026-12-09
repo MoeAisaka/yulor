@@ -399,10 +399,23 @@ function collectCatalogEntriesForAccount(
     return entries;
 }
 
+function isValidMarketplaceUrlValue(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (trimmed.includes('${secret:')) return true;
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
 function resolveFieldsStatus(
     entry: UnifiedCatalogEntry,
     sub: StoredSubscription | undefined,
     managed: StoredManagedItemOverride | undefined,
+    accountId?: string,
 ): {
     fields: FieldConfigurationStatus[];
     missingRequiredFields: string[];
@@ -421,6 +434,7 @@ function resolveFieldsStatus(
 
         let source: FieldConfigurationStatus['source'] = 'none';
         let configured = false;
+        let invalid = false;
         let locked = false;
         let value: string | undefined;
 
@@ -433,6 +447,35 @@ function resolveFieldsStatus(
                 source = 'member';
                 configured = true;
                 locked = Boolean(managed?.locked);
+            }
+            // Validate stored URL secrets strictly in memory (zero plaintext ever exposed in view).
+            if (configured && spec.target === 'url' && accountId) {
+                let decrypted: string | undefined;
+                try {
+                    if (hasAdminSecret) {
+                        decrypted = openMarketplaceSecret(
+                            managed!.sealedSecrets[spec.key],
+                            aadFor(accountId, `managed-item:${entry.id}`, spec.key),
+                        );
+                    } else if (sub?.sealedSecrets?.[spec.key]) {
+                        decrypted = openMarketplaceSecret(
+                            sub.sealedSecrets[spec.key],
+                            aadFor(accountId, `sub-item:${entry.id}`, spec.key),
+                        );
+                    } else if (entry.sealedSecretFields?.[spec.key]) {
+                        const ownerScope = entry.scope === 'team' ? '__team__' : accountId;
+                        decrypted = openMarketplaceSecret(
+                            entry.sealedSecretFields[spec.key],
+                            aadFor(ownerScope, `custom-item:${entry.id}`, spec.key),
+                        );
+                    }
+                } catch {
+                    decrypted = undefined;
+                }
+                if (!decrypted || !isValidMarketplaceUrlValue(decrypted)) {
+                    configured = false;
+                    invalid = true;
+                }
             }
             // NEVER populate `value` when `spec.secret` is true!
         } else {
@@ -452,12 +495,23 @@ function resolveFieldsStatus(
                 locked = Boolean(managed?.locked);
                 value = spec.defaultValue;
             }
+            if (configured && spec.target === 'url' && value && !isValidMarketplaceUrlValue(value)) {
+                configured = false;
+                invalid = true;
+            }
         }
 
         if (spec.required && !configured) {
             missingRequiredFields.push(spec.key);
         }
-        fields.push({ key: spec.key, configured, source, locked, ...(value !== undefined ? { value } : {}) });
+        fields.push({
+            key: spec.key,
+            configured,
+            ...(invalid ? { invalid: true } : {}),
+            source,
+            locked,
+            ...(value !== undefined ? { value } : {}),
+        });
     }
 
     return {
@@ -487,6 +541,7 @@ function buildResolvedItemView(
     sub: StoredSubscription | undefined,
     managed: StoredManagedItemOverride | undefined,
     role: AccountRole = 'member',
+    accountId?: string,
 ): ResolvedMarketplaceItemView {
     const isRequired = entry.coreLocked || entry.policy === 'required';
     const isDefaultOn = !isRequired && entry.policy === 'default_on';
@@ -525,7 +580,7 @@ function buildResolvedItemView(
         enabled = Boolean(sub?.enabled);
     }
 
-    const fieldState = resolveFieldsStatus(entry, sub, managed);
+    const fieldState = resolveFieldsStatus(entry, sub, managed, accountId);
     const managedByAdmin = Boolean(
         managed && (
             managed.locked
@@ -1201,7 +1256,7 @@ export const marketplaceStore = {
         const items: ResolvedMarketplaceItemView[] = entries.map((entry) => {
             const sub = acct?.subscriptions[entry.id];
             const managed = acct?.managedItemOverrides[entry.id];
-            const view = buildResolvedItemView(entry, sub, managed, role);
+            const view = buildResolvedItemView(entry, sub, managed, role, accountId);
 
             if (entry.kind === 'mcp' && entry.mcp?.serverName) {
                 const key = entry.mcp.serverName.toLowerCase();
@@ -1478,8 +1533,18 @@ export const marketplaceStore = {
                     throw new AccessError(403, 'locked_by_admin', '该项目已锁定');
                 }
                 const trimmed = v.trim();
-                if (!trimmed) delete nextConfig[k];
-                else nextConfig[k] = trimmed;
+                if (!trimmed) {
+                    delete nextConfig[k];
+                } else {
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_url',
+                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符），请检查输入`,
+                        );
+                    }
+                    nextConfig[k] = trimmed;
+                }
             }
         }
 
@@ -1489,10 +1554,18 @@ export const marketplaceStore = {
                 if (managed?.sealedSecrets?.[k]) {
                     throw new AccessError(403, 'managed_secret_locked', `字段 ${k} 已由管理员托管密钥，不可覆盖`);
                 }
+                const spec = fieldByKey.get(k);
                 const trimmed = v.trim();
                 if (!trimmed) {
                     delete nextSealedSecrets[k];
                 } else {
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_url',
+                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符），请勿填入登录密码或非网址内容`,
+                        );
+                    }
                     nextSealedSecrets[k] = sealMarketplaceSecret(trimmed, aadFor(accountId, `sub-item:${itemId}`, k));
                 }
             }
@@ -1513,7 +1586,7 @@ export const marketplaceStore = {
         state.revision += 1;
         writeState(state);
 
-        return buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role);
+        return buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role, accountId);
     },
 
     createPersonalItem(accountId: string, input: CustomItemInput): ResolvedMarketplaceItemView {
@@ -1591,7 +1664,7 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const createdEntry = entries.find((e) => e.id === id)!;
-        return buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id]);
+        return buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], 'member', accountId);
     },
 
     updatePersonalItem(accountId: string, itemId: string, patch: CustomItemPatch): ResolvedMarketplaceItemView {
@@ -1662,7 +1735,7 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
-        return buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId]);
+        return buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], 'member', accountId);
     },
 
     deletePersonalItem(accountId: string, itemId: string): void {
@@ -1843,6 +1916,8 @@ export const marketplaceStore = {
             entry,
             acct?.subscriptions[entry.id],
             acct?.managedItemOverrides[entry.id],
+            'member',
+            targetAccountId,
         ));
         const managedItemIds = acct ? Object.keys(acct.managedItemOverrides) : [];
         const managedSecrets: ManagedSecretSlotView[] = acct
@@ -1883,22 +1958,42 @@ export const marketplaceStore = {
 
         const nextConfig = { ...prev.config };
         const nextSealedSecrets = { ...prev.sealedSecrets };
+        const fieldByKey = new Map((entry.mcp?.fields ?? []).map((f) => [f.key, f]));
 
         if (patch.config) {
             for (const [k, v] of Object.entries(patch.config)) {
                 if (!SAFE_FIELD_KEY_RE.test(k)) continue;
+                const spec = fieldByKey.get(k);
                 const trimmed = v.trim();
-                if (!trimmed) delete nextConfig[k];
-                else nextConfig[k] = trimmed;
+                if (!trimmed) {
+                    delete nextConfig[k];
+                } else {
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_url',
+                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
+                        );
+                    }
+                    nextConfig[k] = trimmed;
+                }
             }
         }
         if (patch.secrets) {
             for (const [k, v] of Object.entries(patch.secrets)) {
                 if (!SAFE_FIELD_KEY_RE.test(k)) continue;
+                const spec = fieldByKey.get(k);
                 const trimmed = v.trim();
                 if (!trimmed) {
                     delete nextSealedSecrets[k];
                 } else {
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_url',
+                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
+                        );
+                    }
                     nextSealedSecrets[k] = sealMarketplaceSecret(
                         trimmed,
                         aadFor(targetAccountId, `managed-item:${itemId}`, k),
@@ -1918,7 +2013,7 @@ export const marketplaceStore = {
         state.revision += 1;
         writeState(state);
 
-        return buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId]);
+        return buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], 'member', targetAccountId);
     },
 
     deleteMemberManagedItem(targetAccountId: string, itemId: string): boolean {
@@ -2123,7 +2218,7 @@ export const marketplaceStore = {
             if (entry.policy === 'disabled') continue;
             const sub = acct?.subscriptions[entry.id];
             const managed = acct?.managedItemOverrides[entry.id];
-            const view = buildResolvedItemView(entry, sub, managed, role);
+            const view = buildResolvedItemView(entry, sub, managed, role, accountId);
             const locallyActive = isInstalledLocally(entry) && sub?.enabled !== false && view.lockReason !== 'admin_grant_required';
             const digestEnabled = view.enabled || locallyActive;
             const compactDesc = (entry.description || entry.descriptionEn || entry.name)

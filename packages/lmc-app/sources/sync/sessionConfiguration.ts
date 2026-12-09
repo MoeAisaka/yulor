@@ -106,7 +106,7 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
                 throw new Error(translateLmcServerMessage(data.error, data.code) || t('localFeatures.configFailed'));
             }
             void sync.refreshSessions().catch(() => {});
-            return { status: data.status || 'queued' };
+            return { status: data.status || 'applied' };
         } finally {
             submitting.delete(sessionId);
         }
@@ -119,9 +119,27 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
         await bestEffortRehydrateSessionIdentity(sessionId, session);
         const result = await apiSocket.sessionRPC<{ status?: string; error?: string }, unknown>(sessionId, 'configure-session', { refreshCli: true, ...(backgroundWork ? { backgroundWork } : {}) });
         if (typeof result?.error === 'string' && result.error.trim()) throw new Error(result.error.trim());
-        if (result?.status === 'queued' || result?.status === 'refreshing') return result;
+        if (result?.status === 'queued' || result?.status === 'refreshing' || result?.status === 'applied') return result;
         throw new Error(t('localFeatures.configFailed'));
     } finally { submitting.delete(sessionId); }
+}
+
+/**
+ * Format the user-facing completion alert for `refreshSessionCli`:
+ * - Shared-device runtime refresh restarts synchronously and returns `applied` (or `refreshing`).
+ * - Direct host sessions queue a safe idle-boundary refresh and return `queued`.
+ */
+export function formatSessionRefreshNotice(status: string | undefined): string {
+    const zh = isChineseLanguage(getCurrentLanguage());
+    if (status === 'applied' || status === 'refreshed') {
+        return zh
+            ? '会话配置已刷新，最新的 MCP、技能与规则已生效。'
+            : 'Session configuration refreshed; updated MCPs, skills, and rules are now active.';
+    }
+    if (status === 'refreshing') {
+        return t('localFeatures.configRefreshing');
+    }
+    return t('localFeatures.configQueued');
 }
 
 /**

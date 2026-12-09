@@ -650,6 +650,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Agent mail: the tools go on the MCP server both engines already use, and
     // the loop only polls for sessions that opted in.
+    let failures: ReturnType<typeof createWorkerFailureReporter> | null = null;
+    let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
     const agentMail = startAgentMail(session, credentials.token, () => {
         const meta = session.getMetadata();
         return {
@@ -660,11 +662,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         };
     }, undefined, {
         isBusy: () => Boolean(currentSession?.thinking),
+        onTaskDelivered: (task) => {
+            failures?.noteTaskDelivered(task);
+            unreportedTurnGuard?.noteTaskDelivered(task);
+        },
     });
     // A worker refused for quota reports itself to its hub; the model cannot.
     const meter = createTaskMeter();
-    const failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
-    const unreportedTurnGuard = createWorkerUnreportedTurnGuard({
+    failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
+    unreportedTurnGuard = createWorkerUnreportedTurnGuard({
         selfId: session.sessionId,
         metadata: () => session.getMetadata(),
         updateMetadata: (u) => session.updateMetadata(u),
@@ -689,7 +695,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         consumeQueuedReport: (id, attempt, dispatchId) => consumeQueuedReport?.(id, attempt, dispatchId),
         onReportDone: (taskId) => {
-            unreportedTurnGuard.markExplicitReport();
+            unreportedTurnGuard?.markExplicitReport();
             agentMail.autoArchive.scheduleAfterReportDone(taskId);
         },
         sharedTerminalEnv: sharedPolicyRuntime?.env,
@@ -1277,8 +1283,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 ...(currentFastMode !== undefined ? { fastMode: currentFastMode } : {}),
             });
             sessionInstance.handoff = handoffPort;
-            sessionInstance.onTurnFailure = (detail) => { void failures.onFailure(detail); };
-            sessionInstance.onTurnCompleted = (lastAssistantText) => { void unreportedTurnGuard.onTurnCompleted(lastAssistantText); };
+            sessionInstance.onTurnStarted = (promptText) => {
+                failures?.observeTurnPrompt(promptText);
+                unreportedTurnGuard?.observeTurnPrompt(promptText);
+            };
+            sessionInstance.onTurnFailure = (detail) => { void failures?.onFailure(detail); };
+            sessionInstance.onTurnCompleted = (lastAssistantText) => { void unreportedTurnGuard?.onTurnCompleted(lastAssistantText); };
             sessionInstance.onTurnUsage = (usage) => meter.add(usage);
             sessionInstance.onTurnTotal = (total) => meter.reconcile(total);
         },

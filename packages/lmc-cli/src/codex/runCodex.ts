@@ -1143,6 +1143,7 @@ export async function runCodex(opts: {
     };
     let quotaTimer: ReturnType<typeof setInterval> | undefined;
     let lastTurnAssistantText = '';
+    let failures: ReturnType<typeof createWorkerFailureReporter> | null = null;
     let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
 
     // Event handler: same EventMsg types as the legacy MCP server — no changes needed
@@ -1183,7 +1184,7 @@ export async function runCodex(opts: {
             const failure = describeCodexFailure(msg);
             if (failure) {
                 if (isEngineAuthError(failure)) void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
-                if (!isSubagentScopedEvent) void failures.onFailure(failure);
+                if (!isSubagentScopedEvent) void failures?.onFailure(failure);
                 messageBuffer.addMessage(`Task failed: ${failure}`, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex error: ${failure}` });
             } else {
@@ -1198,7 +1199,7 @@ export async function runCodex(opts: {
             const failure = describeCodexFailure(msg);
             if (failure) {
                 if (isEngineAuthError(failure)) void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
-                if (!isSubagentScopedEvent) void failures.onFailure(failure);
+                if (!isSubagentScopedEvent) void failures?.onFailure(failure);
                 messageBuffer.addMessage(`Turn aborted: ${failure}`, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex error: ${failure}` });
             } else {
@@ -1324,12 +1325,16 @@ export async function runCodex(opts: {
         }
     }, {
         isBusy: () => thinking,
+        onTaskDelivered: (task) => {
+            failures?.noteTaskDelivered(task);
+            unreportedTurnGuard?.noteTaskDelivered(task);
+        },
     });
 
     // Start Happy MCP server (HTTP) and prepare STDIO bridge config for Codex
     // A worker refused by its engine reports itself to its hub; the model cannot.
     const meter = createTaskMeter();
-    const failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
+    failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
     unreportedTurnGuard = createWorkerUnreportedTurnGuard({
         selfId: session.sessionId,
         metadata: () => session.getMetadata(),
@@ -1687,6 +1692,8 @@ export async function runCodex(opts: {
             if (message.message.trim().length > 0) {
                 messageBuffer.addMessage(message.message, 'user');
             }
+            failures?.observeTurnPrompt(message.message);
+            unreportedTurnGuard?.observeTurnPrompt(message.message);
 
             try {
                 // Map permission mode to approval policy and sandbox.
@@ -1822,7 +1829,7 @@ export async function runCodex(opts: {
                     void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
                 }
                 const detail = error instanceof Error ? error.message : 'Codex runtime failure';
-                await failures.onFailure(detail);
+                await failures?.onFailure(detail);
                 messageBuffer.addMessage(detail, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex 未完成本次请求：${detail}` });
             } finally {

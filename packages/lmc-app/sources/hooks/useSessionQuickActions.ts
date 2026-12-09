@@ -6,7 +6,7 @@ import { openClaudeNative } from '@/components/ClaudeNativeDialog';
 import { canMigrateSession } from '@/sync/machineMigration';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { checkSessionAuthentication } from '@/sync/engineAuthentication';
-import { refreshSessionCli } from '@/sync/sessionConfiguration';
+import { formatSessionRefreshNotice, refreshSessionCli } from '@/sync/sessionConfiguration';
 import { refreshProgress } from '@/sync/sessionRefreshProgress';
 import { promptSessionRename } from '@/sync/sessionRename';
 import { UnsupportedCodexEffortError } from '@/components/modelModeOptions';
@@ -395,7 +395,10 @@ export function useSessionQuickActions(
     const refreshConfiguration = React.useCallback(async () => {
         const metadata = storage.getState().sessions[session.id]?.metadata;
         if (metadata && refreshProgress(metadata, Date.now()).pending) return;
-        try { await refreshSessionCli(session.id); Modal.alert(t('localFeatures.refreshConfiguration'), t('localFeatures.configQueued')); }
+        try {
+            const res = await refreshSessionCli(session.id);
+            Modal.alert(t('localFeatures.refreshConfiguration'), formatSessionRefreshNotice(res?.status));
+        }
         catch (error) { Modal.alert(t('common.error'), error instanceof Error ? error.message : t('localFeatures.configFailed')); }
     }, [session.id]);
 

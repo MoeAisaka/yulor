@@ -35,6 +35,8 @@ export class Session {
     prepareGoalMessage?: (input: ClaudeGoalMessage, commands: string[]) => Promise<ClaudeGoalMessage>;
     /** Set by the runner. The launcher arms it when a switch is requested. */
     handoff: ArmedHandoffPort | null = null;
+    /** Set by the runner: told when a turn starts with its prompt text so worker reporting scopes to the active task. */
+    onTurnStarted: ((promptText: string) => void) | null = null;
     /** Set by the runner: told when a turn fails, with the engine's words, so a quota refusal can be reported to a hub. */
     onTurnFailure: ((detail: string) => void) | null = null;
     /** Set by the runner: told when a turn completes normally, so a worker that forgot report_task auto-forwards to its hub. */

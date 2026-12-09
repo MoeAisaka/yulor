@@ -400,6 +400,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             // than UserPromptSubmit. Watch before writing; never resend a timeout.
             if (pendingText.startsWith('/goal ') || /^\s*!/.test(pendingText)) void scanner.onNewSession(id);
             const bytes = encodeNativeInput({ type: 'text', text: pendingText });
+            session.onTurnStarted?.(text);
             deliveryStartedAt = Date.now();
             deliveryOutputRevision = process.relay.outputRevision;
             progress.setBusy(true);

@@ -14,7 +14,7 @@ vi.mock('./apiSocket', () => ({apiSocket:{sessionRPC:rpc,machineRPC:machineRpc,r
 vi.mock('./ops', () => ({machineResumeSession:resume,sessionSetAgentModes:setModes}));
 vi.mock('./messageMeta', () => ({resolveMessageModeMeta:resolveMode}));
 vi.mock('@/text', () => ({t:(key:string)=>key,getCurrentLanguage:()=>'zh-Hans',isChineseLanguage:()=>true}));
-import { applyPendingEngineModel, refreshSessionCli, retrySessionRefresh, switchSessionEngine } from './sessionConfiguration';
+import { applyPendingEngineModel, formatSessionRefreshNotice, refreshSessionCli, retrySessionRefresh, switchSessionEngine } from './sessionConfiguration';
 beforeEach(()=>{
     rpc.mockReset();machineRpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();refreshSessions.mockClear();setModes.mockReset();getSessionReconnectKey.mockReset();getSessionReconnectKey.mockReturnValue(null);
     session.active=true;session.thinking=false;
@@ -248,4 +248,9 @@ it('best-effort rehydrates owner session identity on daemon before sending confi
         encryptionVariant: 'dataKey',
     }));
     expect(machineRpc.mock.invocationCallOrder[0]).toBeLessThan(rpc.mock.invocationCallOrder[0]);
+});
+
+it('formats applied shared-device refresh distinctly from queued direct refresh', () => {
+    expect(formatSessionRefreshNotice('applied')).not.toBe('localFeatures.configQueued');
+    expect(formatSessionRefreshNotice('queued')).toBe('localFeatures.configQueued');
 });

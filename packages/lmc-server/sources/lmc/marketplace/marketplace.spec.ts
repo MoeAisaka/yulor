@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify from 'fastify';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerMarketplaceRoutes } from './routes';
@@ -958,6 +958,62 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             payload: { memoryEnabled: false },
         });
         expect(lockedRes.statusCode).toBe(403);
+
+        await app.close();
+    });
+
+    it('rejects non-URL values on URL secret fields and flags legacy corrupted URL secrets as invalid without leaking plaintext', async () => {
+        const app = buildApp();
+
+        // 1. Attempting to save a browser-autofilled login password into dingtalk-docs URL fails with 400 invalid_url.
+        const badRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/dingtalk-docs/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true, secrets: { url: 'myloginpass1' } },
+        });
+        expect(badRes.statusCode).toBe(400);
+        expect(badRes.json().code).toBe('invalid_url');
+
+        // 2. Valid https:// URL succeeds.
+        const okRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/dingtalk-docs/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true, secrets: { url: 'https://mcp.dingtalk.com/v1/docs/secret-token' } },
+        });
+        expect(okRes.statusCode).toBe(200);
+        expect(okRes.json().item.configured).toBe(true);
+        expect(okRes.json().item.missingRequiredFields).toEqual([]);
+
+        // 3. Simulate a legacy corrupted non-URL secret written before validation existed.
+        const storeFile = join(tempDir, 'lmc-marketplace.json');
+        const rawStore = JSON.parse(readFileSync(storeFile, 'utf8'));
+        rawStore.accounts.acct_member.subscriptions['sql-readonly'] = {
+            enabled: true,
+            config: {},
+            sealedSecrets: {
+                url: sealMarketplaceSecret('autofillpw12', 'acct_member:sub-item:sql-readonly:url'),
+            },
+            updatedAt: Date.now(),
+        };
+        writeFileSync(storeFile, JSON.stringify(rawStore, null, 2));
+
+        const listRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace',
+            headers: { authorization: 'Bearer member-web-token' },
+        });
+        expect(listRes.statusCode).toBe(200);
+        const serialized = listRes.body;
+        expect(serialized).not.toContain('autofillpw12');
+        const sqlItem = listRes.json().items.find((i: any) => i.id === 'sql-readonly');
+        expect(sqlItem).toBeTruthy();
+        expect(sqlItem.configured).toBe(false);
+        expect(sqlItem.missingRequiredFields).toContain('url');
+        const urlField = sqlItem.fields.find((f: any) => f.key === 'url');
+        expect(urlField).toMatchObject({ key: 'url', configured: false, invalid: true, source: 'member' });
+        expect(urlField.value).toBeUndefined();
 
         await app.close();
     });

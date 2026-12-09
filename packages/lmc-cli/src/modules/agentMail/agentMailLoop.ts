@@ -28,7 +28,12 @@ const POLL_MS = 10_000;
  */
 export function startAgentMail(session: ApiSessionClient, token: string, describe: () => AgentDescriptor,
     validateConfig?: (config: WorkerConfig, metadata: Metadata) => Promise<void>,
-    autoArchiveOptions?: { isBusy?: () => boolean; hasActiveScheduledTask?: () => boolean | Promise<boolean>; onArchiveExit?: () => void }) {
+    autoArchiveOptions?: {
+        isBusy?: () => boolean;
+        hasActiveScheduledTask?: () => boolean | Promise<boolean>;
+        onArchiveExit?: () => void;
+        onTaskDelivered?: (task: { id: string; attempt?: number; dispatchId?: string }) => void;
+    }) {
     const mail = new AgentMailClient(token, session.sessionId);
     const noopAutoArchive: WorkerAutoArchiveController = {
         scheduleAfterAccepted: () => {},
@@ -101,6 +106,13 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
             }
             rawAutoArchive.scheduleAfterAccepted();
         } else {
+            if (event === 'task' && meta?.taskId) {
+                autoArchiveOptions?.onTaskDelivered?.({
+                    id: meta.taskId,
+                    attempt: meta.attempt,
+                    dispatchId: meta.dispatchId,
+                });
+            }
             rawAutoArchive.touchActivity();
             rawAutoArchive.cancel(event);
         }
@@ -229,6 +241,8 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                         handleLifecycleEvent(relation === 'hub' && envelope?.kind === 'task' ? 'task' : 'user', {
                             createdAt: message.createdAt,
                             taskId: envelope?.kind === 'task' ? envelope.id : undefined,
+                            attempt: envelope?.kind === 'task' ? envelope.attempt : undefined,
+                            dispatchId: envelope?.kind === 'task' ? envelope.fields.dispatch : undefined,
                         });
                     }
                     if (projectionError) throw projectionError;

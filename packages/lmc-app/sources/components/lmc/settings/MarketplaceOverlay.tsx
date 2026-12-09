@@ -205,6 +205,7 @@ export function ItemConfigOverlay({
     const [configDraft, setConfigDraft] = React.useState<Record<string, string>>({});
     const [secretDraft, setSecretDraft] = React.useState<Record<string, string>>({});
     const [clearSecretKeys, setClearSecretKeys] = React.useState<Record<string, boolean>>({});
+    const [revealedSecrets, setRevealedSecrets] = React.useState<Record<string, boolean>>({});
     const [enableOnSave, setEnableOnSave] = React.useState(true);
     const [saving, setSaving] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
@@ -218,6 +219,7 @@ export function ItemConfigOverlay({
         setConfigDraft(initCfg);
         setSecretDraft({});
         setClearSecretKeys({});
+        setRevealedSecrets({});
         setEnableOnSave(true);
         setError(null);
     }, [item]);
@@ -226,6 +228,18 @@ export function ItemConfigOverlay({
 
     const fieldSpecs = item.mcp?.fields ?? [];
     const statusByKey = new Map(item.fields.map((f) => [f.key, f]));
+
+    const isValidUrlOrSecretRef = (raw: string): boolean => {
+        const trimmed = raw.trim();
+        if (!trimmed) return false;
+        if (trimmed.includes('${secret:')) return true;
+        try {
+            const parsed = new URL(trimmed);
+            return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+            return false;
+        }
+    };
 
     const handleSave = async () => {
         setSaving(true);
@@ -240,10 +254,26 @@ export function ItemConfigOverlay({
                     if (clearSecretKeys[spec.key]) {
                         secrets[spec.key] = '';
                     } else if (secretDraft[spec.key]?.trim()) {
-                        secrets[spec.key] = secretDraft[spec.key].trim();
+                        const val = secretDraft[spec.key].trim();
+                        if (spec.target === 'url' && !isValidUrlOrSecretRef(val)) {
+                            throw new Error(
+                                zh
+                                    ? `「${spec.label}」必须是有效的 http:// 或 https:// 地址（或 \${secret:KEY}），请检查是否粘贴错误`
+                                    : `"${spec.labelEn || spec.label}" must be a valid http:// or https:// URL (or \${secret:KEY}).`,
+                            );
+                        }
+                        secrets[spec.key] = val;
                     }
                 } else {
-                    config[spec.key] = (configDraft[spec.key] ?? '').trim();
+                    const val = (configDraft[spec.key] ?? '').trim();
+                    if (val && spec.target === 'url' && !isValidUrlOrSecretRef(val)) {
+                        throw new Error(
+                            zh
+                                ? `「${spec.label}」必须是有效的 http:// 或 https:// 地址（或 \${secret:KEY}），请检查输入`
+                                : `"${spec.labelEn || spec.label}" must be a valid http:// or https:// URL (or \${secret:KEY}).`,
+                        );
+                    }
+                    config[spec.key] = val;
                 }
             }
             await updateMarketplaceSubscription(item.id, {
@@ -293,30 +323,53 @@ export function ItemConfigOverlay({
                 const st = statusByKey.get(spec.key);
                 const isManagedSecret = spec.secret && st?.source === 'admin';
                 const isMemberSecret = spec.secret && st?.source === 'member';
+                const isInvalidStored = Boolean(st?.invalid);
                 const disabled = Boolean(st?.locked || isManagedSecret || saving);
+                const isRevealed = Boolean(revealedSecrets[spec.key]);
                 return (
                     <View key={spec.key} style={{ gap: 5 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                             <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {(zh ? spec.label : (spec.labelEn || spec.label))}{spec.required ? ' *' : ''}
                             </Text>
-                            {isManagedSecret ? (
-                                <Text style={{ fontSize: 11.5, color: '#16A34A', ...Typography.default('semiBold') }}>
-                                    {zh ? '管理员托管 · 已隐藏' : 'Admin Managed'}
-                                </Text>
-                            ) : isMemberSecret ? (
-                                <Pressable
-                                    onPress={() => setClearSecretKeys((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))}
-                                    style={{ paddingHorizontal: 6, paddingVertical: 2 }}
-                                >
-                                    <Text style={{ fontSize: 11.5, color: clearSecretKeys[spec.key] ? '#DC2626' : colors.brand, ...Typography.default() }}>
-                                        {clearSecretKeys[spec.key]
-                                            ? (zh ? '保存时将清除' : 'Will clear on save')
-                                            : (zh ? '已加密保存 · 清除' : 'Saved · Clear')}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                {spec.secret && !isManagedSecret ? (
+                                    <Pressable
+                                        onPress={() => setRevealedSecrets((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))}
+                                        style={{ paddingHorizontal: 4, paddingVertical: 2 }}
+                                    >
+                                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                            {isRevealed ? (zh ? '隐藏' : 'Hide') : (zh ? '显示' : 'Show')}
+                                        </Text>
+                                    </Pressable>
+                                ) : null}
+                                {isManagedSecret ? (
+                                    <Text style={{ fontSize: 11.5, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                        {zh ? '管理员托管 · 已隐藏' : 'Admin Managed'}
                                     </Text>
-                                </Pressable>
-                            ) : null}
+                                ) : isMemberSecret ? (
+                                    <Pressable
+                                        onPress={() => setClearSecretKeys((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))}
+                                        style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                                    >
+                                        <Text style={{ fontSize: 11.5, color: clearSecretKeys[spec.key] ? '#DC2626' : (isInvalidStored ? '#DC2626' : colors.brand), ...Typography.default() }}>
+                                            {clearSecretKeys[spec.key]
+                                                ? (zh ? '保存时将清除' : 'Will clear on save')
+                                                : isInvalidStored
+                                                    ? (zh ? '格式无效 · 需重填' : 'Invalid · Re-enter')
+                                                    : (zh ? '已加密保存 · 清除' : 'Saved · Clear')}
+                                        </Text>
+                                    </Pressable>
+                                ) : null}
+                            </View>
                         </View>
+                        {isInvalidStored ? (
+                            <Text style={{ fontSize: 11.5, color: '#DC2626', ...Typography.default() }}>
+                                {zh
+                                    ? '检测到此前保存的值格式无效（常见原因：浏览器自动填充了账号密码），请重新粘贴正确的 MCP 地址后保存。'
+                                    : 'Previously saved value is invalid (often caused by browser password autofill). Please paste the valid MCP URL and save.'}
+                            </Text>
+                        ) : null}
                         {isManagedSecret ? (
                             <View
                                 style={{
@@ -344,11 +397,24 @@ export function ItemConfigOverlay({
                                     }
                                 }}
                                 editable={!disabled}
-                                secureTextEntry={spec.secret}
+                                // Never render `<input type="password">` on Web for Marketplace fields:
+                                // Chrome/Edge autofill the user's Yulor login password into password inputs.
+                                // Mask visually with CSS `-webkit-text-security` on Web instead.
+                                secureTextEntry={Platform.OS !== 'web' && spec.secret && !isRevealed}
+                                autoComplete="off"
+                                textContentType="none"
                                 autoCapitalize="none"
                                 autoCorrect={false}
+                                {...(Platform.OS === 'web'
+                                    ? ({
+                                        name: `yulor-mp-field-${item.id}-${spec.key}`,
+                                        'data-lpignore': 'true',
+                                        'data-1p-ignore': 'true',
+                                        'data-bwignore': 'true',
+                                    } as any)
+                                    : {})}
                                 placeholder={
-                                    spec.secret && isMemberSecret
+                                    spec.secret && isMemberSecret && !isInvalidStored
                                         ? (zh ? '留空保持原密钥不变，输入新值可覆盖' : 'Leave blank to keep existing secret')
                                         : (spec.placeholder ?? '')
                                 }
@@ -358,12 +424,17 @@ export function ItemConfigOverlay({
                                     paddingVertical: 9,
                                     borderRadius: 10,
                                     borderWidth: 1,
-                                    borderColor: theme.colors.divider,
+                                    borderColor: isInvalidStored ? '#DC2626' : theme.colors.divider,
                                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh,
                                     color: theme.colors.text,
                                     fontSize: 13.5,
                                     ...Typography.default(),
-                                    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+                                    ...(Platform.OS === 'web'
+                                        ? ({
+                                            outlineStyle: 'none',
+                                            ...(spec.secret && !isRevealed ? { WebkitTextSecurity: 'disc' } : {}),
+                                        } as any)
+                                        : {}),
                                 }}
                             />
                         )}

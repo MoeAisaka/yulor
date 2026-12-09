@@ -2,11 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
+    ensureIsolatedBrowser,
     reapIdleIsolatedBrowsers,
     setIsolatedBrowserHandoffActive,
     touchIsolatedBrowser,
 } from './sharedBrowserManager';
+import { provisionSharedAccountBrowserProfile } from './sharedAccountWorkspace';
 
 describe('sharedBrowserManager idle reaper', () => {
     const tempDirs: string[] = [];
@@ -88,5 +92,53 @@ describe('sharedBrowserManager idle reaper', () => {
         touchIsolatedBrowser('acct_recent', { lmcHomeDir: lmcHome, now: now + 5_000, force: true });
         const touched = JSON.parse(readFileSync(recentTarget.statePath, 'utf8'));
         expect(touched.lastActivityAt).toBe(now + 5_000);
+    });
+
+    it('recovers an already-running Chrome via DevToolsActivePort when browser-instance.json is missing', async () => {
+        const lmcHome = makeTempDir('lmc-browser-recover-');
+        const hostHome = makeTempDir('lmc-browser-host-');
+        const accountId = 'acct_recover_win';
+        const profile = provisionSharedAccountBrowserProfile({
+            accountId,
+            accountUsername: 'recoveruser',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        });
+        mkdirSync(profile.profileDir, { recursive: true });
+        expect(existsSync(profile.statePath)).toBe(false);
+
+        const fakeChrome = createServer((req, res) => {
+            if (req.url === '/json/version') {
+                const port = (fakeChrome.address() as AddressInfo).port;
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    Browser: 'Chrome/132.0.0.0',
+                    webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/recovered-id`,
+                }));
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+        await new Promise<void>((resolveListen) => fakeChrome.listen(0, '127.0.0.1', () => resolveListen()));
+        try {
+            const port = (fakeChrome.address() as AddressInfo).port;
+            writeFileSync(join(profile.profileDir, 'DevToolsActivePort'), `${port}\n/devtools/browser/recovered-id\n`);
+
+            const instance = await ensureIsolatedBrowser(accountId, {
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+                accountUsername: 'recoveruser',
+                executablePath: '/nonexistent/chrome-should-not-spawn',
+            });
+            expect(instance.port).toBe(port);
+            expect(instance.browserUrl).toBe(`http://127.0.0.1:${port}`);
+            expect(instance.wsEndpoint).toBe(`ws://127.0.0.1:${port}/devtools/browser/recovered-id`);
+            expect(existsSync(profile.statePath)).toBe(true);
+            const persisted = JSON.parse(readFileSync(profile.statePath, 'utf8'));
+            expect(persisted.port).toBe(port);
+        } finally {
+            await new Promise<void>((resolveClose) => fakeChrome.close(() => resolveClose()));
+        }
     });
 });

@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 import type { Metadata } from '@/api/types';
 import { boardOf, boardUpdate } from './board';
 import { ENVELOPE_LIMITS, formatReportEnvelope } from './envelope';
+import {
+    extractTaskTargetFromPrompt,
+    selectActiveDispatchedTask,
+    type ActiveTaskTarget,
+} from './activeTaskTarget';
 
 export interface WorkerUnreportedTurnPort {
     selfId: string;
@@ -49,9 +54,41 @@ function summarizeAssistantReply(rawText: string | null | undefined): { summary:
 export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) {
     const reported = new Set<string>();
     const inFlight = new Map<string, Promise<void>>();
+    const bootDeliveredIds = new Set<string>();
     let explicitReportInTurn = false;
+    let activeTurnTask: ActiveTaskTarget | null = null;
+    let observedNonTaskTurn = false;
 
     return {
+        /**
+         * Called when agent-mail delivers a new `[task ...]` assignment from the hub
+         * during this worker process's lifetime.
+         */
+        noteTaskDelivered(task: ActiveTaskTarget): void {
+            if (!task.id) return;
+            bootDeliveredIds.add(task.id);
+            if (bootDeliveredIds.size > 128) bootDeliveredIds.delete(bootDeliveredIds.values().next().value!);
+            activeTurnTask = task;
+            observedNonTaskTurn = false;
+        },
+        /**
+         * Called at the start of each worker turn with the prompt text about to execute.
+         * Scopes auto-forwarding strictly to the task carried by this turn (and suppresses
+         * stale pre-boot board rows when a non-task turn completes).
+         */
+        observeTurnPrompt(promptText: string | null | undefined): void {
+            explicitReportInTurn = false;
+            const parsed = extractTaskTargetFromPrompt(promptText);
+            if (parsed) {
+                bootDeliveredIds.add(parsed.id);
+                if (bootDeliveredIds.size > 128) bootDeliveredIds.delete(bootDeliveredIds.values().next().value!);
+                activeTurnTask = parsed;
+                observedNonTaskTurn = false;
+            } else {
+                activeTurnTask = null;
+                observedNonTaskTurn = true;
+            }
+        },
         /**
          * Called whenever the worker explicitly invokes `report_task` during the active turn.
          * Prevents auto-forwarding this turn's final text as a bogus report for unrelated
@@ -68,8 +105,12 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
             const metadata = port.metadata();
             const orchestration = metadata?.orchestration;
             if (orchestration?.role !== 'worker') return false;
-            const open = boardOf(orchestration).filter((entry) => entry.state === 'dispatched');
-            if (!open.length) return false;
+            const target = selectActiveDispatchedTask(boardOf(orchestration), {
+                activeTask: activeTurnTask,
+                observedNonTaskTurn,
+                bootDeliveredIds,
+            });
+            if (!target) return false;
             if (port.hasPendingMessages?.()) return false;
             if (port.hasActiveScheduledTask) {
                 try {
@@ -87,54 +128,53 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
                 : undefined;
 
             let forwardedAny = false;
-            for (const entry of open) {
-                const key = JSON.stringify([hubId, orchestration.hub.boundAt, entry.id, entry.dispatchId, entry.attempt]);
-                if (reported.has(key)) continue;
-                const prior = inFlight.get(key);
-                if (prior) {
-                    await prior;
-                    continue;
-                }
-                const delivery = (async () => {
-                    // Re-check latest board state in case report_task landed concurrently.
-                    const latestOpen = boardOf(port.metadata()?.orchestration).find(
-                        (row) => row.id === entry.id && row.attempt === entry.attempt && row.state === 'dispatched',
-                    );
-                    if (!latestOpen) return;
-                    const digest = createHash('sha256')
-                        .update(JSON.stringify({ autoForwarded: true, id: entry.id, attempt: entry.attempt, dispatch: entry.dispatchId, summary, evidence }))
-                        .digest('hex');
-                    const text = formatReportEnvelope({
-                        id: entry.id,
-                        attempt: entry.attempt,
-                        status: 'done',
-                        fields: {
-                            dispatch: entry.dispatchId,
-                            digest,
-                            summary,
-                            ...(model ? { model } : {}),
-                            ...(evidence ? { evidence } : {}),
-                        },
-                    });
-                    const sent = await port.sendMail(hubId, text);
-                    if (!sent.ok) return;
-                    reported.add(key);
-                    if (reported.size > 256) reported.delete(reported.values().next().value!);
-                    forwardedAny = true;
-                    const update = boardUpdate(text, hubId, port.now?.() ?? Date.now());
-                    if (update) {
-                        await port.updateMetadata(update).catch(() => undefined);
-                    }
-                    port.onReportDone?.(entry.id);
-                    port.notifySession?.(
-                        `[orchestration] Worker completed turn without calling report_task; auto-forwarded final response to hub for task ${entry.id}.`,
-                    );
-                })()
-                    .catch(() => undefined)
-                    .finally(() => { inFlight.delete(key); });
-                inFlight.set(key, delivery);
-                await delivery;
+            const entry = target;
+            const key = JSON.stringify([hubId, orchestration.hub.boundAt, entry.id, entry.dispatchId, entry.attempt]);
+            if (reported.has(key)) return false;
+            const prior = inFlight.get(key);
+            if (prior) {
+                await prior;
+                return false;
             }
+            const delivery = (async () => {
+                // Re-check latest board state in case report_task landed concurrently.
+                const latestOpen = boardOf(port.metadata()?.orchestration).find(
+                    (row) => row.id === entry.id && row.attempt === entry.attempt && row.state === 'dispatched',
+                );
+                if (!latestOpen) return;
+                const digest = createHash('sha256')
+                    .update(JSON.stringify({ autoForwarded: true, id: entry.id, attempt: entry.attempt, dispatch: entry.dispatchId, summary, evidence }))
+                    .digest('hex');
+                const text = formatReportEnvelope({
+                    id: entry.id,
+                    attempt: entry.attempt,
+                    status: 'done',
+                    fields: {
+                        dispatch: entry.dispatchId,
+                        digest,
+                        summary,
+                        ...(model ? { model } : {}),
+                        ...(evidence ? { evidence } : {}),
+                    },
+                });
+                const sent = await port.sendMail(hubId, text);
+                if (!sent.ok) return;
+                reported.add(key);
+                if (reported.size > 256) reported.delete(reported.values().next().value!);
+                forwardedAny = true;
+                const update = boardUpdate(text, hubId, port.now?.() ?? Date.now());
+                if (update) {
+                    await port.updateMetadata(update).catch(() => undefined);
+                }
+                port.onReportDone?.(entry.id);
+                port.notifySession?.(
+                    `[orchestration] Worker completed turn without calling report_task; auto-forwarded final response to hub for task ${entry.id}.`,
+                );
+            })()
+                .catch(() => undefined)
+                .finally(() => { inFlight.delete(key); });
+            inFlight.set(key, delivery);
+            await delivery;
             return forwardedAny;
         },
     };

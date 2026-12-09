@@ -96,6 +96,7 @@ vi.mock('@/sync/storage', () => ({
 }));
 vi.mock('@/sync/sessionConfiguration', () => ({
     refreshSessionCli: refreshSessionCliMock,
+    formatSessionRefreshNotice: () => 'refreshed',
 }));
 vi.mock('@/sync/apiMarketplace', () => ({
     DEFAULT_AI_PERSONALIZATION: {

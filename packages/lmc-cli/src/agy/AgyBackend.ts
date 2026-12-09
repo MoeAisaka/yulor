@@ -1201,6 +1201,10 @@ export class AgyBackend implements AgentBackend {
     return this.acpSession.transferUnpersistedHandoffs(transfer);
   }
 
+  get isAcpRunning(): boolean {
+    return Boolean(this.acpSession?.isAlive);
+  }
+
   /**
    * Gracefully hibernate an idle warm `agy acp --stdio` child process (releasing
    * agy + MCP helper memory on shared hosts) while preserving conversationId so

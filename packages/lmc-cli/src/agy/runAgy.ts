@@ -829,6 +829,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }, {
     isBusy: () => turnActive || autonomousTurnActive,
     hasActiveScheduledTask: () => nativeSchedules.hasActiveSchedules(),
+    onTaskDelivered: (task) => {
+      workerFailures?.noteTaskDelivered(task);
+      unreportedTurnGuard?.noteTaskDelivered(task);
+    },
   });
   workerFailures = createWorkerFailureReporter({
     selfId: session.sessionId,
@@ -990,9 +994,13 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       backend.setTurnStartedAt(usageTurn.startedAt);
       contextUsage.startTurn();
       log(`Incoming prompt: ${batch.message.slice(0, 200)}`);
+      workerFailures?.observeTurnPrompt(batch.message);
+      unreportedTurnGuard?.observeTurnPrompt(batch.message);
       sendEnvelopes(sessionManager.startTurn());
       try {
-        agyIsolation?.syncWorkspaceMcpConfig();
+        if (!backend.isAcpRunning) {
+          agyIsolation?.syncWorkspaceMcpConfig();
+        }
         const systemBlocks: string[] = [];
         const shouldPrependMarketplace = Boolean(!marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
         if (shouldPrependMarketplace) {

@@ -91,3 +91,5 @@ deploy/lmc/web-*/
 
 # archify visual-check artefacts (regenerate with `archify visual-check`)
 docs/diagrams/*.visual-check.*
+
+dist-expo/

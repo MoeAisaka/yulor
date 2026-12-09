@@ -44,4 +44,22 @@ describe('quota reporter', () => {
         const hub = createQuotaReporter({ selfId: 'H', metadata: () => ({ orchestration: { role: 'hub', workers: [] } } as unknown as Metadata), updateMetadata: async () => undefined, sendMail: async () => ({ ok: true }) });
         expect(await hub.onFailure('usage limit reached')).toBe(false);
     });
+
+    it('caps quota reporting to the single newest dispatched task rather than spraying historical entries', async () => {
+        let metadata = {
+            orchestration: {
+                role: 'worker',
+                hub: { sessionId: 'H', boundAt: 1, by: 'auto' },
+                board: [
+                    { id: 'old-task', title: 'old', state: 'dispatched', attempt: 1, counterpart: 'H', firstAt: 1, updatedAt: 100 },
+                    { id: 'new-task', title: 'new', state: 'dispatched', attempt: 1, counterpart: 'H', firstAt: 2, updatedAt: 200 },
+                ],
+            },
+        } as unknown as Metadata;
+        const mails: string[] = [];
+        const reporter = createQuotaReporter({ selfId: 'W', metadata: () => metadata, updateMetadata: async (u) => { metadata = u(metadata); }, sendMail: async (_to, text) => { mails.push(text); return { ok: true }; }, now: () => 500 });
+        expect(await reporter.onFailure('429 rate limit exceeded')).toBe(true);
+        expect(mails).toHaveLength(1);
+        expect(mails[0]).toContain('[report new-task · attempt 1 · blocked]');
+    });
 });

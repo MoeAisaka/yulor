@@ -432,6 +432,8 @@ export interface StoredMarketplaceFile {
 export interface FieldConfigurationStatus {
     key: string;
     configured: boolean;
+    /** True when a stored value failed format validation (e.g. non-URL saved into a URL field by browser autofill). */
+    invalid?: boolean;
     source: 'none' | 'member' | 'admin' | 'default';
     locked: boolean;
     /** Non-secret current value only; ALWAYS undefined when field.secret === true. */

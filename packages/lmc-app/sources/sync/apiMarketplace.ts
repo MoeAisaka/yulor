@@ -90,6 +90,7 @@ export function estimateContextTokens(content: string | null | undefined): numbe
 export interface MarketplaceFieldStatus {
     key: string;
     configured: boolean;
+    invalid?: boolean;
     source: 'none' | 'member' | 'admin' | 'default';
     locked: boolean;
     value?: string;

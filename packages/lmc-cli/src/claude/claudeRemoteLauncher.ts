@@ -544,6 +544,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         // Check if mode has changed
                         if (msg) {
                             safeIdle = false;
+                            session.onTurnStarted?.(msg.message);
                             const latest = session.getRefreshSettings();
                             if (Object.prototype.hasOwnProperty.call(latest, 'permissionMode')) msg.mode = { ...msg.mode, permissionMode: normalizeRemotePermissionMode(latest.permissionMode) };
                             msg.mode = { ...msg.mode, fastMode: session.getNativeMode().fastMode };
