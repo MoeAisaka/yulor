@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.54 — 新增会话完成浏览器 / 系统通知（默认开启、可自由开关与一键测试）",
+  "latestTitle": "Yulor 2.2.55 — 修复 Windows 设备 Antigravity 登录状态误报「未登录」（Agent 1.2.232）",
   "entries": [
+    {
+      "title": "Yulor 2.2.55 — 修复 Windows 设备 Antigravity 登录状态误报「未登录」（Agent 1.2.232）",
+      "summary": "2026-12-09 · 将设备端 CLI 登录状态探测环境与交互式远程登录环境分离（Agent 1.2.232）：仅在真正启动 `agy acp --login` 交互授权时注入终端防弹窗的 `SSH_CONNECTION`，状态探测（`device-status` / `check`）不再注入假 `SSH_CONNECTION`，根治 Windows 宿主机上 `agy` 跳过系统凭据管理器并误报「未登录」的问题。",
+      "markdown": "- **分离登录状态探测与交互式登录环境（`engineLoginContext.ts` + `registerEngineLogin.ts`）**：\n  - 新增 `engineAuthCheckEnvironment(context)` 专用于 `device-status` 与 `check` 非交互探测（`agy models` / `claude auth status` / `codex login status`），不再向 `agy` 注入合成的 `SSH_CONNECTION`；\n  - 保留 `engineLoginEnvironment(context)` 专用于 `startNativeEngineLogin` 实际拉起 `agy acp --login` 远程终端授权，避免宿主机弹出本地浏览器窗口；\n  - 彻底修复 Windows 宿主机（Antigravity 凭据保存在 Windows 凭据管理器中）因探测环境携带假 `SSH_CONNECTION` 被 `agy` 切到文件模式而误报「未登录」的问题。"
+    },
     {
       "title": "Yulor 2.2.54 — 新增会话完成浏览器 / 系统通知（默认开启、可自由开关与一键测试）",
       "summary": "2026-12-09 · 新增跨端「会话完成通知」能力（默认开启，支持在「设置 → 常规 → 通知」随时开关或一键发送测试通知）：当后台标签页或非当前查看的自有会话完成回复时，自动推送原生浏览器 / 系统通知，点击通知可直接聚焦窗口并跳转至对应会话，并智能屏蔽子任务 Worker、旁路对话及后台他人共享会话噪音。",

@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { EngineLoginManager } from './engineLoginManager';
 import { startNativeEngineLogin } from './nativeEngineLogin';
 import { checkEngineAuth } from '@/utils/engineAuth';
-import { engineLoginContext, engineLoginEnvironment } from '@/utils/engineLoginContext';
+import { engineAuthCheckEnvironment, engineLoginContext } from '@/utils/engineLoginContext';
 import { findAgyBin } from '@/agy/constants';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Metadata } from '@/api/types';
@@ -61,7 +61,7 @@ export function registerEngineLogin(machine: ApiMachineClient, sessions: Session
     };
     const manager = new EngineLoginManager({
         context,
-        check: ctx => checkEngineAuth(ctx.engine, ctx.cwd, engineLoginEnvironment(ctx) as Record<string, string>, false),
+        check: ctx => checkEngineAuth(ctx.engine, ctx.cwd, engineAuthCheckEnvironment(ctx) as Record<string, string>, false),
         launch: startNativeEngineLogin,
         recover: async (ctx, sourceId) => {
             const jobs: LoginRecovery[] = [];
@@ -103,7 +103,7 @@ export function registerEngineLogin(machine: ApiMachineClient, sessions: Session
                 const status: DeviceEngineAuthStatus = await checkEngineAuth(
                     engine,
                     ctx.cwd,
-                    engineLoginEnvironment(ctx) as Record<string, string>,
+                    engineAuthCheckEnvironment(ctx) as Record<string, string>,
                     false,
                 ).catch(() => 'unknown' as const);
                 return [engine, status, ctx.supported] as const;

@@ -4,6 +4,7 @@ vi.mock('./nativeEngineLogin', () => ({ startNativeEngineLogin: vi.fn() }));
 import { registerEngineLogin } from './registerEngineLogin';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Metadata } from '@/api/types';
+import { checkEngineAuth } from '@/utils/engineAuth';
 import { startNativeEngineLogin } from './nativeEngineLogin';
 
 let dispose: (() => void) | undefined;
@@ -50,4 +51,31 @@ it('reports device-status across all three engines and supports device-level log
     expect(checkReply.flow).toBeTruthy();
     for (let i = 0; i < 100; i++) await Promise.resolve();
     expect((await handler({ engine: 'codex', action: 'status' })).flow?.state).toBe('complete');
+});
+
+it('does not inject synthetic SSH_CONNECTION when probing agy device-status or check auth', async () => {
+    const prevSshConnection = process.env.SSH_CONNECTION;
+    delete process.env.SSH_CONNECTION;
+    try {
+        let handler!: (params: unknown) => Promise<any>;
+        const machine = { registerDeviceHandler: (_name: string, fn: typeof handler) => { handler = fn; } } as ApiMachineClient;
+        dispose = registerEngineLogin(machine, {
+            ids: () => [],
+            metadata: async () => null,
+            call: vi.fn(),
+            alive: async () => false,
+            isInstalled: () => true,
+        });
+
+        const summary = await handler({ action: 'device-status' });
+        expect(summary.statuses.agy).toBe('ready');
+
+        const agyDeviceCalls = vi.mocked(checkEngineAuth).mock.calls.filter(c => c[0] === 'agy');
+        expect(agyDeviceCalls.length).toBeGreaterThanOrEqual(1);
+        for (const call of agyDeviceCalls) {
+            expect(call[2]?.SSH_CONNECTION).toBeUndefined();
+        }
+    } finally {
+        if (prevSshConnection !== undefined) process.env.SSH_CONNECTION = prevSshConnection;
+    }
 });

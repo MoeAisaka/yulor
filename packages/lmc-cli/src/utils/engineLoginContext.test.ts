@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { engineLoginContext, engineLoginEnvironment } from './engineLoginContext';
+import { engineAuthCheckEnvironment, engineLoginContext, engineLoginEnvironment } from './engineLoginContext';
 
 const dirs: string[] = [];
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'lmc-login-context-test-')); dirs.push(dir); return dir; };
@@ -68,14 +68,25 @@ it('preserves unset and exact config overrides, including the macOS Keychain nam
     }
 });
 
-it('supports agy Google OAuth context and sets SSH_CONNECTION for terminal login', () => {
+it('supports agy Google OAuth context and sets SSH_CONNECTION only for interactive login, not status checks', () => {
     const home = temp();
     const okCtx = engineLoginContext('agy', home, { HOME: home });
     expect(okCtx.supported).toBe(true);
     expect(okCtx.configDir).toBe(join(realpathSync(home), '.gemini', 'antigravity-cli'));
-    const loginEnv = engineLoginEnvironment(okCtx);
-    expect(loginEnv.SSH_CONNECTION).toBeTruthy();
-    expect(loginEnv.BROWSER).toBeTruthy();
+
+    const prevSshConnection = process.env.SSH_CONNECTION;
+    delete process.env.SSH_CONNECTION;
+    try {
+        const checkEnv = engineAuthCheckEnvironment(okCtx);
+        expect(checkEnv.SSH_CONNECTION).toBeUndefined();
+        expect(checkEnv.BROWSER).toBeUndefined();
+
+        const loginEnv = engineLoginEnvironment(okCtx);
+        expect(loginEnv.SSH_CONNECTION).toBe('127.0.0.1 0 127.0.0.1 22');
+        expect(loginEnv.BROWSER).toBeTruthy();
+    } finally {
+        if (prevSshConnection !== undefined) process.env.SSH_CONNECTION = prevSshConnection;
+    }
 
     mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
     writeFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({ modelProvider: 'gemini' }));

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.54 — Session Completion Browser & System Notifications (On by Default with Toggle & Test Action)",
+  "latestTitle": "Yulor 2.2.55 — Fix False-Negative Antigravity Signed-Out Status on Windows Devices (Agent 1.2.232)",
   "entries": [
+    {
+      "title": "Yulor 2.2.55 — Fix False-Negative Antigravity Signed-Out Status on Windows Devices (Agent 1.2.232)",
+      "summary": "2026-12-09 · Separated non-interactive CLI auth status probe environments from interactive remote login environments (Agent 1.2.232): synthetic `SSH_CONNECTION` is now injected strictly when launching `agy acp --login` and omitted during `device-status` / `check` probes, fixing Windows hosts where `agy` skipped Windows Credential Manager and falsely reported Signed Out.",
+      "markdown": "- **Separate Auth-Check and Interactive-Login Environments (`engineLoginContext.ts` + `registerEngineLogin.ts`)**:\n  - Added `engineAuthCheckEnvironment(context)` for non-interactive status probes (`device-status` and `check`), omitting synthetic `SSH_CONNECTION` so Windows `agy models` reads credentials from Windows Credential Manager just like live sessions.\n  - Kept `engineLoginEnvironment(context)` scoped strictly to `startNativeEngineLogin` when spawning `agy acp --login`, preserving headless terminal OAuth URL output without popping a host browser.\n  - Added regression tests covering both `engineAuthCheckEnvironment` and `registerEngineLogin` device-status probes."
+    },
     {
       "title": "Yulor 2.2.54 — Session Completion Browser & System Notifications (On by Default with Toggle & Test Action)",
       "summary": "2026-12-09 · Added cross-platform Session Completion Notifications (enabled by default, configurable under Settings -> General -> Notifications with one-click authorization and test action): sends a native browser/OS system notification whenever an owned background or non-active session finishes its turn, focuses and opens the session on click, and suppresses noise from initial hydration, worker subagents, side chats, and background shared sessions.",
