@@ -39,6 +39,12 @@ const ENGINE_COLORS: Record<string, string> = {
     agy: '#4D9C78',
 };
 const categoryKeys = ['input', 'output', 'cacheWrite', 'cacheRead'] as const;
+
+function formatMemoryMb(bytes: number | null): string {
+    if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '—';
+    const mb = bytes / (1024 * 1024);
+    return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
+}
 const getCategories = () => [
     ['input', t('lmc.usage.catInput')],
     ['output', t('lmc.usage.catOutput')],
@@ -478,6 +484,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const runningNow = props.overviewMetrics?.concurrency.running ?? null;
     const activeSessionsNow = props.overviewMetrics?.concurrency.activeSessions ?? null;
     const totalSessionsAll = props.overviewMetrics?.concurrency.totalSessions ?? null;
+    const liveMemoryBytesNow = props.overviewMetrics?.memory?.liveBytes ?? null;
 
     const viewScopeBadge = props.viewScope
         ? (props.viewScope === 'team' ? t('lmc.usage.viewScopeTeamBadge') : t('lmc.usage.viewScopeMineBadge'))
@@ -693,14 +700,33 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 </Text>
                             </View>
                         </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
-                            <Text testID="usage-active-sessions" style={styles.number}>
-                                {activeSessionsNow !== null ? activeSessionsNow.toLocaleString() : ready ? summary.sessions.length.toLocaleString() : '—'}
-                            </Text>
-                            {totalSessionsAll !== null && (
-                                <Text style={[styles.muted, { fontSize: 13.5, fontWeight: '500', fontVariant: ['tabular-nums'] }]}>
-                                    / {totalSessionsAll.toLocaleString()}
+                        <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+                                <Text testID="usage-active-sessions" style={styles.number}>
+                                    {activeSessionsNow !== null ? activeSessionsNow.toLocaleString() : ready ? summary.sessions.length.toLocaleString() : '—'}
                                 </Text>
+                                {totalSessionsAll !== null && (
+                                    <Text style={[styles.muted, { fontSize: 13.5, fontWeight: '500', fontVariant: ['tabular-nums'] }]}>
+                                        / {totalSessionsAll.toLocaleString()}
+                                    </Text>
+                                )}
+                            </View>
+                            {liveMemoryBytesNow !== null && (
+                                <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+                                    <Text style={styles.muted}>{t('lmc.usage.teamColMemory')}</Text>
+                                    <Text
+                                        testID="usage-live-memory"
+                                        style={{
+                                            color: theme.colors.text,
+                                            fontSize: 15,
+                                            lineHeight: 20,
+                                            fontWeight: '600',
+                                            fontVariant: ['tabular-nums'],
+                                        }}
+                                    >
+                                        {formatMemoryMb(liveMemoryBytesNow)}
+                                    </Text>
+                                </View>
                             )}
                         </View>
                         <Caption>

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.50 — Generic External Quota Tabs in Account Menu (Streamable HTTP MCP & HTTP JSON Providers)",
+  "latestTitle": "Yulor 2.2.51 — Live RSS Memory on Concurrency KPI Card & Collapsed-by-Default Member Usage Rows",
   "entries": [
+    {
+      "title": "Yulor 2.2.51 — Live RSS Memory on Concurrency KPI Card & Collapsed-by-Default Member Usage Rows",
+      "summary": "2026-12-09 · Added live RSS memory usage to the Usage Overview Concurrency & Sessions KPI card (automatically scoped to Team or Personal view) and the Team Summary bar, and changed the Members usage breakdown list to keep all member cards collapsed by default until clicked.",
+      "markdown": "- **Live Memory Readout on Concurrency & Sessions KPI Card (`UsageDashboard.tsx`)**: Wired `overviewMetrics.memory.liveBytes` from `POST /v2/usage/overview-metrics` into the Concurrency & Sessions KPI card with compact `MB`/`GB` formatting that adapts cleanly across desktop and mobile viewports.\n- **Collapsed-by-Default Member Usage List & Team Memory Total (`TeamUserAnalyticsSection.tsx`)**: Stopped auto-expanding the first member card on initial load or range refresh (preserving manually expanded rows across refreshes) and added aggregated live RSS memory to the top Team Summary bar so it aligns with every member row."
+    },
     {
       "title": "Yulor 2.2.50 — Generic External Quota Tabs in Account Menu (Streamable HTTP MCP & HTTP JSON Providers)",
       "summary": "2026-12-09 · Added a fully decoupled, operator-configurable External Quota Tabs extension for the Account Menu: servers can attach role-scoped Streamable HTTP MCP tools (`tools/call` returning `structuredContent`) or HTTP JSON quota feeds via `YULOR_EXTERNAL_QUOTA_TABS`, rendering tabbed quota cards with progress bars, low-quota highlights, and manual refresh while keeping unconfigured deployments and regular members on the clean AI Quota view.",

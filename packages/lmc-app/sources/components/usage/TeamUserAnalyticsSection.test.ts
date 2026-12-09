@@ -124,13 +124,14 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         vi.unstubAllGlobals();
     });
 
-    it('renders measured/estimated AI outbound traffic clearly and keeps attachments separate from AI network traffic', async () => {
+    it('keeps all member cards collapsed by default, shows aggregated team memory, and reveals traffic breakdown when expanded', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         fetchTeamUsageBreakdownMock.mockResolvedValueOnce({
             users: [
                 makeUserRow({
                     accountId: 'u-measured',
                     username: 'Yukina',
+                    memory: { activeSessions: 2, liveMemoryBytes: Math.round(1.69 * 1024 * 1024 * 1024), peakMemoryBytes: Math.round(1.78 * 1024 * 1024 * 1024) },
                     traffic: {
                         aiUpBytes: 15 * 1024 * 1024,
                         aiDownBytes: 512 * 1024,
@@ -151,6 +152,7 @@ describe('TeamUserAnalyticsSection member remark display', () => {
                 makeUserRow({
                     accountId: 'u-est',
                     username: 'zhouzhenjie',
+                    memory: { activeSessions: 1, liveMemoryBytes: 97 * 1024 * 1024, peakMemoryBytes: 120 * 1024 * 1024 },
                     traffic: {
                         aiUpBytes: 0,
                         aiDownBytes: 0,
@@ -184,13 +186,27 @@ describe('TeamUserAnalyticsSection member remark display', () => {
             await Promise.resolve();
         });
 
-        const joined = tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' | ');
-        // First user is auto-expanded: shows 15.5 MB measured AI traffic (NOT 185.5 MB!) and separates 170.0 MB attachment
-        expect(joined).toContain('15.5 MB');
-        expect(joined).toContain('实测 · 上行 15.0 MB · 下行 512.0 KB');
-        expect(joined).toContain('附件 170.0 MB（独立）');
-        // Second user (historical unmeasured) shows ~304.0 MB prefix cleanly
-        expect(joined).toContain('~304.0 MB');
+        // All member cards start collapsed by default; summary bar aggregates team live memory (1.69 GB + 97 MB ≈ 1.78 GB)
+        const collapsedJoined = tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' | ');
+        expect(collapsedJoined).toContain('1.78 GB');
+        expect(collapsedJoined).toContain('15.5 MB');
+        expect(collapsedJoined).toContain('~304.0 MB');
+        expect(collapsedJoined).not.toContain('实测 · 上行 15.0 MB · 下行 512.0 KB');
+        expect(collapsedJoined).not.toContain('附件 170.0 MB（独立）');
+
+        // Expanding the first member row reveals the measured traffic & attachment separation
+        const memberToggles = tree.root.findAllByType('Pressable').filter((p: any) => p.props.accessibilityState?.expanded !== undefined);
+        expect(memberToggles.length).toBe(2);
+        expect(memberToggles[0].props.accessibilityState.expanded).toBe(false);
+        expect(memberToggles[1].props.accessibilityState.expanded).toBe(false);
+
+        await act(async () => {
+            memberToggles[0].props.onPress();
+        });
+
+        const expandedJoined = tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' | ');
+        expect(expandedJoined).toContain('实测 · 上行 15.0 MB · 下行 512.0 KB');
+        expect(expandedJoined).toContain('附件 170.0 MB（独立）');
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();

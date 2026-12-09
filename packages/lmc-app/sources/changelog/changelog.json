@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.50 — 账号菜单新增通用外部额度标签扩展（原生支持 Streamable HTTP MCP 与 HTTP JSON 数据源）",
+  "latestTitle": "Yulor 2.2.51 — 用量总览「并发与会话」卡补齐实时内存占用 & 成员用量列表默认收起",
   "entries": [
+    {
+      "title": "Yulor 2.2.51 — 用量总览「并发与会话」卡补齐实时内存占用 & 成员用量列表默认收起",
+      "summary": "2026-12-09 · 在用量总览的「并发与会话」KPI 卡及成员页顶部全队汇总栏补齐实时内存占用（RSS）指标（随全队/本人视角自动切换）；同步将成员用量列表改为默认全部收起，按需点选展开详情，界面更清爽紧凑。",
+      "markdown": "- **总览「并发与会话」卡新增实时内存占用（`UsageDashboard.tsx`）**：直接接入服务端 `POST /v2/usage/overview-metrics` 已返回的 `memory.liveBytes`，在「并发与会话」KPI 卡片右侧直观呈现当前口径（全队 / 本人）下的实时 RSS 内存占用（自动切换 `MB` / `GB`），兼顾桌面与移动端排布。\n- **成员用量列表取消默认展开并补齐全队内存汇总（`TeamUserAnalyticsSection.tsx`）**：成员页首次加载与切换时间范围时不再自动展开首位成员卡片（保留用户手动展开项），并在顶部全队汇总行同步展示聚合实时内存占用，与下方成员列指标完全对齐。"
+    },
     {
       "title": "Yulor 2.2.50 — 账号菜单新增通用外部额度标签扩展（原生支持 Streamable HTTP MCP 与 HTTP JSON 数据源）",
       "summary": "2026-12-09 · 新增完全解耦的通用外部额度标签扩展协议：服务端可通过 `YULOR_EXTERNAL_QUOTA_TABS` 环境变量按角色挂载外部 Streamable HTTP MCP 工具（`tools/call` + `structuredContent`）或 HTTP JSON 额度源，账号菜单自动呈现多标签切换、进度条、低余量高亮与手动刷新；未配置或无权限账号保持纯 AI 额度单视图，开源仓库零业务耦合。",

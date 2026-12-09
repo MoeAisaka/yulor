@@ -136,7 +136,7 @@ export function TeamUserAnalyticsSection({
                 setUsers(res.users);
                 setExpandedAccountId((prev) => {
                     if (prev && res.users.some((u) => u.accountId === prev)) return prev;
-                    return res.users[0]?.accountId ?? null;
+                    return null;
                 });
             })
             .catch((e) => {
@@ -155,14 +155,16 @@ export function TeamUserAnalyticsSection({
         let totalTokens = 0;
         let totalRequests = 0;
         let activeMembers = 0;
+        let totalLiveMemoryBytes = 0;
         let totalAiTrafficBytes = 0;
         for (const u of users) {
             totalTokens += u.totals.totalTokens;
             totalRequests += u.totals.requests;
             if (u.totals.totalTokens > 0 || u.totals.requests > 0) activeMembers += 1;
+            totalLiveMemoryBytes += u.memory.liveMemoryBytes || 0;
             totalAiTrafficBytes += u.traffic.effectiveAiBytes ?? u.traffic.totalBytes ?? 0;
         }
-        return { totalTokens, totalRequests, activeMembers, totalAiTrafficBytes };
+        return { totalTokens, totalRequests, activeMembers, totalLiveMemoryBytes, totalAiTrafficBytes };
     }, [users]);
 
     if (loading && users.length === 0) {
@@ -235,6 +237,7 @@ export function TeamUserAnalyticsSection({
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', rowGap: 8, columnGap: 16 }}>
                     <MetricInline label={t('lmc.usage.teamColTokens')} value={compactTokens(teamSummary.totalTokens)} />
                     <MetricInline label={t('lmc.usage.teamColRequests')} value={`${teamSummary.totalRequests}`} />
+                    <MetricInline label={t('lmc.usage.teamColMemory')} value={formatMemMb(teamSummary.totalLiveMemoryBytes)} />
                     <MetricInline label={zh ? 'AI 流量' : 'AI Traffic'} value={formatBytes(teamSummary.totalAiTrafficBytes)} />
                 </View>
             </View>
