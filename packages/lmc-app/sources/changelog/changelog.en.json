@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.57 — Per-Model Thinking Effort Controls for Member Governance & Onboarding Presets",
+  "latestTitle": "Yulor 2.2.58 — Fix Member Policy Chip Height Jump Between Unselected and Selected States",
   "entries": [
+    {
+      "title": "Yulor 2.2.58 — Fix Member Policy Chip Height Jump Between Unselected and Selected States",
+      "summary": "2026-12-09 · Fixed a layout height jump on member governance policy chips where toggling between unselected (`fontWeight: '500'`) and selected (`fontWeight: '600'`) triggered different automatic body line heights in `StyledText`; unified explicit line height, single-line rendering, and fixed chip minHeight.",
+      "markdown": "- **Consistent Policy Chip Sizing (`MemberPolicyFields.tsx`)**: Applied uniform `minHeight`, centered alignment, explicit `lineHeight`, and `numberOfLines={1}` across all Fast Mode, default effort, and per-model effort chips so unselected and selected states share identical geometry."
+    },
     {
       "title": "Yulor 2.2.57 — Per-Model Thinking Effort Controls for Member Governance & Onboarding Presets",
       "summary": "2026-12-09 · Upgraded member model governance policies to support per-model thinking effort rules that override the global default (for example, disallowing `xhigh` on Gemini 4 Neon while permitting `xhigh` on Gemini 4 Hydrogen), enforced end-to-end across server validation, onboarding presets, admin configuration rows, and automatic fallback when switching models.",

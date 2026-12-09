@@ -185,13 +185,22 @@ export function MemberPolicyFields({
     const chipStyle = (selected: boolean, compact = false) => ({
         flexDirection: 'row' as const,
         alignItems: 'center' as const,
+        justifyContent: 'center' as const,
+        minHeight: compact ? 24 : 28,
         gap: compact ? 4 : 5,
-        paddingHorizontal: compact ? 8 : 10,
-        paddingVertical: compact ? 3 : 5,
+        paddingHorizontal: compact ? 9 : 10,
+        paddingVertical: compact ? 3 : 4,
         borderRadius: tokens.radius.pill,
         borderWidth: 1,
         borderColor: selected ? tokens.tones.accent.border : tokens.border,
         backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg,
+    });
+
+    const chipTextStyle = (selected: boolean, compact = false) => ({
+        fontSize: compact ? 11.2 : 11.5,
+        lineHeight: compact ? 16 : 16,
+        fontWeight: (selected ? '600' : '500') as '600' | '500',
+        color: selected ? tokens.accentInk : theme.colors.textSecondary,
     });
 
     const tid = (suffix: string) => (testIDPrefix ? `${testIDPrefix}-${suffix}` : undefined);
@@ -325,7 +334,7 @@ export function MemberPolicyFields({
                             size={12}
                             color={allowFastMode ? tokens.accentInk : theme.colors.textSecondary}
                         />
-                        <Text style={{ fontSize: 11.5, fontWeight: '600', color: allowFastMode ? tokens.accentInk : theme.colors.textSecondary }}>
+                        <Text numberOfLines={1} style={chipTextStyle(allowFastMode)}>
                             {allowFastMode ? t('lmc.sharing.policyAllowed') : t('lmc.sharing.policyBlocked')}
                         </Text>
                     </Pressable>
@@ -344,7 +353,7 @@ export function MemberPolicyFields({
                             onPress={() => onChangeAllowedEffortLevels([])}
                             style={chipStyle(allowedEffortLevels.length === 0)}
                         >
-                            <Text style={{ fontSize: 11.5, fontWeight: allowedEffortLevels.length === 0 ? '600' : '500', color: allowedEffortLevels.length === 0 ? tokens.accentInk : theme.colors.textSecondary }}>
+                            <Text numberOfLines={1} style={chipTextStyle(allowedEffortLevels.length === 0)}>
                                 {t('lmc.sharing.policyAllowAll')}
                             </Text>
                         </Pressable>
@@ -360,7 +369,7 @@ export function MemberPolicyFields({
                                     onPress={() => toggleEffort(level)}
                                     style={chipStyle(selected)}
                                 >
-                                    <Text style={{ fontSize: 11.5, fontWeight: selected ? '600' : '500', color: selected ? tokens.accentInk : theme.colors.textSecondary }}>
+                                    <Text numberOfLines={1} style={chipTextStyle(selected)}>
                                         {level}
                                     </Text>
                                 </Pressable>
@@ -398,7 +407,7 @@ export function MemberPolicyFields({
                             }))}
                             style={chipStyle(selectedModelsForActive.length === 0, true)}
                         >
-                            <Text style={{ fontSize: 11.2, fontWeight: selectedModelsForActive.length === 0 ? '600' : '500', color: selectedModelsForActive.length === 0 ? tokens.accentInk : theme.colors.textSecondary }}>
+                            <Text numberOfLines={1} style={chipTextStyle(selectedModelsForActive.length === 0, true)}>
                                 {t('lmc.sharing.policyAllowAll')}
                             </Text>
                         </Pressable>
@@ -411,7 +420,7 @@ export function MemberPolicyFields({
                                 style={chipStyle(false, true)}
                             >
                                 <Ionicons name="refresh-outline" size={11} color={theme.colors.textSecondary} />
-                                <Text style={{ fontSize: 11.2, fontWeight: '500', color: theme.colors.textSecondary }}>
+                                <Text numberOfLines={1} style={chipTextStyle(false, true)}>
                                     {t('lmc.sharing.clearModelEffortOverrides')}
                                 </Text>
                             </Pressable>
@@ -459,6 +468,7 @@ export function MemberPolicyFields({
                                                 numberOfLines={1}
                                                 style={{
                                                     fontSize: 12,
+                                                    lineHeight: 17,
                                                     fontWeight: (selected || hasEffortOverride) ? '600' : '500',
                                                     color: (selected || hasEffortOverride) ? theme.colors.text : theme.colors.textSecondary,
                                                 }}
@@ -474,13 +484,7 @@ export function MemberPolicyFields({
                                                 onPress={() => clearPerModelEffort(activeModelEngine, model.key)}
                                                 style={chipStyle(!hasEffortOverride, true)}
                                             >
-                                                <Text
-                                                    style={{
-                                                        fontSize: 11,
-                                                        fontWeight: !hasEffortOverride ? '600' : '500',
-                                                        color: !hasEffortOverride ? tokens.accentInk : theme.colors.textSecondary,
-                                                    }}
-                                                >
+                                                <Text numberOfLines={1} style={chipTextStyle(!hasEffortOverride, true)}>
                                                     {t('lmc.sharing.effortFollowDefault')}
                                                 </Text>
                                             </Pressable>
@@ -496,13 +500,7 @@ export function MemberPolicyFields({
                                                         onPress={() => togglePerModelEffort(activeModelEngine, model.key, level)}
                                                         style={chipStyle(levelSelected, true)}
                                                     >
-                                                        <Text
-                                                            style={{
-                                                                fontSize: 11,
-                                                                fontWeight: levelSelected ? '600' : '500',
-                                                                color: levelSelected ? tokens.accentInk : theme.colors.textSecondary,
-                                                            }}
-                                                        >
+                                                        <Text numberOfLines={1} style={chipTextStyle(levelSelected, true)}>
                                                             {level}
                                                         </Text>
                                                     </Pressable>
