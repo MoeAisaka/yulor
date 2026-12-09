@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.64 — 修复管理员「活跃会话治理」点击归档报 FastifyError",
+  "latestTitle": "Yulor 2.2.65 — 修复新建会话顶部设备切换白底胶囊在新设备上线/顺序变化时错位",
   "entries": [
+    {
+      "title": "Yulor 2.2.65 — 修复新建会话顶部设备切换白底胶囊在新设备上线/顺序变化时错位",
+      "summary": "2026-12-09 · 修复新建会话页顶部设备切换条在有新设备上线插入或列表排序变化时，因 Web 端 `onLayout`（基于 `ResizeObserver`）不响应纯横坐标位移导致白底选中胶囊停留在旧坐标错位覆盖其他设备名的问题。",
+      "markdown": "- **修复设备切换胶囊位移错位（`SlidingDeviceSegmentedControl.tsx`）**：Web 端改为在定位内容容器内基于真实 DOM 几何坐标（`offsetLeft`/`offsetWidth` + 相对 `getBoundingClientRect` 兜底）于 `useLayoutEffect`、容器 `ResizeObserver` 与字体加载就绪时同步重测全部标签位置；设备列表增删、重排或名称变化时即时贴齐选中项且不再触发无谓漂移动效，同时锁定长设备名不换行不压缩。"
+    },
     {
       "title": "Yulor 2.2.64 — 修复管理员「活跃会话治理」点击归档报 FastifyError",
       "summary": "2026-12-09 · 修复管理员在「活跃会话治理」弹窗点击单个会话「归档」时，因 `POST .../archive` 携带 `Content-Type: application/json` 却未发送 JSON 请求体导致 Fastify 返回 400 `FastifyError` 的问题。",

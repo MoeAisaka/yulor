@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.64 — Fix FastifyError When Archiving a Session in Admin Active Sessions Governance",
+  "latestTitle": "Yulor 2.2.65 — Fix New-Session Device Switcher Pill Misalignment When Machines Reorder or Come Online",
   "entries": [
+    {
+      "title": "Yulor 2.2.65 — Fix New-Session Device Switcher Pill Misalignment When Machines Reorder or Come Online",
+      "summary": "2026-12-09 · Fixed the new-session device switcher sliding highlight pill drifting onto an adjacent machine label on Web when a newly online machine shifts the active tab horizontally without changing its width.",
+      "markdown": "- **DOM-Synchronized Sliding Thumb Geometry (`SlidingDeviceSegmentedControl.tsx`)**: Replaced `ResizeObserver`-only `onLayout` reliance on Web with synchronous DOM coordinate measurement (`offsetLeft`/`offsetWidth` relative to the inner track container, with scroll-safe `getBoundingClientRect` fallback) across `useLayoutEffect`, container `ResizeObserver`, and `document.fonts.ready`. Layout shifts caused by newly online or reordered devices now snap the active pill cleanly onto the selected label without stray drift, and long hostnames stay single-line without shrinking."
+    },
     {
       "title": "Yulor 2.2.64 — Fix FastifyError When Archiving a Session in Admin Active Sessions Governance",
       "summary": "2026-12-09 · Fixed a 400 `FastifyError` when clicking Archive in the Admin Active Sessions Governance dialog caused by sending `Content-Type: application/json` with an empty POST body.",
