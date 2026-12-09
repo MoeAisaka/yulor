@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.58 — Fix Member Policy Chip Height Jump Between Unselected and Selected States",
+  "latestTitle": "Yulor 2.2.59 — Fix Blurred Toasts Behind Modals & Image Preview Zoom Reset While Dragging",
   "entries": [
+    {
+      "title": "Yulor 2.2.59 — Fix Blurred Toasts Behind Modals & Image Preview Zoom Reset While Dragging",
+      "summary": "2026-12-09 · Fixed toast notifications appearing blurred and unclickable behind open static modals (such as Settings) on Web, and fixed zoomed image previews randomly resetting back to 100% when panning vertically with a mouse.",
+      "markdown": "- **Top-Layer Web Portal for Toasts (`Toast.tsx`)**: Portaled `ToastLayer` directly into `document.body` as a fixed top-layer sibling outside `#root` (`zIndex: 2147483647`) on Web so `html[data-lmc-static-modal-open] body > #root` blur and pointer-events blocking never obscure save notifications.\n- **Stable Image Preview Panning & Zooming (`ImagePreviewModal.tsx`)**:\n  - Separated URI-change reset from dimension re-clamping so viewport or natural image size updates clamp pan bounds without wiping the active zoom level back to `100%`.\n  - Switched Web panning to native Pointer Events with pointer capture and a non-passive `wheel` listener (preventing native `<img>` drag ghosts), added a `400ms` post-drag guard before `onDoubleClick` zoom toggles, and made Pan/Pinch mutually exclusive with Double-Tap via `Gesture.Exclusive` on native platforms."
+    },
     {
       "title": "Yulor 2.2.58 — Fix Member Policy Chip Height Jump Between Unselected and Selected States",
       "summary": "2026-12-09 · Fixed a layout height jump on member governance policy chips where toggling between unselected (`fontWeight: '500'`) and selected (`fontWeight: '600'`) triggered different automatic body line heights in `StyledText`; unified explicit line height, single-line rendering, and fixed chip minHeight.",

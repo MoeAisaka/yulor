@@ -25,9 +25,20 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
     const frameHeight = Math.max(1, height - 100);
     const [size, setSize] = React.useState({ width: 1, height: 1 });
     const [pose, setPose] = React.useState(initialPose);
+    const [isWebDragging, setIsWebDragging] = React.useState(false);
     const current = React.useRef(initialPose);
     const panOrigin = React.useRef(initialPose);
     const pinchOrigin = React.useRef(1);
+    const webDrag = React.useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        originX: number;
+        originY: number;
+        moved: boolean;
+    } | null>(null);
+    const lastWebDragEndAt = React.useRef(0);
+    const webFrameRef = React.useRef<any>(null);
     const fit = Math.min(width / size.width, frameHeight / size.height);
     const imageWidth = size.width * fit;
     const imageHeight = size.height * fit;
@@ -59,18 +70,139 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
         setPose(value);
     }, [imageWidth, imageHeight, width, frameHeight]);
 
-    React.useEffect(() => { update(initialPose); }, [uri, update]);
+    // Only reset zoom & pan when opening a different image URI.
+    React.useEffect(() => {
+        current.current = initialPose;
+        setPose(initialPose);
+    }, [uri]);
 
-    const gesture = React.useMemo(() => Gesture.Simultaneous(
-        Gesture.Pan().maxPointers(1).runOnJS(true)
+    // Re-clamp existing zoom & pan if image natural size or viewport dimensions change,
+    // without wiping the user's current zoom level back to 100%.
+    React.useEffect(() => {
+        update(current.current);
+    }, [update]);
+
+    const gesture = React.useMemo(() => {
+        const pan = Gesture.Pan().maxPointers(1).minDistance(6).runOnJS(true)
             .onStart(() => { panOrigin.current = current.current; })
-            .onUpdate(event => update({ ...current.current, x: panOrigin.current.x + event.translationX, y: panOrigin.current.y + event.translationY })),
-        Gesture.Pinch().runOnJS(true)
+            .onUpdate(event => update({ ...current.current, x: panOrigin.current.x + event.translationX, y: panOrigin.current.y + event.translationY }));
+        const pinch = Gesture.Pinch().runOnJS(true)
             .onStart(() => { pinchOrigin.current = current.current.scale; })
-            .onUpdate(event => update({ ...current.current, scale: pinchOrigin.current * event.scale })),
-        Gesture.Tap().numberOfTaps(2).runOnJS(true)
-            .onEnd((_event, success) => { if (success) update({ ...initialPose, scale: current.current.scale > 1 ? 1 : 2 }); }),
-    ), [update]);
+            .onUpdate(event => update({ ...current.current, scale: pinchOrigin.current * event.scale }));
+        const doubleTap = Gesture.Tap().numberOfTaps(2).maxDistance(10).runOnJS(true)
+            .onEnd((_event, success) => { if (success) update({ ...initialPose, scale: current.current.scale > 1 ? 1 : 2 }); });
+        // Keep drag/pinch mutually exclusive with double-tap so quick consecutive drags never trigger a zoom reset.
+        return Gesture.Exclusive(Gesture.Simultaneous(pan, pinch), doubleTap);
+    }, [update]);
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const node = webFrameRef.current as HTMLElement | null;
+        if (!node || typeof node.addEventListener !== 'function') return;
+        const handleWheel = (event: WheelEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            update({
+                ...current.current,
+                scale: current.current.scale * Math.exp(-Math.max(-500, Math.min(500, event.deltaY)) * 0.002),
+            });
+        };
+        node.addEventListener('wheel', handleWheel, { passive: false });
+        return () => node.removeEventListener('wheel', handleWheel);
+    }, [update]);
+
+    const webFrameProps = React.useMemo(() => {
+        if (Platform.OS !== 'web') return {};
+        return {
+            onPointerDown: (event: any) => {
+                if (event.button !== undefined && event.button !== 0) return;
+                event.preventDefault?.();
+                webDrag.current = {
+                    pointerId: event.pointerId,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    originX: current.current.x,
+                    originY: current.current.y,
+                    moved: false,
+                };
+                try {
+                    event.currentTarget?.setPointerCapture?.(event.pointerId);
+                } catch {}
+                if (current.current.scale > 1) setIsWebDragging(true);
+            },
+            onPointerMove: (event: any) => {
+                const drag = webDrag.current;
+                if (!drag || drag.pointerId !== event.pointerId) return;
+                const dx = event.clientX - drag.startX;
+                const dy = event.clientY - drag.startY;
+                if (!drag.moved && Math.hypot(dx, dy) > 4) {
+                    drag.moved = true;
+                }
+                if (drag.moved) {
+                    update({ ...current.current, x: drag.originX + dx, y: drag.originY + dy });
+                }
+            },
+            onPointerUp: (event: any) => {
+                const drag = webDrag.current;
+                if (!drag || drag.pointerId !== event.pointerId) return;
+                if (drag.moved) {
+                    lastWebDragEndAt.current = Date.now();
+                }
+                webDrag.current = null;
+                setIsWebDragging(false);
+                try {
+                    event.currentTarget?.releasePointerCapture?.(event.pointerId);
+                } catch {}
+            },
+            onPointerCancel: (event: any) => {
+                const drag = webDrag.current;
+                if (!drag || drag.pointerId !== event.pointerId) return;
+                if (drag.moved) {
+                    lastWebDragEndAt.current = Date.now();
+                }
+                webDrag.current = null;
+                setIsWebDragging(false);
+            },
+            onDoubleClick: (event: any) => {
+                event.preventDefault?.();
+                if (webDrag.current?.moved || Date.now() - lastWebDragEndAt.current < 400) {
+                    return;
+                }
+                update({ ...initialPose, scale: current.current.scale > 1 ? 1 : 2 });
+            },
+            onDragStart: (event: any) => {
+                event.preventDefault?.();
+            },
+        };
+    }, [update]);
+
+    const frameContent = (
+        <View
+            ref={Platform.OS === 'web' ? webFrameRef : undefined}
+            style={[
+                styles.frame,
+                { height: frameHeight },
+                Platform.OS === 'web'
+                    ? ({
+                        touchAction: 'none',
+                        userSelect: 'none',
+                        cursor: pose.scale > 1 ? (isWebDragging ? 'grabbing' : 'grab') : 'zoom-in',
+                    } as any)
+                    : null,
+            ]}
+            {...(webFrameProps as any)}
+        >
+            <Image
+                source={{ uri }}
+                accessibilityLabel={label}
+                resizeMode="contain"
+                style={[
+                    { width: imageWidth, height: imageHeight, transform: [{ translateX: pose.x }, { translateY: pose.y }, { scale: pose.scale }] },
+                    Platform.OS === 'web' ? ({ pointerEvents: 'none', userSelect: 'none', WebkitUserDrag: 'none' } as any) : null,
+                ]}
+            />
+        </View>
+    );
 
     return (
         <View testID="image-preview" style={[styles.container, { width, height }]}>
@@ -81,17 +213,11 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
                     <Ionicons name="close" size={24} color="white" />
                 </Pressable>
             </View>
-            <GestureDetector gesture={gesture}>
-                <View style={[styles.frame, { height: frameHeight }]}
-                    {...(Platform.OS === 'web' ? { onWheel: (event: any) => {
-                        event.stopPropagation();
-                        update({ ...current.current, scale: current.current.scale * Math.exp(-Math.max(-500, Math.min(500, event.deltaY)) * 0.002) });
-                    } } as any : {})}
-                >
-                    <Image source={{ uri }} accessibilityLabel={label} resizeMode="contain"
-                        style={{ width: imageWidth, height: imageHeight, transform: [{ translateX: pose.x }, { translateY: pose.y }, { scale: pose.scale }] }} />
-                </View>
-            </GestureDetector>
+            {Platform.OS === 'web' ? frameContent : (
+                <GestureDetector gesture={gesture}>
+                    {frameContent}
+                </GestureDetector>
+            )}
             <View style={styles.controls}>
                 <Text numberOfLines={2} style={styles.hint}>{t('projectAvatar.cropInstructions')}</Text>
                 <Pressable testID="image-preview-zoom-out" accessibilityRole="button" accessibilityLabel="−" onPress={() => update({ ...current.current, scale: current.current.scale - 0.5 })} style={[{ borderRadius: 12 }, styles.button]}>

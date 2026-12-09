@@ -1,6 +1,6 @@
 import { textActionFrame } from '@/components/interactionGeometry';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { create } from 'zustand';
@@ -50,7 +50,14 @@ export function showToast(text: string, tone: 'info' | 'error' = 'info', action?
 }
 
 const styles = StyleSheet.create((theme) => ({
-    layer: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center', zIndex: 4000 },
+    layer: {
+        position: (Platform.OS === 'web' ? 'fixed' : 'absolute') as 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        alignItems: 'center',
+        zIndex: Platform.OS === 'web' ? 2147483647 : 4000,
+    },
     pill: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -115,9 +122,20 @@ export const ToastLayer = React.memo(() => {
     }));
 
     if (!shown) return null;
-    return (
-        <View style={styles.layer} pointerEvents="box-none">
-            <Animated.View style={[styles.pill, lmcElevation(theme, 4), style]} pointerEvents="auto">
+    const content = (
+        <View
+            style={[styles.layer, Platform.OS === 'web' ? ({ pointerEvents: 'none' } as any) : null]}
+            pointerEvents="box-none"
+        >
+            <Animated.View
+                style={[
+                    styles.pill,
+                    lmcElevation(theme, 4),
+                    style,
+                    Platform.OS === 'web' ? ({ pointerEvents: 'auto' } as any) : null,
+                ]}
+                pointerEvents="auto"
+            >
                 <Ionicons
                     name={shown.tone === 'error' ? 'alert-circle-outline' : 'checkmark-circle-outline'}
                     size={16}
@@ -137,4 +155,9 @@ export const ToastLayer = React.memo(() => {
             </Animated.View>
         </View>
     );
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const reactDom = require('react-dom') as typeof import('react-dom');
+        return reactDom.createPortal(content, document.body);
+    }
+    return content;
 });
