@@ -94,19 +94,19 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
             const zh = isChineseLanguage(getCurrentLanguage());
             throw new Error(zh ? '当前回合仍在执行中，请等回复结束后再刷新会话配置' : 'Wait for the current turn to finish before refreshing this session.');
         }
-        if (submitting.has(sessionId)) return { status: 'queued' };
+        if (submitting.has(sessionId) || refreshProgress(session.metadata, Date.now()).pending) return { status: 'queued' };
         submitting.add(sessionId);
         try {
             const response = await apiSocket.request(`/v1/lmc/runtime/${encodeURIComponent(sessionId)}/refresh`, {
                 method: 'POST',
-                signal: AbortSignal.timeout(120_000),
+                signal: AbortSignal.timeout(20_000),
             });
             const data = await response.json().catch(() => ({})) as { status?: string; error?: string; code?: string };
             if (!response.ok) {
                 throw new Error(translateLmcServerMessage(data.error, data.code) || t('localFeatures.configFailed'));
             }
             void sync.refreshSessions().catch(() => {});
-            return { status: data.status || 'applied' };
+            return { status: data.status || 'queued' };
         } finally {
             submitting.delete(sessionId);
         }
@@ -264,7 +264,7 @@ export async function retrySessionRefresh(sessionId: string, backgroundWork?: Ba
     const state = storage.getState();
     const session = state.sessions[sessionId];
     if (!session) throw new Error(t('localFeatures.configFailed'));
-    if (session.active) return refreshSessionCli(sessionId, backgroundWork);
+    if (session.active || session.metadata?.sharedDevice) return refreshSessionCli(sessionId, backgroundWork);
 
     const machineId = session.metadata?.machineId;
     if (!machineId) throw new Error(t('sessionInfo.resumeSessionMissingMachine'));

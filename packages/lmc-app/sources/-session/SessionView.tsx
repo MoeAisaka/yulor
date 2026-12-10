@@ -71,7 +71,7 @@ import { ENGINE_NAMES } from '@/sync/engineModelCatalog';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort, sessionCancelCommunication, sessionGoalAction, sessionSetAgentModes, spawnSideChat, sessionKill, sessionArchive } from '@/sync/ops';
-import { isQueueEditUnsupportedError, queueSteerState, sessionDequeue, sessionEditQueued, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
+import { isQueueEditUnsupportedError, queueSteerState, sessionDequeue, sessionEditQueued, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsQueueEdit, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
 import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSideChatSessions } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { getSessionForkSource } from '@/utils/sessionFork';
@@ -1817,6 +1817,10 @@ export function SessionViewLoaded({
         }).catch((error) => { console.error('steer failed:', error); });
     }, [sessionId]);
     const handleQueueHoldEdit = React.useCallback(async (key: string): Promise<boolean> => {
+        if (!sessionSupportsQueueEdit(session.metadata)) {
+            Modal.alert(t('lmc.queue.editUnsupported'));
+            return false;
+        }
         try {
             const held = await sessionHoldQueued(sessionId, key);
             if (!held) Modal.alert(t('lmc.queue.editTooLate'));
@@ -1831,7 +1835,7 @@ export function SessionViewLoaded({
             }
             return false;
         }
-    }, [sessionId]);
+    }, [sessionId, session.metadata]);
     const handleQueueSaveEdit = React.useCallback(async (key: string, text: string): Promise<boolean> => {
         try {
             const updated = await sessionEditQueued(sessionId, key, text);

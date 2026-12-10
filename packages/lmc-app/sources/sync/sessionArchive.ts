@@ -1,8 +1,12 @@
 import type { Session } from './storageTypes';
 import { isRigMetadata } from './rig';
+import { isRefreshPending } from './sessionRefreshProgress';
 
 /** Heartbeats and missing legacy metadata never imply an explicit archive. */
 export function isSessionArchived(session: Pick<Session, 'metadata' | 'active'>): boolean {
+    // A session actively restarting/refreshing must never flash into Archived
+    // even if the outgoing runner transiently wrote lifecycleState='archived'.
+    if (isRefreshPending(session.metadata?.sessionConfigState)) return false;
     return session.metadata?.lifecycleState === 'archived';
 }
 
@@ -13,8 +17,17 @@ export function listArchiveRule(machines: readonly { id: string }[]): (session: 
         if (isSessionArchived(session)) return true;
         const machineId = session.metadata?.machineId;
         // An empty or unloaded machine list cannot establish device removal.
-        // Active sessions and Rig sessions retain their existing safeguards.
-        if (session.active || !machineId || isRigMetadata(session.metadata) || machineIds.size === 0) return false;
+        // Active sessions, Rig sessions, refreshing sessions, and shared-device
+        // sessions (whose host lives in `sharedMachines`, not own `machines`)
+        // retain their active-list placement.
+        if (
+            session.active
+            || !machineId
+            || isRigMetadata(session.metadata)
+            || session.metadata?.sharedDevice
+            || isRefreshPending(session.metadata?.sessionConfigState)
+            || machineIds.size === 0
+        ) return false;
         return !machineIds.has(machineId);
     };
 }

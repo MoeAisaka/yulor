@@ -23,6 +23,9 @@ import { SharedRuntimeSchema } from 'lmc-wire';
 import { requireSessionAction } from './execution';
 import { notifyAccountAccessChanged, notifySessionAccessChanged, notifySharedSession } from './sessionNotifications';
 import { sharingChanges } from './resources';
+import { allocateUserSeq } from '@/storage/seq';
+import { buildUpdateSessionUpdate, eventRouter } from '@/app/events/eventRouter';
+import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { transferProvenanceStore } from './transferProvenance';
 import { parseRuntimeScope } from './runtimeScope';
@@ -184,6 +187,67 @@ function extractConcurrencyLimitError(raw: unknown): ExtractedConcurrencyLimit |
         return { message: trimmed.slice(0, 300) };
     }
     return null;
+}
+
+/**
+ * Patch encrypted session metadata during a shared-device refresh and push the
+ * live update over WebSocket so members see the exact same 4-step progress card
+ * (`queued` -> `preflight` -> `refreshing` -> `verifying` -> `applied`/`error`)
+ * as direct host owners, without briefly flipping into Archived.
+ */
+async function patchSharedSessionRefreshMetadata(
+    sessionId: string,
+    accountId: string,
+    patch: Record<string, unknown>,
+): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const updated = await db.$transaction(async tx => {
+            const current = await tx.session.findUnique({
+                where: { id: sessionId },
+                select: { id: true, accountId: true, metadata: true, metadataVersion: true, dataEncryptionKey: true },
+            });
+            if (!current || current.accountId !== accountId || !current.dataEncryptionKey) {
+                return null;
+            }
+            return lmcAuth.withResourceKey(
+                tx,
+                { accountId, ownerKey: current.dataEncryptionKey, keyMode: 'sealed' },
+                async key => {
+                    const decrypted = decryptResourceJson(key, current.metadata);
+                    const nextMeta: Record<string, unknown> = decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)
+                        ? { ...(decrypted as Record<string, unknown>) }
+                        : {};
+                    for (const [k, v] of Object.entries(patch)) {
+                        if (v === undefined) delete nextMeta[k];
+                        else nextMeta[k] = v;
+                    }
+                    const encryptedMeta = encryptResourceJson(key, nextMeta);
+                    const nextVersion = current.metadataVersion + 1;
+                    const cas = await tx.session.updateMany({
+                        where: { id: sessionId, metadataVersion: current.metadataVersion },
+                        data: { metadata: encryptedMeta, metadataVersion: nextVersion },
+                    });
+                    if (cas.count === 0) return 'conflict' as const;
+                    return { encryptedMeta, nextVersion };
+                },
+            );
+        });
+        if (updated === 'conflict') continue;
+        if (!updated) return;
+        const updSeq = await allocateUserSeq(accountId);
+        eventRouter.emitUpdate({
+            userId: accountId,
+            payload: buildUpdateSessionUpdate(
+                sessionId,
+                updSeq,
+                randomKeyNaked(12),
+                { value: updated.encryptedMeta, version: updated.nextVersion },
+            ),
+            recipientFilter: { type: 'all-interested-in-session', sessionId },
+        });
+        void notifySharedSession(accountId, sessionId);
+        return;
+    }
 }
 
 export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean }): Promise<void> {
@@ -1347,12 +1411,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return { type: 'success', sessionId };
         });
         // Safe in-place refresh for shared-device member sessions:
-        // gracefully stops the running shared CLI runner, waits for disconnect/exit,
-        // and re-dispatches the same session & native conversation with fresh permissions
-        // and the latest Marketplace MCP/Skill/Workflow/Context bundle.
+        // drives the exact same `sessionConfigState` lifecycle (`queued/preflight` ->
+        // `refreshing` -> `verifying` -> `applied`/`error`) as direct owner sessions so
+        // members see the 4-step SessionRefreshBanner and never flash Archived during handoff.
         scope.post('/v1/lmc/runtime/:id/refresh', async req => {
             const actor = await identity(req.headers.authorization, 'web');
             const { id: sessionId } = idSchema.parse(req.params);
+            const launchId = randomUUID();
+            const requestedAt = Date.now();
             const prepared = await accessTransaction(async tx => {
                 const { session } = await requireSessionAction(tx, actor.userId, sessionId, 'configure');
                 const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
@@ -1364,7 +1430,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 }
                 await tx.lmcDeviceRun.update({
                     where: { sessionId },
-                    data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version },
+                    data: { state: 'pending', launchId, policyVersion: access.version },
                 });
                 await tx.lmcAccessAudit.create({
                     data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.refresh' },
@@ -1375,39 +1441,103 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 };
             });
 
-            // Gracefully stop the active shared runner if it is currently connected.
-            let stoppedOldRunner = false;
-            try {
-                const oldTarget = await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
-                if (prepared.dataEncryptionKey) {
-                    const killParams = await db.$transaction(tx => lmcAuth.withResourceKey(
-                        tx,
-                        { accountId: prepared.runAccountId, ownerKey: prepared.dataEncryptionKey!, keyMode: 'sealed' },
-                        key => encryptResourceJson(key, {}),
-                    ));
-                    await oldTarget.timeout(4_000).emitWithAck('rpc-request', { method: `${sessionId}:killSession`, params: killParams }).catch(() => {});
-                    stoppedOldRunner = true;
-                }
-            } catch {
-                // Runner was already offline or stopped.
-            }
+            // Stamp initial preflight/queued progress immediately before returning so the
+            // 4-step SessionRefreshBanner appears at once and archive guards lock in.
+            await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                lifecycleState: 'running',
+                archivedBy: undefined,
+                sessionConfigState: 'queued',
+                sessionConfigStage: 'preflight',
+                sessionConfigRequestedAt: requestedAt,
+                sessionConfigUpdatedAt: requestedAt,
+                sessionConfigError: undefined,
+                sessionConfigErrorKind: undefined,
+            }).catch(() => {});
 
-            if (stoppedOldRunner) {
-                const disconnectDeadline = Date.now() + 8_000;
-                while (Date.now() < disconnectDeadline) {
+            const runRefreshLifecycle = async () => {
+                try {
+                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                        lifecycleState: 'running',
+                        archivedBy: undefined,
+                        sessionConfigState: 'refreshing',
+                        sessionConfigStage: undefined,
+                        sessionConfigUpdatedAt: Date.now(),
+                    }).catch(() => {});
+
+                    // Gracefully stop the active shared runner if it is currently connected.
+                    let stoppedOldRunner = false;
                     try {
-                        await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
-                        await new Promise((r) => setTimeout(r, 250));
+                        const oldTarget = await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
+                        if (prepared.dataEncryptionKey) {
+                            const killParams = await db.$transaction(tx => lmcAuth.withResourceKey(
+                                tx,
+                                { accountId: prepared.runAccountId, ownerKey: prepared.dataEncryptionKey!, keyMode: 'sealed' },
+                                key => encryptResourceJson(key, {}),
+                            ));
+                            await oldTarget.timeout(4_000).emitWithAck('rpc-request', { method: `${sessionId}:killSession`, params: killParams }).catch(() => {});
+                            stoppedOldRunner = true;
+                        }
                     } catch {
-                        break;
+                        // Runner was already offline or stopped.
                     }
-                }
-                // Brief settle window for the daemon to reap the exited child process and release conversation DB locks.
-                await new Promise((r) => setTimeout(r, 600));
-            }
 
-            await dispatchSharedDeviceRun(sessionId, { refresh: true });
-            return { status: 'applied', type: 'success', sessionId };
+                    if (stoppedOldRunner) {
+                        const disconnectDeadline = Date.now() + 8_000;
+                        while (Date.now() < disconnectDeadline) {
+                            try {
+                                await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
+                                await new Promise((r) => setTimeout(r, 250));
+                            } catch {
+                                break;
+                            }
+                        }
+                        // Brief settle window for the daemon to reap the exited child process and release conversation DB locks.
+                        await new Promise((r) => setTimeout(r, 600));
+                    }
+
+                    // Immediately clear any transient `lifecycleState: 'archived'` written by the
+                    // exiting runner and advance the banner to step 4 (verifying).
+                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                        lifecycleState: 'running',
+                        archivedBy: undefined,
+                        sessionConfigState: 'verifying',
+                        sessionConfigStage: undefined,
+                        sessionConfigUpdatedAt: Date.now(),
+                    }).catch(() => {});
+
+                    await dispatchSharedDeviceRun(sessionId, { refresh: true });
+
+                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                        lifecycleState: 'running',
+                        archivedBy: undefined,
+                        sessionConfigState: 'applied',
+                        sessionConfigStage: undefined,
+                        sessionConfigError: undefined,
+                        sessionConfigErrorKind: undefined,
+                        sessionConfigUpdatedAt: Date.now(),
+                    }).catch(() => {});
+                } catch (error) {
+                    const errMsg = error instanceof AccessError
+                        ? error.message
+                        : (error instanceof Error && error.message ? error.message.slice(0, 300) : '刷新会话失败，请稍后重试');
+                    await db.lmcDeviceRun.updateMany({
+                        where: { sessionId, launchId, state: { in: ['pending', 'claimed'] } },
+                        data: { state: 'inactive' },
+                    }).catch(() => {});
+                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                        lifecycleState: 'running',
+                        archivedBy: undefined,
+                        sessionConfigState: 'error',
+                        sessionConfigStage: undefined,
+                        sessionConfigError: errMsg,
+                        sessionConfigErrorKind: 'relaunch',
+                        sessionConfigUpdatedAt: Date.now(),
+                    }).catch(() => {});
+                }
+            };
+
+            void runRefreshLifecycle();
+            return { status: 'queued', type: 'success', sessionId };
         });
         // Server-mediated Fork (and Side Chat) for members' own sessions running on shared devices:
         // verifies ownership & machine/engine authorization, invokes the host daemon's native

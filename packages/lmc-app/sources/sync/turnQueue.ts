@@ -1,5 +1,6 @@
 import { apiSocket } from './apiSocket';
 import type { Metadata } from './storageTypes';
+import { isVersionSupported } from '@/utils/versionUtils';
 
 /**
  * What the composer asks the engine to do with a message sent while it is
@@ -76,7 +77,23 @@ export async function sessionSteerQueued(sessionId: string, key: string): Promis
     return apiSocket.sessionRPC<{ steered: boolean; reason?: string }, { key: string }>(sessionId, 'steer', { key });
 }
 
-const QUEUE_EDIT_RPC_TIMEOUT_MS = 8_000;
+export const MIN_QUEUE_EDIT_AGENT_VERSION = '1.2.235';
+
+/**
+ * Online queued-message edit (`queue-hold` / `queue-edit` / `queue-release`)
+ * was introduced in Agent 1.2.235. Checking `metadata.version` up front avoids
+ * spinning for the server's 15s reconnect grace window on older long-lived sessions.
+ */
+export function sessionSupportsQueueEdit(metadata?: Metadata | null): boolean {
+    if (!metadata) return true;
+    const ver = typeof metadata.version === 'string' ? metadata.version.trim() : '';
+    if (!ver) return true;
+    return isVersionSupported(ver, MIN_QUEUE_EDIT_AGENT_VERSION);
+}
+
+// Keep above the server's 15s `RPC_RECONNECT_GRACE_MS` so genuine missing-method
+// responses (`RPC method not available`) surface clearly instead of timing out first.
+const QUEUE_EDIT_RPC_TIMEOUT_MS = 18_000;
 
 async function withQueueEditTimeout<T>(promise: Promise<T>): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | null = null;

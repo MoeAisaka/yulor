@@ -95,15 +95,16 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
             </View>
         );
     }
-    return <RefreshCard key={`${sessionId}:${meta.sessionConfigRequestedAt ?? ''}`} sessionId={sessionId} steps={steps} frame={frame} engine={meta.flavor === 'claude' || meta.flavor === 'codex' ? ENGINE_NAMES[meta.flavor] : (meta.flavor ?? '')} host={meta.host ?? null} onDismiss={dismissFailure} />;
+    return <RefreshCard key={`${sessionId}:${meta.sessionConfigRequestedAt ?? ''}`} sessionId={sessionId} steps={steps} frame={frame} engine={meta.flavor === 'claude' || meta.flavor === 'codex' || meta.flavor === 'agy' ? ENGINE_NAMES[meta.flavor] : (meta.flavor ?? '')} host={meta.host ?? null} isSharedDevice={Boolean(meta.sharedDevice)} onDismiss={dismissFailure} />;
 }
 
-function RefreshCard({ sessionId, steps, frame, engine, host, onDismiss }: {
+function RefreshCard({ sessionId, steps, frame, engine, host, isSharedDevice, onDismiss }: {
     sessionId: string;
     steps: Extract<RefreshSteps, { phase: 'running' | 'failed' }>;
     frame: object;
     engine: string;
     host: string | null;
+    isSharedDevice?: boolean;
     onDismiss: () => void;
 }) {
     const { theme } = useUnistyles();
@@ -204,7 +205,7 @@ function RefreshCard({ sessionId, steps, frame, engine, host, onDismiss }: {
                             tone={step.tone}
                             title={stepTitle(step, engine)}
                             detail={error ?? (notLoggedIn ? t('lmc.engineSwitch.stepPreflightNotLoggedIn', { engine }) : describeDetail(step))}
-                            command={notLoggedIn ? { text: loginCommand, host } : null}
+                            command={notLoggedIn && !isSharedDevice ? { text: loginCommand, host } : null}
                         />
                     );
                 })}

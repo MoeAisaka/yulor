@@ -448,7 +448,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                     />
                 </ItemGroup>
 
-                {!isShared && !session.metadata?.sharedDevice && (
+                {!isShared && (
                     <ItemGroup title={t('lmc.mail.section')} footer={t('lmc.mail.footer')}>
                         <Item
                             title={t('lmc.mail.accept')}
@@ -605,7 +605,8 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                                 if (rigIdentity) return rigIdentity.providerName;
                                 const flavor = session.metadata.flavor || 'claude';
                                 if (flavor === 'claude') return 'Claude';
-                                if (flavor === 'gpt' || flavor === 'openai') return 'Codex';
+                                if (flavor === 'gpt' || flavor === 'openai' || flavor === 'codex') return 'Codex';
+                                if (flavor === 'agy' || flavor === 'antigravity') return 'Antigravity';
                                 if (flavor === 'gemini') return 'Gemini';
                                 if (flavor === 'openclaw') return 'OpenClaw';
                                 return flavor;

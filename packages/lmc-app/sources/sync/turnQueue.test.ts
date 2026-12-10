@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('./apiSocket', () => ({ apiSocket: { sessionRPC: vi.fn() } }));
 
 import { apiSocket } from './apiSocket';
-import { queueSteerState, sessionDequeue, sessionSetQueueMode, sessionSteerQueued, sessionSupportsTurnQueue, steerFailureKey } from './turnQueue';
+import { queueSteerState, sessionDequeue, sessionSetQueueMode, sessionSteerQueued, sessionSupportsQueueEdit, sessionSupportsTurnQueue, steerFailureKey } from './turnQueue';
 
 describe('queueSteerState', () => {
     it('preserves legacy Codex support while keeping older Claude runners disabled', () => {
@@ -41,6 +41,16 @@ describe('sessionSupportsTurnQueue', () => {
         expect(sessionSupportsTurnQueue({ sessionCapabilities: { turnQueue: true } } as any)).toBe(true);
         expect(sessionSupportsTurnQueue({ sessionCapabilities: { refresh: true } } as any)).toBe(false);
         expect(sessionSupportsTurnQueue(null)).toBe(false);
+    });
+});
+
+describe('sessionSupportsQueueEdit', () => {
+    it('flags pre-1.2.235 sessions immediately without waiting for RPC timeout', () => {
+        expect(sessionSupportsQueueEdit({ version: '1.2.214' } as any)).toBe(false);
+        expect(sessionSupportsQueueEdit({ version: '1.2.234' } as any)).toBe(false);
+        expect(sessionSupportsQueueEdit({ version: '1.2.235' } as any)).toBe(true);
+        expect(sessionSupportsQueueEdit({ version: '1.2.239' } as any)).toBe(true);
+        expect(sessionSupportsQueueEdit({} as any)).toBe(true);
     });
 });
 

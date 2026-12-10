@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.71 — 加固消息 HTML 图片渲染边界：用户气泡禁解析原始 <img>、禁用 SVG Data URI 与补齐 no-referrer",
+  "latestTitle": "Yulor 2.2.72 — 成员视角会话刷新对齐 4 步进度窗与零归档闪烁、修复新建 Antigravity 首条消息偶发静默丢失（Agent 1.2.239）及多项前端体验对齐",
   "entries": [
+    {
+      "title": "Yulor 2.2.72 — 成员视角会话刷新对齐 4 步进度窗与零归档闪烁、修复新建 Antigravity 首条消息偶发静默丢失（Agent 1.2.239）及多项前端体验对齐",
+      "summary": "2026-12-10 · 修复新建 Antigravity 会话首条消息在启动阶段偶发触发 `agentMail` 初始化顺序错误导致静默丢失的 P0 问题（Agent `1.2.239`）；将成员视角共享设备会话刷新完全对齐主账号的 4 步实时进度卡片并彻底消除「先归档后激活」闪烁；同步对齐成员绑机后离线共享会话防误归档、成员会话详情页跨会话消息开关、旧版会话排队编辑 0 秒直出升级提示与 Antigravity 名称统一。",
+      "markdown": "- **修复新建 Antigravity 会话首条消息静默丢失（`runAgy.ts` + `apiSession.ts` + `runCodex.ts`，Agent `1.2.239`）**：\n  - 修复 `runAgy.ts` 在 `const agentMail = startAgentMail(...)` 声明前注册 `session.onUserMessage` 的时序死区（TDZ）缺陷——此前若新会话首条消息在隔离浏览器启动期间先到达并在注册时同步回放，会触发 `ReferenceError` 导致首条消息被静默吞掉；\n  - 同步加固 `apiSession.ts` 的消息分发异常捕获、结构化告警日志与用户可见失败回执，并在 `runCodex.ts` 前置声明 `thinking` 消除潜在同类隐患。\n- **成员视角会话刷新对齐 4 步进度窗，彻底消除「先归档后激活」闪烁（`deviceRuns.ts` + `sessionArchive.ts` + `sessionConfiguration.ts` + `SessionRefreshBanner.tsx`）**：\n  - `POST /v1/lmc/runtime/:id/refresh` 改为实时写入并广播与主账号完全一致的 `sessionConfigState` 状态机（`queued/preflight` → `refreshing` → `verifying` → `applied`/`error`），立即返回并由顶部 4 步进度窗接管展示，不再卡住干等或弹出割裂状态；\n  - 前端归档判定在刷新期间（`isRefreshPending`）严格禁止将过渡态会话划入「已归档」，重启过程中不再出现侧栏先掉入归档又跳回活跃、底部闪现「会话已离线」的割裂感，同时为共享设备成员隐藏不适用其权限的宿主机 CLI 登录命令提示。\n- **其余成员与前端体验一致性补齐（`sessionArchive.ts` + `turnQueue.ts` + `SessionView.tsx` + `info.tsx`）**：\n  - 修复成员绑定自有电脑后，因 `listArchiveRule` 仅比对自有设备列表导致离线共享设备会话被误判归档的问题；\n  - 旧版 Agent（`< 1.2.235`）会话点击排队消息「编辑」改为 0 秒直出升级提示（不再白转 8 秒报 `The computer did not respond`），并将兜底 RPC 超时调至 `18s` 覆盖服务端 15s 重连宽限窗；\n  - 为成员自有共享设备会话开放详情页「接收跨会话消息（Agent Mail）」开关，并统一将刷新步骤窗与详情页中的 `agy` 显示为 `Antigravity`。"
+    },
     {
       "title": "Yulor 2.2.71 — 加固消息 HTML 图片渲染边界：用户气泡禁解析原始 <img>、禁用 SVG Data URI 与补齐 no-referrer",
       "summary": "2026-12-10 · 进一步收紧消息气泡与图片预览的安全纵深：用户发送的纯文本气泡不再解析原始 HTML `<img>` 标签（粘贴代码片段保持纯文本显示，不自动触发外链图片请求），图片源解析显式拦截 `data:image/svg+xml` 与无协议头 `//...` 链接，同时为 Web 端消息图片与全屏预览统一补齐 `referrerPolicy=\"no-referrer\"`，并顺手修复引号内自动识别 URL 多吃尾部双引号的问题。",

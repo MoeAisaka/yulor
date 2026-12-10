@@ -17,6 +17,10 @@ describe('explicit session archiving', () => {
     it.each([true, false])('honours an explicit archive even when active=%s', (active) => {
         expect(isSessionArchived({ active, metadata: { lifecycleState: 'archived' } as any })).toBe(true);
     });
+
+    it.each(['queued', 'refreshing', 'verifying'] as const)('never flashes archived while sessionConfigState=%s during refresh handoff', (sessionConfigState) => {
+        expect(isSessionArchived({ active: false, metadata: { lifecycleState: 'archived', sessionConfigState } as any })).toBe(false);
+    });
 });
 
 describe('removed-device archive exception', () => {
@@ -31,10 +35,11 @@ describe('removed-device archive exception', () => {
         expect(listArchiveRule([{ id: 'other' }])({ ...session, active: true })).toBe(false);
     });
 
-    it('preserves unknown-device and Rig sessions, and explicit manual archives', () => {
+    it('preserves unknown-device, shared-device, and Rig sessions, and explicit manual archives', () => {
         const rule = listArchiveRule([{ id: 'other' }]);
         expect(rule({ active: false, metadata: null })).toBe(false);
         expect(rule({ active: false, metadata: { client: { id: 'rig' }, machineId: 'rig-host' } as any })).toBe(false);
+        expect(rule({ active: false, metadata: { sharedDevice: true, machineId: 'company-host', lifecycleState: 'running' } as any })).toBe(false);
         expect(listArchiveRule([])({ active: true, metadata: { lifecycleState: 'archived' } as any })).toBe(true);
     });
 });
