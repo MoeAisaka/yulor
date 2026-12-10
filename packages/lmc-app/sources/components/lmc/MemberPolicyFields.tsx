@@ -281,7 +281,7 @@ export function MemberPolicyFields({
     }), [allowedModelsByEngine, modelEffortLevelsByEngine]);
 
     return (
-        <View style={{ gap: 14 }}>
+        <View style={{ gap: 14, width: '100%', minWidth: 0 }}>
             {/* Prompt Compliance Guardrails */}
             <View style={{ gap: 8 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
@@ -345,7 +345,7 @@ export function MemberPolicyFields({
                     <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                         {t('lmc.sharing.allowedEffortsLabel')}
                     </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, width: '100%', minWidth: 0 }}>
                         <Pressable
                             testID={tid('effort-all')}
                             accessibilityRole="button"
@@ -396,7 +396,7 @@ export function MemberPolicyFields({
                     <Text style={{ fontSize: 11.2, lineHeight: 16, color: theme.colors.textSecondary }}>
                         {t('lmc.sharing.perModelEffortHint')}
                     </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, width: '100%', minWidth: 0 }}>
                         <Pressable
                             testID={tid(`model-all-${activeModelEngine}`)}
                             accessibilityRole="button"
@@ -427,7 +427,7 @@ export function MemberPolicyFields({
                         )}
                     </View>
 
-                    <View style={{ gap: 6 }}>
+                    <View style={{ gap: 6, width: '100%', minWidth: 0 }}>
                         {activeModels.map((model) => {
                             const selected = selectedModelsForActive.includes(model.key);
                             const excludedByAllowlist = selectedModelsForActive.length > 0 && !selected;
@@ -440,6 +440,10 @@ export function MemberPolicyFields({
                                 <View
                                     key={model.key}
                                     style={{
+                                        width: '100%',
+                                        minWidth: 0,
+                                        maxWidth: '100%',
+                                        overflow: 'hidden',
                                         borderRadius: 10,
                                         borderWidth: 1,
                                         borderColor: (selected || hasEffortOverride) ? tokens.tones.accent.border : tokens.border,
@@ -450,14 +454,14 @@ export function MemberPolicyFields({
                                         opacity: excludedByAllowlist ? 0.58 : 1,
                                     }}
                                 >
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, width: '100%', minWidth: 0 }}>
                                         <Pressable
                                             testID={tid(`model-${activeModelEngine}-${model.key}`)}
                                             accessibilityRole="checkbox"
                                             accessibilityState={{ checked: selected }}
                                             disabled={disabled}
                                             onPress={() => toggleModel(activeModelEngine, model.key)}
-                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}
+                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0, maxWidth: '100%' }}
                                         >
                                             <Ionicons
                                                 name={selected ? 'checkmark-circle' : 'ellipse-outline'}
@@ -469,6 +473,7 @@ export function MemberPolicyFields({
                                                 style={{
                                                     fontSize: 12,
                                                     lineHeight: 17,
+                                                    flexShrink: 1,
                                                     fontWeight: (selected || hasEffortOverride) ? '600' : '500',
                                                     color: (selected || hasEffortOverride) ? theme.colors.text : theme.colors.textSecondary,
                                                 }}
@@ -476,7 +481,7 @@ export function MemberPolicyFields({
                                                 {model.name}
                                             </Text>
                                         </Pressable>
-                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, minWidth: 0, maxWidth: '100%', flexShrink: 1 }}>
                                             <Pressable
                                                 testID={tid(`model-effort-default-${activeModelEngine}-${model.key}`)}
                                                 accessibilityRole="button"

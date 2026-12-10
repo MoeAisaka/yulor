@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.73 — Fix Companion Security Policy Resetting to Default on Reopen & Polish Save State Feedback",
+  "latestTitle": "Yulor 2.2.74 — Fix Mobile Overflow on Multi-Effort Model Cards in Member Permissions",
   "entries": [
+    {
+      "title": "Yulor 2.2.74 — Fix Mobile Overflow on Multi-Effort Model Cards in Member Permissions",
+      "summary": "2026-12-10 · Fixed per-model thinking effort cards with 6 chips (such as the `Orchestrator` series) stretching past the card border on narrow mobile screens in Settings -> Account -> Members & Permissions due to missing `maxWidth: '100%'` and `minWidth: 0` constraints on the nested flex row.",
+      "markdown": "- **Fix Mobile Horizontal Overflow on Per-Model Effort Cards (`MemberPolicyFields.tsx`)**: Added `width: '100%'`, `minWidth: 0`, `maxWidth: '100%'`, and `flexShrink: 1` containment to per-model policy cards and their nested effort chip containers so trailing chips (`max`) wrap cleanly inside the card on mobile screens while preserving side-by-side layout on wide viewports."
+    },
     {
       "title": "Yulor 2.2.73 — Fix Companion Security Policy Resetting to Default on Reopen & Polish Save State Feedback",
       "summary": "2026-12-10 · Fixed `portableSsh` on the server dropping `companion.policy`, `policyLocked`, and `auditLogPath` during profile normalization, which caused member Companion security settings to revert visually to defaults whenever reopened; added live PC policy hydration on panel open plus explicit Unsaved / Saved state badges and button state feedback.",
