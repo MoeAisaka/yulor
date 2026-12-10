@@ -71,17 +71,22 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
     const [selection, setSelection] = React.useState<SelectionSnapshot | null>(null);
     const [barState, setBarState] = React.useState<'entering' | 'open' | 'closing'>('entering');
     const [canReposition, setCanReposition] = React.useState(false);
+    const [inlineCommentOpen, setInlineCommentOpen] = React.useState(false);
+    const [inlineCommentText, setInlineCommentText] = React.useState('');
     const [imageJob, setImageJob] = React.useState<ImageExportJob | null>(null);
     const imageBusyRef = React.useRef(false);
     const imageNodeRef = React.useRef<HTMLDivElement>(null);
     const barRef = React.useRef<HTMLDivElement>(null);
+    const inlineInputRef = React.useRef<HTMLInputElement>(null);
     const lastPointerTypeRef = React.useRef<string>('mouse');
     const selectionRef = React.useRef<SelectionSnapshot | null>(null);
+    const inlineCommentOpenRef = React.useRef(false);
     const barStateRef = React.useRef<'entering' | 'open' | 'closing'>('entering');
     const exitTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const enterRafRef = React.useRef<number | null>(null);
 
     selectionRef.current = selection;
+    inlineCommentOpenRef.current = inlineCommentOpen;
     barStateRef.current = barState;
 
     const cancelAnimationTimers = React.useCallback(() => {
@@ -97,6 +102,8 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
 
     const dismissBar = React.useCallback((instant = false) => {
         if (!selectionRef.current) return;
+        setInlineCommentOpen(false);
+        setInlineCommentText('');
         if (enterRafRef.current !== null) {
             cancelAnimationFrame(enterRafRef.current);
             enterRafRef.current = null;
@@ -175,6 +182,7 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
         };
 
         const readSelection = () => {
+            if (inlineCommentOpenRef.current) return;
             const sel = window.getSelection();
             if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
                 dismissBar();
@@ -269,23 +277,39 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
 
         const onPointerDown = (e: PointerEvent) => {
             lastPointerTypeRef.current = e.pointerType || 'mouse';
+            if (inlineCommentOpenRef.current) {
+                if (!isInsideBar(e.target)) {
+                    dismissBar();
+                }
+                return;
+            }
             scheduler.onPointerDown(e.pointerType || 'mouse', isInsideBar(e.target), e.button);
         };
         const onPointerUp = (e: PointerEvent) => {
             lastPointerTypeRef.current = e.pointerType || 'mouse';
+            if (inlineCommentOpenRef.current) return;
             scheduler.onPointerUp(e.pointerType || 'mouse', isInsideBar(e.target));
         };
         const onPointerCancel = () => {
+            if (inlineCommentOpenRef.current) return;
             scheduler.onPointerCancel();
         };
         const onSelectionChange = () => {
+            if (inlineCommentOpenRef.current) return;
             scheduler.onSelectionChange();
         };
         const onScroll = () => {
+            if (inlineCommentOpenRef.current) return;
             scheduler.onScroll();
         };
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') scheduler.onEscape();
+            if (e.key === 'Escape') {
+                if (inlineCommentOpenRef.current) {
+                    dismissBar();
+                    return;
+                }
+                scheduler.onEscape();
+            }
         };
         const onWindowBlur = () => {
             scheduler.onPointerCancel();
@@ -386,11 +410,28 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
 
     const onQuoteReply = () => {
         if (!selection) return;
-        const quoted = formatQuotedReply(selection.plainText);
-        if (quoted) {
-            useWorkspaceBus.getState().insertIntoComposer(props.sessionId, quoted);
+        setInlineCommentOpen(true);
+        setInlineCommentText('');
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                inlineInputRef.current?.focus();
+            });
+        } else {
+            inlineInputRef.current?.focus();
         }
+    };
+
+    const submitInlineQuote = () => {
+        if (!selection) return;
+        const comment = inlineCommentText.trim();
+        const added = useWorkspaceBus.getState().addComposerQuote(props.sessionId, {
+            quote: selection.plainText,
+            ...(comment ? { comment } : {}),
+        });
         clearDomSelection();
+        if (added && !comment) {
+            useWorkspaceBus.getState().requestFocusComposer(props.sessionId);
+        }
     };
 
     const onSideAsk = () => {
@@ -433,21 +474,25 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                     data-lmc-quote-bar="true"
                     data-state={barState}
                     data-reposition={canReposition ? 'true' : 'false'}
-                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => {
+                        if (!inlineCommentOpen) e.preventDefault();
+                    }}
                     style={{
                         position: 'fixed',
-                        left: selection.left,
+                        left: inlineCommentOpen && typeof window !== 'undefined'
+                            ? Math.max(10, Math.min(selection.left, window.innerWidth - Math.min(360, window.innerWidth - 20) - 10))
+                            : selection.left,
                         top: selection.top,
                         zIndex: 4500,
                         display: 'inline-flex',
                         alignItems: 'center',
                         flexWrap: 'nowrap',
-                        overflowX: 'auto',
+                        overflowX: inlineCommentOpen ? 'visible' : 'auto',
                         scrollbarWidth: 'none',
                         maxWidth: 'calc(100vw - 20px)',
-                        gap: 2,
-                        padding: 3,
-                        borderRadius: 12,
+                        gap: inlineCommentOpen ? 6 : 2,
+                        padding: inlineCommentOpen ? '5px 6px 5px 14px' : 3,
+                        borderRadius: inlineCommentOpen ? 999 : 12,
                         backgroundColor: theme.colors.surface,
                         border: `1px solid ${colors.border}`,
                         boxShadow: theme.dark
@@ -455,56 +500,117 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                             : '0 8px 24px rgba(15, 23, 42, 0.14)',
                     }}
                 >
-                    <button
-                        type="button"
-                        data-testid="selection-copy-button"
-                        onClick={onCopyPlain}
-                        style={btnStyle}
-                    >
-                        <Ionicons name="copy-outline" size={14} color={theme.colors.text} />
-                        <span>{t('lmc.workspace.selectionCopy')}</span>
-                    </button>
-                    <button
-                        type="button"
-                        data-testid="selection-copy-richtext-button"
-                        onClick={onCopyRichText}
-                        style={btnStyle}
-                    >
-                        <Ionicons name="document-text-outline" size={14} color={theme.colors.text} />
-                        <span>{t('lmc.workspace.selectionCopyRichText')}</span>
-                    </button>
-                    <button
-                        type="button"
-                        data-testid="selection-copy-image-button"
-                        onClick={onCopyAsImage}
-                        disabled={Boolean(imageJob)}
-                        style={{ ...btnStyle, opacity: imageJob ? 0.55 : 1 }}
-                    >
-                        <Ionicons name="image-outline" size={14} color={theme.colors.text} />
-                        <span>{t('lmc.workspace.selectionCopyImage')}</span>
-                    </button>
-                    {selection.isAgentMessage && (
+                    {inlineCommentOpen ? (
                         <>
-                            <div style={sepStyle} />
+                            <input
+                                ref={inlineInputRef}
+                                type="text"
+                                data-testid="quote-inline-input"
+                                value={inlineCommentText}
+                                onChange={(e) => setInlineCommentText(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                        e.preventDefault();
+                                        submitInlineQuote();
+                                    } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        dismissBar();
+                                    }
+                                }}
+                                placeholder={t('lmc.workspace.quoteInlinePlaceholder')}
+                                style={{
+                                    width: Math.min(300, Math.max(180, (typeof window !== 'undefined' ? window.innerWidth : 360) - 96)),
+                                    border: 'none',
+                                    outline: 'none',
+                                    background: 'transparent',
+                                    color: theme.colors.text,
+                                    fontSize: 13.5,
+                                    lineHeight: '20px',
+                                    padding: '2px 0',
+                                    fontFamily: 'inherit',
+                                }}
+                            />
                             <button
                                 type="button"
-                                data-testid="quote-reply-button"
-                                onClick={onQuoteReply}
+                                data-testid="quote-inline-submit"
+                                aria-label={t('lmc.workspace.quoteSubmit')}
+                                title={t('lmc.workspace.quoteSubmit')}
+                                onClick={submitInlineQuote}
+                                style={{
+                                    width: 28,
+                                    height: 28,
+                                    borderRadius: 999,
+                                    border: 'none',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    backgroundColor: theme.dark ? '#F8FAFC' : '#18181B',
+                                    color: theme.dark ? '#111827' : '#FFFFFF',
+                                    cursor: 'pointer',
+                                    flexShrink: 0,
+                                }}
+                            >
+                                <Ionicons
+                                    name="arrow-up"
+                                    size={15}
+                                    color={theme.dark ? '#111827' : '#FFFFFF'}
+                                />
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <button
+                                type="button"
+                                data-testid="selection-copy-button"
+                                onClick={onCopyPlain}
                                 style={btnStyle}
                             >
-                                <Ionicons name="chatbubble-ellipses-outline" size={14} color={colors.brandInk} />
-                                <span>{t('lmc.workspace.quoteReply')}</span>
+                                <Ionicons name="copy-outline" size={14} color={theme.colors.text} />
+                                <span>{t('lmc.workspace.selectionCopy')}</span>
                             </button>
-                            {props.allowSideAsk && (
-                                <button
-                                    type="button"
-                                    data-testid="quote-side-ask-button"
-                                    onClick={onSideAsk}
-                                    style={btnStyle}
-                                >
-                                    <Ionicons name="git-branch-outline" size={14} color={theme.colors.textSecondary} />
-                                    <span>{t('lmc.workspace.quoteSideAsk')}</span>
-                                </button>
+                            <button
+                                type="button"
+                                data-testid="selection-copy-richtext-button"
+                                onClick={onCopyRichText}
+                                style={btnStyle}
+                            >
+                                <Ionicons name="document-text-outline" size={14} color={theme.colors.text} />
+                                <span>{t('lmc.workspace.selectionCopyRichText')}</span>
+                            </button>
+                            <button
+                                type="button"
+                                data-testid="selection-copy-image-button"
+                                onClick={onCopyAsImage}
+                                disabled={Boolean(imageJob)}
+                                style={{ ...btnStyle, opacity: imageJob ? 0.55 : 1 }}
+                            >
+                                <Ionicons name="image-outline" size={14} color={theme.colors.text} />
+                                <span>{t('lmc.workspace.selectionCopyImage')}</span>
+                            </button>
+                            {selection.isAgentMessage && (
+                                <>
+                                    <div style={sepStyle} />
+                                    <button
+                                        type="button"
+                                        data-testid="quote-reply-button"
+                                        onClick={onQuoteReply}
+                                        style={btnStyle}
+                                    >
+                                        <Ionicons name="chatbubble-ellipses-outline" size={14} color={colors.brandInk} />
+                                        <span>{t('lmc.workspace.quoteReply')}</span>
+                                    </button>
+                                    {props.allowSideAsk && (
+                                        <button
+                                            type="button"
+                                            data-testid="quote-side-ask-button"
+                                            onClick={onSideAsk}
+                                            style={btnStyle}
+                                        >
+                                            <Ionicons name="git-branch-outline" size={14} color={theme.colors.textSecondary} />
+                                            <span>{t('lmc.workspace.quoteSideAsk')}</span>
+                                        </button>
+                                    )}
+                                </>
                             )}
                         </>
                     )}

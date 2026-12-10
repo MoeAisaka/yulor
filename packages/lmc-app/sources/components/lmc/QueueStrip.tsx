@@ -229,14 +229,20 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                         <MessageCopyButton text={item.copyText} compact />
                         {canEdit && (
                             <Pressable
+                                testID={`queue-edit-button-${item.key}`}
+                                interaction="control"
                                 accessibilityRole="button"
                                 accessibilityLabel={t('lmc.queue.edit')}
                                 disabled={item.awaitingAgent || Boolean(busyKey)}
                                 onPress={() => void startEdit(item)}
                                 hitSlop={4}
-                                style={(p) => [styles.action, { opacity: item.awaitingAgent || Boolean(busyKey) ? 0.38 : p.pressed ? 0.6 : 1 }]}
+                                {...(Platform.OS === 'web' ? ({ title: t('lmc.queue.edit') } as any) : {})}
+                                style={(p) => [
+                                    styles.iconAction,
+                                    { opacity: item.awaitingAgent || Boolean(busyKey) ? 0.38 : p.pressed ? 0.5 : 1 },
+                                ]}
                             >
-                                <Text style={styles.actionText}>{t('lmc.queue.edit')}</Text>
+                                <Ionicons name="create-outline" size={15} color={theme.colors.textSecondary} />
                             </Pressable>
                         )}
                         <Pressable
@@ -320,6 +326,14 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: 4,
         borderRadius: 999,
         backgroundColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#F0F0F0',
+    },
+    iconAction: {
+        width: 26,
+        height: 26,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
     },
     actionText: {
         fontSize: 12,

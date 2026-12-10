@@ -41,6 +41,8 @@ import { hackMode, hackModes } from '@/sync/modeHacks';
 import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils/permissionModeLabels';
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
+import { AgentInputQuoteStrip } from '@/components/lmc/AgentInputQuoteStrip';
+import type { ComposerQuoteAnnotation } from '@/utils/lmc/quoteReply';
 import {
     resolveStopButtonRed,
     StopSquareGlyph,
@@ -188,6 +190,11 @@ interface AgentInputProps {
     agentWorking?: boolean;
     onRemoveImage?: (id: string) => void;
     onAddImages?: (images: AttachmentPreview[]) => void;
+    /** Structured Codex-style quote/annotation chips attached above the textarea. */
+    quotes?: readonly ComposerQuoteAnnotation[];
+    onUpdateQuoteComment?: (quoteId: string, comment: string) => void;
+    onRemoveQuote?: (quoteId: string) => void;
+    onClearQuotes?: () => void;
     /**
      * Prompts waiting for the engine — the strip above the composer (Figma
      * D16). Sending while the agent works only queues; what to do with a
@@ -1120,7 +1127,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // The picker includes images and documents. Either is a complete draft:
     // sending an attachment must not require a filler caption.
     const hasAttachments = (props.selectedImages?.length ?? 0) > 0;
-    const hasComposerContent = hasText || hasAttachments;
+    const hasQuotes = (props.quotes?.length ?? 0) > 0;
+    const hasStructuredExtras = hasAttachments || hasQuotes;
+    const hasComposerContent = hasText || hasStructuredExtras;
     const desktopPrimarySendActive = hasComposerContent || props.isSending || (props.onMicPress && !props.isMicActive);
     const desktopSendIconColor = desktopPrimarySendActive ? sendActiveIconColor : sendInactiveIconColor;
 
@@ -1498,13 +1507,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hapticsLight();
         // Live read avoids stalling behind the transitioned `hasText`.
         const liveHasText = (inputRef.current?.getText() ?? '').trim().length > 0;
-        if (liveHasText || hasAttachments) {
+        if (liveHasText || hasStructuredExtras) {
             setStopRequested(false);
             props.onSend();
         } else if (!compactMobileComposer) {
             props.onMicPress?.();
         }
-    }, [compactMobileComposer, handleBlockedSendAttempt, hasAttachments, isSendBlocked, props.isSendDisabled, props.isSending, props.onMicPress, props.onSend]);
+    }, [compactMobileComposer, handleBlockedSendAttempt, hasStructuredExtras, isSendBlocked, props.isSendDisabled, props.isSending, props.onMicPress, props.onSend]);
 
     const handleMicrophonePress = React.useCallback(() => {
         if (!props.onMicPress || props.isSendDisabled) return;
@@ -1517,7 +1526,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // lags a fast type-then-tap. Without the live read that tap would abort the
     // agent or open dictation instead of sending what was just typed.
     const handleMobilePrimaryPress = React.useCallback(() => {
-        const liveHasContent = (inputRef.current?.getText() ?? '').trim().length > 0 || hasAttachments;
+        const liveHasContent = (inputRef.current?.getText() ?? '').trim().length > 0 || hasStructuredExtras;
         if (!liveHasContent && shouldShowStopButton) {
             handleAbortPress();
             return;
@@ -1531,7 +1540,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         handleAbortPress,
         handleMicrophonePress,
         handleSendPress,
-        hasAttachments,
+        hasStructuredExtras,
         shouldShowStopButton,
         shouldShowVoiceButton,
     ]);
@@ -1735,7 +1744,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 // Read live text from the textarea — `hasText` is debounced via
                 // startTransition and would lag behind a quick type-then-Enter.
                 const liveText = inputRef.current?.getText() ?? '';
-                if (liveText.trim() || hasAttachments) {
+                if (liveText.trim() || hasStructuredExtras) {
                     if (isSendBlocked) {
                         handleBlockedSendAttempt();
                     } else if (!props.isSendDisabled && !props.isSending) {
@@ -1756,7 +1765,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
         }
         return false; // Key was not handled
-    }, [suggestions, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasAttachments]);
+    }, [suggestions, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
 
     const desktopActionControls = (
         <View style={styles.actionButtonsContainer}>
@@ -2137,6 +2146,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 } as any),
                             ]}
                         >
+                    {/* Codex-style compact quote / annotation strip */}
+                    <AgentInputQuoteStrip
+                        quotes={props.quotes}
+                        onUpdateComment={props.onUpdateQuoteComment}
+                        onRemoveQuote={props.onRemoveQuote}
+                        onClearAll={props.onClearQuotes}
+                    />
                     {/* Attachment preview strip */}
                     <AgentInputAttachmentStrip
                         sessionId={props.sessionId}

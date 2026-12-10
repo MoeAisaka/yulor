@@ -466,6 +466,16 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
     const handleSelectionQuote = React.useCallback((mode: 'quote' | 'explain') => {
         if (!selection) return;
+        if (mode === 'quote') {
+            const ref = buildCodeReference(filePath, selection.startLine, selection.endLine);
+            useWorkspaceBus.getState().addComposerQuote(sessionId, {
+                quote: selection.text,
+                sourceLabel: ref,
+                language: language ?? undefined,
+            });
+            showToast(t('codeReader.quotedToComposer'));
+            return;
+        }
         const prompt = buildAskAgentPrompt(
             filePath,
             selection.startLine,
@@ -476,10 +486,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             t('codeReader.explainPromptPrefix'),
         );
         useWorkspaceBus.getState().insertIntoComposer(sessionId, prompt);
-        showToast(mode === 'explain' ? t('codeReader.sentToComposerExplain') : t('codeReader.quotedToComposer'));
-        if (mode === 'explain') {
-            onAfterAskAgent?.();
-        }
+        showToast(t('codeReader.sentToComposerExplain'));
+        onAfterAskAgent?.();
     }, [selection, filePath, language, sessionId, onAfterAskAgent]);
 
     const handleCopySelectionRef = React.useCallback(() => {

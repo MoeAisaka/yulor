@@ -2745,6 +2745,13 @@ export const ru: TranslationStructure = {
         workspace: {
             quoteReply: "Цитировать",
             quoteSideAsk: "Спросить в боковом чате",
+            quoteInlinePlaceholder: "Добавьте заметку или Enter для цитаты…",
+            quoteSubmit: "Добавить цитату",
+            quoteChipCount: ({ count }: { count: number }) => `${count} цит.`,
+            annotationChipCount: ({ count }: { count: number }) => `${count} комм.`,
+            quoteClearAll: "Очистить все цитаты",
+            quoteRemoveOne: "Удалить цитату",
+            quoteNotePlaceholder: "Добавить заметку к цитате…",
             copyAsRichText: "Копировать с форматированием",
             richTextCopied: "Текст с форматированием скопирован",
             selectionCopy: "Копировать",

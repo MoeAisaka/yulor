@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.68 — Collapsible \"Member sessions\" Folder in Admin Sidebar (Collapsed by Default)",
+  "latestTitle": "Yulor 2.2.69 — Compact Icon Edit Button for Queued Prompts & Codex-Style Inline Quote / Annotation Chips",
   "entries": [
+    {
+      "title": "Yulor 2.2.69 — Compact Icon Edit Button for Queued Prompts & Codex-Style Inline Quote / Annotation Chips",
+      "summary": "2026-12-10 · Replaced the text Edit pill on queued prompts with a compact icon button matching Copy; redesigned quote-reply UX inspired by Codex desktop with an inline pill note input above the selection and a compact removable quote/annotation chip at the top of the composer instead of dumping raw `> ...` blockquotes into the textarea.",
+      "markdown": "- **Compact Icon Edit Button on Queued Prompts (`QueueStrip.tsx`)**:\n  - Replaced the text \"Edit\" pill with a `26×26` icon button (`create-outline`) right next to Copy, matching its exact geometry, hover treatment, and tooltip so queued rows stay clean and uncluttered.\n- **Codex-Style Inline Quote & Annotation UI (`QuoteReplyBar.web.tsx`, `AgentInputQuoteStrip.tsx`, `quoteReply.ts`, `workspaceBusStore.ts`, `FileViewPanel.tsx`)**:\n  - Clicking **Quote reply** on selected transcript text morphs the floating bar in-place into a rounded Codex-style inline note input with a circular `↑` submit button (press `Enter` or click `↑` with an optional inline note, or submit empty to attach the quote and focus the main composer), staying locked while typing.\n  - Attached quotes (including code viewer selections) render as a single compact **`N quotes / N annotations ×`** chip at the top of the composer instead of cluttering the main textarea with raw `> ...` lines. Clicking the chip smoothly expands a scrollable preview tray to inspect excerpts, edit per-quote notes, or remove individual items, and sending automatically serializes all attached quotes and notes cleanly (even when the main textarea is empty)."
+    },
     {
       "title": "Yulor 2.2.68 — Collapsible \"Member sessions\" Folder in Admin Sidebar (Collapsed by Default)",
       "summary": "2026-12-10 · Added a top-level collapsible \"Member sessions\" folder in the admin sidebar: collapsed by default with aggregated member count, active session count, and attention badge, smoothly expanding into the existing per-member list on click and auto-expanding during search; regular member sidebars remain unchanged.",

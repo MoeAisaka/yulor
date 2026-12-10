@@ -2553,6 +2553,13 @@ export const en = {
         workspace: {
             quoteReply: 'Quote reply',
             quoteSideAsk: 'Ask in side chat',
+            quoteInlinePlaceholder: 'Add a note, or press Enter to quote…',
+            quoteSubmit: 'Add quote',
+            quoteChipCount: ({ count }: { count: number }) => count === 1 ? '1 quote' : `${count} quotes`,
+            annotationChipCount: ({ count }: { count: number }) => count === 1 ? '1 annotation' : `${count} annotations`,
+            quoteClearAll: 'Clear all quotes',
+            quoteRemoveOne: 'Remove quote',
+            quoteNotePlaceholder: 'Add note for this quote…',
             copyAsRichText: 'Copy as rich text',
             richTextCopied: 'Rich text copied',
             selectionCopy: 'Copy',

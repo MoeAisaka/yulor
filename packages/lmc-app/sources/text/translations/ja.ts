@@ -2745,6 +2745,13 @@ export const ja: TranslationStructure = {
         workspace: {
             quoteReply: "引用して返信",
             quoteSideAsk: "サイドチャットで質問",
+            quoteInlinePlaceholder: "注釈を入力、または Enter で引用…",
+            quoteSubmit: "引用を追加",
+            quoteChipCount: ({ count }: { count: number }) => `${count} 件の引用`,
+            annotationChipCount: ({ count }: { count: number }) => `${count} 件の注釈`,
+            quoteClearAll: "すべての引用をクリア",
+            quoteRemoveOne: "この引用を削除",
+            quoteNotePlaceholder: "この引用へのメモ（任意）…",
             copyAsRichText: "リッチテキストでコピー",
             richTextCopied: "リッチテキストをコピーしました",
             selectionCopy: "コピー",

@@ -138,7 +138,7 @@ import { openSharedTerminalDialog } from '@/components/lmc/SharedTerminalPane';
 import { openRemoteBrowserDialog } from '@/components/lmc/RemoteBrowserPane';
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
-import { mergeInsertedComposerText } from '@/utils/lmc/quoteReply';
+import { composeMessageWithQuotes, mergeInsertedComposerText } from '@/utils/lmc/quoteReply';
 import { resolveVisibleSplitSessionId } from '@/utils/lmc/splitPane';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
 
@@ -1238,6 +1238,7 @@ type ChatComposerHandle = {
     getMessage: () => string;
     clearMessage: () => void;
     insertText: (text: string) => void;
+    focus: () => void;
 };
 
 type ChatComposerProps = Omit<
@@ -1289,6 +1290,9 @@ const ChatComposer = React.memo(function ChatComposer(props: ChatComposerProps) 
             const next = mergeInsertedComposerText(current, text);
             inputHandleRef.current?.setTextAndSelection(next, { start: next.length, end: next.length });
             setMessage(next);
+            inputHandleRef.current?.focus();
+        },
+        focus: () => {
             inputHandleRef.current?.focus();
         },
     }), [clearDraft]);
@@ -1584,12 +1588,29 @@ export function SessionViewLoaded({
     // SessionViewLoaded tree on every keystroke).
     const composerHandleRef = React.useRef<ChatComposerHandle | null>(null);
     const pendingInsert = useWorkspaceBus((state) => state.pendingInsert);
+    const pendingComposerFocus = useWorkspaceBus((state) => state.pendingComposerFocus);
+    const composerQuotes = useWorkspaceBus((state) => state.quotesBySessionId[sessionId]);
+    const handleUpdateQuoteComment = React.useCallback((quoteId: string, comment: string) => {
+        useWorkspaceBus.getState().updateComposerQuoteComment(sessionId, quoteId, comment);
+    }, [sessionId]);
+    const handleRemoveQuote = React.useCallback((quoteId: string) => {
+        useWorkspaceBus.getState().removeComposerQuote(sessionId, quoteId);
+    }, [sessionId]);
+    const handleClearQuotes = React.useCallback(() => {
+        useWorkspaceBus.getState().clearComposerQuotes(sessionId);
+    }, [sessionId]);
     React.useEffect(() => {
         if (!pendingInsert || pendingInsert.sessionId !== sessionId) return;
         const { text, seq } = pendingInsert;
         useWorkspaceBus.getState().consumeInsert(sessionId, seq);
         composerHandleRef.current?.insertText(text);
     }, [pendingInsert, sessionId]);
+    React.useEffect(() => {
+        if (!pendingComposerFocus || pendingComposerFocus.sessionId !== sessionId) return;
+        const { seq } = pendingComposerFocus;
+        useWorkspaceBus.getState().consumeFocusComposer(sessionId, seq);
+        composerHandleRef.current?.focus();
+    }, [pendingComposerFocus, sessionId]);
 
     React.useEffect(() => {
         if (Platform.OS !== 'web' || embedded || typeof window === 'undefined') return;
@@ -1725,7 +1746,9 @@ export function SessionViewLoaded({
     const sendComposer = React.useCallback((intent?: MessageIntent) => {
         if (!sharedCanSend) return;
         const liveMessage = composerHandleRef.current?.getMessage() ?? '';
-        if (liveMessage.trim() || selectedImages.length > 0) {
+        const pendingQuotes = useWorkspaceBus.getState().quotesBySessionId[sessionId] ?? [];
+        const finalMessage = composeMessageWithQuotes(liveMessage, pendingQuotes);
+        if (finalMessage.trim() || selectedImages.length > 0) {
             try {
                 resolveMessageModeMeta(session, storage.getState().settings, catalogMachine?.metadata ?? sharedMachineFallbackMeta);
             } catch (error) {
@@ -1739,6 +1762,9 @@ export function SessionViewLoaded({
             const communicationsToDismiss = [...pendingCommunications];
             composerHandleRef.current?.clearMessage();
             clearImages();
+            if (pendingQuotes.length > 0) {
+                useWorkspaceBus.getState().clearComposerQuotes(sessionId);
+            }
 
             void (async () => {
                 try {
@@ -1746,7 +1772,7 @@ export function SessionViewLoaded({
                     // blocked, then dismiss the forms. This keeps the regular text
                     // available as the user's custom response before the agent is
                     // allowed to continue its turn.
-                    await sync.sendMessage(sessionId, liveMessage, {
+                    await sync.sendMessage(sessionId, finalMessage, {
                         source: 'chat',
                         attachments,
                         awaitDelivery: communicationsToDismiss.length > 0,
@@ -2062,6 +2088,10 @@ export function SessionViewLoaded({
                 )}
                 onFileViewerPress={experiments && !isTablet && rigCanBrowseFiles(session.metadata) && rigCanReadFiles(session.metadata) ? handleFileViewerPress : undefined}
                 selectedImages={sharedCanSend && canUseAttachments ? selectedImages : undefined}
+                quotes={sharedCanSend ? composerQuotes : undefined}
+                onUpdateQuoteComment={sharedCanSend ? handleUpdateQuoteComment : undefined}
+                onRemoveQuote={sharedCanSend ? handleRemoveQuote : undefined}
+                onClearQuotes={sharedCanSend ? handleClearQuotes : undefined}
                 onPickImages={sharedCanSend && canUseAttachments ? pickImages : undefined}
                 onPickFiles={sharedCanSend && canSendFilesResolved ? pickFiles : undefined}
                 onRemoveImage={sharedCanSend && canUseAttachments ? removeImage : undefined}

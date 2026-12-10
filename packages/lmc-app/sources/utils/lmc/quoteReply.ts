@@ -1,5 +1,84 @@
 const MAX_QUOTE_CHARS = 1200;
 
+export interface ComposerQuoteAnnotation {
+    id: string;
+    /** Clipped selected text from a message or code viewer. */
+    quote: string;
+    /** Optional inline note/comment entered via selection popover or composer preview. */
+    comment?: string;
+    /** Optional compact source label (e.g. `src/foo.ts:10-20` when quoted from code viewer). */
+    sourceLabel?: string;
+    /** Optional code fence language for code quotes. */
+    language?: string;
+    createdAt: number;
+}
+
+let nextQuoteAnnotationSeq = 1;
+
+/** Normalize and clip a raw selection into a structured composer quote annotation. */
+export function createQuoteAnnotation(
+    rawSelection: string,
+    options?: { comment?: string; sourceLabel?: string; language?: string },
+): ComposerQuoteAnnotation | null {
+    const normalized = rawSelection.replace(/\r\n/g, '\n').trim();
+    if (!normalized) return null;
+    const clipped = normalized.length > MAX_QUOTE_CHARS
+        ? `${normalized.slice(0, MAX_QUOTE_CHARS).trimEnd()}…`
+        : normalized;
+    const trimmedComment = options?.comment?.replace(/\r\n/g, '\n').trim() || undefined;
+    const sourceLabel = options?.sourceLabel?.trim() || undefined;
+    const language = options?.language?.trim() || undefined;
+    return {
+        id: `quote-${Date.now()}-${nextQuoteAnnotationSeq++}`,
+        quote: clipped,
+        ...(trimmedComment ? { comment: trimmedComment } : {}),
+        ...(sourceLabel ? { sourceLabel } : {}),
+        ...(language ? { language } : {}),
+        createdAt: Date.now(),
+    };
+}
+
+/** Collapse a multi-line quote into a concise single-line preview for compact chips and cards. */
+export function buildQuotePreview(quote: string, maxChars = 84): string {
+    const collapsed = quote.replace(/\s+/g, ' ').trim();
+    if (!collapsed) return '';
+    if (collapsed.length <= maxChars) return collapsed;
+    return `${collapsed.slice(0, maxChars).trimEnd()}…`;
+}
+
+/** Format one structured quote annotation (prose blockquote or code block) + optional inline comment. */
+export function formatQuoteAnnotationBlock(annotation: ComposerQuoteAnnotation): string {
+    const trimmedQuote = annotation.quote.replace(/\r\n/g, '\n').trim();
+    if (!trimmedQuote) return '';
+    let quotedBlock: string;
+    if (annotation.sourceLabel) {
+        const lang = annotation.language && annotation.language !== 'text' ? annotation.language : '';
+        quotedBlock = `${annotation.sourceLabel}\n\`\`\`${lang}\n${trimmedQuote}\n\`\`\``;
+    } else {
+        quotedBlock = trimmedQuote
+            .split('\n')
+            .map((line) => (line.trim().length > 0 ? `> ${line}` : '>'))
+            .join('\n');
+    }
+    const comment = annotation.comment?.replace(/\r\n/g, '\n').trim();
+    return comment ? `${quotedBlock}\n\n${comment}` : quotedBlock;
+}
+
+/** Combine attached composer quote annotations with the user's main message text upon send. */
+export function composeMessageWithQuotes(
+    messageText: string,
+    quotes: readonly ComposerQuoteAnnotation[],
+): string {
+    if (!quotes.length) return messageText;
+    const blocks = quotes
+        .map(formatQuoteAnnotationBlock)
+        .filter((block) => block.length > 0);
+    const trimmedBody = messageText.trim();
+    if (!blocks.length) return messageText;
+    if (!trimmedBody) return blocks.join('\n\n');
+    return `${blocks.join('\n\n')}\n\n${trimmedBody}`;
+}
+
 /** Format selected prose from an assistant reply as a Markdown blockquote ready for follow-up. */
 export function formatQuotedReply(rawSelection: string): string {
     const normalized = rawSelection.replace(/\r\n/g, '\n').trim();

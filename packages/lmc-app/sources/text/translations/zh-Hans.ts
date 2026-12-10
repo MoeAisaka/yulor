@@ -2539,6 +2539,13 @@ export const zhHans: TranslationStructure = {
         workspace: {
             quoteReply: '引用追问',
             quoteSideAsk: '侧边追问',
+            quoteInlinePlaceholder: '输入注释，或直接按 Enter 引用…',
+            quoteSubmit: '加入引用',
+            quoteChipCount: ({ count }: { count: number }) => `${count} 条引用`,
+            annotationChipCount: ({ count }: { count: number }) => `${count} 条注释`,
+            quoteClearAll: '清空全部引用',
+            quoteRemoveOne: '移除该条引用',
+            quoteNotePlaceholder: '补充说明（可选）…',
             copyAsRichText: '复制为富文本',
             richTextCopied: '已复制富文本',
             selectionCopy: '复制',

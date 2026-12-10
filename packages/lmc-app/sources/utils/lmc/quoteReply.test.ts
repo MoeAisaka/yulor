@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+    buildQuotePreview,
     clampFloatingBarPosition,
+    composeMessageWithQuotes,
+    createQuoteAnnotation,
     createQuoteBarScheduler,
+    formatQuoteAnnotationBlock,
     formatQuotedReply,
     mergeInsertedComposerText,
     QUOTE_BAR_TIMING,
@@ -26,6 +30,31 @@ describe('quoteReply helpers', () => {
         expect(mergeInsertedComposerText('已有草稿', '> hi\n\n')).toBe('已有草稿\n\n> hi\n\n');
         expect(mergeInsertedComposerText('已有草稿\n', '> hi\n\n')).toBe('已有草稿\n\n> hi\n\n');
         expect(mergeInsertedComposerText('已有草稿\n\n', '> hi\n\n')).toBe('已有草稿\n\n> hi\n\n');
+    });
+
+    it('creates structured quote annotations and composes prose, inline notes, and code blocks cleanly', () => {
+        expect(createQuoteAnnotation('   \n  ')).toBeNull();
+
+        const prose = createQuoteAnnotation('  第一行\n\n第二行  ', { comment: '这里只上报 19' });
+        expect(prose).not.toBeNull();
+        expect(buildQuotePreview(prose!.quote, 20)).toBe('第一行 第二行');
+        expect(formatQuoteAnnotationBlock(prose!)).toBe('> 第一行\n>\n> 第二行\n\n这里只上报 19');
+
+        const code = createQuoteAnnotation('const a = 1;', {
+            sourceLabel: 'src/app.ts:10-12',
+            language: 'ts',
+        });
+        expect(code).not.toBeNull();
+        expect(formatQuoteAnnotationBlock(code!)).toBe('src/app.ts:10-12\n```ts\nconst a = 1;\n```');
+
+        // Multiple annotations + main body
+        expect(composeMessageWithQuotes('按这两处改', [prose!, code!])).toBe(
+            '> 第一行\n>\n> 第二行\n\n这里只上报 19\n\nsrc/app.ts:10-12\n```ts\nconst a = 1;\n```\n\n按这两处改',
+        );
+        // Empty main body still sends structured annotations cleanly
+        expect(composeMessageWithQuotes('   ', [prose!])).toBe('> 第一行\n>\n> 第二行\n\n这里只上报 19');
+        // No annotations leaves message untouched
+        expect(composeMessageWithQuotes('原样消息', [])).toBe('原样消息');
     });
 
     it('clamps floating bar inside viewport and flips below near the top edge', () => {

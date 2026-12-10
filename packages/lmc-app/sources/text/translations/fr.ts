@@ -2745,6 +2745,13 @@ export const fr: TranslationStructure = {
         workspace: {
             quoteReply: "Citer et répondre",
             quoteSideAsk: "Demander en chat parallèle",
+            quoteInlinePlaceholder: "Ajouter une note ou Entrée pour citer…",
+            quoteSubmit: "Ajouter la citation",
+            quoteChipCount: ({ count }: { count: number }) => count === 1 ? "1 citation" : `${count} citations`,
+            annotationChipCount: ({ count }: { count: number }) => count === 1 ? "1 annotation" : `${count} annotations`,
+            quoteClearAll: "Effacer toutes les citations",
+            quoteRemoveOne: "Supprimer la citation",
+            quoteNotePlaceholder: "Ajouter une note pour cette citation…",
             copyAsRichText: "Copier en texte enrichi",
             richTextCopied: "Texte enrichi copié",
             selectionCopy: "Copier",

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { createQuoteAnnotation, type ComposerQuoteAnnotation } from '@/utils/lmc/quoteReply';
 
 export interface PinnedArtifact {
     id?: string;
@@ -15,9 +16,16 @@ export interface PendingComposerInsert {
     seq: number;
 }
 
+export interface PendingComposerFocus {
+    sessionId: string;
+    seq: number;
+}
+
 interface WorkspaceBusState {
     pendingInsert: PendingComposerInsert | null;
     pendingSideAsk: PendingComposerInsert | null;
+    pendingComposerFocus: PendingComposerFocus | null;
+    quotesBySessionId: Record<string, ComposerQuoteAnnotation[]>;
     pinnedArtifact: PinnedArtifact | null;
     openPlanSessionId: string | null;
     openPreviewSessionId: string | null;
@@ -26,6 +34,15 @@ interface WorkspaceBusState {
     inChatSearchSessionId: string | null;
     insertIntoComposer: (sessionId: string, text: string) => void;
     consumeInsert: (sessionId: string, seq: number) => void;
+    requestFocusComposer: (sessionId: string) => void;
+    consumeFocusComposer: (sessionId: string, seq: number) => void;
+    addComposerQuote: (
+        sessionId: string,
+        input: { quote: string; comment?: string; sourceLabel?: string; language?: string },
+    ) => ComposerQuoteAnnotation | null;
+    updateComposerQuoteComment: (sessionId: string, quoteId: string, comment: string) => void;
+    removeComposerQuote: (sessionId: string, quoteId: string) => void;
+    clearComposerQuotes: (sessionId: string) => void;
     askInSideChat: (sessionId: string, text: string) => void;
     consumeSideAsk: (sessionId: string, seq: number) => void;
     pinArtifact: (artifact: PinnedArtifact) => void;
@@ -47,6 +64,7 @@ let nextSeq = 1;
 /**
  * Lightweight UI coordination bus for cross-component workspace actions:
  * - Quote-reply / diff review comment insertion into a session's composer
+ * - Structured Codex-style composer quote/annotation chips per session
  * - Side-chat quote-ask handoff from main transcript
  * - Pinned interactive HTML artifact in the right split panel
  * - In-chat search bar visibility per session
@@ -54,6 +72,8 @@ let nextSeq = 1;
 export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
     pendingInsert: null,
     pendingSideAsk: null,
+    pendingComposerFocus: null,
+    quotesBySessionId: {},
     pinnedArtifact: null,
     openPlanSessionId: null,
     openPreviewSessionId: null,
@@ -66,6 +86,61 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
             ? { pendingInsert: null }
             : state
     )),
+    requestFocusComposer: (sessionId) => set({ pendingComposerFocus: { sessionId, seq: nextSeq++ } }),
+    consumeFocusComposer: (sessionId, seq) => set((state) => (
+        state.pendingComposerFocus && state.pendingComposerFocus.sessionId === sessionId && state.pendingComposerFocus.seq === seq
+            ? { pendingComposerFocus: null }
+            : state
+    )),
+    addComposerQuote: (sessionId, input) => {
+        const created = createQuoteAnnotation(input.quote, {
+            comment: input.comment,
+            sourceLabel: input.sourceLabel,
+            language: input.language,
+        });
+        if (!created) return null;
+        set((state) => ({
+            quotesBySessionId: {
+                ...state.quotesBySessionId,
+                [sessionId]: [...(state.quotesBySessionId[sessionId] ?? []), created],
+            },
+        }));
+        return created;
+    },
+    updateComposerQuoteComment: (sessionId, quoteId, comment) => set((state) => {
+        const list = state.quotesBySessionId[sessionId];
+        if (!list?.length) return state;
+        return {
+            quotesBySessionId: {
+                ...state.quotesBySessionId,
+                [sessionId]: list.map((item) => (
+                    item.id === quoteId
+                        ? { ...item, comment: comment.trim() ? comment : undefined }
+                        : item
+                )),
+            },
+        };
+    }),
+    removeComposerQuote: (sessionId, quoteId) => set((state) => {
+        const list = state.quotesBySessionId[sessionId];
+        if (!list?.length) return state;
+        const next = list.filter((item) => item.id !== quoteId);
+        if (next.length === 0) {
+            const { [sessionId]: _removed, ...rest } = state.quotesBySessionId;
+            return { quotesBySessionId: rest };
+        }
+        return {
+            quotesBySessionId: {
+                ...state.quotesBySessionId,
+                [sessionId]: next,
+            },
+        };
+    }),
+    clearComposerQuotes: (sessionId) => set((state) => {
+        if (!state.quotesBySessionId[sessionId]?.length) return state;
+        const { [sessionId]: _removed, ...rest } = state.quotesBySessionId;
+        return { quotesBySessionId: rest };
+    }),
     askInSideChat: (sessionId, text) => set({ pendingSideAsk: { sessionId, text, seq: nextSeq++ } }),
     consumeSideAsk: (sessionId, seq) => set((state) => (
         state.pendingSideAsk && state.pendingSideAsk.sessionId === sessionId && state.pendingSideAsk.seq === seq
