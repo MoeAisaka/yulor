@@ -232,12 +232,15 @@ export interface EphemeralPayload {
 // === EVENT ROUTER CLASS ===
 
 class EventRouter {
+    private static readonly MAX_SHARED_ACTIVITY_CACHE = 2048;
     private io!: Server;
+    private lastSharedActivity = new Map<string, { active: boolean; thinking: boolean }>();
 
     // === INITIALIZATION ===
 
     init(io: Server): void {
         this.io = io;
+        this.lastSharedActivity.clear();
     }
 
     // === CONNECTION MANAGEMENT (via Socket.IO rooms) ===
@@ -272,6 +275,9 @@ class EventRouter {
         skipSenderConnection?: ClientConnection;
     }): void {
         const body = params.payload.body;
+        if (body.t === 'delete-session' && typeof body.sid === 'string') {
+            this.lastSharedActivity.delete(`${params.userId}:${body.sid}`);
+        }
         const sharedId = body.t === 'new-message' ? body.sid : ['new-session', 'update-session'].includes(body.t) ? body.id : null;
         if (typeof sharedId === 'string') void notifySharedSession(params.userId, sharedId).catch(() => log({ module: 'sharing' }, 'Shared session notification failed'));
         this.emit({
@@ -290,7 +296,19 @@ class EventRouter {
         skipSenderConnection?: ClientConnection;
     }): void {
         if (params.payload.type === 'activity' && typeof params.payload.id === 'string') {
-            void notifySharedSession(params.userId, params.payload.id).catch(() => log({ module: 'sharing' }, 'Shared activity notification failed'));
+            const active = Boolean(params.payload.active);
+            const thinking = Boolean(params.payload.thinking);
+            const key = `${params.userId}:${params.payload.id}`;
+            const prev = this.lastSharedActivity.get(key);
+            if (!prev || prev.active !== active || prev.thinking !== thinking) {
+                if (prev) this.lastSharedActivity.delete(key);
+                this.lastSharedActivity.set(key, { active, thinking });
+                if (this.lastSharedActivity.size > EventRouter.MAX_SHARED_ACTIVITY_CACHE) {
+                    const oldestKey = this.lastSharedActivity.keys().next().value;
+                    if (oldestKey !== undefined) this.lastSharedActivity.delete(oldestKey);
+                }
+                void notifySharedSession(params.userId, params.payload.id).catch(() => log({ module: 'sharing' }, 'Shared activity notification failed'));
+            }
         }
         this.emit({
             userId: params.userId,

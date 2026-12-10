@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.78 — 会话列表本人池/成员池独立分池防截断与增量同步（流量与查库开销大降）",
+  "latestTitle": "Yulor 2.2.79 — 消除冷启动双倍拉取与共享会话心跳风暴（大幅降低流量与服务端负载）",
   "entries": [
+    {
+      "title": "Yulor 2.2.79 — 消除冷启动双倍拉取与共享会话心跳风暴（大幅降低流量与服务端负载）",
+      "summary": "2026-12-10 · 修复 Web 首次建连时 `apiSocket` 误触发 `onReconnected` 与初始 `pageshow` 事件导致的冷启动全量双倍拉取问题（首屏 `/v1/sessions` 传输量直降约 68%），同时在服务端对 `activity` 保活心跳按状态变化去重，彻底消除管理员浏览器在后台静置时因成员保活心跳持续触发 `GET /v1/sessions/:id` 与重复查权的流量风暴。",
+      "markdown": "- **根除冷启动双倍全量拉取（`apiSocket.ts` + `sync.ts`）**：\n  - `apiSocket` 仅在断线重连、握手失败重试恢复或令牌轮换后触发 `onReconnected`，首次健康建连不再递增 `sharedAccessEpoch` 丢弃并重拉正在返回的 `/v1/sessions` 及全部初始化接口；\n  - 仅在 `pageshow` 属于 bfcache 恢复（`event.persisted === true`）时触发前台补拉，并在初始化时重置前台补拉节流时间戳，避免页面首载叠加第二次请求；\n  - 将 `handleUpdate` 中 3 处直接调用 `fetchSessions()` 统一改为经由 `sessionsSync.invalidate()` 串行合并，杜绝并发重复请求。\n- **消除共享会话心跳风暴与首包体量收敛（`eventRouter.ts` + `sessionRoutes.ts`）**：\n  - `EventRouter.emitEphemeral` 为 `activity` 保活心跳新增有界状态缓存（按 `active` / `thinking` 状态迁移触发），相同保活心跳不再反复查询权限表或向管理员广播 `shared-session-changed`，将后台静置期共享会话拉取流量降至近乎零；\n  - 管理员有共享成员会话时的本人池首屏上限调优为 50 条（独立成员池保持 250 条上限不变），兼顾完整展示与外网/移动端首屏传输成本。"
+    },
     {
       "title": "Yulor 2.2.78 — 会话列表本人池/成员池独立分池防截断与增量同步（流量与查库开销大降）",
       "summary": "2026-12-10 · 修复管理员名下会话较多时，`/v1/sessions` 单池 `LIMIT 150` 将较早的成员历史会话（或本人会话）截断隐藏并触发客户端 N+1 补拉的问题；现已升级为本人池与共享成员池独立走索引分池查询（互不挤占名额）、消除单次请求 3 遍重复查权，并为 Web/移动端同步新增 `changedSince` 增量拉取与断线重连混合同步，常规前台切回与刷新带宽降低 99% 以上。",

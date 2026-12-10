@@ -199,7 +199,7 @@ describe("GET /v1/sessions split-pool & delta sync", () => {
         expect(body.sharedSessionIds).toHaveLength(25);
         const returnedOwn = body.sessions.filter((s: any) => !s.shared);
         const returnedShared = body.sessions.filter((s: any) => s.shared);
-        expect(returnedOwn).toHaveLength(100);
+        expect(returnedOwn).toHaveLength(50);
         expect(returnedShared).toHaveLength(25);
         expect(returnedShared.map((s: any) => s.id)).toContain('mem-24');
         // Grants queried strictly once (not 3x as before).

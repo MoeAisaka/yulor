@@ -328,6 +328,14 @@ class Sync {
                     this.catchUpForegroundState();
                 }
             };
+            const handleWebPageShow = (event: PageTransitionEvent) => {
+                const nextState = getCurrentAppState();
+                apiSocket.sendAppState(nextState);
+                // Ignore the initial non-bfcache pageshow fired on cold load; #init already syncs.
+                if (event.persisted && document.visibilityState === 'visible') {
+                    this.catchUpForegroundState();
+                }
+            };
             const handleWebBlur = () => {
                 apiSocket.sendAppState(getCurrentAppState());
             };
@@ -340,7 +348,7 @@ class Sync {
             };
             document.addEventListener('visibilitychange', handleWebVisibilityOrFocus);
             window.addEventListener('focus', handleWebVisibilityOrFocus);
-            window.addEventListener('pageshow', handleWebVisibilityOrFocus);
+            window.addEventListener('pageshow', handleWebPageShow);
             window.addEventListener('online', handleWebOnline);
             window.addEventListener('blur', handleWebBlur);
         }
@@ -431,6 +439,7 @@ class Sync {
         this.pendingSettings = loadPendingSettings();
         this.lastSessionsSyncAt = null;
         this.needsFullSharedSessionSync = false;
+        this.lastForegroundCatchUpAt = Date.now();
 
         // Subscribe to updates
         this.subscribeToUpdates();
@@ -3127,7 +3136,7 @@ class Sync {
                 encryption = this.encryption.getSessionEncryption(updateData.body.sid);
                 if (!encryption) {
                     console.error(`Session ${updateData.body.sid} not found after sync`);
-                    this.fetchSessions();
+                    this.sessionsSync.invalidate();
                     return;
                 }
             }
@@ -3158,7 +3167,7 @@ class Sync {
                         }])
                     } else {
                         // Fetch sessions again if we don't have this session
-                        this.fetchSessions();
+                        this.sessionsSync.invalidate();
                     }
 
                     // Fast-path only on consecutive seq values, otherwise fetch from server.
@@ -3226,7 +3235,7 @@ class Sync {
             if (session) {
                 if (!sessionEncryption) {
                     console.error(`Session encryption not found for ${updateData.body.id} after sync`);
-                    this.fetchSessions();
+                    this.sessionsSync.invalidate();
                     return;
                 }
 

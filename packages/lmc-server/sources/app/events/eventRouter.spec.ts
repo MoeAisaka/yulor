@@ -1,12 +1,22 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Server } from 'socket.io';
-import { eventRouter } from './eventRouter';
+
+const notifySharedSessionMock = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/lmc/access/sessionNotifications', () => ({
+    notifySharedSession: notifySharedSessionMock,
+}));
+
+import { eventRouter, buildSessionActivityEphemeral } from './eventRouter';
 
 // hasActiveUiClient only touches `io.in(room).timeout(ms).fetchSockets()`, so a
 // tiny stub is enough — it ignores the room and returns the provided sockets.
 function stubIo(sockets: Array<{ data: Record<string, unknown> }>): Server {
     const room = { timeout: () => room, fetchSockets: async () => sockets };
-    return { in: () => room } as unknown as Server;
+    const emit = vi.fn();
+    return {
+        in: () => room,
+        to: () => ({ emit }),
+    } as unknown as Server;
 }
 
 function socket(clientType: string | undefined, appState?: string): { data: Record<string, unknown> } {
@@ -74,5 +84,59 @@ describe('EventRouter.hasActiveUiClient', () => {
     it('sends when nothing is connected', async () => {
         eventRouter.init(stubIo([]));
         expect(await eventRouter.hasActiveUiClient('u1')).toBe(false);
+    });
+});
+
+describe('EventRouter.emitEphemeral shared-session heartbeat deduplication', () => {
+    beforeEach(() => {
+        notifySharedSessionMock.mockClear();
+        eventRouter.init(stubIo([]));
+    });
+
+    it('suppresses repeated identical activity keep-alives and notifies only on state transitions', () => {
+        const now = Date.now();
+        // Initial active heartbeat notifies shared listeners once.
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', true, now, false),
+        });
+        expect(notifySharedSessionMock).toHaveBeenCalledTimes(1);
+
+        // Steady-state keep-alive heartbeats with unchanged { active, thinking } are suppressed.
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', true, now + 2000, false),
+        });
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', true, now + 4000, false),
+        });
+        expect(notifySharedSessionMock).toHaveBeenCalledTimes(1);
+
+        // Transitioning into thinking triggers a notification; repeated thinking keep-alives do not.
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', true, now + 6000, true),
+        });
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', true, now + 8000, true),
+        });
+        expect(notifySharedSessionMock).toHaveBeenCalledTimes(2);
+
+        // Transitioning back to idle and then offline each trigger one notification.
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', true, now + 10000, false),
+        });
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', false, now + 12000, false),
+        });
+        eventRouter.emitEphemeral({
+            userId: 'member-1',
+            payload: buildSessionActivityEphemeral('sess-1', false, now + 14000, false),
+        });
+        expect(notifySharedSessionMock).toHaveBeenCalledTimes(4);
     });
 });

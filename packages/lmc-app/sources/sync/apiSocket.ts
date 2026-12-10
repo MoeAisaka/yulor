@@ -72,6 +72,8 @@ class ApiSocket {
     private currentStatus: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private reconnectDelay = 1_000;
+    private hasConnectedOnce = false;
+    private hadConnectionFailure = false;
 
     //
     // Initialization
@@ -80,6 +82,8 @@ class ApiSocket {
     initialize(config: SyncSocketConfig, encryption: Encryption) {
         this.config = config;
         this.encryption = encryption;
+        this.hasConnectedOnce = false;
+        this.hadConnectionFailure = false;
         this.connect();
     }
 
@@ -122,6 +126,8 @@ class ApiSocket {
         this.clearRejectedReconnect();
         const socket = this.socket;
         this.socket = null;
+        this.hasConnectedOnce = false;
+        this.hadConnectionFailure = false;
         socket?.disconnect();
         this.updateStatus('disconnected');
     }
@@ -375,6 +381,7 @@ class ApiSocket {
 
             if (this.socket) {
                 this.disconnect();
+                this.hasConnectedOnce = true;
                 this.connect();
             }
         }
@@ -428,18 +435,22 @@ class ApiSocket {
         socket.on('connect', () => {
             if (this.socket !== socket) return;
             this.clearRejectedReconnect();
+            const isReconnect = this.hasConnectedOnce || this.hadConnectionFailure;
+            this.hasConnectedOnce = true;
+            this.hadConnectionFailure = false;
             if (this.isVerboseLogging()) {
                 console.log('🔌 SyncSocket: Connected, recovered: ' + this.socket?.recovered);
                 console.log('🔌 SyncSocket: Socket ID:', this.socket?.id);
             }
             this.updateStatus('connected');
-            if (!this.socket?.recovered) {
+            if (isReconnect && !this.socket?.recovered) {
                 this.reconnectedListeners.forEach(listener => listener());
             }
         });
 
         socket.on('disconnect', (reason) => {
             if (this.socket !== socket) return;
+            this.hadConnectionFailure = true;
             if (this.isVerboseLogging()) {
                 console.log('🔌 SyncSocket: Disconnected', reason);
             }
@@ -449,6 +460,7 @@ class ApiSocket {
         // Error events
         socket.on('connect_error', (error) => {
             if (this.socket !== socket) return;
+            this.hadConnectionFailure = true;
             if (this.isVerboseLogging()) {
                 console.error('🔌 SyncSocket: Connection error', error);
             }

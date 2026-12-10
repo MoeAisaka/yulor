@@ -119,4 +119,33 @@ describe('socket recovery after a rejected handshake', () => {
         apiSocket.ensureConnected();
         expect(socket.connect).toHaveBeenCalledTimes(1);
     });
+
+    it('does not trigger reconnected listeners on clean initial connect, only after disconnect or token rotation', () => {
+        const reconnected = vi.fn();
+        const unsubscribe = apiSocket.onReconnected(reconnected);
+        try {
+            // Initial healthy connect should NOT double-trigger startup syncs.
+            socket.accept();
+            expect(reconnected).toHaveBeenCalledTimes(0);
+
+            // Real disconnect followed by non-recovered reconnect notifies listeners once.
+            socket.connected = false;
+            socket.emit('disconnect', 'transport close');
+            socket.accept();
+            expect(reconnected).toHaveBeenCalledTimes(1);
+
+            // Recovered reconnect does not force a full resync.
+            socket.recovered = true;
+            socket.emit('disconnect', 'ping timeout');
+            socket.accept();
+            expect(reconnected).toHaveBeenCalledTimes(1);
+
+            // Token rotation triggers reconnect notification when the replacement socket connects.
+            const replacement = new TestSocket();
+            mocks.io.mockReturnValue(replacement);
+            apiSocket.updateToken('rotated-token');
+            replacement.accept();
+            expect(reconnected).toHaveBeenCalledTimes(2);
+        } finally { unsubscribe(); }
+    });
 });

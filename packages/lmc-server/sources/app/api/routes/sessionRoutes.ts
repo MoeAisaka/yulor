@@ -11,7 +11,7 @@ import { loadSharedSessionGrants, readableSession, sessionResponse, visibleSessi
 import { activityCache } from "@/app/presence/sessionCache";
 
 const OWN_SESSIONS_DEFAULT_LIMIT = 150;
-const OWN_SESSIONS_WITH_SHARED_LIMIT = 100;
+const OWN_SESSIONS_WITH_SHARED_LIMIT = 50;
 const SHARED_SESSIONS_POOL_LIMIT = 250;
 
 const SESSION_LIST_SELECT = {
