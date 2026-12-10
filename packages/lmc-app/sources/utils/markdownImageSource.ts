@@ -23,6 +23,9 @@ export function stripMarkdownImageTitle(raw: string): string {
     return match ? match[1].trim() : trimmed;
 }
 
+/** Safe raster data-URI images only (explicitly excludes `data:image/svg+xml`). */
+const SAFE_DATA_IMAGE_URI_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;[^,]*)?,/i;
+
 /** Markdown destinations name files on the session host, saved LMC assets, or external URIs. */
 export function parseMarkdownImageSource(value: string, origin?: string): ImageSource | null {
     let target = stripMarkdownImageTitle(value);
@@ -30,7 +33,9 @@ export function parseMarkdownImageSource(value: string, origin?: string): ImageS
     if (!target || /[\x00-\x1f]/.test(target)) return null;
     const savedId = currentSavedFileId(target, origin);
     if (savedId) return { kind: 'saved-file', id: savedId };
-    if (/^(?:https?:\/\/|\/\/|data:image\/|blob:)/i.test(target)) return { kind: 'uri', uri: target };
+    if (/^(?:https?:\/\/|blob:)/i.test(target) || SAFE_DATA_IMAGE_URI_RE.test(target)) return { kind: 'uri', uri: target };
+    // Reject protocol-relative URLs (`//example.com/a.png`) so untrusted text cannot trigger implicit network fetches.
+    if (target.startsWith('//')) return null;
     if (/^file:\/\/(?:localhost)?\//i.test(target)) {
         target = target.replace(/^file:\/\/(?:localhost)?/i, '');
     }
@@ -59,7 +64,7 @@ export function isDirectImageDestination(value: string, label?: string, origin?:
         const cleanLabel = (label ?? '').trim().replace(/^`|`$/g, '');
         return Boolean(cleanLabel && resolveFileImageMime(cleanLabel, '', true));
     }
-    if (/^data:image\//i.test(source.uri)) return true;
+    if (SAFE_DATA_IMAGE_URI_RE.test(source.uri)) return true;
     try {
         const parsed = new URL(source.uri, 'https://lmc.invalid');
         return Boolean(resolveFileImageMime(parsed.pathname, '', true));

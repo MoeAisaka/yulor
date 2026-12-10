@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.70 — Fix Queued Message Edit Spinner Hang on Older Agents & Shared Session Queue-Edit Permissions",
+  "latestTitle": "Yulor 2.2.71 — Harden Message Image Rendering: Disable Raw HTML <img> in User Bubbles, Block SVG Data URIs & Add no-referrer",
   "entries": [
+    {
+      "title": "Yulor 2.2.71 — Harden Message Image Rendering: Disable Raw HTML <img> in User Bubbles, Block SVG Data URIs & Add no-referrer",
+      "summary": "2026-12-10 · Hardened defense-in-depth for message image rendering and previews: raw HTML `<img>` tags pasted inside user plain-text bubbles now stay strictly literal without triggering image requests, image URL parsing explicitly rejects `data:image/svg+xml` and protocol-relative `//...` URLs, Web inline & lightbox images enforce `referrerPolicy=\"no-referrer\"`, and inline URL autolinking no longer captures trailing quote characters.",
+      "markdown": "- **Disable Raw HTML `<img>` Parsing in User Plain Bubbles (`parseMarkdown.ts`, `parseMarkdownBlock.ts`, `MarkdownView.tsx`)**:\n  - Added an `allowHtmlImg` parser option (enabled by default for assistant prose previews, explicitly `false` when `presentation === 'plain'`) so pasting raw HTML snippets such as `<p><img src=\"...\" /></p>` into user messages stays literal text and never triggers unexpected external image loads.\n- **Stricter Image Source Allowlist & Referrer Privacy (`markdownImageSource.ts`, `MarkdownView.tsx`, `ImagePreviewModal.tsx`)**:\n  - Restricted `data:` image URIs strictly to safe raster formats (`png`, `jpeg`, `gif`, `webp`, `avif`, `bmp`, `ico`), explicitly rejecting `data:image/svg+xml` and protocol-relative `//...` URLs.\n  - Applied `referrerPolicy=\"no-referrer\"` to Web inline image cards and the full-screen `ImagePreviewModal` lightbox so external image hosts never receive the platform origin.\n  - Excluded quotes and angle brackets from bare-URL autolinking so URLs inside HTML attributes do not absorb trailing quote characters, with full unit regression tests."
+    },
     {
       "title": "Yulor 2.2.70 — Fix Queued Message Edit Spinner Hang on Older Agents & Shared Session Queue-Edit Permissions",
       "summary": "2026-12-10 · Added an 8s fast timeout guard to queue-edit RPCs (`queue-hold` / `queue-edit` / `queue-release`), matched server `RPC method not available` errors from older Agent sessions with a clear upgrade prompt, surfaced network failures cleanly, and added queue-edit methods to shared-session `send` permissions.",

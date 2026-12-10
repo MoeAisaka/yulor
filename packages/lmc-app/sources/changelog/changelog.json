@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.70 — 修复旧版 Agent 会话点击排队编辑静默转圈与补齐共享会话排队编辑权限",
+  "latestTitle": "Yulor 2.2.71 — 加固消息 HTML 图片渲染边界：用户气泡禁解析原始 <img>、禁用 SVG Data URI 与补齐 no-referrer",
   "entries": [
+    {
+      "title": "Yulor 2.2.71 — 加固消息 HTML 图片渲染边界：用户气泡禁解析原始 <img>、禁用 SVG Data URI 与补齐 no-referrer",
+      "summary": "2026-12-10 · 进一步收紧消息气泡与图片预览的安全纵深：用户发送的纯文本气泡不再解析原始 HTML `<img>` 标签（粘贴代码片段保持纯文本显示，不自动触发外链图片请求），图片源解析显式拦截 `data:image/svg+xml` 与无协议头 `//...` 链接，同时为 Web 端消息图片与全屏预览统一补齐 `referrerPolicy=\"no-referrer\"`，并顺手修复引号内自动识别 URL 多吃尾部双引号的问题。",
+      "markdown": "- **用户气泡禁用原始 HTML `<img>` 自动渲染（`parseMarkdown.ts` + `parseMarkdownBlock.ts` + `MarkdownView.tsx`）**：\n  - 新增 `allowHtmlImg` 解析选项（默认开启以保留 AI 回复内嵌图片预览，用户纯文本气泡 `presentation === 'plain'` 显式关闭），粘贴 `<p><img src=\"...\" /></p>` 等 HTML 片段时严格按纯文本展示，不触发意外图片加载，从源头杜绝粘贴 HTML 被误渲染成图片的问题。\n- **图片源白名单与外链隐私加固（`markdownImageSource.ts` + `MarkdownView.tsx` + `ImagePreviewModal.tsx`）**：\n  - 将 `data:` 图片源收窄为安全光栅格式白名单（`png` / `jpeg` / `gif` / `webp` / `avif` / `bmp` / `ico`），显式拒绝 `data:image/svg+xml` 及无协议头 `//...` 链接；\n  - 为 Web 端内联图片卡片与全屏灯箱预览统一加上 `referrerPolicy=\"no-referrer\"`，避免向外部图床泄露平台来源地址；\n  - 同步收紧行内自动链接正则，避免 `src=\"https://...\"` 中的自动链接把尾部引号拼进目标 URL，并补齐完整回归单测。"
+    },
     {
       "title": "Yulor 2.2.70 — 修复旧版 Agent 会话点击排队编辑静默转圈与补齐共享会话排队编辑权限",
       "summary": "2026-12-10 · 为排队消息编辑 RPC（`queue-hold` / `queue-edit` / `queue-release`）新增 8 秒短超时保护、补全旧版 Agent 返回 `RPC method not available` 的精准升级提示与其他异常弹窗，并补齐共享会话的排队编辑权限映射，彻底消除点击编辑后一直转圈无反馈的问题。",

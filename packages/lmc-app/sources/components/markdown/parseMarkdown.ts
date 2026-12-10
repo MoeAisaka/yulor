@@ -1,7 +1,11 @@
 import { parseMarkdownBlock } from "./parseMarkdownBlock"
 import type { FollowupOption } from './parseFollowupDirective';
 
-export type MarkdownParseOptions = { followups?: boolean };
+export type MarkdownParseOptions = {
+    followups?: boolean;
+    /** Parse raw HTML `<img ...>` tags into inline image blocks (disabled in user plain-text bubbles). */
+    allowHtmlImg?: boolean;
+};
 
 export type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
 export type TableColumnAlignment = 'left' | 'center' | 'right' | null;

@@ -50,7 +50,20 @@ describe('Markdown image delivery', () => {
         expect(parseMarkdownImageSource('<https://example.com/image.png?size=2>')).toEqual({ kind: 'uri', uri: 'https://example.com/image.png?size=2' });
     });
     it('does not read non-image files or unsupported schemes as local previews', () => {
-        for (const url of ['javascript:alert(1)', 'ftp://host/image.png', '/tmp/secret.json', 'file://another-host/a.png', '/tmp/a\0.png']) expect(parseMarkdownImageSource(url)).toBeNull();
+        for (const url of [
+            'javascript:alert(1)',
+            'ftp://host/image.png',
+            '/tmp/secret.json',
+            'file://another-host/a.png',
+            '/tmp/a\0.png',
+            'data:image/svg+xml,<svg onload=alert(1)>',
+            'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+            '//evil.example/pixel.png',
+        ]) expect(parseMarkdownImageSource(url)).toBeNull();
+        expect(parseMarkdownImageSource('data:image/png;base64,iVBORw0KGgo=')).toEqual({
+            kind: 'uri',
+            uri: 'data:image/png;base64,iVBORw0KGgo=',
+        });
     });
     it('assembles padded base64 chunks into one complete image instead of truncating at the first chunk', async () => {
         rpc.mockResolvedValueOnce({ success: true, name: 'preview.png', size: 5, revision: 'r1', content: 'AQI=', nextOffset: 2 })

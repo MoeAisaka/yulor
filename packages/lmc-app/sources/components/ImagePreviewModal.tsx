@@ -192,15 +192,30 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
             ]}
             {...(webFrameProps as any)}
         >
-            <Image
-                source={{ uri }}
-                accessibilityLabel={label}
-                resizeMode="contain"
-                style={[
-                    { width: imageWidth, height: imageHeight, transform: [{ translateX: pose.x }, { translateY: pose.y }, { scale: pose.scale }] },
-                    Platform.OS === 'web' ? ({ pointerEvents: 'none', userSelect: 'none', WebkitUserDrag: 'none' } as any) : null,
-                ]}
-            />
+            {Platform.OS === 'web' ? (
+                <img
+                    src={uri}
+                    alt={label}
+                    referrerPolicy="no-referrer"
+                    draggable={false}
+                    style={{
+                        width: imageWidth,
+                        height: imageHeight,
+                        objectFit: 'contain',
+                        transform: `translate(${pose.x}px, ${pose.y}px) scale(${pose.scale})`,
+                        pointerEvents: 'none',
+                        userSelect: 'none',
+                        WebkitUserDrag: 'none',
+                    } as React.CSSProperties}
+                />
+            ) : (
+                <Image
+                    source={{ uri }}
+                    accessibilityLabel={label}
+                    resizeMode="contain"
+                    style={{ width: imageWidth, height: imageHeight, transform: [{ translateX: pose.x }, { translateY: pose.y }, { scale: pose.scale }] }}
+                />
+            )}
         </View>
     );
 

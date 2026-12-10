@@ -373,4 +373,29 @@ describe('parseMarkdownBlock - rich inline & list image previews', () => {
         expect(list.items[1].images).toEqual([{ alt: 'shot.jpg', url: 'file:///tmp/shot.jpg', fromLink: true }]);
         expect(list.items[2].images).toBeUndefined();
     });
+
+    it('keeps raw HTML <img> tags strictly literal when allowHtmlImg is false (user plain bubbles)', () => {
+        const md = [
+            '<p><img src="https://img.example.com/a.png" onerror="alert(1)" alt="a.png"/></p>',
+            '<img src="https://img.example.com/standalone.png" />',
+            '- 列表项：<img src="https://img.example.com/list.png" />',
+        ].join('\n');
+
+        const blocks = parseMarkdown(md, { allowHtmlImg: false });
+        expect(blocks.some((b) => b.type === 'image')).toBe(false);
+        expect(blocks[0].type).toBe('text');
+        if (blocks[0].type !== 'text') throw new Error('expected text');
+        expect(blocks[0].content.map((s) => s.text).join('')).toBe(
+            '<img src="https://img.example.com/a.png" onerror="alert(1)" alt="a.png"/>',
+        );
+        expect(blocks[1].type).toBe('text');
+        if (blocks[1].type !== 'text') throw new Error('expected text');
+        expect(blocks[1].content.map((s) => s.text).join('')).toBe(
+            '<img src="https://img.example.com/standalone.png" />',
+        );
+        const list = blocks[2];
+        if (list.type !== 'list') throw new Error('expected list');
+        expect(list.items[0].images).toBeUndefined();
+        expect(list.items[0].spans.map((s) => s.text).join('')).toContain('<img src="https://img.example.com/list.png" />');
+    });
 });

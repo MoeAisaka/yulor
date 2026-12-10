@@ -67,9 +67,12 @@ export const MarkdownView = React.memo((props: {
     externalCopyHandler?: boolean;
 }) => {
     const blocks = React.useMemo(() => {
-        const parsed = parseMarkdown(props.markdown, { followups: props.inferOptions });
+        const parsed = parseMarkdown(props.markdown, {
+            followups: props.inferOptions,
+            allowHtmlImg: props.presentation !== 'plain',
+        });
         return props.inferOptions ? inferQuestionOptions(parsed) : parsed;
-    }, [props.markdown, props.inferOptions]);
+    }, [props.markdown, props.inferOptions, props.presentation]);
 
     const markdownCopyV2 = useSetting('markdownCopyV2');
     const selectable = Platform.OS === 'web' || !(markdownCopyV2 || props.externalCopyHandler);
@@ -558,6 +561,7 @@ function RenderImageBlock(props: { url: string, alt: string, sessionId?: string,
                             alt={accessibleLabel}
                             loading="lazy"
                             decoding="async"
+                            referrerPolicy="no-referrer"
                             onError={image.onError}
                             style={{
                                 maxWidth: '100%',

@@ -113,14 +113,14 @@ function matchHtmlImgAt(src: string, start: number): { alt: string; url: string;
 }
 
 /** Recognize a standalone image line (`![alt](url)`, `<img ...>`, or standalone direct image link `[label](url)`). */
-function parseStandaloneImageLine(trimmed: string): MarkdownInlineImage | null {
+function parseStandaloneImageLine(trimmed: string, allowHtmlImg: boolean): MarkdownInlineImage | null {
     if (trimmed.startsWith('![')) {
         const m = matchBracketedLinkOrImage(trimmed, 0);
         if (m && m.isImage && m.endIndex === trimmed.length) {
             return { alt: m.label, url: m.destination };
         }
     }
-    if (/^<img\b/i.test(trimmed)) {
+    if (allowHtmlImg && /^<img\b/i.test(trimmed)) {
         const m = matchHtmlImgAt(trimmed, 0);
         if (m && m.endIndex === trimmed.length) {
             return { alt: m.alt, url: m.url };
@@ -140,7 +140,7 @@ function parseStandaloneImageLine(trimmed: string): MarkdownInlineImage | null {
  * (outside backtick code spans) into alternating text and image blocks so
  * model-inserted images always render as inline previews instead of plain links.
  */
-function splitParagraphWithEmbeddedImages(trimmed: string): MarkdownBlock[] {
+function splitParagraphWithEmbeddedImages(trimmed: string, allowHtmlImg: boolean): MarkdownBlock[] {
     const blocks: MarkdownBlock[] = [];
     let textStart = 0;
     let i = 0;
@@ -176,7 +176,7 @@ function splitParagraphWithEmbeddedImages(trimmed: string): MarkdownBlock[] {
                 continue;
             }
         }
-        if (trimmed[i] === '<' && /^<img\b/i.test(trimmed.slice(i))) {
+        if (allowHtmlImg && trimmed[i] === '<' && /^<img\b/i.test(trimmed.slice(i))) {
             const m = matchHtmlImgAt(trimmed, i);
             if (m) {
                 foundImage = true;
@@ -202,7 +202,7 @@ function splitParagraphWithEmbeddedImages(trimmed: string): MarkdownBlock[] {
  * links (`[label](file:///.../a.png)`) from a list item so they render as
  * compact previews right below the list item text.
  */
-function extractListItemImages(content: string): { text: string; images: MarkdownInlineImage[] } {
+function extractListItemImages(content: string, allowHtmlImg: boolean): { text: string; images: MarkdownInlineImage[] } {
     const images: MarkdownInlineImage[] = [];
     const seen = new Set<string>();
     let out = '';
@@ -237,7 +237,7 @@ function extractListItemImages(content: string): { text: string; images: Markdow
                 continue;
             }
         }
-        if (content[i] === '<' && /^<img\b/i.test(content.slice(i))) {
+        if (allowHtmlImg && content[i] === '<' && /^<img\b/i.test(content.slice(i))) {
             const m = matchHtmlImgAt(content, i);
             if (m) {
                 addImage(m.alt, m.url);
@@ -493,7 +493,7 @@ function normalizeListDepths(indents: number[]): number[] {
     });
 }
 
-function isSpecialBlockStarter(line: string, lines?: string[], lineIndex?: number): boolean {
+function isSpecialBlockStarter(line: string, lines?: string[], lineIndex?: number, allowHtmlImg: boolean = true): boolean {
     const trimmed = line.trim();
     if (!trimmed) return true;
     if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
@@ -503,7 +503,7 @@ function isSpecialBlockStarter(line: string, lines?: string[], lineIndex?: numbe
     if (/^<hr(?:\s+[^<>]*)?\/?>$/i.test(trimmed)) return true;
     if (trimmed.startsWith('<!--')) return true;
     if (trimmed.startsWith('<options>') || trimmed.startsWith('<details')) return true;
-    if (parseStandaloneImageLine(trimmed) !== null) return true;
+    if (parseStandaloneImageLine(trimmed, allowHtmlImg) !== null) return true;
     if (lines && lineIndex !== undefined && parseMathBlockAt(lines, lineIndex) !== null) return true;
     return false;
 }
@@ -511,6 +511,7 @@ function isSpecialBlockStarter(line: string, lines?: string[], lineIndex?: numbe
 const CALLOUT_HEADER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*))?$/i;
 
 export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptions = {}) {
+    const allowHtmlImg = options.allowHtmlImg !== false;
     const blocks: MarkdownBlock[] = [];
     const lines = markdown.replace(/\r\n/g, '\n').split('\n');
     let index = 0;
@@ -665,7 +666,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
         }
 
         // 8. Standalone image block (`![alt](url)`, `<img ...>`, or standalone direct image link)
-        const standaloneImage = parseStandaloneImageLine(trimmed);
+        const standaloneImage = parseStandaloneImageLine(trimmed, allowHtmlImg);
         if (standaloneImage) {
             blocks.push({
                 type: 'image',
@@ -704,7 +705,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
                 // Indented paragraph continuation line belonging to the last list item
                 const nextIndent = expandLeadingSpaces(nextRaw);
                 const lastEntry = entries[entries.length - 1];
-                if (nextIndent >= lastEntry.indent + 2 && !isSpecialBlockStarter(nextRaw, lines, index) && !nextRaw.includes('|')) {
+                if (nextIndent >= lastEntry.indent + 2 && !isSpecialBlockStarter(nextRaw, lines, index, allowHtmlImg) && !nextRaw.includes('|')) {
                     lastEntry.content += ' ' + nextRaw.trim();
                     index++;
                     continue;
@@ -719,7 +720,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
 
             if (!hasOrdered) {
                 const items: MarkdownListItem[] = entries.map((entry, idx) => {
-                    const extracted = extractListItemImages(entry.content);
+                    const extracted = extractListItemImages(entry.content, allowHtmlImg);
                     return {
                         depth: depths[idx],
                         spans: parseMarkdownSpans(extracted.text, false),
@@ -730,7 +731,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
                 blocks.push({ type: 'list', items });
             } else if (!hasBullet) {
                 const items: MarkdownNumberedListItem[] = entries.map((entry, idx) => {
-                    const extracted = extractListItemImages(entry.content);
+                    const extracted = extractListItemImages(entry.content, allowHtmlImg);
                     return {
                         number: entry.number,
                         depth: depths[idx],
@@ -743,7 +744,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
             } else if (entries[0].kind === 'ordered') {
                 // Mixed ordered outer list with bullet sub-items (e.g. `1.` -> `   - `)
                 const items: MarkdownNumberedListItem[] = entries.map((entry, idx) => {
-                    const extracted = extractListItemImages(entry.content);
+                    const extracted = extractListItemImages(entry.content, allowHtmlImg);
                     return {
                         number: entry.number,
                         depth: depths[idx],
@@ -757,7 +758,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
             } else {
                 // Mixed bullet outer list with ordered sub-items (e.g. `- ` -> `  1. `)
                 const items: MarkdownListItem[] = entries.map((entry, idx) => {
-                    const extracted = extractListItemImages(entry.content);
+                    const extracted = extractListItemImages(entry.content, allowHtmlImg);
                     return {
                         depth: depths[idx],
                         spans: parseMarkdownSpans(extracted.text, false),
@@ -783,7 +784,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
 
         // 11. Paragraph text (splitting any inline `![alt](url)` or `<img ...>` into preview blocks)
         if (trimmed.length > 0) {
-            blocks.push(...splitParagraphWithEmbeddedImages(trimmed));
+            blocks.push(...splitParagraphWithEmbeddedImages(trimmed, allowHtmlImg));
         }
     }
     return blocks;

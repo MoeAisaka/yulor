@@ -183,7 +183,7 @@ function pushTextWithAutoLinks(
         appendSpan(spans, styles, text, inheritedUrl);
         return;
     }
-    const urlPattern = /https?:\/\/[^\s<]+/g;
+    const urlPattern = /https?:\/\/[^\s<>"']+/g;
     let lastIndex = 0;
     let match: RegExpExecArray | null;
 
