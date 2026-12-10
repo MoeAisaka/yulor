@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.69 — Compact Icon Edit Button for Queued Prompts & Codex-Style Inline Quote / Annotation Chips",
+  "latestTitle": "Yulor 2.2.70 — Fix Queued Message Edit Spinner Hang on Older Agents & Shared Session Queue-Edit Permissions",
   "entries": [
+    {
+      "title": "Yulor 2.2.70 — Fix Queued Message Edit Spinner Hang on Older Agents & Shared Session Queue-Edit Permissions",
+      "summary": "2026-12-10 · Added an 8s fast timeout guard to queue-edit RPCs (`queue-hold` / `queue-edit` / `queue-release`), matched server `RPC method not available` errors from older Agent sessions with a clear upgrade prompt, surfaced network failures cleanly, and added queue-edit methods to shared-session `send` permissions.",
+      "markdown": "- **Fix Queued Message Edit Hanging Spinner & Silent Errors (`turnQueue.ts`, `SessionView.tsx`, `apiSocket.ts`)**:\n  - Wrapped `sessionHoldQueued`, `sessionEditQueued`, and `sessionReleaseQueued` in an `8s` timeout guard so dropped or slow mobile sockets never leave the queue edit button spinning indefinitely.\n  - Extended `isQueueEditUnsupportedError` to match `RPC method not available` (returned when clicking edit on a session running an older Agent prior to `1.2.235`) and display a clear modal alert on both unsupported sessions and transient RPC errors.\n  - Registered `queue-hold`, `queue-edit`, `queue-release`, `promote`, and `steer` in `SHARED_METHOD_ACTION` under `send` so shared sessions with send permission can edit queued prompts seamlessly."
+    },
     {
       "title": "Yulor 2.2.69 — Compact Icon Edit Button for Queued Prompts & Codex-Style Inline Quote / Annotation Chips",
       "summary": "2026-12-10 · Replaced the text Edit pill on queued prompts with a compact icon button matching Copy; redesigned quote-reply UX inspired by Codex desktop with an inline pill note input above the selection and a compact removable quote/annotation chip at the top of the composer instead of dumping raw `> ...` blockquotes into the textarea.",

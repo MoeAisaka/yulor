@@ -259,6 +259,11 @@ class ApiSocket {
                 'browser-handoff-complete': 'send',
                 'browser-handoff-close': 'send',
                 dequeue: 'send',
+                'queue-hold': 'send',
+                'queue-edit': 'send',
+                'queue-release': 'send',
+                promote: 'send',
+                steer: 'send',
             };
             const requestedResourceAction = method === 'resource-file' && params && typeof params === 'object'
                 ? (params as { action?: unknown }).action

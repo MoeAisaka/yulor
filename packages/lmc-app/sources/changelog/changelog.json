@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.69 — 排队消息「编辑」改为独立图标按钮 & Codex 风格浮动注释输入与输入框引用胶囊",
+  "latestTitle": "Yulor 2.2.70 — 修复旧版 Agent 会话点击排队编辑静默转圈与补齐共享会话排队编辑权限",
   "entries": [
+    {
+      "title": "Yulor 2.2.70 — 修复旧版 Agent 会话点击排队编辑静默转圈与补齐共享会话排队编辑权限",
+      "summary": "2026-12-10 · 为排队消息编辑 RPC（`queue-hold` / `queue-edit` / `queue-release`）新增 8 秒短超时保护、补全旧版 Agent 返回 `RPC method not available` 的精准升级提示与其他异常弹窗，并补齐共享会话的排队编辑权限映射，彻底消除点击编辑后一直转圈无反馈的问题。",
+      "markdown": "- **修复排队消息编辑点击转圈无提示（`turnQueue.ts` + `SessionView.tsx` + `apiSocket.ts`）**：\n  - 为 `sessionHoldQueued` / `sessionEditQueued` / `sessionReleaseQueued` 增加 `8s` 快速超时保护，弱网或断连时及时恢复按钮状态并弹窗反馈，不再长时间卡在转圈态；\n  - 补齐 `isQueueEditUnsupportedError` 对服务端 `RPC method not available` 报错的识别，在未刷新至 `Agent 1.2.235+` 的旧会话上点击编辑时立刻弹出清晰提示；\n  - 同步将 `queue-hold` / `queue-edit` / `queue-release` / `promote` / `steer` 纳入共享会话 `SHARED_METHOD_ACTION`（`send` 权限），让有发送权限的共享成员也可正常在线编辑排队消息。"
+    },
     {
       "title": "Yulor 2.2.69 — 排队消息「编辑」改为独立图标按钮 & Codex 风格浮动注释输入与输入框引用胶囊",
       "summary": "2026-12-10 · 将排队消息的「编辑」按钮统一为与复制一致的独立图标按钮；参考 Codex 客户端重构选中引用交互——点击「引用追问」后就地切换为浮动圆角注释输入框，并在底部输入框顶部收纳为紧凑的「N 条引用 / N 条注释 ×」胶囊，不再往正文区倾倒大段 `> ...` 原文，支持展开逐条查看、补充注释与移除。",

@@ -71,7 +71,7 @@ import { ENGINE_NAMES } from '@/sync/engineModelCatalog';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort, sessionCancelCommunication, sessionGoalAction, sessionSetAgentModes, spawnSideChat, sessionKill, sessionArchive } from '@/sync/ops';
-import { queueSteerState, sessionDequeue, sessionEditQueued, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
+import { isQueueEditUnsupportedError, queueSteerState, sessionDequeue, sessionEditQueued, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
 import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSideChatSessions } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { getSessionForkSource } from '@/utils/sessionFork';
@@ -1822,11 +1822,12 @@ export function SessionViewLoaded({
             if (!held) Modal.alert(t('lmc.queue.editTooLate'));
             return held;
         } catch (error) {
-            const msg = String(error instanceof Error ? error.message : error);
-            if (/method not found|unknown|not registered/i.test(msg)) {
+            if (isQueueEditUnsupportedError(error)) {
                 Modal.alert(t('lmc.queue.editUnsupported'));
             } else {
+                const msg = error instanceof Error && error.message ? error.message : t('lmc.queue.editTooLate');
                 console.error('queue-hold failed:', error);
+                Modal.alert(t('common.error'), msg);
             }
             return false;
         }
@@ -1837,7 +1838,9 @@ export function SessionViewLoaded({
             if (!updated) Modal.alert(t('lmc.queue.editTooLate'));
             return updated;
         } catch (error) {
+            const msg = error instanceof Error && error.message ? error.message : t('lmc.queue.editTooLate');
             console.error('queue-edit failed:', error);
+            Modal.alert(t('common.error'), msg);
             return false;
         }
     }, [sessionId]);

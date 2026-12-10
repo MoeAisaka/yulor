@@ -76,21 +76,48 @@ export async function sessionSteerQueued(sessionId: string, key: string): Promis
     return apiSocket.sessionRPC<{ steered: boolean; reason?: string }, { key: string }>(sessionId, 'steer', { key });
 }
 
+const QUEUE_EDIT_RPC_TIMEOUT_MS = 8_000;
+
+async function withQueueEditTimeout<T>(promise: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('The computer did not respond')), QUEUE_EDIT_RPC_TIMEOUT_MS);
+            }),
+        ]);
+    } finally {
+        if (timer !== null) clearTimeout(timer);
+    }
+}
+
+export function isQueueEditUnsupportedError(error: unknown): boolean {
+    const msg = String(error instanceof Error ? error.message : error);
+    return /not available|method not found|unknown|not registered|unsupported/i.test(msg);
+}
+
 /** Hold a waiting prompt for editing so auto-send pauses until released or saved. */
 export async function sessionHoldQueued(sessionId: string, key: string): Promise<boolean> {
-    const result = await apiSocket.sessionRPC<{ held: boolean }, { key: string }>(sessionId, 'queue-hold', { key });
+    const result = await withQueueEditTimeout(
+        apiSocket.sessionRPC<{ held: boolean }, { key: string }>(sessionId, 'queue-hold', { key }),
+    );
     return result.held === true;
 }
 
 /** Save edited text for a waiting prompt and immediately return it to normal queue delivery. */
 export async function sessionEditQueued(sessionId: string, key: string, text: string): Promise<boolean> {
-    const result = await apiSocket.sessionRPC<{ updated: boolean }, { key: string; text: string }>(sessionId, 'queue-edit', { key, text });
+    const result = await withQueueEditTimeout(
+        apiSocket.sessionRPC<{ updated: boolean }, { key: string; text: string }>(sessionId, 'queue-edit', { key, text }),
+    );
     return result.updated === true;
 }
 
 /** Exit edit mode without changing the prompt text, returning it to normal queue delivery. */
 export async function sessionReleaseQueued(sessionId: string, key: string): Promise<boolean> {
-    const result = await apiSocket.sessionRPC<{ released: boolean }, { key: string }>(sessionId, 'queue-release', { key });
+    const result = await withQueueEditTimeout(
+        apiSocket.sessionRPC<{ released: boolean }, { key: string }>(sessionId, 'queue-release', { key }),
+    );
     return result.released === true;
 }
 
