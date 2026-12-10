@@ -111,7 +111,7 @@ export function findProviderSessionPid(
 }
 
 /** Only the session entrypoint owns heartbeats; engines, MCP helpers and the daemon do not. */
-function looksLikeHappyCli(proc: RunningProcess): boolean {
+export function looksLikeHappyCli(proc: RunningProcess): boolean {
     const args = lmcCliArguments(proc);
     return args !== undefined && (args === '' || /^(?:codex|claude|agy)(?:\s|$)/.test(args)
         || /^--(?:happy-starting-mode|resume|started-by)(?:\s|=)/.test(args));
@@ -131,23 +131,25 @@ function lmcCliArguments(proc: RunningProcess): string | undefined {
     const entry = withoutNode.match(/^["']?(.+?\.[cm]?js)["']?(?:\s+(.*))?$/);
     if (!entry) return undefined;
     const installedHappy = /(?:^|\/)(?:happy|happy-cli|happy-coder|link-my-cli)\/dist\/index\.[cm]?js$/.test(entry[1]);
-    const installedLmc = /\/\.lmc\/agent-releases\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+\/dist\/index\.[cm]?js$/.test(entry[1]);
+    const installedLmc = /\/\.lmc\/(?:agent-releases|agent\/releases)\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+\/dist\/index\.[cm]?js$/.test(entry[1]);
     if (!installedHappy && !installedLmc && !isRelocatedAgentEntry(entry[1])) return undefined;
     return (entry[2] ?? '').trim();
 }
 
 /**
  * The compatibility install directory (or relocated release storage on Windows/external
- * volumes such as D:\Services\UserData\LMC\agent-releases) may live outside ~/.lmc.
- * Accept releases strictly inside either ~/.lmc/agent-releases (following symlinks)
- * or the currently running daemon's own parent release root.
+ * volumes such as D:\Services\UserData\LMC\agent-releases or ~/.lmc/agent/releases)
+ * may live outside ~/.lmc/agent-releases. Accept releases strictly inside either
+ * ~/.lmc/agent-releases, ~/.lmc/agent/releases (following symlinks), or the currently
+ * running daemon's own parent release root.
  */
 function isRelocatedAgentEntry(entry: string): boolean {
     const candidateRoots: string[] = [join(homedir(), '.lmc', 'agent-releases')];
     try {
         const ownProject = projectPath();
         const ownParent = ownProject ? dirname(ownProject) : '';
-        if (ownParent && basename(ownParent).toLowerCase() === 'agent-releases') {
+        const parentName = ownParent ? basename(ownParent).toLowerCase() : '';
+        if (ownParent && (parentName === 'agent-releases' || parentName === 'releases')) {
             candidateRoots.push(ownParent);
         }
     } catch {}

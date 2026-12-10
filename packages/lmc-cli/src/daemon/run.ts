@@ -21,7 +21,7 @@ import { RefreshJournal, type RefreshJob } from './refreshJournal';
 import { recoverLateRefreshes } from './lateRefreshRecovery';
 import { ActiveSessionJournal, StartupSessionRecovery } from './sessionRecovery';
 import { canRefreshSession, resumeAfterExit, preserveAgyRefreshSelection, type SessionRefreshOptions } from './sessionRefresh';
-import { findProviderSessionPid } from './sessionSpawnGuard';
+import { findProviderSessionPid, looksLikeHappyCli } from './sessionSpawnGuard';
 import { validateCodexContextLimits } from '@/codex/contextLimits';
 import { validateCodexServiceTier } from '@/codex/serviceTier';
 import { assertCodexModelEffort } from '@/codex/modelEffort';
@@ -1155,9 +1155,28 @@ export async function startDaemon(): Promise<void> {
         await refreshJournal.put({...job,state:'error',updatedAt:Date.now(),error:error instanceof Error ? error.message : '刷新失败'});
       }).finally(() => refreshJobs.delete(job.sessionId));
     };
+    const canVerifyDetachedRefreshOwner = async (sessionId: string, pid: number): Promise<boolean> => {
+      const tracked = findTrackedSessionById(sessionId);
+      if (!tracked?.encryption) return false;
+      if (await canRefreshSession(tracked, pid, () => listSessionProcesses())) return true;
+      // Fallback when local persisted hostPid is stale after daemon restarts:
+      // verify BOTH OS process identity (must be a real Yulor CLI runner) AND authoritative
+      // encrypted server metadata hostPid === pid.
+      if (tracked.startedBy !== 'persisted' || tracked.pid !== 0) return false;
+      try {
+        const procs = await listSessionProcesses();
+        const match = procs.find((p) => p.pid === pid && looksLikeHappyCli(p));
+        if (!match) return false;
+        const metadata = await fetchServerSessionMetadata(sessionId, tracked.encryption.encryptionKey, tracked.encryption.encryptionVariant);
+        return Boolean(metadata && metadata.hostPid === pid);
+      } catch {
+        return false;
+      }
+    };
+
     const prepareSessionRefresh = async (sessionId: string, pid: number, options: SessionRefreshOptions): Promise<{ error?: string }> => {
       const tracked = findTrackedSessionById(sessionId);
-      if (!await canRefreshSession(tracked, pid, () => listSessionProcesses())) {
+      if (!await canVerifyDetachedRefreshOwner(sessionId, pid)) {
         logger.warn('[DAEMON] prepareSessionRefresh rejected: missing identity/resume data', {
           sessionId,
           pid,
@@ -1227,6 +1246,7 @@ export async function startDaemon(): Promise<void> {
     // Start control server
     const { port: controlPort, controlToken, stop: stopControlServer } = await startDaemonControlServer({
       prepareSessionRefresh,
+      canAuthorizeLegacyRefresh: canVerifyDetachedRefreshOwner,
       getChildren: getCurrentChildren,
       stopSession,
       spawnSession,

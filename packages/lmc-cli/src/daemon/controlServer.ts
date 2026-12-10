@@ -23,9 +23,11 @@ export function startDaemonControlServer({
   requestShutdown,
   onHappySessionWebhook,
   prepareSessionRefresh,
+  canAuthorizeLegacyRefresh,
   controlToken: providedControlToken,
 }: {
   prepareSessionRefresh?: (sessionId: string, pid: number, options: SessionRefreshOptions) => Promise<{ error?: string }>;
+  canAuthorizeLegacyRefresh?: (sessionId: string, pid: number) => Promise<boolean> | boolean;
   getChildren: () => TrackedSession[];
   stopSession: (sessionId: string) => boolean;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
@@ -94,10 +96,17 @@ export function startDaemonControlServer({
     }) } }, async (request, reply) => {
       const authed = isAuthorizedToken(request.headers.authorization, request.headers['x-lmc-control-token']);
       if (!authed) {
-        // Narrow rolling-upgrade bridge ONLY for an already-tracked child PID refreshing itself.
-        const isTrackedSelf = !request.headers.authorization && getChildren().some(
-          (child) => child.happySessionId === request.body.sessionId && child.pid === request.body.pid,
-        );
+        // Narrow rolling-upgrade bridge ONLY for an already-running pre-v237 session PID refreshing itself
+        // (covers both in-memory tracked children and detached sessions persisted across daemon restarts).
+        let isTrackedSelf = false;
+        if (!request.headers.authorization) {
+          isTrackedSelf = getChildren().some(
+            (child) => child.happySessionId === request.body.sessionId && child.pid === request.body.pid,
+          );
+          if (!isTrackedSelf && canAuthorizeLegacyRefresh) {
+            isTrackedSelf = await canAuthorizeLegacyRefresh(request.body.sessionId, request.body.pid);
+          }
+        }
         if (!isTrackedSelf) {
           return reply.code(401).send({ error: 'Unauthorized daemon control request' });
         }

@@ -3,6 +3,7 @@ vi.mock('@/persistence', () => ({ readDaemonState: async () => ({ pid: process.p
 import { assertSessionReconnectAvailable, notifyDaemonSessionStarted } from './controlClient';
 import { startDaemonControlServer } from './controlServer';
 import { assertSessionOwnerAvailable, SESSION_OWNERSHIP_CONFLICT } from './sessionOwnership';
+import { looksLikeHappyCli } from './sessionSpawnGuard';
 
 afterEach(() => vi.unstubAllGlobals());
 describe('session ownership at the daemon boundary', () => {
@@ -52,5 +53,71 @@ describe('session ownership at the daemon boundary', () => {
     it('allows an idle handoff after the old owner has exited', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ children: [] }))));
         await expect(assertSessionReconnectAvailable('existing')).resolves.toBeUndefined();
+    });
+    it('allows persisted pre-v237 sessions to call /prepare-session-refresh via canAuthorizeLegacyRefresh when getChildren is empty after daemon restart', async () => {
+        const prepareSessionRefresh = vi.fn(async () => ({}));
+        const server = await startDaemonControlServer({
+            getChildren: () => [],
+            stopSession: () => false,
+            spawnSession: async () => ({ type: 'error', errorMessage: 'fixture' }),
+            requestShutdown: () => {},
+            onHappySessionWebhook: () => {},
+            prepareSessionRefresh,
+            canAuthorizeLegacyRefresh: async (sessionId, pid) => sessionId === 'persisted-sess' && pid === 26061,
+        });
+        try {
+            // Genuine persisted pre-v237 session succeeds without Bearer token
+            const ok = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 26061, options: {} }),
+            });
+            expect(ok.status).toBe(200);
+            expect(prepareSessionRefresh).toHaveBeenCalledTimes(1);
+
+            // Unknown PID still gets 401
+            const wrongPid = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 99999, options: {} }),
+            });
+            expect(wrongPid.status).toBe(401);
+
+            // Forged Bearer token still gets 401 even for matching PID
+            const badAuth = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wrong-token' },
+                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 26061, options: {} }),
+            });
+            expect(badAuth.status).toBe(401);
+
+            // Browser Origin still gets 403
+            const badOrigin = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 26061, options: {} }),
+            });
+            expect(badOrigin.status).toBe(403);
+        } finally {
+            await server.stop();
+        }
+    });
+    it('recognizes managed Agent releases under both ~/.lmc/agent-releases and ~/.lmc/agent/releases', () => {
+        expect(looksLikeHappyCli({
+            pid: 26061,
+            cmd: 'node --no-warnings --no-deprecation /Users/yukina/.lmc/agent/releases/deploy-v234-local-20261209/dist/index.mjs agy --resume 4898fcfe --started-by daemon',
+        })).toBe(true);
+        expect(looksLikeHappyCli({
+            pid: 26062,
+            cmd: 'node --no-warnings /home/yukina/.lmc/agent/releases/deploy-v237-local-20261210/dist/index.mjs claude --started-by daemon',
+        })).toBe(true);
+        expect(looksLikeHappyCli({
+            pid: 26063,
+            cmd: 'node /Users/yukina/.lmc/agent-releases/deploy-v237/dist/index.mjs codex --started-by daemon',
+        })).toBe(true);
+        expect(looksLikeHappyCli({
+            pid: 26064,
+            cmd: 'node /tmp/evil/dist/index.mjs agy --started-by daemon',
+        })).toBe(false);
     });
 });
