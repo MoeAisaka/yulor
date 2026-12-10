@@ -7,76 +7,128 @@ import { log } from "@/utils/log";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { allocateUserSeq } from "@/storage/seq";
 import { sessionDelete } from "@/app/session/sessionDelete";
-import { readableSession, sessionResponse, sharedSessionIds, visibleSessionRows } from '@/lmc/access/sessions';
+import { loadSharedSessionGrants, readableSession, sessionResponse, visibleSessionRows } from '@/lmc/access/sessions';
 import { activityCache } from "@/app/presence/sessionCache";
+
+const OWN_SESSIONS_DEFAULT_LIMIT = 150;
+const OWN_SESSIONS_WITH_SHARED_LIMIT = 100;
+const SHARED_SESSIONS_POOL_LIMIT = 250;
+
+const SESSION_LIST_SELECT = {
+    accountId: true,
+    id: true,
+    seq: true,
+    createdAt: true,
+    updatedAt: true,
+    metadata: true,
+    metadataVersion: true,
+    agentState: true,
+    agentStateVersion: true,
+    dataEncryptionKey: true,
+    projectId: true,
+    active: true,
+    lastActiveAt: true,
+} as const;
 
 export function sessionRoutes(app: Fastify) {
 
-    // Sessions API
+    // Sessions API (split-pool own + shared queries with optional delta sync via changedSince)
     app.get('/v1/sessions', {
         preHandler: app.authenticate,
+        schema: {
+            querystring: z.object({
+                changedSince: z.coerce.number().int().positive().optional(),
+                ownChangedSince: z.coerce.number().int().min(0).optional(),
+                sharedChangedSince: z.coerce.number().int().min(0).optional(),
+            }).optional(),
+        },
     }, async (request, reply) => {
         const userId = request.userId;
+        const query = request.query || {};
+        const serverTime = Date.now();
+        const ownSinceMs = query.ownChangedSince !== undefined
+            ? (query.ownChangedSince > 0 ? query.ownChangedSince : undefined)
+            : query.changedSince;
+        const sharedSinceMs = query.sharedChangedSince !== undefined
+            ? (query.sharedChangedSince > 0 ? query.sharedChangedSince : undefined)
+            : query.changedSince;
+        const ownSinceDate = ownSinceMs ? new Date(ownSinceMs) : undefined;
+        const sharedSinceDate = sharedSinceMs ? new Date(sharedSinceMs) : undefined;
 
         reply.header('Cache-Control', 'no-store');
-        const sharedIds = await sharedSessionIds(userId, request.authKind);
-        const sessions = await db.session.findMany({
-            where: { OR: [{ accountId: userId }, { id: { in: sharedIds } }] },
+        const { sharedIds, grantsBySessionId } = await loadSharedSessionGrants(userId, request.authKind);
+        const ownLimit = sharedIds.length > 0 ? OWN_SESSIONS_WITH_SHARED_LIMIT : OWN_SESSIONS_DEFAULT_LIMIT;
+
+        // Pool 1 uses the composite (accountId, updatedAt DESC) index directly.
+        // Pool 2 uses the clustered PRIMARY KEY (id IN ...) independently so
+        // admin own sessions and shared member sessions never evict each other.
+        const ownQuery = db.session.findMany({
+            where: ownSinceDate
+                ? { accountId: userId, updatedAt: { gt: ownSinceDate } }
+                : { accountId: userId },
             orderBy: { updatedAt: 'desc' },
-            take: 150,
-            select: {
-                accountId: true,
-                id: true,
-                seq: true,
-                createdAt: true,
-                updatedAt: true,
-                metadata: true,
-                metadataVersion: true,
-                agentState: true,
-                agentStateVersion: true,
-                dataEncryptionKey: true,
-                projectId: true,
-                active: true,
-                lastActiveAt: true,
-                // messages: {
-                //     orderBy: { seq: 'desc' },
-                //     take: 1,
-                //     select: {
-                //         id: true,
-                //         seq: true,
-                //         content: true,
-                //         localId: true,
-                //         createdAt: true
-                //     }
-                // }
-            }
+            take: ownLimit,
+            select: SESSION_LIST_SELECT,
         });
 
-        return reply.send({
-            sharedSessionIds: await sharedSessionIds(userId, request.authKind),
-            sessions: (await visibleSessionRows(userId, request.authKind, sessions)).map((v) => {
-                // const lastMessage = v.messages[0];
-                const sessionUpdatedAt = v.updatedAt.getTime();
-                // const lastMessageCreatedAt = lastMessage ? lastMessage.createdAt.getTime() : 0;
+        let sharedQuery: Promise<Awaited<typeof ownQuery>>;
+        if (sharedIds.length === 0) {
+            sharedQuery = Promise.resolve([]);
+        } else if (sharedSinceDate) {
+            const newlyGrantedIds = sharedIds.filter((id) => {
+                const grant = grantsBySessionId.get(id);
+                return Boolean(grant && (grant.policyUpdatedAt > sharedSinceDate || grant.grantCreatedAt > sharedSinceDate));
+            });
+            sharedQuery = db.session.findMany({
+                where: newlyGrantedIds.length > 0
+                    ? {
+                        id: { in: sharedIds },
+                        OR: [{ updatedAt: { gt: sharedSinceDate } }, { id: { in: newlyGrantedIds } }],
+                    }
+                    : { id: { in: sharedIds }, updatedAt: { gt: sharedSinceDate } },
+                orderBy: [{ active: 'desc' }, { updatedAt: 'desc' }],
+                take: SHARED_SESSIONS_POOL_LIMIT,
+                select: SESSION_LIST_SELECT,
+            });
+        } else {
+            sharedQuery = db.session.findMany({
+                where: { id: { in: sharedIds } },
+                orderBy: [{ active: 'desc' }, { updatedAt: 'desc' }],
+                take: SHARED_SESSIONS_POOL_LIMIT,
+                select: SESSION_LIST_SELECT,
+            });
+        }
 
-                return {
-                    id: v.id,
-                    seq: v.seq,
-                    createdAt: v.createdAt.getTime(),
-                    updatedAt: sessionUpdatedAt,
-                    active: v.active,
-                    activeAt: v.lastActiveAt.getTime(),
-                    metadata: v.metadata,
-                    metadataVersion: v.metadataVersion,
-                    agentState: v.agentState,
-                    agentStateVersion: v.agentStateVersion,
-                    dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
-                    projectId: v.projectId,
-                    ownerAccountId: v.ownerAccountId,
-                    shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
-                    lastMessage: null
-                };
-            })
+        const [ownSessions, sharedSessions] = await Promise.all([ownQuery, sharedQuery]);
+        const byId = new Map<string, (typeof ownSessions)[number]>();
+        for (const row of ownSessions) byId.set(row.id, row);
+        for (const row of sharedSessions) {
+            if (!byId.has(row.id)) byId.set(row.id, row);
+        }
+        const sessions = [...byId.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+        const visible = await visibleSessionRows(userId, request.authKind, sessions, grantsBySessionId);
+
+        return reply.send({
+            sharedSessionIds: sharedIds,
+            serverTime,
+            delta: Boolean(ownSinceDate || sharedSinceDate),
+            sessions: visible.map((v) => ({
+                id: v.id,
+                seq: v.seq,
+                createdAt: v.createdAt.getTime(),
+                updatedAt: v.updatedAt.getTime(),
+                active: v.active,
+                activeAt: v.lastActiveAt.getTime(),
+                metadata: v.metadata,
+                metadataVersion: v.metadataVersion,
+                agentState: v.agentState,
+                agentStateVersion: v.agentStateVersion,
+                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
+                projectId: v.projectId,
+                ownerAccountId: v.ownerAccountId,
+                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
+                lastMessage: null,
+            })),
         });
     });
 
@@ -93,7 +145,7 @@ export function sessionRoutes(app: Fastify) {
         const limit = request.query?.limit || 150;
 
         reply.header('Cache-Control', 'no-store');
-        const sharedIds = await sharedSessionIds(userId, request.authKind);
+        const { sharedIds, grantsBySessionId } = await loadSharedSessionGrants(userId, request.authKind);
         const sessions = await db.session.findMany({
             where: {
                 OR: [{ accountId: userId }, { id: { in: sharedIds } }],
@@ -102,26 +154,12 @@ export function sessionRoutes(app: Fastify) {
             },
             orderBy: { lastActiveAt: 'desc' },
             take: limit,
-            select: {
-                accountId: true,
-                id: true,
-                seq: true,
-                createdAt: true,
-                updatedAt: true,
-                metadata: true,
-                metadataVersion: true,
-                agentState: true,
-                agentStateVersion: true,
-                dataEncryptionKey: true,
-                projectId: true,
-                active: true,
-                lastActiveAt: true,
-            }
+            select: SESSION_LIST_SELECT
         });
 
         return reply.send({
-            sharedSessionIds: await sharedSessionIds(userId, request.authKind),
-            sessions: (await visibleSessionRows(userId, request.authKind, sessions)).map((v) => ({
+            sharedSessionIds: sharedIds,
+            sessions: (await visibleSessionRows(userId, request.authKind, sessions, grantsBySessionId)).map((v) => ({
                 id: v.id,
                 seq: v.seq,
                 createdAt: v.createdAt.getTime(),
@@ -166,7 +204,7 @@ export function sessionRoutes(app: Fastify) {
 
         // Build where clause
         reply.header('Cache-Control', 'no-store');
-        const sharedIds = await sharedSessionIds(userId, request.authKind);
+        const { sharedIds, grantsBySessionId } = await loadSharedSessionGrants(userId, request.authKind);
         const where: Prisma.SessionWhereInput = { OR: [{ accountId: userId }, { id: { in: sharedIds } }] };
 
         // Add changedSince filter (just a filter, doesn't affect pagination)
@@ -217,8 +255,8 @@ export function sessionRoutes(app: Fastify) {
         }
 
         return reply.send({
-            sharedSessionIds: await sharedSessionIds(userId, request.authKind),
-            sessions: (await visibleSessionRows(userId, request.authKind, resultSessions)).map((v) => ({
+            sharedSessionIds: sharedIds,
+            sessions: (await visibleSessionRows(userId, request.authKind, resultSessions, grantsBySessionId)).map((v) => ({
                 id: v.id,
                 seq: v.seq,
                 createdAt: v.createdAt.getTime(),

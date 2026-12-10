@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.77 — 修复非活动会话过期登录卡片死循环、移动端空态卡片遮挡与 Antigravity SSH 环境鉴权误报（Agent 1.2.242）",
+  "latestTitle": "Yulor 2.2.78 — 会话列表本人池/成员池独立分池防截断与增量同步（流量与查库开销大降）",
   "entries": [
+    {
+      "title": "Yulor 2.2.78 — 会话列表本人池/成员池独立分池防截断与增量同步（流量与查库开销大降）",
+      "summary": "2026-12-10 · 修复管理员名下会话较多时，`/v1/sessions` 单池 `LIMIT 150` 将较早的成员历史会话（或本人会话）截断隐藏并触发客户端 N+1 补拉的问题；现已升级为本人池与共享成员池独立走索引分池查询（互不挤占名额）、消除单次请求 3 遍重复查权，并为 Web/移动端同步新增 `changedSince` 增量拉取与断线重连混合同步，常规前台切回与刷新带宽降低 99% 以上。",
+      "markdown": "- **服务端会话列表分池查询与单次查权（`sessionRoutes.ts` + `sessions.ts` + `sessionRoutes.spec.ts`）**：\n  - 拆分为两个独立走索引的查询池并并行执行：本人池走 `(accountId, updatedAt DESC)` 复合索引，共享成员池走主键 `id IN (...)` 按 `active DESC, updatedAt DESC` 上限 250 条独立拉取，彻底杜绝管理员高频会话把成员较早归档会话顶出列表；\n  - 新增 `loadSharedSessionGrants` 单次加载并复用权限映射，消除 `/v1/sessions`、`/v2/sessions` 与 `/v2/sessions/active` 单次请求 3 遍重复查询授权表的数据库开销；\n  - 向下完全兼容旧客户端，同时新增 `changedSince`、`ownChangedSince`、`sharedChangedSince` 增量参数（自动囊括策略/授权刚更新的旧共享会话）与 `serverTime` 水位线。\n- **客户端增量同步与消除 N+1 补拉风暴（`sessionFetchStrategy.ts` + `sync.ts`）**：\n  - 首屏冷启单包拉全分池，后续切回标签页、手机解锁、新会话事件等热刷新自动改走 `?changedSince` 增量同步（未变更时 0 解密、仅约 2–5 KB，较此前每次 ~2.2 MB 不可压缩密文节省 >99% 带宽与主线程 CPU）；\n  - 断线重连自动采用 `ownChangedSince=<ts>&sharedChangedSince=0` 混合策略：本人池保持增量、共享池单包重验，消除逐条 `GET /v1/sessions/:id` 风暴；真正缺失的共享会话改用有界并发 `ensureSessionsLoaded` 补齐。"
+    },
     {
       "title": "Yulor 2.2.77 — 修复非活动会话过期登录卡片死循环、移动端空态卡片遮挡与 Antigravity SSH 环境鉴权误报（Agent 1.2.242）",
       "summary": "2026-12-10 · 修复非活动/已归档会话残留过期 `engineAuth: required` 时自动向已退出进程发起鉴权检查并死循环提示「目标设备或会话暂时不可用」的问题（Web + Agent `1.2.242`）；修复移动端顶部悬浮状态卡片遮挡空会话大图标与设备标题的问题；同时拦截 `yulor agy --help` 误建真实会话，并在 Antigravity 鉴权与模型目录探测时显式剥离继承的 `SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY` 环境变量，杜绝 Windows SSH 环境下误判未登录。",

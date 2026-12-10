@@ -4,7 +4,22 @@ import { multiAccountEnabled } from './features';
 type SessionRow = { id: string; accountId: string; dataEncryptionKey: Uint8Array | null; projectId: string | null };
 const allowsRead = (actions: unknown) => Array.isArray(actions) && actions.includes('read');
 
-async function grantsFor(accountId: string, authKind?: string) {
+export type SharedSessionGrantEntry = {
+    resourceId: string;
+    ownerAccountId: string;
+    version: number;
+    key: Uint8Array;
+    actions: string[];
+    policyUpdatedAt: Date;
+    grantCreatedAt: Date;
+};
+
+export type LoadedSharedSessionGrants = {
+    sharedIds: string[];
+    grantsBySessionId: Map<string, SharedSessionGrantEntry>;
+};
+
+async function grantsFor(accountId: string, authKind?: string): Promise<SharedSessionGrantEntry[]> {
     // Device sharing is separate from session viewing. A paired CLI must not
     // discover other owners' sessions or use their keys as execution authority.
     if (authKind !== 'web' || !multiAccountEnabled()) return [];
@@ -14,24 +29,71 @@ async function grantsFor(accountId: string, authKind?: string) {
     });
     return policies.flatMap(policy => {
         const grant = policy.grants[0];
-        return grant?.keyEnvelope && allowsRead(grant.actions) ? [{ ...policy, key: grant.keyEnvelope, actions: grant.actions as string[] }] : [];
+        return grant?.keyEnvelope && allowsRead(grant.actions)
+            ? [{
+                resourceId: policy.resourceId,
+                ownerAccountId: policy.ownerAccountId,
+                version: policy.version,
+                key: grant.keyEnvelope,
+                actions: grant.actions as string[],
+                policyUpdatedAt: policy.updatedAt,
+                grantCreatedAt: grant.createdAt,
+            }]
+            : [];
     });
 }
 
-export async function sharedSessionIds(accountId: string, authKind?: string) {
+/**
+ * Load and verify all readable shared session grants in a single pass so callers
+ * can reuse both `sharedIds` and the grant lookup map without redundant queries.
+ */
+export async function loadSharedSessionGrants(accountId: string, authKind?: string): Promise<LoadedSharedSessionGrants> {
     const grants = await grantsFor(accountId, authKind);
-    if (!grants.length) return [];
-    const rows = await db.session.findMany({ where: { id: { in: grants.map(g => g.resourceId) }, dataEncryptionKey: { not: null } }, select: { id: true, accountId: true } });
-    return rows.filter(row => grants.some(g => g.resourceId === row.id && g.ownerAccountId === row.accountId)).map(row => row.id);
+    if (!grants.length) return { sharedIds: [], grantsBySessionId: new Map() };
+    const candidateById = new Map<string, SharedSessionGrantEntry>();
+    for (const grant of grants) {
+        candidateById.set(grant.resourceId, grant);
+    }
+    const rows = await db.session.findMany({
+        where: { id: { in: [...candidateById.keys()] }, dataEncryptionKey: { not: null } },
+        select: { id: true, accountId: true },
+    });
+    const sharedIds: string[] = [];
+    const grantsBySessionId = new Map<string, SharedSessionGrantEntry>();
+    for (const row of rows) {
+        const grant = candidateById.get(row.id);
+        if (grant && grant.ownerAccountId === row.accountId) {
+            sharedIds.push(row.id);
+            grantsBySessionId.set(row.id, grant);
+        }
+    }
+    return { sharedIds, grantsBySessionId };
+}
+
+export async function sharedSessionIds(accountId: string, authKind?: string) {
+    return (await loadSharedSessionGrants(accountId, authKind)).sharedIds;
 }
 
 /** Project linkage is private independently of a shared session. */
-export async function visibleSessionRows<T extends SessionRow>(accountId: string, authKind: string | undefined, rows: T[]) {
-    const grants = rows.some(row => row.accountId !== accountId) ? await grantsFor(accountId, authKind) : [];
+export async function visibleSessionRows<T extends SessionRow>(
+    accountId: string,
+    authKind: string | undefined,
+    rows: T[],
+    preloadedGrants?: ReadonlyMap<string, SharedSessionGrantEntry>,
+) {
+    let grantLookup: ReadonlyMap<string, SharedSessionGrantEntry>;
+    if (preloadedGrants) {
+        grantLookup = preloadedGrants;
+    } else if (rows.some(row => row.accountId !== accountId)) {
+        const loaded = await grantsFor(accountId, authKind);
+        grantLookup = new Map(loaded.map(g => [g.resourceId, g] as const));
+    } else {
+        grantLookup = new Map();
+    }
     return rows.flatMap(row => {
         if (row.accountId === accountId) return [{ ...row, ownerAccountId: row.accountId, shared: false, accessVersion: 0, accessActions: ['read', 'send', 'stop', 'approve', 'configure'] }];
-        const grant = grants.find(g => g.resourceId === row.id && g.ownerAccountId === row.accountId);
-        if (!grant || !row.dataEncryptionKey) return [];
+        const grant = grantLookup.get(row.id);
+        if (!grant || grant.ownerAccountId !== row.accountId || !row.dataEncryptionKey) return [];
         return [{ ...row, ownerAccountId: row.accountId, dataEncryptionKey: grant.key, projectId: null, shared: true, accessVersion: grant.version, accessActions: grant.actions }];
     });
 }

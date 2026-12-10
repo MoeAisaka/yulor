@@ -60,6 +60,7 @@ import {
 import type { MessageSentSource } from '@/track';
 import { getCachedLmcIdentity, lmcIdentity, verifyLmcIdentity } from '@/auth/lmcAuth';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
+import { buildSessionsFetchPlan, computeMissingSharedSessionIds } from './sessionFetchStrategy';
 import { getServerUrl } from './serverConfig';
 import { config } from '@/config';
 import { log } from '@/log';
@@ -183,6 +184,8 @@ class Sync {
     private projectsSync: InvalidateSync;
     private messagesSync = new Map<string, InvalidateSync>();
     private sharedAccessEpoch = 0;
+    private lastSessionsSyncAt: number | null = null;
+    private needsFullSharedSessionSync = false;
     private sharedSessionSync = new Map<string, InvalidateSync>();
     private sendSync = new Map<string, InvalidateSync>();
     private sendAbortControllers = new Map<string, AbortController>();
@@ -426,6 +429,8 @@ class Sync {
 
     async #init() {
         this.pendingSettings = loadPendingSettings();
+        this.lastSessionsSyncAt = null;
+        this.needsFullSharedSessionSync = false;
 
         // Subscribe to updates
         this.subscribeToUpdates();
@@ -1436,9 +1441,17 @@ class Sync {
     private fetchSessions = async () => {
         if (!this.credentials) return;
         const accessEpoch = this.sharedAccessEpoch;
+        const needsFullSharedSync = this.needsFullSharedSessionSync;
+        const existingSessions = storage.getState().sessions;
+        const hasLocalSessions = Object.keys(existingSessions).length > 0;
 
         const API_ENDPOINT = getServerUrl();
-        const response = await fetch(`${API_ENDPOINT}/v1/sessions`, {
+        const plan = buildSessionsFetchPlan(API_ENDPOINT, {
+            lastSyncAt: this.lastSessionsSyncAt,
+            hasLocalSessions,
+            needsFullSharedSync,
+        });
+        const response = await fetch(plan.url, {
             headers: {
                 'Authorization': `Bearer ${this.credentials.token}`,
                 'Content-Type': 'application/json',
@@ -1452,6 +1465,8 @@ class Sync {
 
         const data = await response.json();
         if (accessEpoch !== this.sharedAccessEpoch) { this.sessionsSync.invalidate(); return; }
+        const incomingSessions = Array.isArray(data.sessions) ? (data.sessions as ApiSessionSnapshot[]) : [];
+        let missingSharedIds: string[] = [];
         // The membership list is not paginated: absence from the recent-session
         // page alone must never be mistaken for a revocation.
         if (Array.isArray(data.sharedSessionIds)) {
@@ -1459,11 +1474,26 @@ class Sync {
             for (const session of Object.values(storage.getState().sessions)) {
                 if (session.shared && !allowed.has(session.id)) this.forgetSession(session.id);
             }
-            const listed = new Set((data.sessions as ApiSessionSnapshot[]).map(s => s.id));
-            for (const id of allowed) if (!listed.has(id)) this.invalidateSharedSession(id);
+            const listed = new Set(incomingSessions.map(s => s.id));
+            const currentIds = new Set(Object.keys(storage.getState().sessions));
+            missingSharedIds = computeMissingSharedSessionIds(data.sharedSessionIds, listed, currentIds);
         }
-        await this.applySessionSnapshot(data.sessions as ApiSessionSnapshot[], accessEpoch);
-        this.projectsSync.invalidate();
+        if (!plan.isDelta || incomingSessions.length > 0) {
+            await this.applySessionSnapshot(incomingSessions, accessEpoch);
+        }
+        if (accessEpoch !== this.sharedAccessEpoch) { this.sessionsSync.invalidate(); return; }
+        this.lastSessionsSyncAt = typeof data.serverTime === 'number' && Number.isFinite(data.serverTime)
+            ? data.serverTime
+            : Date.now();
+        if (needsFullSharedSync) {
+            this.needsFullSharedSessionSync = false;
+        }
+        if (missingSharedIds.length > 0) {
+            void this.ensureSessionsLoaded(missingSharedIds);
+        }
+        if (!plan.isDelta || incomingSessions.length > 0) {
+            this.projectsSync.invalidate();
+        }
     }
 
     private applySessionSnapshot = async (sessions: ApiSessionSnapshot[], accessEpoch: number) => {
@@ -3035,6 +3065,7 @@ class Sync {
             // A grant may have been revoked while disconnected. Hide stale
             // shared data until the authenticated catalog has been revalidated.
             this.sharedAccessEpoch++;
+            this.needsFullSharedSessionSync = true;
             for (const session of Object.values(storage.getState().sessions)) {
                 if (session.shared) this.forgetSession(session.id);
             }
