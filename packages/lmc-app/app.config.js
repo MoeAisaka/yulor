@@ -1,6 +1,7 @@
 const { execFileSync } = require('node:child_process');
 
-const variant = process.env.APP_ENV || 'development';
+const isExportBuild = process.argv.includes('export') || process.env.NODE_ENV === 'production';
+const variant = process.env.APP_ENV || (isExportBuild ? 'production' : 'development');
 const name = {
     development: "Yulor (dev)",
     preview: "Yulor (preview)",
