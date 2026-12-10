@@ -1225,7 +1225,7 @@ export async function startDaemon(): Promise<void> {
     await recoverLateRefreshJobs();
 
     // Start control server
-    const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer({
+    const { port: controlPort, controlToken, stop: stopControlServer } = await startDaemonControlServer({
       prepareSessionRefresh,
       getChildren: getCurrentChildren,
       stopSession,
@@ -1239,6 +1239,7 @@ export async function startDaemon(): Promise<void> {
     const fileState: DaemonLocallyPersistedState = {
       pid: process.pid,
       httpPort: controlPort,
+      controlToken,
       startTime: new Date().toLocaleString(),
       startedWithCliVersion: packageJson.version,
       daemonLogPath: logger.logFilePath,

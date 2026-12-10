@@ -120,7 +120,7 @@ export function kvRoutes(app: Fastify) {
                         routines,
                     };
                 })
-                .filter((g) => g.totalCount > 0)
+                .filter((g) => g.totalCount > 0 && (actor.role === 'admin' || g.role !== 'admin'))
                 .sort((a, b) => {
                     if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
                     if (a.enabledCount !== b.enabledCount) return b.enabledCount - a.enabledCount;
@@ -170,6 +170,12 @@ export function kvRoutes(app: Fastify) {
             }
             const { accountId, routineId } = request.params;
             const { enabled } = request.body;
+            if (actor.role !== 'admin') {
+                const targetAcct = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
+                if (targetAcct?.role === 'admin') {
+                    return reply.code(403).send({ error: 'Co-admins cannot modify full administrator routines' });
+                }
+            }
 
             for (let attempt = 0; attempt < 5; attempt++) {
                 const row = await db.userKVStore.findUnique({
@@ -239,6 +245,12 @@ export function kvRoutes(app: Fastify) {
                 return reply.code(403).send({ error: 'Admin privileges required' });
             }
             const { accountId, routineId } = request.params;
+            if (actor.role !== 'admin') {
+                const targetAcct = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
+                if (targetAcct?.role === 'admin') {
+                    return reply.code(403).send({ error: 'Co-admins cannot delete full administrator routines' });
+                }
+            }
 
             for (let attempt = 0; attempt < 5; attempt++) {
                 const row = await db.userKVStore.findUnique({
@@ -334,12 +346,18 @@ export function kvRoutes(app: Fastify) {
                         version: z.number()
                     }))
                 }),
+                403: z.object({
+                    error: z.string()
+                }),
                 500: z.object({
                     error: z.literal('Failed to list items')
                 })
             }
         }
     }, async (request, reply) => {
+        if ((request as any).runtimeScope) {
+            return reply.code(403).send({ error: 'Session credential cannot list KV keys' });
+        }
         const userId = request.userId;
         const { prefix, limit } = request.query;
 
@@ -367,12 +385,18 @@ export function kvRoutes(app: Fastify) {
                         version: z.number()
                     }))
                 }),
+                403: z.object({
+                    error: z.string()
+                }),
                 500: z.object({
                     error: z.literal('Failed to get values')
                 })
             }
         }
     }, async (request, reply) => {
+        if ((request as any).runtimeScope) {
+            return reply.code(403).send({ error: 'Session credential cannot bulk-read KV keys' });
+        }
         const userId = request.userId;
         const { keys } = request.body;
 

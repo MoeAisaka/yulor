@@ -166,6 +166,62 @@ describe('botTriggerRoutes', () => {
         expect(hookJson.markdown.text).toContain('https://yulor.example.com/session/sess_auto_123');
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
+        // Replaying the exact same signed DingTalk delivery is rejected with 409
+        const replayHook = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${createdBody.trigger.id}`,
+            headers: { timestamp: String(ts), sign },
+            payload: {
+                conversationTitle: 'Core Engineering',
+                senderNick: 'Alice',
+                text: { content: '帮我查一下今天构建失败的日志' },
+            },
+        });
+        expect(replayHook.statusCode).toBe(409);
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+        // GitHub raw-body HMAC verification works even with pretty-printed / non-canonical JSON spacing
+        const createGhRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/bot-triggers',
+            headers: { authorization: 'Bearer admin-token' },
+            payload: {
+                name: 'GitHub PR Bot',
+                provider: 'github',
+                machineId: 'm-1',
+                directory: '/work/demo',
+                agent: 'codex',
+            },
+        });
+        expect(createGhRes.statusCode).toBe(201);
+        const ghCreated = createGhRes.json();
+        const rawPrettyJson = '{\n  "action" : "opened",\n  "issue" : { "title" : "Pretty JSON HMAC test" }\n}';
+        const ghSig = `sha256=${createHmac('sha256', ghCreated.secret).update(rawPrettyJson).digest('hex')}`;
+        const ghOk = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${ghCreated.trigger.id}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-hub-signature-256': ghSig,
+                'x-github-event': 'issues',
+                'x-github-delivery': 'delivery-uuid-1234',
+            },
+            payload: rawPrettyJson,
+        });
+        expect(ghOk.statusCode).toBe(202);
+        const ghReplay = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${ghCreated.trigger.id}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-hub-signature-256': ghSig,
+                'x-github-event': 'issues',
+                'x-github-delivery': 'delivery-uuid-1234',
+            },
+            payload: rawPrettyJson,
+        });
+        expect(ghReplay.statusCode).toBe(409);
+
         // Dry-run test endpoint works
         const testRes = await app.inject({
             method: 'POST',

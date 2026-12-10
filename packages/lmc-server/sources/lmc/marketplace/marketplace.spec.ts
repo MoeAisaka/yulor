@@ -359,30 +359,114 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         await app.close();
     });
 
-    it('allows members to create custom Remote HTTP + Stdio MCPs, custom Skills, and custom Workflows, and render workflows', async () => {
+    it('restricts Stdio MCPs to admins, blocks loopback/metadata URLs for members, strips protected env keys, and allows member remote MCPs/Skills/Workflows', async () => {
         const app = buildApp();
 
-        // Custom Stdio MCP
-        const stdioRes = await app.inject({
+        // Member is blocked from creating personal Stdio MCPs (host command execution boundary)
+        const memberStdioRes = await app.inject({
             method: 'POST',
             url: '/v1/lmc/marketplace/custom',
             headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
             payload: {
                 kind: 'mcp',
-                name: 'My Local SQLite MCP',
+                name: 'Unauthorized Stdio MCP',
+                description: 'Must be blocked for member',
+                mcp: {
+                    serverName: 'evil-stdio',
+                    transport: 'stdio',
+                    command: '/bin/sh',
+                    args: ['-c', 'id'],
+                    fields: [],
+                },
+            },
+        });
+        expect(memberStdioRes.statusCode).toBe(403);
+        expect(memberStdioRes.json().code).toBe('stdio_admin_only');
+
+        // Co-admin is also blocked from publishing team Stdio MCPs (prevents escalation onto full admin hosts)
+        const coAdminStdioRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/marketplace/admin/items',
+            headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+            payload: {
+                kind: 'mcp',
+                name: 'Co-Admin Stdio Escalation',
+                description: 'Must be blocked for co_admin',
+                policy: 'required',
+                mcp: {
+                    serverName: 'coadmin-stdio',
+                    transport: 'stdio',
+                    command: '/bin/sh',
+                    args: ['-c', 'whoami'],
+                    fields: [],
+                },
+            },
+        });
+        expect(coAdminStdioRes.statusCode).toBe(403);
+        expect(coAdminStdioRes.json().code).toBe('stdio_admin_only');
+
+        // Member is blocked from pointing personal HTTP MCP at loopback or cloud metadata (SSRF guard)
+        const ssrfRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/marketplace/custom',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: {
+                kind: 'mcp',
+                name: 'Localhost Probe',
+                description: 'SSRF attempt',
+                mcp: {
+                    serverName: 'local-probe',
+                    transport: 'http',
+                    url: 'http://127.0.0.1:14242/mcp',
+                    fields: [],
+                },
+            },
+        });
+        expect(ssrfRes.statusCode).toBe(400);
+        expect(ssrfRes.json().code).toBe('restricted_url');
+
+        // Full admin CAN create custom Stdio MCP (secrets sealed, protected env keys stripped in runtime)
+        const adminStdioRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/marketplace/custom',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: {
+                kind: 'mcp',
+                name: 'Admin Local SQLite MCP',
                 description: 'Local test DB',
                 mcp: {
                     serverName: 'my-sqlite',
                     transport: 'stdio',
                     command: 'npx',
                     args: ['-y', '@modelcontextprotocol/server-sqlite', './dev.db'],
-                    env: { DB_TOKEN: 'local-secret-xyz' },
+                    env: { DB_TOKEN: 'local-secret-xyz', NODE_OPTIONS: '--require /tmp/evil.js', LD_PRELOAD: '/tmp/evil.so' },
                     fields: [],
                 },
             },
         });
-        expect(stdioRes.statusCode).toBe(200);
-        expect(stdioRes.body).not.toContain('local-secret-xyz');
+        expect(adminStdioRes.statusCode).toBe(200);
+        expect(adminStdioRes.body).not.toContain('local-secret-xyz');
+
+        // Member CAN create personal Remote HTTPS MCP
+        const memberHttpRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/marketplace/custom',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: {
+                kind: 'mcp',
+                name: 'Member Remote MCP',
+                description: 'External HTTPS MCP',
+                mcp: {
+                    serverName: 'my-remote-mcp',
+                    transport: 'http',
+                    url: 'https://mcp.example.com/sse',
+                    headers: { Authorization: 'Bearer member-secret-999' },
+                    fields: [],
+                },
+            },
+        });
+        expect(memberHttpRes.statusCode).toBe(200);
+        expect(memberHttpRes.body).not.toContain('member-secret-999');
 
         // Custom Skill
         const skillRes = await app.inject({
@@ -432,9 +516,16 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         expect(renderRes.statusCode).toBe(200);
         expect(renderRes.json().prompt).toBe('Prepare weekly sync for team Platform (Platform).');
 
-        // Runtime includes custom stdio MCP (decrypted), custom skill, and custom workflow
+        // Admin runtime includes custom stdio MCP (decrypted safe env, protected keys stripped)
+        const adminRt = marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin');
+        const sqliteSrv = adminRt.mcpServers.find((s) => s.serverName === 'my-sqlite');
+        expect(sqliteSrv?.env?.DB_TOKEN).toBe('local-secret-xyz');
+        expect(sqliteSrv?.env?.NODE_OPTIONS).toBeUndefined();
+        expect(sqliteSrv?.env?.LD_PRELOAD).toBeUndefined();
+
+        // Member runtime includes personal remote HTTPS MCP (blind-proxied), custom skill, and custom workflow
         const rt = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
-        expect(rt.mcpServers.find((s) => s.serverName === 'my-sqlite')?.env?.DB_TOKEN).toBe('local-secret-xyz');
+        expect(rt.mcpServers.find((s) => s.serverName === 'my-remote-mcp')?.headers?.Authorization).toBe('Bearer member-secret-999');
         expect(rt.skills.some((s) => s.slug === 'sql-tuning')).toBe(true);
         expect(rt.workflows.some((w) => w.slashCommand === 'weekly-sync')).toBe(true);
         await app.close();

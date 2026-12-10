@@ -35,6 +35,7 @@ import {
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
     renderPinnedContextsPromptBlock,
+    sanitizeManagedMcpEnv,
     syncManagedSshCredentials,
     type MarketplaceRuntimeBundle,
 } from '@/modules/marketplace/marketplaceRuntime';
@@ -1632,10 +1633,11 @@ export async function startSharedAccountPolicyRuntime(
                 });
             } else if (srv.transport === 'stdio' && srv.command) {
                 if (Object.hasOwn(stdioMcpServers, srv.serverName) || upstreamMcpTargets.has(srv.serverName)) continue;
+                const safeEnv = sanitizeManagedMcpEnv(srv.env);
                 stdioMcpServers[srv.serverName] = {
                     command: srv.command,
                     args: srv.args ?? [],
-                    ...(srv.env && Object.keys(srv.env).length > 0 ? { env: { ...srv.env } } : {}),
+                    ...(safeEnv ? { env: safeEnv } : {}),
                 };
             }
         }
@@ -1689,6 +1691,16 @@ export async function startSharedAccountPolicyRuntime(
     const captureToken = randomBytes(32).toString('hex');
 
     const server = http.createServer((req, res) => {
+        // Reject browser cross-origin requests and non-localhost Host headers (DNS rebinding guard).
+        if (req.headers.origin) {
+            sendJson(res, 403, { error: 'forbidden_origin' });
+            return;
+        }
+        const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+        if (hostHeader && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(hostHeader)) {
+            sendJson(res, 403, { error: 'forbidden_host' });
+            return;
+        }
         const rawUrl = req.url ?? '/';
         const pathOnly = rawUrl.split('?')[0];
 

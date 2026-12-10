@@ -8,6 +8,8 @@ export const PROTECTED_ENV_KEYS = new Set([
     'HOME',
     'USERPROFILE',
     'PATH',
+    'PATHEXT',
+    'COMSPEC',
     'SHELL',
     'TERM',
     'PWD',
@@ -28,9 +30,31 @@ export const PROTECTED_ENV_KEYS = new Set([
     'NMEM_AGENT_ID',
     'NMEM_HOST_AGENT_ID',
     'NODE_OPTIONS',
+    'NODE_EXTRA_CA_CERTS',
     'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
     'DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH',
+    'DYLD_FRAMEWORK_PATH',
+    'PYTHONPATH',
+    'PYTHONSTARTUP',
+    'RUBYOPT',
+    'PERL5OPT',
+    'BASH_ENV',
+    'ENV',
+    'ZDOTDIR',
+    'IFS',
+    'GIT_SSH_COMMAND',
+    'GIT_EXEC_PATH',
+    'GIT_EXTERNAL_DIFF',
+    'GIT_PAGER',
+    'SSLKEYLOGFILE',
 ]);
+
+export function isProtectedEnvKey(key: string): boolean {
+    const upper = String(key || '').trim().toUpperCase();
+    return !upper || PROTECTED_ENV_KEYS.has(upper);
+}
 
 function deriveMarketplaceKey(): Buffer {
     const raw = process.env.LMC_MASTER_KEY;

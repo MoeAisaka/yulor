@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { killProcessTreeAsync, killProcessTreeSync } from '@/utils/killProcessTree';
 
 export interface PreviewViewport {
@@ -107,6 +107,61 @@ export function resolveViewport(preset?: 'desktop' | 'mobile'): PreviewViewport 
     return { width: 1280, height: 800, preset: 'desktop' };
 }
 
+function isBlockedPreviewHost(hostname: string): boolean {
+    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (
+        host === '169.254.169.254'
+        || host === 'metadata.google.internal'
+        || host === 'metadata.goog'
+        || host === 'fd00:ec2::254'
+        || host === '0.0.0.0'
+        || host === '::'
+    ) {
+        return true;
+    }
+    const ipv4Mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
+        ?? host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    let ipv4 = host;
+    if (ipv4Mapped) {
+        if (ipv4Mapped.length === 2) {
+            ipv4 = ipv4Mapped[1];
+        } else {
+            const hi = parseInt(ipv4Mapped[1], 16);
+            const lo = parseInt(ipv4Mapped[2], 16);
+            ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        }
+    }
+    const v4 = ipv4.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4) {
+        const a = Number(v4[1]);
+        const b = Number(v4[2]);
+        if (a === 169 && b === 254) return true;
+        if (a === 0) return true;
+    }
+    if (host.includes(':') && /^fe[89ab][0-9a-f]:/i.test(host)) {
+        return true;
+    }
+    return false;
+}
+
+function confinePreviewCwd(defaultCwd: string, requestedCwd?: string): string | null {
+    const baseCanonical = (() => {
+        try { return realpathSync(defaultCwd); } catch { return resolve(defaultCwd); }
+    })();
+    if (!requestedCwd?.trim()) return baseCanonical;
+    const candidate = resolve(baseCanonical, requestedCwd.trim());
+    const candidateCanonical = (() => {
+        try { return realpathSync(candidate); } catch { return candidate; }
+    })();
+    const normBase = process.platform === 'win32' ? baseCanonical.toLowerCase() : baseCanonical;
+    const normCand = process.platform === 'win32' ? candidateCanonical.toLowerCase() : candidateCanonical;
+    if (normCand !== normBase && !normCand.startsWith(normBase + sep)) {
+        return null;
+    }
+    return candidateCanonical;
+}
+
 export function normalizePreviewUrl(input: { url?: string; port?: number }): { ok: true; url: string } | { ok: false; error: string } {
     let raw = input.url?.trim();
     if (!raw && typeof input.port === 'number' && Number.isInteger(input.port) && input.port >= 1 && input.port <= 65535) {
@@ -124,9 +179,7 @@ export function normalizePreviewUrl(input: { url?: string; port?: number }): { o
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         return { ok: false, error: `Unsupported preview URL protocol: ${parsed.protocol}` };
     }
-    const host = parsed.hostname.toLowerCase();
-    // Block cloud metadata IP
-    if (host === '169.254.169.254' || host === 'metadata.google.internal') {
+    if (isBlockedPreviewHost(parsed.hostname)) {
         return { ok: false, error: 'Preview URL target is blocked for security reasons.' };
     }
     return { ok: true, url: parsed.toString() };
@@ -457,7 +510,10 @@ export class WorkspacePreviewManager {
         }
 
         const viewport = resolveViewport(args.viewport);
-        const targetCwd = args.cwd?.trim() || this.defaultCwd;
+        const targetCwd = confinePreviewCwd(this.defaultCwd, args.cwd);
+        if (!targetCwd) {
+            return { ok: false, error: 'Preview cwd must stay within the session workspace directory.' };
+        }
         const logs: string[] = [];
         let proc: ChildProcess | null = null;
 
@@ -569,8 +625,41 @@ export class WorkspacePreviewManager {
         let targetUrl = entry.url;
         if (args.path?.trim()) {
             try {
-                targetUrl = new URL(args.path.trim(), entry.url).toString();
-            } catch {}
+                const base = new URL(entry.url);
+                const resolved = new URL(args.path.trim(), base);
+                if (resolved.origin !== base.origin || !normalizePreviewUrl({ url: resolved.toString() }).ok) {
+                    return {
+                        ok: false,
+                        id: entry.id,
+                        title: entry.title,
+                        url: entry.url,
+                        mode: 'http',
+                        viewport,
+                        capturedAt: Date.now(),
+                        elements: [],
+                        consoleEntries: [],
+                        networkErrors: [],
+                        serverLogs: [],
+                        error: 'Preview inspect path must remain on the same origin as the preview URL.',
+                    };
+                }
+                targetUrl = resolved.toString();
+            } catch {
+                return {
+                    ok: false,
+                    id: entry.id,
+                    title: entry.title,
+                    url: entry.url,
+                    mode: 'http',
+                    viewport,
+                    capturedAt: Date.now(),
+                    elements: [],
+                    consoleEntries: [],
+                    networkErrors: [],
+                    serverLogs: [],
+                    error: 'Invalid preview inspect path.',
+                };
+            }
         }
 
         const started = Date.now();
@@ -581,7 +670,24 @@ export class WorkspacePreviewManager {
         let fetchError: string | undefined;
 
         try {
-            const res = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
+            let currentUrl = targetUrl;
+            let res: Response | null = null;
+            for (let hops = 0; hops < 4; hops += 1) {
+                res = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+                if (res.status >= 300 && res.status < 400) {
+                    const loc = res.headers.get('location');
+                    if (!loc) break;
+                    const nextUrl = new URL(loc, currentUrl).toString();
+                    if (!normalizePreviewUrl({ url: nextUrl }).ok) {
+                        throw new Error('Redirect target blocked for security reasons.');
+                    }
+                    currentUrl = nextUrl;
+                    continue;
+                }
+                break;
+            }
+            if (!res) throw new Error('No response from preview endpoint');
+            targetUrl = currentUrl;
             httpStatus = res.status;
             contentType = res.headers.get('content-type') || undefined;
             const body = await res.text();

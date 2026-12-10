@@ -36,9 +36,13 @@ async function daemonPost(path: string, body?: any, timeoutMs = 10_000): Promise
 
   try {
     const timeout = process.env.HAPPY_DAEMON_HTTP_TIMEOUT ? parseInt(process.env.HAPPY_DAEMON_HTTP_TIMEOUT) : timeoutMs;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (state.controlToken) {
+      headers.Authorization = `Bearer ${state.controlToken}`;
+    }
     const response = await fetch(`http://127.0.0.1:${state.httpPort}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body || {}),
       // Mostly increased for stress test
       signal: AbortSignal.timeout(timeout)
@@ -201,9 +205,13 @@ export async function checkIfDaemonRunningAndCleanupStaleState(): Promise<boolea
   // Verify it's actually our daemon by HTTP pinging its control server.
   if (state.httpPort) {
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (state.controlToken) {
+        headers.Authorization = `Bearer ${state.controlToken}`;
+      }
       const response = await fetch(`http://127.0.0.1:${state.httpPort}/list`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: '{}',
         signal: AbortSignal.timeout(2000)
       });

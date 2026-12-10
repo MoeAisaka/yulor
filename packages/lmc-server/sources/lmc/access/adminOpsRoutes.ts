@@ -111,6 +111,7 @@ async function decryptJsonSafe(
 export async function loadAdminMachineSessionsSnapshot(
     machineId: string,
     actorUserId: string,
+    actorRole: 'admin' | 'co_admin' = 'admin',
 ): Promise<AdminMachineSessionsSnapshot> {
     const machine = await db.machine.findUnique({
         where: { id: machineId },
@@ -236,6 +237,10 @@ export async function loadAdminMachineSessionsSnapshot(
         const rssBytes = live.rssBytes > 0 ? live.rssBytes : (daemonSessionRss[c.id] ?? 0);
         const stale = Boolean(machineVersion && version && version !== machineVersion);
         const acct = accountById.get(c.accountId);
+        // Co-admins may manage regular members and other co-admins, never full administrators.
+        if (actorRole !== 'admin' && acct?.role === 'admin') {
+            continue;
+        }
         const { title, isCustomTitle } = resolveAdminSessionTitle(meta);
         sessions.push({
             sessionId: c.id,
@@ -286,7 +291,7 @@ export async function loadAdminMachineSessionsSnapshot(
 export async function adminRefreshSingleSession(
     actorId: string,
     sessionId: string,
-    opts: { forceIfBusy?: boolean } = {},
+    opts: { forceIfBusy?: boolean; actorRole?: 'admin' | 'co_admin' } = {},
 ): Promise<{ status: 'refreshed' | 'skipped_busy' | 'failed'; kind: 'owner' | 'shared'; error?: string }> {
     const live = getLiveSessionRuntimeState(sessionId);
     if (live.thinking && !opts.forceIfBusy) {
@@ -302,6 +307,12 @@ export async function adminRefreshSingleSession(
     ]);
     if (!session || !session.active) {
         throw new AccessError(404, 'session_not_found', '活跃会话不存在');
+    }
+    if (opts.actorRole && opts.actorRole !== 'admin') {
+        const owner = await db.account.findUnique({ where: { id: session.accountId }, select: { role: true } });
+        if (owner?.role === 'admin') {
+            throw new AccessError(403, 'admin_required', '协管员无权刷新管理员账号的会话');
+        }
     }
 
     if (run) {
@@ -401,13 +412,23 @@ export async function adminRefreshSingleSession(
     return { status: 'refreshed', kind: 'owner' };
 }
 
-export async function adminArchiveSession(actorId: string, sessionId: string): Promise<{ ok: true; sessionId: string }> {
+export async function adminArchiveSession(
+    actorId: string,
+    sessionId: string,
+    opts: { actorRole?: 'admin' | 'co_admin' } = {},
+): Promise<{ ok: true; sessionId: string }> {
     const session = await db.session.findUnique({
         where: { id: sessionId },
         select: { id: true, accountId: true, active: true, dataEncryptionKey: true },
     });
     if (!session) {
         throw new AccessError(404, 'session_not_found', '会话不存在');
+    }
+    if (opts.actorRole && opts.actorRole !== 'admin') {
+        const owner = await db.account.findUnique({ where: { id: session.accountId }, select: { role: true } });
+        if (owner?.role === 'admin') {
+            throw new AccessError(403, 'admin_required', '协管员无权归档管理员账号的会话');
+        }
     }
 
     // Best-effort graceful stop of the live CLI runner before deactivating DB state.
@@ -462,9 +483,9 @@ export function registerAdminOpsRoutes(app: FastifyInstance) {
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
         try {
-            await requireActiveAdmin(request as any);
+            const actor = await requireActiveAdmin(request as any);
             const { id } = idParamsSchema.parse(request.params);
-            const snapshot = await loadAdminMachineSessionsSnapshot(id, request.userId);
+            const snapshot = await loadAdminMachineSessionsSnapshot(id, actor.id, actor.role as 'admin' | 'co_admin');
             return reply.send(snapshot);
         } catch (error) {
             if (error instanceof AccessError) {
@@ -487,7 +508,10 @@ export function registerAdminOpsRoutes(app: FastifyInstance) {
             const actor = await requireActiveAdmin(request as any);
             const { id } = idParamsSchema.parse(request.params);
             const body = z.object({ forceIfBusy: z.boolean().optional() }).optional().parse(request.body);
-            const res = await adminRefreshSingleSession(actor.id, id, { forceIfBusy: body?.forceIfBusy });
+            const res = await adminRefreshSingleSession(actor.id, id, {
+                forceIfBusy: body?.forceIfBusy,
+                actorRole: actor.role as 'admin' | 'co_admin',
+            });
             return reply.send({ ok: res.status === 'refreshed', sessionId: id, ...res });
         } catch (error) {
             if (error instanceof AccessError) {
@@ -516,7 +540,7 @@ export function registerAdminOpsRoutes(app: FastifyInstance) {
                 excludeSessionIds: z.array(z.string().min(1).max(191)).max(50).optional(),
             }).optional().parse(request.body) ?? { scope: 'all' as const, onlyStale: true, includeBusy: false };
 
-            const snapshot = await loadAdminMachineSessionsSnapshot(machineId, actor.id);
+            const snapshot = await loadAdminMachineSessionsSnapshot(machineId, actor.id, actor.role as 'admin' | 'co_admin');
             const excludeSet = new Set(body.excludeSessionIds ?? []);
             const results: Array<{ sessionId: string; username: string | null; status: string; error?: string }> = [];
             const queue: AdminMachineSessionItem[] = [];
@@ -547,7 +571,10 @@ export function registerAdminOpsRoutes(app: FastifyInstance) {
                 while (cursor < queue.length) {
                     const item = queue[cursor++];
                     try {
-                        const out = await adminRefreshSingleSession(actor.id, item.sessionId, { forceIfBusy: body.includeBusy });
+                        const out = await adminRefreshSingleSession(actor.id, item.sessionId, {
+                            forceIfBusy: body.includeBusy,
+                            actorRole: actor.role as 'admin' | 'co_admin',
+                        });
                         if (out.status === 'refreshed') refreshed += 1;
                         else if (out.status === 'skipped_busy') skippedBusy += 1;
                         else failed += 1;
@@ -621,7 +648,7 @@ export function registerAdminOpsRoutes(app: FastifyInstance) {
         try {
             const actor = await requireActiveAdmin(request as any);
             const { id } = idParamsSchema.parse(request.params);
-            const res = await adminArchiveSession(actor.id, id);
+            const res = await adminArchiveSession(actor.id, id, { actorRole: actor.role as 'admin' | 'co_admin' });
             return reply.send(res);
         } catch (error) {
             if (error instanceof AccessError) {

@@ -102,9 +102,14 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
         scope.post('/v1/lmc/invitations/accept', { bodyLimit: 4096 }, async (req, reply) => {
             if (req.headers.origin !== deps.origin) return reply.code(403).send({ error: '请求来源无效' });
             const now = Date.now();
-            for (const [ip, value] of attempts) if (value.expires <= now) attempts.delete(ip);
-            const attempt = attempts.get(req.ip) ?? { count: 0, expires: now + 15 * 60_000 };
-            if (attempt.count >= 10 || attempts.size >= 10000) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
+            if (attempts.size > 1000) {
+                for (const [ip, value] of attempts) if (value.expires <= now) attempts.delete(ip);
+            }
+            const existingAttempt = attempts.get(req.ip);
+            const attempt = existingAttempt && existingAttempt.expires > now
+                ? existingAttempt
+                : { count: 0, expires: now + 15 * 60_000 };
+            if (attempt.count >= 10) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
             const rawBody = parse(z.object({
                 token: z.string(),
                 username: z.string(),
@@ -121,8 +126,15 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
                 throw new AccessError(400, 'password_too_long', '密码长度不能超过 256 位');
             }
             // Count only once username/password format passes so simple typos do not burn invite attempts,
-            // while token brute-force attempts remain strictly rate-limited.
-            attempt.count++; attempts.set(req.ip, attempt);
+            // while token brute-force attempts remain strictly rate-limited. Evict oldest entries on cap
+            // instead of locking out all legitimate users globally.
+            if (!attempts.has(req.ip) && attempts.size >= 10000) {
+                const oldestKey = attempts.keys().next().value;
+                if (oldestKey !== undefined) attempts.delete(oldestKey);
+            }
+            attempt.count++;
+            attempts.delete(req.ip);
+            attempts.set(req.ip, attempt);
             if (!/^[A-Za-z0-9_-]{43}$/.test(rawBody.token)) {
                 throw new AccessError(400, 'invalid_invite_token', '邀请链接无效或已损坏，请联系管理员重新生成邀请');
             }

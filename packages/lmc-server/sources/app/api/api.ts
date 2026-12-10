@@ -23,6 +23,10 @@ import { userRoutes } from "./routes/userRoutes";
 import { feedRoutes } from "./routes/feedRoutes";
 import { kvRoutes } from "./routes/kvRoutes";
 import { registerAdminOpsRoutes } from "@/lmc/access/adminOpsRoutes";
+import {
+    registerStaleRefreshMaintenanceRoutes,
+    startStaleSessionAutoRefreshScheduler,
+} from "@/lmc/access/staleSessionAutoRefresh";
 import { v3SessionRoutes } from "./routes/v3SessionRoutes";
 import { attachmentRoutes } from "./routes/attachmentRoutes";
 import { fileAssetRoutes } from "./routes/fileAssetRoutes";
@@ -68,7 +72,9 @@ export async function startApi(opts: StartApiOptions = {}) {
         const websocket = origin.origin.replace(/^http/, 'ws');
         reply.header('Content-Security-Policy', `connect-src 'self' blob: data: ${websocket}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`);
         reply.header('X-Content-Type-Options', 'nosniff');
+        reply.header('X-Frame-Options', 'DENY');
         reply.header('Referrer-Policy', 'same-origin');
+        reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     });
 
     // Required for local-mode attachment uploads (PUT /v1/sessions/:id/attachments/:file).
@@ -101,7 +107,13 @@ export async function startApi(opts: StartApiOptions = {}) {
     if (isLocalStorage()) {
         app.get('/files/*', async function (request, reply) {
             const filePath = (request.params as any)['*'];
-            const baseDir = path.resolve(getLocalFilesDir());
+            if (typeof filePath !== 'string' || !filePath || filePath.includes('\0') || filePath.includes('\\')) {
+                reply.code(403).send('Forbidden');
+                return;
+            }
+            const baseDir = (() => {
+                try { return fs.realpathSync(getLocalFilesDir()); } catch { return path.resolve(getLocalFilesDir()); }
+            })();
             const fullPath = path.resolve(baseDir, filePath);
             if (!fullPath.startsWith(baseDir + path.sep)) {
                 reply.code(403).send('Forbidden');
@@ -113,8 +125,24 @@ export async function startApi(opts: StartApiOptions = {}) {
             if (['assets', 'sessions'].some(namespace => relative === namespace || relative.startsWith(namespace + path.sep))) {
                 return reply.code(404).send('Not found');
             }
+            // Verify realpath after symlink resolution so symlinks cannot escape baseDir or reach assets/sessions.
             try {
-                return reply.send(await readLocalFile(filePath));
+                const realFull = fs.realpathSync(fullPath);
+                if (!realFull.startsWith(baseDir + path.sep)) {
+                    return reply.code(403).send('Forbidden');
+                }
+                const realRel = path.relative(baseDir, realFull);
+                if (['assets', 'sessions'].some(namespace => realRel === namespace || realRel.startsWith(namespace + path.sep))) {
+                    return reply.code(404).send('Not found');
+                }
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') return reply.code(404).send('Not found');
+                return reply.code(403).send('Forbidden');
+            }
+            reply.header('Content-Security-Policy', "sandbox; default-src 'none'");
+            reply.header('X-Content-Type-Options', 'nosniff');
+            try {
+                return reply.send(await readLocalFile(relative));
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code === 'ENOENT') return reply.code(404).send('Not found');
                 throw error;
@@ -137,6 +165,7 @@ export async function startApi(opts: StartApiOptions = {}) {
     feedRoutes(typed);
     kvRoutes(typed);
     registerAdminOpsRoutes(typed);
+    registerStaleRefreshMaintenanceRoutes(typed);
     v3SessionRoutes(typed);
     attachmentRoutes(typed);
     fileAssetRoutes(typed);
@@ -147,8 +176,15 @@ export async function startApi(opts: StartApiOptions = {}) {
     // Static webapp (self-host mode)
     if (opts.staticDir) {
         const fastifyStatic = (await import('@fastify/static')).default;
+        const safeJsonForScript = (value: unknown) =>
+            JSON.stringify(value)
+                .replace(/</g, '\\u003c')
+                .replace(/>/g, '\\u003e')
+                .replace(/&/g, '\\u0026')
+                .replace(/\u2028/g, '\\u2028')
+                .replace(/\u2029/g, '\\u2029');
         const injectScript = opts.injectHtmlConfig
-            ? `<script>window.__HAPPY_CONFIG__ = ${JSON.stringify(opts.injectHtmlConfig)};</script>`
+            ? `<script>window.__HAPPY_CONFIG__ = ${safeJsonForScript(opts.injectHtmlConfig)};</script>`
             : null;
         const resolvedStaticRoot = (() => {
             try { return fs.realpathSync(opts.staticDir!); } catch { return path.resolve(opts.staticDir!); }
@@ -210,8 +246,12 @@ export async function startApi(opts: StartApiOptions = {}) {
     const port = opts.port ?? (process.env.PORT ? parseInt(process.env.PORT, 10) : 3005);
     const host = opts.host ?? '0.0.0.0';
     startSocket(typed);
+    const stopStaleRefreshScheduler = (!process.env.VITEST && process.env.LMC_DISABLE_STALE_REFRESH_SCHEDULER !== '1')
+        ? startStaleSessionAutoRefreshScheduler()
+        : null;
     await app.listen({ port, host });
     onShutdown('api', async () => {
+        stopStaleRefreshScheduler?.();
         await app.close();
     });
 

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -98,6 +98,9 @@ const MAX_TRIGGERS = 50;
 const MAX_RECEIPTS = 40;
 const MAX_PROMPT_CHARS = 8000;
 const DINGTALK_MAX_SKEW_MS = 60 * 60 * 1000;
+const WEBHOOK_RATE_WINDOW_MS = 60_000;
+const WEBHOOK_RATE_MAX = 30;
+const WEBHOOK_REPLAY_TTL_MS = 65 * 60 * 1000;
 
 const DEFAULT_PROMPT_TEMPLATE = [
     '[外部事件触发 · {{event}}]',
@@ -402,7 +405,60 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
         }
     };
 
+    const webhookRateBuckets = new Map<string, { count: number; until: number }>();
+    const seenWebhookNonces = new Map<string, number>();
+
+    const checkWebhookRate = (key: string): boolean => {
+        const now = Date.now();
+        if (webhookRateBuckets.size > 1000) {
+            for (const [k, v] of webhookRateBuckets) if (v.until <= now) webhookRateBuckets.delete(k);
+        }
+        const existing = webhookRateBuckets.get(key);
+        const bucket = existing && existing.until > now
+            ? existing
+            : { count: 0, until: now + WEBHOOK_RATE_WINDOW_MS };
+        if (bucket.count >= WEBHOOK_RATE_MAX) return false;
+        if (!webhookRateBuckets.has(key) && webhookRateBuckets.size >= 5000) {
+            const oldest = webhookRateBuckets.keys().next().value;
+            if (oldest !== undefined) webhookRateBuckets.delete(oldest);
+        }
+        bucket.count += 1;
+        webhookRateBuckets.delete(key);
+        webhookRateBuckets.set(key, bucket);
+        return true;
+    };
+
+    const claimWebhookReplayKey = (replayKey: string | null): boolean => {
+        if (!replayKey) return true;
+        const now = Date.now();
+        if (seenWebhookNonces.size > 2000) {
+            for (const [k, exp] of seenWebhookNonces) if (exp <= now) seenWebhookNonces.delete(k);
+        }
+        const existingExp = seenWebhookNonces.get(replayKey);
+        if (existingExp && existingExp > now) return false;
+        if (seenWebhookNonces.size >= 10_000) {
+            const oldest = seenWebhookNonces.keys().next().value;
+            if (oldest !== undefined) seenWebhookNonces.delete(oldest);
+        }
+        seenWebhookNonces.set(replayKey, now + WEBHOOK_REPLAY_TTL_MS);
+        return true;
+    };
+
     app.register(async (scope) => {
+        // Capture exact raw wire bytes before JSON parsing so HMAC-SHA256 verification
+        // validates the true request payload instead of re-serialized JSON.
+        scope.removeContentTypeParser('application/json');
+        scope.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+            const raw = typeof body === 'string' ? body : '';
+            (req as any).rawWebhookBody = raw;
+            const trimmed = raw.trim();
+            if (!trimmed) return done(null, {});
+            try {
+                done(null, JSON.parse(trimmed));
+            } catch {
+                done(new AccessError(400, 'invalid_json', 'JSON 请求体格式无效'));
+            }
+        });
         scope.setErrorHandler((error, _req, reply) => {
             if (error instanceof AccessError) {
                 return reply.code(error.status).send({ error: error.message, code: error.code });
@@ -579,6 +635,9 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
         // Public inbound webhook endpoint (verified strictly via provider HMAC/token).
         scope.post('/v1/lmc/hooks/:id', { bodyLimit: 512 * 1024 }, async (req, reply) => {
             const { id } = triggerIdParamSchema.parse(req.params);
+            if (!checkWebhookRate(`${id}:${req.ip}`)) {
+                return reply.code(429).send({ error: 'Webhook rate limit exceeded' });
+            }
             const store = loadStore(storePath);
             const trigger = store.triggers.find((t) => t.id === id);
             if (!trigger) {
@@ -589,7 +648,9 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
             }
 
             const payloadObj = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
-            const rawBody = typeof req.body === 'string' ? req.body : JSON.stringify(payloadObj);
+            const rawBody = typeof (req as any).rawWebhookBody === 'string'
+                ? (req as any).rawWebhookBody
+                : (typeof req.body === 'string' ? req.body : JSON.stringify(payloadObj));
             const sigCheck = verifyWebhookSignature({
                 provider: trigger.provider,
                 secret: trigger.secret,
@@ -598,6 +659,22 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
             });
             if (!sigCheck.ok) {
                 return reply.code(401).send({ error: sigCheck.reason || 'Signature verification failed' });
+            }
+
+            // Replay protection for signed timestamp/delivery webhooks
+            const headersObj = req.headers as Record<string, unknown>;
+            let replayKey: string | null = null;
+            if (trigger.provider === 'dingtalk') {
+                const ts = headerString(headersObj, 'timestamp');
+                const sign = headerString(headersObj, 'sign');
+                const bodyDigest = createHash('sha256').update(rawBody).digest('hex').slice(0, 16);
+                if (ts && sign) replayKey = `dt:${trigger.id}:${ts}:${sign}:${bodyDigest}`;
+            } else if (trigger.provider === 'github') {
+                const delivery = headerString(headersObj, 'x-github-delivery');
+                if (delivery) replayKey = `gh:${trigger.id}:${delivery}`;
+            }
+            if (!claimWebhookReplayKey(replayKey)) {
+                return reply.code(409).send({ error: 'Duplicate webhook delivery (replay rejected)' });
             }
 
             const event = normalizeWebhookPayload(trigger.provider, payloadObj, req.headers as Record<string, unknown>);

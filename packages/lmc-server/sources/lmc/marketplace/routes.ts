@@ -176,7 +176,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.post('/v1/lmc/marketplace/custom', { bodyLimit: 128 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const input = parse(CustomItemInputSchema, req.body);
-            const item = marketplaceStore.createPersonalItem(actor.id, input);
+            const item = marketplaceStore.createPersonalItem(actor.id, input, actor.role);
             return { item };
         });
 
@@ -184,7 +184,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
-            const item = marketplaceStore.updatePersonalItem(actor.id, id, patch);
+            const item = marketplaceStore.updatePersonalItem(actor.id, id, patch, actor.role);
             return { item };
         });
 
@@ -262,7 +262,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.post('/v1/lmc/marketplace/admin/items', { bodyLimit: 128 * 1024 }, async (req) => {
             const actor = await requireMarketplaceManager(req);
             const input = parse(CustomItemInputSchema, req.body);
-            const created = marketplaceStore.createAdminCatalogItem(actor.id, input);
+            const created = marketplaceStore.createAdminCatalogItem(actor.id, input, actor.role);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 action: 'marketplace.catalog.create',
@@ -275,7 +275,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
-            marketplaceStore.updateAdminCatalogItem(id, patch);
+            marketplaceStore.updateAdminCatalogItem(id, patch, actor.role);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 action: 'marketplace.catalog.update',
@@ -287,7 +287,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.delete('/v1/lmc/marketplace/admin/items/:id', async (req) => {
             const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
-            marketplaceStore.deleteAdminCatalogItem(id);
+            marketplaceStore.deleteAdminCatalogItem(id, actor.role);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 action: 'marketplace.catalog.delete',

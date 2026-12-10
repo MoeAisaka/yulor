@@ -5,6 +5,7 @@ import { AccessError, canManageTeamCapabilities, type AccountRole } from '../acc
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
 import {
     interpolateSecretTemplates,
+    isProtectedEnvKey,
     isValidSecretKey,
     openMarketplaceSecret,
     PROTECTED_ENV_KEYS,
@@ -200,13 +201,62 @@ function slugifyId(prefix: string, name: string): string {
     return candidate.slice(0, 64);
 }
 
-function validateItemPayload(input: {
-    kind: MarketplaceKind;
-    mcp?: McpSpec;
-    skill?: CustomItemInput['skill'];
-    workflow?: CustomItemInput['workflow'];
-    context?: CustomItemInput['context'];
-}): void {
+export function isRestrictedMarketplaceUrl(raw: string): boolean {
+    let parsed: URL;
+    try {
+        parsed = new URL(raw.trim());
+    } catch {
+        return true;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (
+        host === 'localhost'
+        || host.endsWith('.localhost')
+        || host === '0.0.0.0'
+        || host === '::'
+        || host === '::1'
+        || host === 'metadata.google.internal'
+        || host === 'metadata.goog'
+        || host === 'fd00:ec2::254'
+    ) {
+        return true;
+    }
+    const ipv4Mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
+        ?? host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    let ipv4 = host;
+    if (ipv4Mapped) {
+        if (ipv4Mapped.length === 2) {
+            ipv4 = ipv4Mapped[1];
+        } else {
+            const hi = parseInt(ipv4Mapped[1], 16);
+            const lo = parseInt(ipv4Mapped[2], 16);
+            ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        }
+    }
+    const v4 = ipv4.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4) {
+        const a = Number(v4[1]);
+        const b = Number(v4[2]);
+        if (a === 127 || a === 0) return true;
+        if (a === 169 && b === 254) return true;
+    }
+    if (host.startsWith('fe80:') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) {
+        if (host.includes(':')) return true;
+    }
+    return false;
+}
+
+function validateItemPayload(
+    input: {
+        kind: MarketplaceKind;
+        mcp?: McpSpec;
+        skill?: CustomItemInput['skill'];
+        workflow?: CustomItemInput['workflow'];
+        context?: CustomItemInput['context'];
+    },
+    opts: { allowStdio?: boolean; blockInternalUrls?: boolean } = {},
+): void {
     if (input.kind === 'mcp') {
         if (!input.mcp) throw new AccessError(400, 'invalid_input', 'MCP 项目必须提供 mcp 配置');
         if (input.mcp.serverName === 'lmc') {
@@ -214,6 +264,9 @@ function validateItemPayload(input: {
         }
         if (input.mcp.transport === 'builtin') {
             throw new AccessError(400, 'invalid_transport', '自定义 MCP 不支持 builtin 传输模式');
+        }
+        if (input.mcp.transport === 'stdio' && opts.allowStdio === false) {
+            throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 涉及宿主机命令执行，仅限管理员发布或配置；成员可创建远程 HTTP/SSE MCP');
         }
         if (input.mcp.transport === 'http' || input.mcp.transport === 'sse') {
             const hasUrlField = input.mcp.fields.some((f) => f.target === 'url');
@@ -228,6 +281,9 @@ function validateItemPayload(input: {
                     }
                 } catch {
                     throw new AccessError(400, 'invalid_url', '远程 MCP 地址必须是合法的 http:// 或 https:// URL');
+                }
+                if (opts.blockInternalUrls && isRestrictedMarketplaceUrl(input.mcp.url)) {
+                    throw new AccessError(400, 'restricted_url', '个人自定义远程 MCP 禁止指向宿主机本机回环地址或云元数据地址');
                 }
             }
         }
@@ -761,6 +817,7 @@ function resolveRuntimeMcpServer(
     sub: StoredSubscription | undefined,
     managed: StoredManagedItemOverride | undefined,
     secretLookup: ReadonlyMap<string, string>,
+    role: AccountRole = 'member',
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
     if (!spec || spec.transport === 'builtin') return null;
@@ -878,6 +935,9 @@ function resolveRuntimeMcpServer(
         } catch {
             return null;
         }
+        if (entry.scope === 'personal' && role !== 'admin' && isRestrictedMarketplaceUrl(resolvedUrl)) {
+            return null;
+        }
 
         // Always proxy remote HTTP/SSE MCPs when blindProxy is true or headers exist so tokens stay in proxy memory.
         return {
@@ -892,12 +952,17 @@ function resolveRuntimeMcpServer(
         };
     }
 
-    // Stdio transport
+    // Stdio transport: personal stdio MCPs are strictly restricted to full administrators
+    // so non-admin accounts can never execute arbitrary host binaries via Marketplace.
+    if (entry.scope === 'personal' && role !== 'admin') {
+        return null;
+    }
     let command = spec.command?.trim() ?? '';
     const args = [...(spec.args ?? [])];
     const env: Record<string, string> = {};
     if (spec.env) {
         for (const [ek, ev] of Object.entries(spec.env)) {
+            if (isProtectedEnvKey(ek)) continue;
             const res = interpolateSecretTemplates(ev, secretLookup);
             if (res.value) env[ek] = res.value;
         }
@@ -907,7 +972,7 @@ function resolveRuntimeMcpServer(
         for (const [sk, sealed] of Object.entries(entry.sealedSecretFields)) {
             if (!sk.startsWith('env:')) continue;
             const envName = sk.slice('env:'.length);
-            if (!envName) continue;
+            if (!envName || isProtectedEnvKey(envName)) continue;
             try {
                 const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
                 const res = interpolateSecretTemplates(plain, secretLookup);
@@ -921,9 +986,11 @@ function resolveRuntimeMcpServer(
         const val = fieldValues[field.key];
         if (!val) continue;
         if (field.target === 'command') {
+            if (role !== 'admin') continue;
             command = val;
         } else if (field.target === 'env') {
             const envKey = field.targetName || field.key;
+            if (isProtectedEnvKey(envKey)) continue;
             const prefixed = field.valuePrefix && !val.startsWith(field.valuePrefix)
                 ? `${field.valuePrefix}${val}`
                 : val;
@@ -1589,8 +1656,11 @@ export const marketplaceStore = {
         return buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role, accountId);
     },
 
-    createPersonalItem(accountId: string, input: CustomItemInput): ResolvedMarketplaceItemView {
-        validateItemPayload(input);
+    createPersonalItem(accountId: string, input: CustomItemInput, role: AccountRole = 'member'): ResolvedMarketplaceItemView {
+        validateItemPayload(input, {
+            allowStdio: role === 'admin',
+            blockInternalUrls: role !== 'admin',
+        });
         const state = readState();
         const acct = ensureAccount(state, accountId);
         if (Object.keys(acct.customItems).length >= 100) {
@@ -1664,10 +1734,10 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const createdEntry = entries.find((e) => e.id === id)!;
-        return buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], 'member', accountId);
+        return buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], role, accountId);
     },
 
-    updatePersonalItem(accountId: string, itemId: string, patch: CustomItemPatch): ResolvedMarketplaceItemView {
+    updatePersonalItem(accountId: string, itemId: string, patch: CustomItemPatch, role: AccountRole = 'member'): ResolvedMarketplaceItemView {
         const state = readState();
         const acct = ensureAccount(state, accountId);
         const existing = acct.customItems[itemId];
@@ -1677,7 +1747,13 @@ export const marketplaceStore = {
         const nextSkill = patch.skill ?? existing.skill;
         const nextWorkflow = patch.workflow ?? existing.workflow;
         const nextContext = patch.context ?? existing.context;
-        validateItemPayload({ kind: existing.kind, mcp: nextMcp, skill: nextSkill, workflow: nextWorkflow, context: nextContext });
+        validateItemPayload(
+            { kind: existing.kind, mcp: nextMcp, skill: nextSkill, workflow: nextWorkflow, context: nextContext },
+            {
+                allowStdio: role === 'admin',
+                blockInternalUrls: role !== 'admin',
+            },
+        );
 
         const sealedSecretFields: Record<string, string> = { ...(existing.sealedSecretFields ?? {}) };
         if (patch.mcp?.headers && nextMcp) {
@@ -1735,7 +1811,7 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
-        return buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], 'member', accountId);
+        return buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
     },
 
     deletePersonalItem(accountId: string, itemId: string): void {
@@ -1772,8 +1848,8 @@ export const marketplaceStore = {
         return { itemId, policy, revision: state.revision };
     },
 
-    createAdminCatalogItem(actorId: string, input: CustomItemInput): StoredCatalogItem {
-        validateItemPayload(input);
+    createAdminCatalogItem(actorId: string, input: CustomItemInput, actorRole: AccountRole = 'admin'): StoredCatalogItem {
+        validateItemPayload(input, { allowStdio: actorRole === 'admin' });
         const state = readState();
         if (Object.keys(state.adminItems).length >= 200) {
             throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 200 个自定义能力项');
@@ -1847,17 +1923,49 @@ export const marketplaceStore = {
         return stored;
     },
 
-    updateAdminCatalogItem(itemId: string, patch: CustomItemPatch): StoredCatalogItem {
+    updateAdminCatalogItem(itemId: string, patch: CustomItemPatch, actorRole: AccountRole = 'admin'): StoredCatalogItem {
         const state = readState();
         const existing = state.adminItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+        if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
+            throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 仅限管理员修改');
+        }
         const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
         const nextSkill = patch.skill ?? existing.skill;
         const nextWorkflow = patch.workflow ?? existing.workflow;
         const nextContext = patch.context ?? existing.context;
-        validateItemPayload({ kind: existing.kind, mcp: nextMcp, skill: nextSkill, workflow: nextWorkflow, context: nextContext });
+        validateItemPayload(
+            { kind: existing.kind, mcp: nextMcp, skill: nextSkill, workflow: nextWorkflow, context: nextContext },
+            { allowStdio: actorRole === 'admin' },
+        );
 
         const sealedSecretFields: Record<string, string> = { ...(existing.sealedSecretFields ?? {}) };
+        if (patch.mcp?.headers && nextMcp) {
+            const keptHeaders: Record<string, string> = {};
+            for (const [hk, hv] of Object.entries(patch.mcp.headers)) {
+                if (hv.trim()) {
+                    sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
+                        hv.trim(),
+                        aadFor('__team__', `custom-item:${itemId}`, `header:${hk}`),
+                    );
+                }
+                keptHeaders[hk] = '';
+            }
+            nextMcp.headers = keptHeaders;
+        }
+        if (patch.mcp?.env && nextMcp) {
+            const keptEnv: Record<string, string> = {};
+            for (const [ek, ev] of Object.entries(patch.mcp.env)) {
+                if (ev.trim()) {
+                    sealedSecretFields[`env:${ek}`] = sealMarketplaceSecret(
+                        ev.trim(),
+                        aadFor('__team__', `custom-item:${itemId}`, `env:${ek}`),
+                    );
+                }
+                keptEnv[ek] = '';
+            }
+            nextMcp.env = keptEnv;
+        }
         if (patch.secretValues) {
             for (const [k, v] of Object.entries(patch.secretValues)) {
                 if (!v.trim()) delete sealedSecretFields[k];
@@ -1887,9 +1995,13 @@ export const marketplaceStore = {
         return state.adminItems[itemId];
     },
 
-    deleteAdminCatalogItem(itemId: string): void {
+    deleteAdminCatalogItem(itemId: string, actorRole: AccountRole = 'admin'): void {
         const state = readState();
-        if (!state.adminItems[itemId]) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+        const existing = state.adminItems[itemId];
+        if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+        if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
+            throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 仅限管理员删除');
+        }
         delete state.adminItems[itemId];
         for (const acct of Object.values(state.accounts)) {
             delete acct.subscriptions[itemId];
@@ -2262,7 +2374,7 @@ export const marketplaceStore = {
                     continue;
                 }
                 if (seenServerNames.has(entry.mcp.serverName)) continue;
-                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup);
+                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup, role);
                 if (resolvedMcp) {
                     mcpServers.push(resolvedMcp);
                     seenServerNames.add(resolvedMcp.serverName);

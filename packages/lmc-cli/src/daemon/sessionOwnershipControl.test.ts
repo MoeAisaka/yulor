@@ -15,8 +15,20 @@ describe('session ownership at the daemon boundary', () => {
                 persisted();
             } });
         try {
-            const response = await fetch(`http://127.0.0.1:${server.port}/session-started`, {
+            const unauth = await fetch(`http://127.0.0.1:${server.port}/session-started`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: 'existing', metadata: { hostPid: 11 } }) });
+            expect(unauth.status).toBe(401);
+
+            const badOrigin = await fetch(`http://127.0.0.1:${server.port}/session-started`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.controlToken}`, Origin: 'https://evil.example' },
+                body: JSON.stringify({ sessionId: 'existing', metadata: { hostPid: 11 } }) });
+            expect(badOrigin.status).toBe(403);
+
+            const response = await fetch(`http://127.0.0.1:${server.port}/session-started`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.controlToken}` },
                 body: JSON.stringify({ sessionId: 'existing', metadata: { hostPid: 11 } }) });
             expect(response.status).toBe(409);
             expect((await response.json() as { code: string }).code).toBe(SESSION_OWNERSHIP_CONFLICT);

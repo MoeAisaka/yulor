@@ -41,6 +41,8 @@ export const PROTECTED_MANAGED_ENV_KEYS = new Set([
     'HOME',
     'USERPROFILE',
     'PATH',
+    'PATHEXT',
+    'COMSPEC',
     'SHELL',
     'TERM',
     'PWD',
@@ -63,9 +65,37 @@ export const PROTECTED_MANAGED_ENV_KEYS = new Set([
     'NMEM_AGENT_ID',
     'NMEM_HOST_AGENT_ID',
     'NODE_OPTIONS',
+    'NODE_EXTRA_CA_CERTS',
     'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
     'DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH',
+    'DYLD_FRAMEWORK_PATH',
+    'PYTHONPATH',
+    'PYTHONSTARTUP',
+    'RUBYOPT',
+    'PERL5OPT',
+    'BASH_ENV',
+    'ENV',
+    'ZDOTDIR',
+    'IFS',
+    'GIT_SSH_COMMAND',
+    'GIT_EXEC_PATH',
+    'GIT_EXTERNAL_DIFF',
+    'GIT_PAGER',
+    'SSLKEYLOGFILE',
 ]);
+
+export function sanitizeManagedMcpEnv(env: Record<string, string> | undefined): Record<string, string> | undefined {
+    if (!env) return undefined;
+    const out: Record<string, string> = {};
+    for (const [key, val] of Object.entries(env)) {
+        if (typeof val !== 'string') continue;
+        if (PROTECTED_MANAGED_ENV_KEYS.has(key.trim().toUpperCase())) continue;
+        out[key] = val;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
 
 export interface RuntimeMcpServerSpec {
     itemId: string;
@@ -592,10 +622,11 @@ export function buildMarketplaceDirectMcpMap(
         if (!srv.serverName || srv.serverName === 'lmc' || opts.excludeNames?.has(srv.serverName)) continue;
         if (srv.transport === 'stdio') {
             if (!srv.command) continue;
+            const safeEnv = sanitizeManagedMcpEnv(srv.env);
             out[srv.serverName] = {
                 command: srv.command,
                 args: srv.args ?? [],
-                ...(srv.env && Object.keys(srv.env).length > 0 ? { env: { ...srv.env } } : {}),
+                ...(safeEnv ? { env: safeEnv } : {}),
                 ...(srv.cwd ? { cwd: srv.cwd } : {}),
             };
         } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
@@ -649,10 +680,11 @@ export function syncOwnerAgyMarketplaceMcpConfig(
                 continue;
             }
             if (srv.transport === 'stdio' && srv.command) {
+                const safeEnv = sanitizeManagedMcpEnv(srv.env);
                 existingServers[srv.serverName] = {
                     command: srv.command,
                     args: srv.args ?? [],
-                    ...(srv.env && Object.keys(srv.env).length > 0 ? { env: { ...srv.env } } : {}),
+                    ...(safeEnv ? { env: safeEnv } : {}),
                     ...(srv.cwd ? { cwd: srv.cwd } : {}),
                 };
                 nextManaged.push(srv.serverName);
@@ -687,7 +719,7 @@ export function applyManagedMarketplaceEnv(
 ): void {
     if (!managedEnv) return;
     for (const [key, val] of Object.entries(managedEnv)) {
-        if (PROTECTED_MANAGED_ENV_KEYS.has(key) || typeof val !== 'string') continue;
+        if (PROTECTED_MANAGED_ENV_KEYS.has(key.trim().toUpperCase()) || typeof val !== 'string') continue;
         targetEnv[key] = val;
     }
 }

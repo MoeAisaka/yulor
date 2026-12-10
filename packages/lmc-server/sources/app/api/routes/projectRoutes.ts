@@ -8,8 +8,11 @@
 import { z } from 'zod';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { BlockList, isIP } from 'node:net';
 import * as privacyKit from 'privacy-kit';
+import type { FastifyRequest } from 'fastify';
 import { Fastify } from '../types';
+import { trustedProxies } from '@/lmc/trustedProxies';
 import { db } from '@/storage/db';
 import {
     s3client,
@@ -76,13 +79,16 @@ type ProjectRecord = {
     updatedAt: Date;
 };
 
-function resolveBaseUrl(request: { headers: Record<string, string | string[] | undefined> }): string {
+function resolveBaseUrl(request: FastifyRequest, proxies: BlockList): string {
     if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL;
-    const forwardedHost = request.headers['x-forwarded-host'];
-    const forwardedProto = request.headers['x-forwarded-proto'];
-    const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) ?? request.headers.host;
-    const proto = (Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto) ?? 'http';
-    if (typeof host === 'string' && host.length > 0) return `${proto}://${host}`;
+    const remote = request.raw.socket.remoteAddress;
+    const forwarded = remote && isIP(remote) && proxies.check(remote, isIP(remote) === 6 ? 'ipv6' : 'ipv4');
+    const host = forwarded ? request.host : request.headers.host;
+    const protocol = forwarded ? request.protocol :
+        ((request.raw.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http');
+    if (typeof host === 'string' && host.length > 0 && ['http', 'https'].includes(protocol)) {
+        return `${protocol}://${host}`;
+    }
     return `http://localhost:${process.env.PORT || '3005'}`;
 }
 
@@ -160,6 +166,14 @@ async function emitProjectUpdate(
 }
 
 export function projectRoutes(app: Fastify) {
+    const proxies = new BlockList();
+    for (const entry of trustedProxies()) {
+        const [address, prefix] = entry.split('/');
+        const family = isIP(address);
+        if (!family) throw new Error('LMC_TRUSTED_PROXIES must contain IP addresses or CIDRs');
+        proxies.addSubnet(address, Number(prefix ?? (family === 6 ? 128 : 32)), family === 6 ? 'ipv6' : 'ipv4');
+    }
+
     app.post('/v1/projects', {
         preHandler: app.authenticate,
         schema: { body: projectCreateBody },
@@ -422,7 +436,7 @@ export function projectRoutes(app: Fastify) {
 
         const ref = `projects/${project.id}/avatar/${crypto.randomUUID()}.enc`;
         if (isLocalStorage()) {
-            const baseUrl = resolveBaseUrl(request);
+            const baseUrl = resolveBaseUrl(request, proxies);
             return reply.send({
                 ref,
                 uploadUrl: `${baseUrl}/v1/projects/${project.id}/avatar/${ref.slice(ref.lastIndexOf('/') + 1)}`,
@@ -470,7 +484,7 @@ export function projectRoutes(app: Fastify) {
             return reply.code(404).send({ error: 'Project avatar not found' });
         }
         if (isLocalStorage()) {
-            const baseUrl = resolveBaseUrl(request);
+            const baseUrl = resolveBaseUrl(request, proxies);
             return reply.send({
                 ref: project.avatarRef,
                 downloadUrl: `${baseUrl}/v1/projects/${project.id}/avatar/${project.avatarRef.slice(project.avatarRef.lastIndexOf('/') + 1)}`,

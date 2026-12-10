@@ -5,8 +5,8 @@
  */
 
 import { FileHandle } from 'node:fs/promises'
-import { readFile, writeFile, mkdir, open, unlink, rename, stat } from 'node:fs/promises'
-import { existsSync, writeFileSync, readFileSync, unlinkSync, renameSync, linkSync } from 'node:fs'
+import { readFile, writeFile, mkdir, open, unlink, rename, stat, chmod } from 'node:fs/promises'
+import { existsSync, writeFileSync, readFileSync, unlinkSync, renameSync, linkSync, chmodSync } from 'node:fs'
 import { constants } from 'node:fs'
 import { join } from 'node:path'
 import { configuration } from '@/configuration'
@@ -76,6 +76,7 @@ function migrateSettings(raw: any, fromVersion: number): any {
 export interface DaemonLocallyPersistedState {
   pid: number;
   httpPort: number;
+  controlToken?: string;
   startTime: string;
   startedWithCliVersion: string;
   lastHeartbeat?: string;
@@ -270,22 +271,28 @@ export async function readCredentials(): Promise<Credentials | null> {
 
 export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, token: string }): Promise<void> {
   if (!existsSync(configuration.lmcHomeDir)) {
-    await mkdir(configuration.lmcHomeDir, { recursive: true })
+    await mkdir(configuration.lmcHomeDir, { recursive: true, mode: 0o700 })
   }
   await writeFile(configuration.privateKeyFile, JSON.stringify({
     secret: encodeBase64(credentials.secret),
     token: credentials.token
-  }, null, 2));
+  }, null, 2), { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    await chmod(configuration.privateKeyFile, 0o600).catch(() => {});
+  }
 }
 
 export async function writeCredentialsDataKey(credentials: { publicKey: Uint8Array, machineKey: Uint8Array, token: string }): Promise<void> {
   if (!existsSync(configuration.lmcHomeDir)) {
-    await mkdir(configuration.lmcHomeDir, { recursive: true })
+    await mkdir(configuration.lmcHomeDir, { recursive: true, mode: 0o700 })
   }
   await writeFile(configuration.privateKeyFile, JSON.stringify({
     encryption: { publicKey: encodeBase64(credentials.publicKey), machineKey: encodeBase64(credentials.machineKey) },
     token: credentials.token
-  }, null, 2));
+  }, null, 2), { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    await chmod(configuration.privateKeyFile, 0o600).catch(() => {});
+  }
 }
 
 export async function clearCredentials(): Promise<void> {
@@ -335,7 +342,10 @@ export function heartbeatDaemonState(
 }
 
 export function writeDaemonState(state: DaemonLocallyPersistedState): void {
-  writeFileSync(configuration.daemonStateFile, JSON.stringify(state, null, 2), 'utf-8');
+  writeFileSync(configuration.daemonStateFile, JSON.stringify(state, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try { chmodSync(configuration.daemonStateFile, 0o600); } catch {}
+  }
 }
 
 /**

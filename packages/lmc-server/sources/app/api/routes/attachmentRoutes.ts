@@ -70,6 +70,13 @@ function checkUploadRate(userId: string): boolean {
     return true;
 }
 
+const SAFE_SESSION_ID_RE = /^[\w-]{1,191}$/;
+const SAFE_ATTACHMENT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function isSafeAttachmentFilename(name: string): boolean {
+    return SAFE_ATTACHMENT_FILE_RE.test(name) && !name.includes('..');
+}
+
 export function attachmentRoutes(app: Fastify) {
     const proxies = new BlockList();
     for (const entry of trustedProxies()) {
@@ -86,7 +93,7 @@ export function attachmentRoutes(app: Fastify) {
     app.post('/v1/sessions/:sessionId/attachments/request-upload', {
         schema: {
             params: z.object({
-                sessionId: z.string(),
+                sessionId: z.string().regex(SAFE_SESSION_ID_RE),
             }),
             body: z.object({
                 filename: z.string(),
@@ -181,15 +188,15 @@ export function attachmentRoutes(app: Fastify) {
         const { sessionId, attachmentFile } = request.params;
         const userId = request.userId;
 
+        // Path traversal protection (validate before any DB lookup)
+        if (!SAFE_SESSION_ID_RE.test(sessionId) || !isSafeAttachmentFilename(attachmentFile)) {
+            return reply.code(404).send({ error: 'Invalid attachment file' });
+        }
+
         // Verify session ownership or shared collaborative send permission
         const session = await readableSession(userId, sessionId, request.authKind);
         if (!session || (session.shared && !session.accessActions.includes('send'))) {
             return reply.code(404).send({ error: 'Session not found' });
-        }
-
-        // Path traversal protection
-        if (attachmentFile.includes('..') || attachmentFile.includes('/')) {
-            return reply.code(404).send({ error: 'Invalid attachment file' });
         }
 
         const body = request.body as Buffer;
@@ -212,7 +219,7 @@ export function attachmentRoutes(app: Fastify) {
     app.post('/v1/sessions/:sessionId/attachments/request-download', {
         schema: {
             params: z.object({
-                sessionId: z.string(),
+                sessionId: z.string().regex(SAFE_SESSION_ID_RE),
             }),
             body: z.object({
                 ref: z.string(),
@@ -245,7 +252,7 @@ export function attachmentRoutes(app: Fastify) {
             return reply.code(400).send({ error: 'Ref does not belong to this session' });
         }
         const attachmentFile = ref.slice(expectedPrefix.length);
-        if (!attachmentFile || attachmentFile.includes('/') || attachmentFile.includes('..')) {
+        if (!isSafeAttachmentFilename(attachmentFile)) {
             return reply.code(400).send({ error: 'Invalid attachment ref' });
         }
 
@@ -275,16 +282,16 @@ export function attachmentRoutes(app: Fastify) {
         const { sessionId, attachmentFile } = request.params;
         const userId = request.userId;
 
-        // Verify session ownership
+        // Path traversal protection (validate before any DB lookup)
         reply.header('Cache-Control', 'no-store');
+        if (!SAFE_SESSION_ID_RE.test(sessionId) || !isSafeAttachmentFilename(attachmentFile)) {
+            return reply.code(404).send({ error: 'Invalid attachment file' });
+        }
+
+        // Verify session ownership
         const session = await readableSession(userId, sessionId, request.authKind);
         if (!session) {
             return reply.code(404).send({ error: 'Session not found' });
-        }
-
-        // Path traversal protection
-        if (attachmentFile.includes('..') || attachmentFile.includes('/')) {
-            return reply.code(404).send({ error: 'Invalid attachment file' });
         }
 
         const ref = `sessions/${sessionId}/attachments/${attachmentFile}`;

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '@/storage/db';
 import { lmcAuth, authRevocations } from './auth';
@@ -26,6 +26,36 @@ import { registerBotTriggerRoutes } from './botTriggerRoutes';
 import type { Prisma } from '@/generated/client';
 
 const digest = (s:string)=>createHash('sha256').update(s).digest('hex');
+function safeHexEqual(a: string, b: string): boolean {
+    if (a.length !== b.length || a.length === 0) return false;
+    return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+function checkRateBucket(
+    map: Map<string, { count: number; until: number }>,
+    key: string,
+    maxAttempts: number,
+    windowMs: number,
+    maxBuckets = 10_000,
+): boolean {
+    const now = Date.now();
+    if (map.size > 1000) {
+        for (const [k, v] of map) if (v.until <= now) map.delete(k);
+    }
+    const existing = map.get(key);
+    const bucket = existing && existing.until > now
+        ? existing
+        : { count: 0, until: now + windowMs };
+    if (bucket.count >= maxAttempts) return false;
+    if (!map.has(key) && map.size >= maxBuckets) {
+        // Evict oldest bucket instead of globally locking out legitimate users.
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+    }
+    bucket.count += 1;
+    map.delete(key);
+    map.set(key, bucket);
+    return true;
+}
 const keySchema=z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
 const requestSchema=z.object({publicKey:keySchema,pollSecret:z.string().regex(/^[A-Za-z0-9_-]{43}$/),supportsV2:z.boolean().optional()});
 const cookieToken=(request:FastifyRequest)=>request.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith('lmc_session='))?.slice(12)||'';
@@ -271,6 +301,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         where: {hash}, select: {kind: true, expiresAt: true, account: {select: {id: true, username: true, enabled: true}}}})});
     const cookie=(token:string,maxAge:number)=>`lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${origin.startsWith('https:')?'; Secure':''}`;
     const attempts=new Map<string,{count:number,until:number}>();
+    const accountAttempts=new Map<string,{count:number,until:number}>();
     app.addHook('onRequest',async(req,reply)=>{
         if(req.headers.origin&&req.headers.origin!==origin)return reply.code(403).send({error:'请求来源无效'});
     });
@@ -280,12 +311,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     app.post('/v1/lmc/setup', async (req, reply) => {
         if (req.headers.origin !== origin) return reply.code(403).send({ error: '请求来源无效' });
-        const now = Date.now();
-        for (const [key, value] of attempts) if (value.until <= now) attempts.delete(key);
-        const count = attempts.get(req.ip) || { count: 0, until: now + 15 * 60_000 };
-        if (count.count >= 10 || attempts.size >= 10000) return reply.code(429).send({ error: '尝试次数过多，请稍后重试' });
-        count.count++;
-        attempts.set(req.ip, count);
+        if (!checkRateBucket(attempts, req.ip, 10, 15 * 60_000)) {
+            return reply.code(429).send({ error: '尝试次数过多，请稍后重试' });
+        }
 
         const status = await getFirstRunSetupStatus(origin);
         if (!status.needsSetup) {
@@ -325,15 +353,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     app.post('/v1/lmc/login',async(req,reply)=>{
         if(req.headers.origin!==origin)return reply.code(403).send({error:'请求来源无效'});
-        const now=Date.now(); for(const [key,value] of attempts)if(value.until<=now)attempts.delete(key);
-        const count=attempts.get(req.ip)||{count:0,until:now+15*60_000};
-        if(count.count>=10||attempts.size>=10000)return reply.code(429).send({error:'尝试次数过多，请稍后重试'});
-        count.count++;attempts.set(req.ip,count);
+        if(!checkRateBucket(attempts,req.ip,10,15*60_000))return reply.code(429).send({error:'尝试次数过多，请稍后重试'});
         const parsed=z.object({username:z.string().min(1).max(64),password:z.string().max(256)}).safeParse(req.body);
         if(!parsed.success)return reply.code(400).send({error:'请输入账号和密码'});
+        const normalizedUser=parsed.data.username.trim().toLowerCase();
+        if(!checkRateBucket(accountAttempts,normalizedUser,20,15*60_000))return reply.code(429).send({error:'该账号登录尝试次数过多，请稍后重试'});
         const result=await lmcAuth.login(parsed.data.username,parsed.data.password);
         if(!result)return reply.code(401).send({error:'账号或密码错误'});
-        attempts.delete(req.ip);reply.header('Set-Cookie',cookie(result.token,30*86400));return result;
+        attempts.delete(req.ip);accountAttempts.delete(normalizedUser);reply.header('Set-Cookie',cookie(result.token,30*86400));return result;
     });
     app.get('/v1/lmc/session',async(req,reply)=>{
         const credentials=await lmcAuth.browserCredentials(cookieToken(req));
@@ -355,7 +382,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             if(await db.terminalAuthRequest.count()>=1000)return reply.code(429).send({error:'Too many pending requests'});
         }
         const record=await db.terminalAuthRequest.upsert({where:{publicKey:hex},update:{},create:{publicKey:hex,pollHash:digest(pollSecret),supportsV2:supportsV2??false}});
-        if(record.pollHash!==digest(pollSecret))return reply.code(401).send({error:'Pairing proof invalid'});
+        if(!record.pollHash||!safeHexEqual(record.pollHash,digest(pollSecret)))return reply.code(401).send({error:'Pairing proof invalid'});
         if(!record.response||!record.responseAccountId)return {state:'requested'};
         const claimed=await db.terminalAuthRequest.updateMany({where:{id:record.id,consumedAt:null},data:{consumedAt:new Date()}});
         if(!claimed.count)return reply.code(410).send({error:'配对已完成'});

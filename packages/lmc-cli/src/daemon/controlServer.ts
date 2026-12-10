@@ -5,6 +5,7 @@ import type { SessionRefreshOptions } from './sessionRefresh';
  * Provides endpoints for listing sessions, stopping sessions, and daemon shutdown
  */
 
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import fastify, { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -21,7 +22,8 @@ export function startDaemonControlServer({
   resumeSession,
   requestShutdown,
   onHappySessionWebhook,
-  prepareSessionRefresh
+  prepareSessionRefresh,
+  controlToken: providedControlToken,
 }: {
   prepareSessionRefresh?: (sessionId: string, pid: number, options: SessionRefreshOptions) => Promise<{ error?: string }>;
   getChildren: () => TrackedSession[];
@@ -30,10 +32,50 @@ export function startDaemonControlServer({
   resumeSession?: (sessionId: string, options?: { model?: string; effort?: string; permissionMode?: string; engine?: 'claude' | 'codex' | 'agy' }) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   onHappySessionWebhook: (sessionId: string, metadata: Metadata, encryption?: SessionEncryptionData) => void;
-}): Promise<{ port: number; stop: () => Promise<void> }> {
+  controlToken?: string;
+}): Promise<{ port: number; controlToken: string; stop: () => Promise<void> }> {
+  const controlToken = providedControlToken && providedControlToken.length >= 32
+    ? providedControlToken
+    : randomBytes(32).toString('hex');
+  const expectedTokenBuf = Buffer.from(controlToken, 'utf8');
+
+  const isAuthorizedToken = (headerAuth: unknown, headerAlt: unknown): boolean => {
+    let candidate = '';
+    if (typeof headerAuth === 'string' && headerAuth.startsWith('Bearer ')) {
+      candidate = headerAuth.slice(7).trim();
+    } else if (typeof headerAlt === 'string' && headerAlt.trim()) {
+      candidate = headerAlt.trim();
+    }
+    if (!candidate) return false;
+    const candBuf = Buffer.from(candidate, 'utf8');
+    if (candBuf.length !== expectedTokenBuf.length) return false;
+    return timingSafeEqual(candBuf, expectedTokenBuf);
+  };
+
   return new Promise((resolve) => {
     const app = fastify({
       logger: false // We use our own logger
+    });
+
+    // Reject browser cross-origin requests and non-localhost Host headers (DNS rebinding guard),
+    // and require constant-time Bearer controlToken authentication on all control endpoints.
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.headers.origin) {
+        return reply.code(403).send({ error: 'Forbidden origin' });
+      }
+      const host = String(request.headers.host || '').trim().toLowerCase();
+      if (host && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host)) {
+        return reply.code(403).send({ error: 'Forbidden host' });
+      }
+      const urlPath = (request.url || '').split('?')[0];
+      if (urlPath === '/prepare-session-refresh') {
+        // Verified inside preHandler so pre-v237 tracked children can complete a one-time
+        // in-place refresh while unauthorized callers still get rejected.
+        return;
+      }
+      if (!isAuthorizedToken(request.headers.authorization, request.headers['x-lmc-control-token'])) {
+        return reply.code(401).send({ error: 'Unauthorized daemon control request' });
+      }
     });
 
     // Set up Zod type provider
@@ -49,9 +91,21 @@ export function startDaemonControlServer({
         codexContextLimits: z.object({ contextWindow: z.number().optional(), autoCompactTokenLimit: z.number().optional() }).optional(),
         engine: z.enum(['claude', 'codex', 'agy']).optional(),
       }),
-    }) } }, async request => prepareSessionRefresh
-      ? prepareSessionRefresh(request.body.sessionId, request.body.pid, request.body.options)
-      : { error: 'Daemon does not support session refresh' });
+    }) } }, async (request, reply) => {
+      const authed = isAuthorizedToken(request.headers.authorization, request.headers['x-lmc-control-token']);
+      if (!authed) {
+        // Narrow rolling-upgrade bridge ONLY for an already-tracked child PID refreshing itself.
+        const isTrackedSelf = !request.headers.authorization && getChildren().some(
+          (child) => child.happySessionId === request.body.sessionId && child.pid === request.body.pid,
+        );
+        if (!isTrackedSelf) {
+          return reply.code(401).send({ error: 'Unauthorized daemon control request' });
+        }
+      }
+      return prepareSessionRefresh
+        ? prepareSessionRefresh(request.body.sessionId, request.body.pid, request.body.options)
+        : { error: 'Daemon does not support session refresh' };
+    });
 
     // Session reports itself after creation
     typed.post('/session-started', {
@@ -290,6 +344,7 @@ export function startDaemonControlServer({
 
       resolve({
         port,
+        controlToken,
         stop: async () => {
           logger.debug('[CONTROL SERVER] Stopping server');
           await app.close();

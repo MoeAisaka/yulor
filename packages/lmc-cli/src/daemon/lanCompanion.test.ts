@@ -972,8 +972,8 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(JSON.stringify(auditBody)).not.toContain('SUPER_SECRET_PASSWORD_12345');
     }, 25_000);
 
-    it('exposes v1.4.0 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.4.0');
+    it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
+        expect(YULOR_COMPANION_VERSION).toBe('1.4.1');
         const generated = buildYulorCompanionScript();
         // Verify cross-platform non-intrusive primitives exist in generated script
         expect(generated).toContain('PrintWindow');
@@ -1064,7 +1064,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.4.0');
+        expect(health.data?.version).toBe('1.4.1');
         expect((health.data?.capabilities as string[])).toContain('browser_action');
         expect((health.data?.nonIntrusive as any)?.browserCdpControl).toBe(true);
         if (health.data?.desktopAvailable) {
@@ -1143,5 +1143,152 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(auditRaw).toContain('/rpc/browser/action');
         expect(auditRaw).not.toContain('TOP_SECRET_UIA_VALUE_999');
         expect(auditRaw).not.toContain('TOP_SECRET_CDP_TOKEN_888');
+    }, 25_000);
+
+    it('enforces v1.4.1 security hardening: blocks symlink escapes, dangerous git flags, preview_inspect SSRF/redirects, and browser Origin/Host forgery', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-sec-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const allowedDir = join(root, 'allowed-workspace');
+        const secretDir = join(root, 'outside-secret');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(allowedDir, { recursive: true });
+        mkdirSync(secretDir, { recursive: true });
+        writeFileSync(join(secretDir, 'top-secret.txt'), 'OUTSIDE_ROOT_SECRET_VALUE', 'utf8');
+        symlinkSync(join(secretDir, 'top-secret.txt'), join(allowedDir, 'escape-link.txt'));
+        writeFileSync(join(allowedDir, 'ok.txt'), 'INSIDE_ROOT_OK', 'utf8');
+
+        // Local fixture HTTP server with a 302 redirect to off-localhost metadata IP
+        const previewSrv = http.createServer((req, res) => {
+            if (req.url === '/redirect-imds') {
+                res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' });
+                res.end();
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end('<title>Local OK</title>');
+        });
+        servers.push(previewSrv);
+        await new Promise<void>((resolve) => previewSrv.listen(0, '127.0.0.1', () => resolve()));
+        const previewPort = (previewSrv.address() as any).port;
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                alias: 'sec-pc',
+                port,
+                bindHost: '127.0.0.1',
+                authToken,
+                allowedHosts: ['127.0.0.1', '::1'],
+            }),
+            'utf8',
+        );
+        writeFileSync(
+            join(compHome, 'policy.json'),
+            JSON.stringify({
+                allowedRoots: [allowedDir],
+                allowGit: true,
+                allowPreview: true,
+            }),
+            'utf8',
+        );
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+
+        // Wait for YULOR_COMPANION_READY
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start in time')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+            proc.stderr?.on('data', (chunk) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion stderr: ${String(chunk)}`));
+            });
+            proc.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion exited early (${code})`));
+            });
+        });
+
+        const headers = { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' };
+
+        // 1. Browser Origin header & non-localhost Host header rejected (CSRF / DNS rebinding)
+        const originRes = await fetch(`http://127.0.0.1:${port}/rpc/ping`, {
+            method: 'POST',
+            headers: { ...headers, Origin: 'https://evil.example' },
+            body: '{}',
+        });
+        expect(originRes.status).toBe(403);
+
+        // 2. Symlink escape outside allowedRoots blocked while legitimate file inside root succeeds
+        const okRead = await fetch(`http://127.0.0.1:${port}/rpc/fs/read`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ path: join(allowedDir, 'ok.txt') }),
+        });
+        expect(okRead.status).toBe(200);
+
+        const escapeRead = await fetch(`http://127.0.0.1:${port}/rpc/fs/read`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ path: join(allowedDir, 'escape-link.txt') }),
+        });
+        expect(escapeRead.status).toBe(403);
+        const escapeText = await escapeRead.text();
+        expect(escapeText).not.toContain('OUTSIDE_ROOT_SECRET_VALUE');
+
+        // 3. Dangerous git flags (--output, --no-index, -c) rejected
+        for (const badArgs of [
+            ['--output=/tmp/pwned.txt'],
+            ['--no-index', '/etc/hosts', '/etc/hosts'],
+            ['-c', 'core.fsmonitor=id'],
+        ]) {
+            const gitRes = await fetch(`http://127.0.0.1:${port}/rpc/git`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ cwd: allowedDir, action: 'diff', args: badArgs }),
+            });
+            const gitBody = await gitRes.json() as any;
+            expect(gitRes.status).toBe(403);
+            expect(gitBody.ok).toBe(false);
+            expect(String(gitBody.error)).toContain('unsafe git option');
+        }
+
+        // 4. preview_inspect blocks off-origin URL in `path` and off-localhost 302 redirect
+        const ssrfPathRes = await fetch(`http://127.0.0.1:${port}/rpc/preview/inspect`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                url: `http://127.0.0.1:${previewPort}/`,
+                path: 'http://169.254.169.254/latest/meta-data/',
+            }),
+        });
+        const ssrfPathBody = await ssrfPathRes.json() as any;
+        expect(ssrfPathBody.ok).toBe(false);
+        expect(String(ssrfPathBody.error)).toContain('same localhost origin');
+
+        const redirectRes = await fetch(`http://127.0.0.1:${port}/rpc/preview/inspect`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                url: `http://127.0.0.1:${previewPort}/`,
+                path: '/redirect-imds',
+            }),
+        });
+        const redirectBody = await redirectRes.json() as any;
+        expect(redirectBody.ok).toBe(false);
+        expect(String(redirectBody.error)).toContain('redirect');
     }, 25_000);
 });

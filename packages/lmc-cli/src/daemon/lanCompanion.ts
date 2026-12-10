@@ -135,6 +135,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -230,24 +231,55 @@ function loadConfig() {
   };
 }
 
+function resolveCanonicalPath(inputPath) {
+  const resolved = path.resolve(String(inputPath || ''));
+  try {
+    return realpathSync(resolved);
+  } catch {
+    // Target does not exist yet (e.g. fs_write): walk up to the deepest existing
+    // ancestor, resolve its symlinks, then re-append the remaining segments.
+    const trailing = [];
+    let cursor = resolved;
+    while (true) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      trailing.unshift(path.basename(cursor));
+      cursor = parent;
+      try {
+        const realParent = realpathSync(cursor);
+        return path.join(realParent, ...trailing);
+      } catch {}
+    }
+  }
+}
+
 function isCompanionInternalPath(resolvedPath) {
-  const targetNorm = process.platform === 'win32'
-    ? path.resolve(String(resolvedPath || '')).toLowerCase()
-    : path.resolve(String(resolvedPath || ''));
-  const baseNorm = process.platform === 'win32' ? BASE_DIR.toLowerCase() : BASE_DIR;
-  return targetNorm === baseNorm || targetNorm.startsWith(baseNorm + path.sep);
+  const candidates = [path.resolve(String(resolvedPath || '')), resolveCanonicalPath(resolvedPath)];
+  const baseCandidates = [path.resolve(BASE_DIR), resolveCanonicalPath(BASE_DIR)];
+  for (const cand of candidates) {
+    const targetNorm = process.platform === 'win32' ? cand.toLowerCase() : cand;
+    for (const base of baseCandidates) {
+      const baseNorm = process.platform === 'win32' ? base.toLowerCase() : base;
+      if (targetNorm === baseNorm || targetNorm.startsWith(baseNorm + path.sep)) return true;
+    }
+  }
+  return false;
 }
 
 function isSensitiveCredentialPath(resolvedPath) {
   if (isCompanionInternalPath(resolvedPath)) return true;
-  const norm = String(resolvedPath || '').replace(/\\\\/g, '/').toLowerCase();
+  const candidates = [path.resolve(String(resolvedPath || '')), resolveCanonicalPath(resolvedPath)];
   const cfgNorm = CONFIG_PATH.replace(/\\\\/g, '/').toLowerCase();
-  if (norm === cfgNorm || norm.includes('/.yulor-companion/')) return true;
-  if (/\\/\\.ssh\\/(?:id_[^/]+|authorized_keys|config)$/.test(norm)) return true;
-  if (/\\/\\.aws\\/(?:credentials|config)$/.test(norm)) return true;
-  if (/\\/\\.codex\\/auth\\.json$/.test(norm)) return true;
-  if (/\\/\\.claude\\/\\.credentials\\.json$/.test(norm)) return true;
-  if (/\\/\\.lmc\\/agent\\/(?:access|agent)\\.key$/.test(norm)) return true;
+  const cfgCanonNorm = resolveCanonicalPath(CONFIG_PATH).replace(/\\\\/g, '/').toLowerCase();
+  for (const cand of candidates) {
+    const norm = String(cand || '').replace(/\\\\/g, '/').toLowerCase();
+    if (norm === cfgNorm || norm === cfgCanonNorm || norm.includes('/.yulor-companion/')) return true;
+    if (/\\/\\.ssh\\/(?:id_[^/]+|authorized_keys|config)$/.test(norm)) return true;
+    if (/\\/\\.aws\\/(?:credentials|config)$/.test(norm)) return true;
+    if (/\\/\\.codex\\/auth\\.json$/.test(norm)) return true;
+    if (/\\/\\.claude\\/\\.credentials\\.json$/.test(norm)) return true;
+    if (/\\/\\.lmc\\/agent\\/(?:access|agent)\\.key$/.test(norm)) return true;
+  }
   return false;
 }
 
@@ -420,9 +452,11 @@ function readRecentAuditEntries(limit) {
 function assertAllowedClientRoot(policy, resolvedPath) {
   const roots = policy?.allowedRoots;
   if (!roots || roots.length === 0) return;
-  const targetNorm = process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
+  const canonicalTarget = resolveCanonicalPath(resolvedPath);
+  const targetNorm = process.platform === 'win32' ? canonicalTarget.toLowerCase() : canonicalTarget;
   const ok = roots.some((root) => {
-    const r = process.platform === 'win32' ? root.toLowerCase() : root;
+    const canonicalRoot = resolveCanonicalPath(root);
+    const r = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
     return targetNorm === r || targetNorm.startsWith(r + path.sep);
   });
   if (!ok) {
@@ -873,9 +907,37 @@ async function handleGit(body, policy) {
   const cwd = resolveUserPath(body.cwd || body.path);
   assertAllowedClientRoot(policy, cwd);
   const action = String(body.action || 'status').trim();
-  const safeArgs = Array.isArray(body.args)
-    ? body.args.filter((a) => typeof a === 'string' && a.length <= 200 && !a.startsWith('--upload-pack') && !a.startsWith('--ext')).slice(0, 12)
-    : [];
+  const forbiddenGitArg = (raw) => {
+    const s = raw.trim().toLowerCase();
+    return (
+      s === '--no-index'
+      || s === '--ext-diff'
+      || s === '--textconv'
+      || s === '-c'
+      || s === '--paginate'
+      || s === '-p' && action === 'status'
+      || s === '--output'
+      || s.startsWith('--output=')
+      || s.startsWith('--config')
+      || s.startsWith('--git-dir')
+      || s.startsWith('--work-tree')
+      || s.startsWith('--exec')
+      || s.startsWith('--pager')
+      || s.startsWith('--upload-pack')
+      || s.startsWith('--receive-pack')
+      || s.startsWith('--ext')
+      || s.startsWith('-c=')
+    );
+  };
+  const rawArgs = Array.isArray(body.args) ? body.args : [];
+  for (const arg of rawArgs) {
+    if (typeof arg === 'string' && forbiddenGitArg(arg)) {
+      return { ok: false, blocked: true, error: 'Refused: unsafe git option blocked by Yulor Companion security policy: ' + arg };
+    }
+  }
+  const safeArgs = rawArgs
+    .filter((a) => typeof a === 'string' && a.length > 0 && a.length <= 200)
+    .slice(0, 12);
   let gitArgs;
   switch (action) {
     case 'status': gitArgs = ['status', '--short', '--branch', ...safeArgs]; break;
@@ -892,6 +954,12 @@ async function handleGit(body, policy) {
       timeout: 20_000,
       maxBuffer: MAX_EXEC_OUTPUT_BYTES,
       windowsHide: true,
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_PAGER: 'cat',
+        GIT_EXTERNAL_DIFF: '',
+      },
     });
     return { ok: true, cwd, action, stdout: String(stdout), stderr: String(stderr) };
   } catch (err) {
@@ -1191,6 +1259,12 @@ function getFreePort() {
   });
 }
 
+function isLocalhostPreviewUrl(urlObj) {
+  if (!urlObj || (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:')) return false;
+  const hostLower = urlObj.hostname.toLowerCase();
+  return hostLower === '127.0.0.1' || hostLower === 'localhost' || hostLower === '::1' || hostLower === '[::1]';
+}
+
 async function handlePreviewInspect(body) {
   let raw = typeof body.url === 'string' ? body.url.trim() : '';
   if (!raw && Number.isInteger(Number(body.port)) && Number(body.port) >= 1 && Number(body.port) <= 65535) {
@@ -1206,21 +1280,46 @@ async function handlePreviewInspect(body) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, error: 'Unsupported protocol: ' + parsed.protocol };
   }
-  const hostLower = parsed.hostname.toLowerCase();
-  if (hostLower !== '127.0.0.1' && hostLower !== 'localhost' && hostLower !== '::1' && hostLower !== '[::1]') {
+  if (!isLocalhostPreviewUrl(parsed)) {
     return { ok: false, error: 'Companion preview_inspect is strictly restricted to localhost / 127.0.0.1 on this PC (no external proxying).' };
   }
   if (typeof body.path === 'string' && body.path.trim()) {
-    try { parsed = new URL(body.path.trim(), parsed); } catch {}
+    let next;
+    try {
+      next = new URL(body.path.trim(), parsed);
+    } catch {
+      return { ok: false, error: 'Invalid preview path: ' + body.path };
+    }
+    if (next.origin !== parsed.origin || !isLocalhostPreviewUrl(next)) {
+      return { ok: false, error: 'Companion preview_inspect path must stay on the same localhost origin.' };
+    }
+    parsed = next;
   }
-  const targetUrl = parsed.toString();
+  let targetUrl = parsed.toString();
   const started = Date.now();
   let httpStatus;
   let contentType;
   let pageTitle;
   let htmlExcerpt;
   try {
-    const r = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
+    let currentUrl = targetUrl;
+    let r = null;
+    for (let hops = 0; hops < 4; hops += 1) {
+      r = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get('location');
+        if (!loc) break;
+        const nextUrl = new URL(loc, currentUrl);
+        if (!isLocalhostPreviewUrl(nextUrl)) {
+          return { ok: false, url: targetUrl, error: 'Companion preview_inspect blocked redirect away from localhost.' };
+        }
+        currentUrl = nextUrl.toString();
+        continue;
+      }
+      break;
+    }
+    if (!r) return { ok: false, url: targetUrl, error: 'No response from localhost preview' };
+    targetUrl = currentUrl;
     httpStatus = r.status;
     contentType = r.headers.get('content-type') || undefined;
     const text = await r.text();
@@ -4936,6 +5035,19 @@ writeFileSync(PID_PATH, String(process.pid) + '\\n', 'utf8');
 const server = http.createServer(async (req, res) => {
   let activePolicy = null;
   try {
+    if (req.headers.origin) {
+      return sendJson(res, 403, { ok: false, error: 'Forbidden origin' });
+    }
+    const rawHost = String(req.headers.host || '').trim().toLowerCase();
+    if (rawHost) {
+      const hostOnly = rawHost.startsWith('[')
+        ? rawHost.slice(1, rawHost.indexOf(']') > 0 ? rawHost.indexOf(']') : undefined)
+        : rawHost.replace(/:\\d+$/, '');
+      const normalizedHost = normalizeIp(hostOnly);
+      if (hostOnly !== 'localhost' && !config.allowedHosts.has(normalizedHost)) {
+        return sendJson(res, 403, { ok: false, error: 'Forbidden Host header: ' + rawHost });
+      }
+    }
     const remoteIp = normalizeIp(req.socket.remoteAddress || '');
     if (!config.allowedHosts.has(remoteIp)) {
       return sendJson(res, 403, { ok: false, error: 'Forbidden host IP: ' + remoteIp });

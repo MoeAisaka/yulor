@@ -8,17 +8,25 @@ import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMain
 import { OnboardingWorkbench } from '@/components/lmc/OnboardingWorkbench';
 import { DeviceCliAuthRows } from '@/components/lmc/DeviceCliAuthSection';
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { RuntimeUpdatesRows } from '@/components/RuntimeUpdatesPanel';
 import { Modal } from '@/modal';
+import {
+    fetchStaleRefreshStatus,
+    runStaleRefreshNow,
+    updateStaleRefreshSchedule,
+    type StaleRefreshScope,
+    type StaleRefreshStatusView,
+} from '@/sync/adminOpsApi';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { fetchMachineRoles, updateMachineRole, type MachineDeviceRole } from '@/sync/apiAccounts';
 import { useAllMachines } from '@/sync/storage';
@@ -292,7 +300,275 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                     )}
                 </ItemGroup>
             </View>
+
+            {currentAccount.isAdmin && (
+                <StaleRefreshMaintenanceSection zh={zh} />
+            )}
         </View>
+    );
+}
+
+const STALE_WINDOW_PRESETS: ReadonlyArray<{ label: string; hour: number; minute: number; duration: number }> = [
+    { label: '01:15–01:20', hour: 1, minute: 15, duration: 5 },
+    { label: '02:30–02:35', hour: 2, minute: 30, duration: 5 },
+    { label: '04:00–04:05', hour: 4, minute: 0, duration: 5 },
+];
+
+const STALE_SCOPE_OPTIONS = (zh: boolean): ReadonlyArray<{ value: StaleRefreshScope; label: string }> => [
+    { value: 'all', label: zh ? '全部会话' : 'All' },
+    { value: 'owner', label: zh ? '仅主账号' : 'Owner' },
+    { value: 'shared', label: zh ? '仅成员' : 'Members' },
+];
+
+function StaleRefreshMaintenanceSection({ zh }: { zh: boolean }) {
+    const { theme } = useUnistyles();
+    const tokens = useSettingsTokens();
+    const [status, setStatus] = React.useState<StaleRefreshStatusView | null>(null);
+    const [loading, setLoading] = React.useState(true);
+    const [saving, setSaving] = React.useState(false);
+    const [runningNow, setRunningNow] = React.useState(false);
+    const [timeDraft, setTimeDraft] = React.useState('01:15');
+
+    const syncFromStatus = React.useCallback((next: StaleRefreshStatusView) => {
+        setStatus(next);
+        const hh = String(next.config.windowStartHour).padStart(2, '0');
+        const mm = String(next.config.windowStartMinute).padStart(2, '0');
+        setTimeDraft(`${hh}:${mm}`);
+    }, []);
+
+    React.useEffect(() => {
+        let alive = true;
+        void fetchStaleRefreshStatus()
+            .then((res) => {
+                if (alive) syncFromStatus(res);
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (alive) setLoading(false);
+            });
+        return () => {
+            alive = false;
+        };
+    }, [syncFromStatus]);
+
+    const applyPatch = React.useCallback(async (
+        patch: Parameters<typeof updateStaleRefreshSchedule>[0],
+        toastMsg?: string,
+    ) => {
+        setSaving(true);
+        try {
+            const next = await updateStaleRefreshSchedule(patch);
+            syncFromStatus(next);
+            if (toastMsg) {
+                void import('../Toast').then((m) => m.showToast(toastMsg, 'info')).catch(() => {});
+            }
+        } catch (err) {
+            Modal.alert(
+                t('common.error'),
+                err instanceof Error ? err.message : (zh ? '保存定时维护配置失败' : 'Failed to save schedule.'),
+            );
+        } finally {
+            setSaving(false);
+        }
+    }, [syncFromStatus, zh]);
+
+    const handleSaveCustomTime = React.useCallback(() => {
+        const match = timeDraft.trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!match) {
+            Modal.alert(
+                t('common.error'),
+                zh ? '请输入 24 小时制时间，例如 01:15' : 'Enter a 24-hour time such as 01:15.',
+            );
+            return;
+        }
+        const hour = Number(match[1]);
+        const minute = Number(match[2]);
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            Modal.alert(
+                t('common.error'),
+                zh ? '时间范围需在 00:00–23:59 之间' : 'Time must be between 00:00 and 23:59.',
+            );
+            return;
+        }
+        void applyPatch(
+            { windowStartHour: hour, windowStartMinute: minute },
+            zh ? `已更新每日自动刷新窗口为 ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} 起` : 'Updated daily auto-refresh window',
+        );
+    }, [applyPatch, timeDraft, zh]);
+
+    const handleRunNow = React.useCallback(async () => {
+        setRunningNow(true);
+        try {
+            const res = await runStaleRefreshNow();
+            syncFromStatus(res.status);
+            const s = res.summary;
+            void import('../Toast').then((m) =>
+                m.showToast(
+                    zh
+                        ? `巡检完成：刷新 ${s.refreshed} 个旧会话，跳过运行中 ${s.skippedBusy} 个${s.failed > 0 ? `，失败 ${s.failed} 个` : ''}`
+                        : `Sweep done: refreshed ${s.refreshed}, skipped busy ${s.skippedBusy}${s.failed > 0 ? `, failed ${s.failed}` : ''}`,
+                    s.failed > 0 ? 'error' : 'info',
+                ),
+            ).catch(() => {});
+        } catch (err) {
+            Modal.alert(
+                t('common.error'),
+                err instanceof Error ? err.message : (zh ? '执行旧会话版本对齐失败' : 'Failed to run stale-session sweep.'),
+            );
+        } finally {
+            setRunningNow(false);
+        }
+    }, [syncFromStatus, zh]);
+
+    if (loading || !status) return null;
+
+    const cfg = status.config;
+    const last = status.lastRunSummary;
+    const lastRunTimeText = status.lastRunAt
+        ? new Date(status.lastRunAt).toLocaleString(zh ? 'zh-CN' : 'en-US', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+        })
+        : null;
+
+    return (
+        <ItemGroup
+            title={zh ? '夜间自动维护' : 'Nightly Maintenance'}
+            footer={
+                zh
+                    ? '由服务端原生调度：仅对齐版本落后的闲置活跃会话，全程 0 Token 消耗；自动跳过正在回复中的会话，不唤醒已归档会话。'
+                    : 'Server-native scheduler: refreshes only idle active sessions running an older Agent version (0 AI tokens). Always skips busy turns and never wakes archived sessions.'
+            }
+        >
+            <Item
+                icon={<SettingsRowIcon name="refresh-circle-outline" tone={cfg.enabled ? 'accent' : 'neutral'} />}
+                title={zh ? '每日自动刷新旧版闲置会话' : 'Daily stale-session version sync'}
+                subtitle={cfg.enabled
+                    ? (zh ? `已开启 · 每日 ${status.windowLabel}` : `Enabled · Daily ${status.windowLabel}`)
+                    : (zh ? '已关闭 · 仅手动巡检' : 'Disabled · manual only')}
+                rightElement={(
+                    <Switch
+                        testID="stale-refresh-enabled-switch"
+                        value={cfg.enabled}
+                        disabled={saving}
+                        onValueChange={(val) => void applyPatch(
+                            { enabled: val },
+                            val
+                                ? (zh ? '已开启每日旧版闲置会话自动刷新' : 'Daily stale-session sync enabled')
+                                : (zh ? '已关闭每日旧版闲置会话自动刷新' : 'Daily stale-session sync disabled'),
+                        )}
+                    />
+                )}
+                showChevron={false}
+                showDivider
+            />
+            <View
+                style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 12,
+                    gap: 10,
+                }}
+            >
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '执行窗口（北京时间 · 5 分钟窗）' : 'Daily window (Asia/Shanghai · 5m)'}
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {STALE_WINDOW_PRESETS.map((preset) => {
+                            const active = cfg.windowStartHour === preset.hour && cfg.windowStartMinute === preset.minute;
+                            return (
+                                <SettingsButton
+                                    key={preset.label}
+                                    label={preset.label}
+                                    size="sm"
+                                    variant={active ? 'primary' : 'secondary'}
+                                    disabled={saving}
+                                    onPress={() => void applyPatch(
+                                        { windowStartHour: preset.hour, windowStartMinute: preset.minute, windowDurationMinutes: preset.duration, timezone: 'Asia/Shanghai' },
+                                        zh ? `执行窗口已设为 ${preset.label}` : `Window set to ${preset.label}`,
+                                    )}
+                                />
+                            );
+                        })}
+                        <TextInput
+                            value={timeDraft}
+                            onChangeText={setTimeDraft}
+                            onSubmitEditing={handleSaveCustomTime}
+                            placeholder="01:15"
+                            placeholderTextColor={theme.colors.textSecondary}
+                            maxLength={5}
+                            style={{
+                                width: 62,
+                                height: 28,
+                                paddingHorizontal: 8,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: tokens.borderStrong,
+                                backgroundColor: tokens.inputBg,
+                                color: theme.colors.text,
+                                fontSize: 12.5,
+                                textAlign: 'center',
+                                ...Typography.mono(),
+                            }}
+                        />
+                        <SettingsButton
+                            label={zh ? '应用' : 'Set'}
+                            size="sm"
+                            variant="secondary"
+                            disabled={saving}
+                            onPress={handleSaveCustomTime}
+                        />
+                    </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '刷新范围' : 'Scope'}
+                    </Text>
+                    <SettingsSegmentedControl
+                        value={cfg.scope}
+                        options={STALE_SCOPE_OPTIONS(zh)}
+                        disabled={saving}
+                        onChange={(nextScope) => void applyPatch({ scope: nextScope })}
+                    />
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingTop: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                        {last && lastRunTimeText ? (
+                            <SettingsBadge
+                                label={
+                                    zh
+                                        ? `上次 ${lastRunTimeText} · 刷新 ${last.refreshed} / 跳过运行中 ${last.skippedBusy}${last.failed > 0 ? ` / 失败 ${last.failed}` : ''}`
+                                        : `Last ${lastRunTimeText} · refreshed ${last.refreshed} / busy ${last.skippedBusy}${last.failed > 0 ? ` / failed ${last.failed}` : ''}`
+                                }
+                                tone={last.failed > 0 ? 'warning' : 'success'}
+                                icon={last.failed > 0 ? 'alert-circle-outline' : 'checkmark-circle-outline'}
+                            />
+                        ) : (
+                            <SettingsBadge
+                                label={zh ? '尚未执行过巡检' : 'No sweep recorded yet'}
+                                tone="neutral"
+                                icon="time-outline"
+                            />
+                        )}
+                    </View>
+                    <SettingsButton
+                        testID="stale-refresh-run-now-btn"
+                        label={zh ? '立即巡检刷新' : 'Run now'}
+                        icon="play-outline"
+                        variant="secondary"
+                        size="sm"
+                        loading={runningNow || status.running}
+                        disabled={runningNow || status.running || saving}
+                        onPress={() => void handleRunNow()}
+                    />
+                </View>
+            </View>
+        </ItemGroup>
     );
 }
 

@@ -69,6 +69,9 @@ function loadWebMermaid(): Promise<any> {
     return webMermaidPromise;
 }
 
+import { sanitizeMermaidSvg } from './sanitizeMermaidSvg';
+export { sanitizeMermaidSvg };
+
 // Style for Web platform; background follows the theme — a hardcoded dark
 // block used to sit like a stain in the light theme.
 const webStyle = (backgroundColor: string): any => ({
@@ -106,6 +109,10 @@ export const MermaidRenderer = React.memo((props: {
                     if (mermaid.initialize) {
                         mermaid.initialize({
                             startOnLoad: false,
+                            securityLevel: 'strict',
+                            maxTextSize: 50_000,
+                            maxEdges: 500,
+                            secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges'],
                             theme: theme.dark ? 'dark' : 'default'
                         });
                     }
@@ -117,7 +124,7 @@ export const MermaidRenderer = React.memo((props: {
                         );
 
                         if (isMounted) {
-                            setSvgContent(svg);
+                            setSvgContent(sanitizeMermaidSvg(svg));
                         }
                     }
                 } catch (error) {
@@ -220,11 +227,16 @@ export const MermaidRenderer = React.memo((props: {
                     try {
                         mermaid.initialize({
                             startOnLoad: false,
+                            securityLevel: 'strict',
+                            maxTextSize: 50000,
+                            maxEdges: 500,
+                            secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges'],
                             theme: '${theme.dark ? 'dark' : 'default'}'
                         });
 
                         const { svg } = await mermaid.render('mermaid-diagram', content);
                         container.innerHTML = svg;
+                        container.querySelectorAll('script,iframe,object,embed,base,meta,link').forEach(function(n){ n.remove(); });
                     } catch (error) {
                         container.innerHTML = '<div class="error">Diagram error: ' +
                             (error.message || String(error)).replace(/</g, '&lt;').replace(/>/g, '&gt;') +
