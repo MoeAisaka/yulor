@@ -82,6 +82,21 @@ describe('machineRoles & portableSsh stores', () => {
                             installedAt: '2026-12-08T03:00:00.000Z',
                             desktopAvailable: true,
                             browserAvailable: true,
+                            policy: {
+                                preset: 'custom',
+                                allowExec: true,
+                                blockDangerousCommands: false,
+                                allowFsWrite: true,
+                                allowDesktop: false,
+                                allowClipboard: true,
+                                allowBrowser: true,
+                                auditLog: true,
+                                allowedRoots: ['D:\\Work'],
+                                customDenyPatterns: ['git push --force'],
+                                customAllowPatterns: ['curl https://internal.local/health'],
+                            },
+                            policyLocked: false,
+                            auditLogPath: 'C:\\Users\\alice\\.yulor-companion\\audit.jsonl',
                         },
                     },
                 ],
@@ -104,11 +119,28 @@ describe('machineRoles & portableSsh stores', () => {
         expect(safe?.syncedHostIds).toEqual(['host-work-1']);
         expect(safe?.devices[0]?.alias).toBe('office-pc');
         expect((safe?.devices[0]?.companion as Record<string, unknown> | undefined)?.authToken).toBeUndefined();
+        expect(safe?.devices[0]?.companion?.policy).toEqual({
+            preset: 'custom',
+            allowExec: true,
+            blockDangerousCommands: false,
+            allowFsWrite: true,
+            allowDesktop: false,
+            allowClipboard: true,
+            allowBrowser: true,
+            auditLog: true,
+            allowedRoots: ['D:\\Work'],
+            customDenyPatterns: ['git push --force'],
+            customAllowPatterns: ['curl https://internal.local/health'],
+        });
+        expect(safe?.devices[0]?.companion?.policyLocked).toBe(false);
+        expect(safe?.devices[0]?.companion?.auditLogPath).toBe('C:\\Users\\alice\\.yulor-companion\\audit.jsonl');
 
         // Full profile roundtrips intact for E2E-encrypted machine RPC sync
         const full = portableSshStore.getProfile('acct-member-1');
         expect(full?.privateKeyPem.trim()).toBe(SAMPLE_PRIVATE_KEY);
         expect(full?.devices[0]?.companion?.authToken).toBe(token);
+        expect(full?.devices[0]?.companion?.policy?.preset).toBe('custom');
+        expect(full?.devices[0]?.companion?.policy?.allowDesktop).toBe(false);
 
         // Mark second host synced and verify version bump invalidates stale sync markers
         portableSshStore.markHostSynced('acct-member-1', 'host-shared-2', 1);

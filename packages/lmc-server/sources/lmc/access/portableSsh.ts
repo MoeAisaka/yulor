@@ -8,6 +8,22 @@ const SAFE_USER_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/;
 
 export type PortableLanDeviceOs = 'windows' | 'macos' | 'linux';
 
+export type PortableLanCompanionSecurityPreset = 'strict' | 'unrestricted' | 'readonly' | 'custom';
+
+export interface PortableLanCompanionSecurityPolicy {
+    preset: PortableLanCompanionSecurityPreset;
+    allowExec: boolean;
+    blockDangerousCommands: boolean;
+    allowFsWrite: boolean;
+    allowDesktop: boolean;
+    allowClipboard: boolean;
+    allowBrowser: boolean;
+    auditLog: boolean;
+    allowedRoots: string[];
+    customDenyPatterns: string[];
+    customAllowPatterns: string[];
+}
+
 export interface PortableLanCompanionMeta {
     installed: true;
     version: string;
@@ -18,6 +34,9 @@ export interface PortableLanCompanionMeta {
     capabilities?: string[];
     desktopAvailable?: boolean;
     browserAvailable?: boolean;
+    policy?: PortableLanCompanionSecurityPolicy;
+    policyLocked?: boolean;
+    auditLogPath?: string;
     lastHealthAt?: string;
     lastHealthStatus?: 'online' | 'paused' | 'offline';
 }
@@ -77,6 +96,9 @@ interface StoredCompanionRecord {
     capabilities?: string[];
     desktopAvailable?: boolean;
     browserAvailable?: boolean;
+    policy?: PortableLanCompanionSecurityPolicy;
+    policyLocked?: boolean;
+    auditLogPath?: string;
     lastHealthAt?: string;
     lastHealthStatus?: 'online' | 'paused' | 'offline';
 }
@@ -182,6 +204,43 @@ function isValidPublicKey(raw: unknown): raw is string {
     return trimmed.length >= 24 && trimmed.length <= 2048 && /^ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+/.test(trimmed);
 }
 
+function normalizePolicyStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim().slice(0, maxLen);
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= maxItems) break;
+    }
+    return out;
+}
+
+function normalizeCompanionPolicy(raw: unknown): PortableLanCompanionSecurityPolicy | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const p = raw as Record<string, unknown>;
+    const preset: PortableLanCompanionSecurityPreset =
+        p.preset === 'unrestricted' || p.preset === 'readonly' || p.preset === 'custom'
+            ? p.preset
+            : 'strict';
+    return {
+        preset,
+        allowExec: typeof p.allowExec === 'boolean' ? p.allowExec : true,
+        blockDangerousCommands: typeof p.blockDangerousCommands === 'boolean' ? p.blockDangerousCommands : true,
+        allowFsWrite: typeof p.allowFsWrite === 'boolean' ? p.allowFsWrite : true,
+        allowDesktop: typeof p.allowDesktop === 'boolean' ? p.allowDesktop : true,
+        allowClipboard: typeof p.allowClipboard === 'boolean' ? p.allowClipboard : true,
+        allowBrowser: typeof p.allowBrowser === 'boolean' ? p.allowBrowser : true,
+        auditLog: typeof p.auditLog === 'boolean' ? p.auditLog : true,
+        allowedRoots: normalizePolicyStringList(p.allowedRoots, 20, 300),
+        customDenyPatterns: normalizePolicyStringList(p.customDenyPatterns, 40, 200),
+        customAllowPatterns: normalizePolicyStringList(p.customAllowPatterns, 40, 200),
+    };
+}
+
 function normalizeDeviceEntry(raw: unknown): PortableLanDeviceEntry | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const rec = raw as Record<string, unknown>;
@@ -213,6 +272,9 @@ function normalizeDeviceEntry(raw: unknown): PortableLanDeviceEntry | null {
                     : {}),
                 ...(typeof c.desktopAvailable === 'boolean' ? { desktopAvailable: c.desktopAvailable } : {}),
                 ...(typeof c.browserAvailable === 'boolean' ? { browserAvailable: c.browserAvailable } : {}),
+                ...(normalizeCompanionPolicy(c.policy) ? { policy: normalizeCompanionPolicy(c.policy) } : {}),
+                ...(typeof c.policyLocked === 'boolean' ? { policyLocked: c.policyLocked } : {}),
+                ...(typeof c.auditLogPath === 'string' && c.auditLogPath.trim() ? { auditLogPath: c.auditLogPath.trim().slice(0, 300) } : {}),
                 ...(typeof c.lastHealthAt === 'string' ? { lastHealthAt: c.lastHealthAt } : {}),
                 ...(c.lastHealthStatus === 'online' || c.lastHealthStatus === 'paused' || c.lastHealthStatus === 'offline'
                     ? { lastHealthStatus: c.lastHealthStatus }

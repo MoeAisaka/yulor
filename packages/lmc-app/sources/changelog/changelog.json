@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.72 — 成员视角会话刷新对齐 4 步进度窗与零归档闪烁、修复新建 Antigravity 首条消息偶发静默丢失（Agent 1.2.239）及多项前端体验对齐",
+  "latestTitle": "Yulor 2.2.73 — 修复增强组件安全策略重开弹窗回退默认态并优化保存状态反馈",
   "entries": [
+    {
+      "title": "Yulor 2.2.73 — 修复增强组件安全策略重开弹窗回退默认态并优化保存状态反馈",
+      "summary": "2026-12-10 · 修复服务端跨机个人电脑档案（`portableSsh`）此前未保留 `companion.policy` / `policyLocked` / `auditLogPath` 导致成员保存增强组件安全设置后、下次打开前端回退显示默认「严格防护」的问题；同时在安全设置面板新增打开即静默拉取本机实时策略、「有未保存更改 / 已保存生效」状态徽标与按钮防误触优化。",
+      "markdown": "- **修复增强组件安全策略持久化丢失（`portableSsh.ts` + `portableSsh.test.ts`）**：\n  - 在服务端 `PortableLanCompanionMeta` 与 `normalizeDeviceEntry` 中完整保留 `policy`（含预设、全部开关、允许根目录、自定义禁止/放行规则）、`policyLocked` 与 `auditLogPath`，确保保存后跨宿主机同步与下次打开弹窗都能准确回显成员配置。\n- **增强组件安全面板交互优化（`LanCompanionSecurityPanel.tsx`）**：\n  - 展开「安全设置」时静默调用 `checkMachineLanCompanionStatus` 拉取客户机本机 `~/.yulor-companion/policy.json` 最新策略并回填服务端档案（同时自动修复旧档案缺失字段，且不覆盖用户正在编辑的草稿）；\n  - 新增「同步本机策略中… / 有未保存更改 / 已保存生效」状态徽标，未改动时保存按钮自动呈已同步态，修改后高亮「保存并下发策略」。"
+    },
     {
       "title": "Yulor 2.2.72 — 成员视角会话刷新对齐 4 步进度窗与零归档闪烁、修复新建 Antigravity 首条消息偶发静默丢失（Agent 1.2.239）及多项前端体验对齐",
       "summary": "2026-12-10 · 修复新建 Antigravity 会话首条消息在启动阶段偶发触发 `agentMail` 初始化顺序错误导致静默丢失的 P0 问题（Agent `1.2.239`）；将成员视角共享设备会话刷新完全对齐主账号的 4 步实时进度卡片并彻底消除「先归档后激活」闪烁；同步对齐成员绑机后离线共享会话防误归档、成员会话详情页跨会话消息开关、旧版会话排队编辑 0 秒直出升级提示与 Antigravity 名称统一。",

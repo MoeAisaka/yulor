@@ -8,6 +8,7 @@ import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import {
+    checkMachineLanCompanionStatus,
     DEFAULT_LAN_COMPANION_SECURITY_POLICY,
     fetchMachineLanCompanionAudit,
     updateMachineLanCompanionPolicy,
@@ -143,6 +144,7 @@ export function LanCompanionSecurityPanel({
     const [denyText, setDenyText] = React.useState(() => basePolicy.customDenyPatterns.join('\n'));
     const [allowText, setAllowText] = React.useState(() => basePolicy.customAllowPatterns.join('\n'));
     const [saving, setSaving] = React.useState(false);
+    const [syncingLive, setSyncingLive] = React.useState(false);
     const [saveFeedback, setSaveFeedback] = React.useState<{ ok: boolean; message: string } | null>(null);
     const [showHardening, setShowHardening] = React.useState(false);
     const [copiedHardening, setCopiedHardening] = React.useState<'lock' | 'unlock' | null>(null);
@@ -154,12 +156,69 @@ export function LanCompanionSecurityPanel({
     const [auditEnabled, setAuditEnabled] = React.useState<boolean>(true);
 
     const policyKey = JSON.stringify(basePolicy);
+    const normalizedDraft: LanCompanionSecurityPolicy = React.useMemo(
+        () => ({
+            ...draft,
+            allowedRoots: parseLines(rootsText, 20),
+            customDenyPatterns: parseLines(denyText, 40),
+            customAllowPatterns: parseLines(allowText, 40),
+        }),
+        [allowText, denyText, draft, rootsText],
+    );
+    const isDirty = React.useMemo(
+        () => JSON.stringify(normalizedDraft) !== policyKey,
+        [normalizedDraft, policyKey],
+    );
+    const isDirtyRef = React.useRef(isDirty);
+    isDirtyRef.current = isDirty;
+
+    const lastSyncedAliasRef = React.useRef<string>(device.alias);
     React.useEffect(() => {
+        const aliasChanged = lastSyncedAliasRef.current !== device.alias;
+        lastSyncedAliasRef.current = device.alias;
+        if (!aliasChanged && isDirtyRef.current) return;
         setDraft(basePolicy);
         setRootsText(basePolicy.allowedRoots.join('\n'));
         setDenyText(basePolicy.customDenyPatterns.join('\n'));
         setAllowText(basePolicy.customAllowPatterns.join('\n'));
     }, [device.alias, policyKey]);
+
+    // Quietly hydrate live `~/.yulor-companion/policy.json` from the PC when opening
+    // security controls so UI always reflects the real active policy on disk (and heals
+    // any older portable profile records that predate server-side policy persistence).
+    const onDevicesUpdatedRef = React.useRef(onDevicesUpdated);
+    onDevicesUpdatedRef.current = onDevicesUpdated;
+    React.useEffect(() => {
+        if (mode !== 'security' || !machineId || !device.alias) return;
+        let cancelled = false;
+        setSyncingLive(true);
+        void checkMachineLanCompanionStatus(machineId, device.alias)
+            .then((res) => {
+                if (cancelled) return;
+                if (Array.isArray(res?.devices) && res.devices.length > 0) {
+                    onDevicesUpdatedRef.current(res.devices);
+                }
+                const livePolicy = res?.device?.companion?.policy
+                    ?? res?.devices?.find((d) => d.alias === device.alias)?.companion?.policy;
+                if (livePolicy && !isDirtyRef.current) {
+                    const merged: LanCompanionSecurityPolicy = {
+                        ...DEFAULT_LAN_COMPANION_SECURITY_POLICY,
+                        ...livePolicy,
+                    };
+                    setDraft(merged);
+                    setRootsText(merged.allowedRoots.join('\n'));
+                    setDenyText(merged.customDenyPatterns.join('\n'));
+                    setAllowText(merged.customAllowPatterns.join('\n'));
+                }
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (!cancelled) setSyncingLive(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [mode, machineId, device.alias]);
 
     const loadAudit = React.useCallback(async () => {
         if (!machineId) return;
@@ -503,6 +562,13 @@ export function LanCompanionSecurityPanel({
                     {draft.preset === 'custom' && (
                         <SettingsBadge label={zh ? '自定义' : 'Custom'} tone="accent" />
                     )}
+                    {syncingLive ? (
+                        <SettingsBadge label={zh ? '同步本机策略中…' : 'Syncing from PC…'} tone="neutral" />
+                    ) : isDirty ? (
+                        <SettingsBadge label={zh ? '有未保存更改' : 'Unsaved changes'} tone="warning" />
+                    ) : (
+                        <SettingsBadge label={zh ? '已保存生效' : 'Saved'} tone="success" />
+                    )}
                     {policyLocked && (
                         <SettingsBadge label={zh ? '本机已硬锁' : 'Locked on PC'} tone="warning" icon="lock-closed-outline" />
                     )}
@@ -645,11 +711,13 @@ export function LanCompanionSecurityPanel({
                 <SettingsButton
                     testID={`lan-companion-save-policy-${device.alias}`}
                     size="sm"
-                    variant="primary"
+                    variant={isDirty ? 'primary' : 'secondary'}
                     icon="checkmark-outline"
                     loading={saving}
-                    disabled={saving || policyLocked}
-                    label={zh ? '保存并下发策略' : 'Save & Apply Policy'}
+                    disabled={saving || policyLocked || !isDirty}
+                    label={isDirty
+                        ? (zh ? '保存并下发策略' : 'Save & Apply Policy')
+                        : (zh ? '已同步生效' : 'Synced')}
                     onPress={() => void handleSavePolicy()}
                 />
             </View>

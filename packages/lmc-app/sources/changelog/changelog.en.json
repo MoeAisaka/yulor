@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.72 — Member Session Refresh 4-Step Banner Parity & Zero Archive Flash, Fix Fresh Antigravity First-Message Drop (Agent 1.2.239), and Frontend Parity Fixes",
+  "latestTitle": "Yulor 2.2.73 — Fix Companion Security Policy Resetting to Default on Reopen & Polish Save State Feedback",
   "entries": [
+    {
+      "title": "Yulor 2.2.73 — Fix Companion Security Policy Resetting to Default on Reopen & Polish Save State Feedback",
+      "summary": "2026-12-10 · Fixed `portableSsh` on the server dropping `companion.policy`, `policyLocked`, and `auditLogPath` during profile normalization, which caused member Companion security settings to revert visually to defaults whenever reopened; added live PC policy hydration on panel open plus explicit Unsaved / Saved state badges and button state feedback.",
+      "markdown": "- **Persist Companion Security Policy in Portable SSH Store (`portableSsh.ts`, `portableSsh.test.ts`)**:\n  - Preserved `companion.policy` (preset, all capability switches, `allowedRoots`, `customDenyPatterns`, `customAllowPatterns`), `policyLocked`, and `auditLogPath` across server-side normalization, encrypted rest storage, sanitized Web reads, and multi-host fanout.\n- **Companion Security Panel UX Polish (`LanCompanionSecurityPanel.tsx`)**:\n  - Automatically hydrates the live `~/.yulor-companion/policy.json` from the member's PC via `checkMachineLanCompanionStatus` when opening the security panel (healing older server profiles without overwriting in-progress user edits).\n  - Added clear `Syncing from PC…` / `Unsaved changes` / `Saved` header status badges and smart save-button states (`Save & Apply Policy` vs `Synced`)."
+    },
     {
       "title": "Yulor 2.2.72 — Member Session Refresh 4-Step Banner Parity & Zero Archive Flash, Fix Fresh Antigravity First-Message Drop (Agent 1.2.239), and Frontend Parity Fixes",
       "summary": "2026-12-10 · Fixed a P0 TDZ ordering bug in `runAgy` (`Agent 1.2.239`) that could silently drop the first message of a brand-new Antigravity session when buffered during startup; aligned shared-device member session refresh with the owner 4-step live progress card and eliminated the archive-then-reactivate flash; fixed offline shared-device mis-archiving when a member also pairs a personal device, added instant pre-check for pre-1.2.235 queued-message edit, enabled Agent Mail toggle on member session info, and unified `Antigravity` naming.",
