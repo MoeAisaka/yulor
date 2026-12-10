@@ -507,7 +507,9 @@ export interface RuntimeMcpServerSpec {
     itemId: string;
     name: string;
     serverName: string;
-    transport: 'http' | 'sse' | 'stdio';
+    transport: 'http' | 'sse' | 'stdio' | 'sql';
+    sqlDialect?: 'mysql' | 'postgresql';
+    adminManaged?: boolean;
     locked: boolean;
     blindProxy: boolean;
     url?: string;

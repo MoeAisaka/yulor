@@ -74,11 +74,13 @@ import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
+    extractDirectSqlMcpServers,
     fetchMarketplaceRuntimeBundle,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
     renderMarketplaceSessionPromptBlocks,
 } from '@/modules/marketplace/marketplaceRuntime';
+import { startDirectSqlMcpBridge, type DirectSqlMcpBridge } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import { discoverHostDesktopMcpServer } from '@/daemon/sharedDesktopManager';
 
 /** JavaScript runtime to use for spawning Claude Code */
@@ -536,8 +538,14 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         });
     }
     void publishMarketplaceSummaryToSession(session, marketplaceBundle);
+    const ownerDirectSqlBridge: DirectSqlMcpBridge | null = !effectiveIsolatedSharedAccount && marketplaceBundle
+        ? await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers))
+        : null;
     const ownerMarketplaceMcpServers = !effectiveIsolatedSharedAccount && marketplaceBundle
-        ? buildMarketplaceDirectMcpMap(marketplaceBundle.mcpServers)
+        ? buildMarketplaceDirectMcpMap([
+            ...marketplaceBundle.mcpServers,
+            ...(ownerDirectSqlBridge?.httpServers ?? []),
+        ])
         : {};
     if (
         !effectiveIsolatedSharedAccount
@@ -1214,6 +1222,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
             // Stop Happy MCP server
             happyServer.stop();
+            await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration();
@@ -1343,6 +1352,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Stop Happy MCP server
     happyServer.stop();
+    await ownerDirectSqlBridge?.stop();
     await sharedPolicyRuntime?.stop();
     agentMail.stop();
     stopWatchingConfiguration();

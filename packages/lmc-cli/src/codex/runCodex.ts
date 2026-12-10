@@ -90,11 +90,13 @@ import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
+    extractDirectSqlMcpServers,
     fetchMarketplaceRuntimeBundle,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
     renderMarketplaceSessionPromptBlocks,
 } from '@/modules/marketplace/marketplaceRuntime';
+import { startDirectSqlMcpBridge, type DirectSqlMcpBridge } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import { discoverHostDesktopMcpServer } from '@/daemon/sharedDesktopManager';
 import { saveAttachmentsToInbox, formatInboxNote } from '@/modules/common/attachmentInbox';
 import {
@@ -300,6 +302,7 @@ export async function runCodex(opts: {
     let attachConfiguration: ((nextSession: ApiSessionClient) => void) | undefined;
     let client!: CodexAppServerClient;
     let sharedPolicyRuntime: SharedAccountPolicyRuntime | null = null;
+    let ownerDirectSqlBridge: DirectSqlMcpBridge | null = null;
     let reasoningProcessor!: ReasoningProcessor;
     let abortInProgress: Promise<void> | null = null;
     // Always report to daemon if it exists (skip if offline)
@@ -768,6 +771,7 @@ export async function runCodex(opts: {
 
             // Stop Happy MCP server
             happyServer.stop();
+            await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
@@ -826,6 +830,7 @@ export async function runCodex(opts: {
             }
             try { await client.disconnect(); } catch {}
             happyServer.stop();
+            await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
@@ -850,6 +855,7 @@ export async function runCodex(opts: {
             }
             try { await client.disconnect(); } catch {}
             happyServer.stop();
+            await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
@@ -935,8 +941,17 @@ export async function runCodex(opts: {
         }
     }
     void publishMarketplaceSummaryToSession(session, marketplaceBundle);
+    ownerDirectSqlBridge = !policyAccountId && marketplaceBundle
+        ? await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers))
+        : null;
     const ownerMarketplaceCodexMcps = !policyAccountId && marketplaceBundle
-        ? buildMarketplaceDirectMcpMap(marketplaceBundle.mcpServers, { codexFormat: true })
+        ? buildMarketplaceDirectMcpMap(
+            [
+                ...marketplaceBundle.mcpServers,
+                ...(ownerDirectSqlBridge?.httpServers ?? []),
+            ],
+            { codexFormat: true },
+        )
         : {};
     const ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
         ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
@@ -1930,6 +1945,7 @@ export async function runCodex(opts: {
         stopWatchingConfiguration?.();
         logger.debug('[codex]: happyServer.stop');
         happyServer.stop();
+        await ownerDirectSqlBridge?.stop();
         await sharedPolicyRuntime?.stop();
 
         // Clean up ink UI

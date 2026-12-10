@@ -229,13 +229,27 @@ export function ItemConfigOverlay({
     const fieldSpecs = item.mcp?.fields ?? [];
     const statusByKey = new Map(item.fields.map((f) => [f.key, f]));
 
+    const allowDirectSqlUrl = item.id === 'sql-readonly'
+        || (item.mcp?.transport === 'http' && (item.scope === 'team' || item.scope === 'personal'));
+
     const isValidUrlOrSecretRef = (raw: string): boolean => {
         const trimmed = raw.trim();
         if (!trimmed) return false;
         if (trimmed.includes('${secret:')) return true;
         try {
             const parsed = new URL(trimmed);
-            return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+            if (!parsed.hostname) return false;
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return true;
+            if (
+                allowDirectSqlUrl
+                && (parsed.protocol === 'mysql:'
+                    || parsed.protocol === 'mysql2:'
+                    || parsed.protocol === 'postgres:'
+                    || parsed.protocol === 'postgresql:')
+            ) {
+                return true;
+            }
+            return false;
         } catch {
             return false;
         }
@@ -247,6 +261,12 @@ export function ItemConfigOverlay({
         try {
             const config: Record<string, string> = {};
             const secrets: Record<string, string> = {};
+            const urlHintZh = allowDirectSqlUrl
+                ? 'http://、https://、mysql:// 或 postgresql://'
+                : 'http:// 或 https://';
+            const urlHintEn = allowDirectSqlUrl
+                ? 'http://, https://, mysql://, or postgresql://'
+                : 'http:// or https://';
             for (const spec of fieldSpecs) {
                 const st = statusByKey.get(spec.key);
                 if (st?.locked) continue;
@@ -258,8 +278,8 @@ export function ItemConfigOverlay({
                         if (spec.target === 'url' && !isValidUrlOrSecretRef(val)) {
                             throw new Error(
                                 zh
-                                    ? `「${spec.label}」必须是有效的 http:// 或 https:// 地址（或 \${secret:KEY}），请检查是否粘贴错误`
-                                    : `"${spec.labelEn || spec.label}" must be a valid http:// or https:// URL (or \${secret:KEY}).`,
+                                    ? `「${spec.label}」必须是有效的 ${urlHintZh} 地址（或 \${secret:KEY}），请检查是否粘贴错误`
+                                    : `"${spec.labelEn || spec.label}" must be a valid ${urlHintEn} URL (or \${secret:KEY}).`,
                             );
                         }
                         secrets[spec.key] = val;
@@ -269,8 +289,8 @@ export function ItemConfigOverlay({
                     if (val && spec.target === 'url' && !isValidUrlOrSecretRef(val)) {
                         throw new Error(
                             zh
-                                ? `「${spec.label}」必须是有效的 http:// 或 https:// 地址（或 \${secret:KEY}），请检查输入`
-                                : `"${spec.labelEn || spec.label}" must be a valid http:// or https:// URL (or \${secret:KEY}).`,
+                                ? `「${spec.label}」必须是有效的 ${urlHintZh} 地址（或 \${secret:KEY}），请检查输入`
+                                : `"${spec.labelEn || spec.label}" must be a valid ${urlHintEn} URL (or \${secret:KEY}).`,
                         );
                     }
                     config[spec.key] = val;
@@ -1137,8 +1157,8 @@ export function CustomExtensionOverlay({
                         </>
                     ) : (
                         <View style={{ gap: 6 }}>
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '远程地址 (URL) *' : 'URL *'}</Text>
-                            <TextInput value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} placeholder="https://example.com/mcp" placeholderTextColor={colors.tertiary} style={inputStyle} />
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '远程地址 (URL / 数据库连接串) *' : 'URL / Database DSN *'}</Text>
+                            <TextInput value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} placeholder={transport === 'http' ? 'https://example.com/mcp 或 mysql:// / postgresql://' : 'https://example.com/sse'} placeholderTextColor={colors.tertiary} style={inputStyle} />
                         </View>
                     )}
 

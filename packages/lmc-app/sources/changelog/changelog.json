@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.74 — 修复移动端成员权限面板多思考档位模型卡片横向撑宽错位",
+  "latestTitle": "Yulor 2.2.75 — 能力市场内置只读 MySQL / PostgreSQL 直连引擎（Agent 1.2.240）与零明文盲代执行",
   "entries": [
+    {
+      "title": "Yulor 2.2.75 — 能力市场内置只读 MySQL / PostgreSQL 直连引擎（Agent 1.2.240）与零明文盲代执行",
+      "summary": "2026-12-10 · 能力市场「只读 SQL 数据查询（`sql-readonly`）」与自定义 HTTP MCP 现已原生支持直连 MySQL（`mysql://` / `mysql2://`）与 PostgreSQL（`postgresql://` / `postgres://`）数据库，同时 100% 兼容原有的只读 SQL HTTP MCP 网关（`https://.../mcp`）；所有数据库连接均在宿主机 Agent 进程内存中零明文执行，自动内置词法只读护栏、数据库只读事务、超时与行数封顶，彻底无需额外自建外部数据库 MCP 中转服务。",
+      "markdown": "- **内置零明文只读 MySQL / PostgreSQL MCP 引擎（`sqlGuard.ts` + `sqlReadonlyMcp.ts`，Agent `1.2.240`）**：\n  - 在能力市场配置 `sql-readonly`（或自定义数据库 MCP）时，可直接填入 `mysql://`、`postgresql://` 连接串或引用管理员托管的结构化数据库密钥（`${secret:DB_RO}`），服务端自动识别并下发 `transport: 'sql'`（旧版 Agent 自动安全跳过，绝不写入配置文件）；\n  - 宿主机 Agent 在受信任进程内存中内联运行纯 JS 驱动（`mysql2` / `pg`），向 AI 提供 `sql_list_tables`（列库表与估算行数）、`sql_describe_table`（字段/索引/DDL）、`sql_query`（只读查询）与 `sql_explain`（执行计划）4 项原生工具，通过会话级随机 Bearer 令牌的 `127.0.0.1` 盲代通道全覆盖共享成员与主账号的 Antigravity、Codex 与 Claude Code，数据库密码全程不落盘、不进工作区与环境变量。\n- **多层只读与安全纵深防护（`store.ts` + `sqlGuard.ts` + `MarketplaceOverlay.tsx`）**：\n  - 词法级单语句校验：仅放行单条 `SELECT` / `WITH ... SELECT` / `SHOW` / `DESCRIBE` / `EXPLAIN`，严格拦截多语句 `;`、一切写操作/DDL/权限/锁表语句（`FOR UPDATE` / `INTO OUTFILE`）、文件读写与休眠函数及 MySQL 可执行版本注释；\n  - 数据库会话级只读与资源封顶：MySQL 强制 `multipleStatements: false` + `SET SESSION TRANSACTION READ ONLY` + `sql_select_limit` + `max_execution_time`，PostgreSQL 强制 `BEGIN TRANSACTION READ ONLY` + `statement_timeout` + `NO SCROLL CURSOR` 分批取数，默认 15s 超时（上限 60s）、默认 200 行（上限 1000 行）与 128 KB 负载预算，错误输出自动脱敏隐藏 DSN 与密码；\n  - 非管理员个人填报严格拦截宿主机回环（`127.0.0.1` / `localhost` / `::1`）与云元数据地址（`169.254.169.254`），管理员托管密钥支持团队内网数据库并向成员完全盲注隐藏明文。"
+    },
     {
       "title": "Yulor 2.2.74 — 修复移动端成员权限面板多思考档位模型卡片横向撑宽错位",
       "summary": "2026-12-10 · 修复移动端「设置 → 账户 → 成员与权限」中，含 6 枚思考档位胶囊的模型卡片（如 `Orchestrator` 系列）因内层 Flex 容器缺少 `maxWidth: '100%'` 与 `minWidth: 0` 未正确折行、将卡片右边框撑出外层容器错位的问题。",

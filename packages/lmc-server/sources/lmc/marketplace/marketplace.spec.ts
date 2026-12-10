@@ -1108,4 +1108,141 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
 
         await app.close();
     });
+
+    it('supports direct MySQL/PostgreSQL DSNs on sql-readonly with blind secret injection, SSRF guard, and HTTP gateway compatibility', async () => {
+        const app = buildApp();
+
+        // 1. Non-SQL built-in MCPs still reject mysql:// URLs.
+        const wrongItemRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/dingtalk-docs/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true, secrets: { url: 'mysql://ro:secret@db.example.com:3306/app' } },
+        });
+        expect(wrongItemRes.statusCode).toBe(400);
+        expect(wrongItemRes.json().code).toBe('invalid_url');
+
+        // 2. Non-admin member cannot point direct SQL DSN at loopback or cloud metadata.
+        const loopbackRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/sql-readonly/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true, secrets: { url: 'mysql://root:pass@127.0.0.1:3306/yulor' } },
+        });
+        expect(loopbackRes.statusCode).toBe(400);
+        expect(loopbackRes.json().code).toBe('restricted_url');
+
+        const metaRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/sql-readonly/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true, secrets: { url: 'postgresql://u:p@169.254.169.254:5432/meta' } },
+        });
+        expect(metaRes.statusCode).toBe(400);
+        expect(metaRes.json().code).toBe('restricted_url');
+
+        // 3. Member saves direct MySQL DSN -> resolves to transport='sql', sqlDialect='mysql', blindProxy=true, zero plaintext in view.
+        const mysqlRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/sql-readonly/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: { enabled: true, secrets: { url: 'mysql://ro_user:super-secret-pw@db.example.com:3306/analytics' } },
+        });
+        expect(mysqlRes.statusCode).toBe(200);
+        expect(mysqlRes.body).not.toContain('super-secret-pw');
+        expect(mysqlRes.json().item.configured).toBe(true);
+
+        const memberRtMysql = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        const sqlMysql = memberRtMysql.mcpServers.find((m) => m.itemId === 'sql-readonly');
+        expect(sqlMysql).toMatchObject({
+            serverName: 'sql-readonly',
+            transport: 'sql',
+            sqlDialect: 'mysql',
+            adminManaged: false,
+            blindProxy: true,
+            url: 'mysql://ro_user:super-secret-pw@db.example.com:3306/analytics',
+        });
+
+        // 4. Legacy HTTP MCP gateway URL remains 100% compatible.
+        const httpGwRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/items/sql-readonly/subscription',
+            headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+            payload: {
+                enabled: true,
+                secrets: {
+                    url: 'https://sql-mcp.example.com/mcp',
+                    token: 'gw-bearer-123',
+                },
+            },
+        });
+        expect(httpGwRes.statusCode).toBe(200);
+        const memberRtHttp = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        const sqlHttp = memberRtHttp.mcpServers.find((m) => m.itemId === 'sql-readonly');
+        expect(sqlHttp).toMatchObject({
+            serverName: 'sql-readonly',
+            transport: 'http',
+            blindProxy: true,
+            url: 'https://sql-mcp.example.com/mcp',
+            headers: { Authorization: 'Bearer gw-bearer-123' },
+        });
+
+        // 5. Admin provisions blind structured PostgreSQL secret + binds sql-readonly -> resolves to transport='sql', sqlDialect='postgresql', adminManaged=true.
+        const pgSecretRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/TEAM_PG_RO',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: {
+                secretType: 'database',
+                description: 'Analytics PG RO',
+                secretFields: { password: 'pg-blind-pass-999' },
+                injectAsEnv: false,
+                metadata: {
+                    dbType: 'postgresql',
+                    host: '10.10.0.25',
+                    port: '5432',
+                    database: 'warehouse',
+                    username: 'bi_ro',
+                    permission: 'read_only',
+                },
+            },
+        });
+        expect(pgSecretRes.statusCode).toBe(200);
+
+        const managedSqlRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/sql-readonly',
+            headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+            payload: {
+                enabled: true,
+                locked: true,
+                secrets: { url: '${secret:TEAM_PG_RO}' },
+            },
+        });
+        expect(managedSqlRes.statusCode).toBe(200);
+        expect(managedSqlRes.body).not.toContain('pg-blind-pass-999');
+
+        const memberViewAfter = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace',
+            headers: { authorization: 'Bearer member-web-token' },
+        });
+        expect(memberViewAfter.statusCode).toBe(200);
+        expect(memberViewAfter.body).not.toContain('pg-blind-pass-999');
+
+        const memberRtPg = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(memberRtPg.managedEnv.TEAM_PG_RO).toBeUndefined();
+        const sqlPg = memberRtPg.mcpServers.find((m) => m.itemId === 'sql-readonly');
+        expect(sqlPg).toMatchObject({
+            serverName: 'sql-readonly',
+            transport: 'sql',
+            sqlDialect: 'postgresql',
+            adminManaged: true,
+            locked: true,
+            blindProxy: true,
+            url: 'postgresql://bi_ro:pg-blind-pass-999@10.10.0.25:5432/warehouse',
+        });
+
+        await app.close();
+    });
 });

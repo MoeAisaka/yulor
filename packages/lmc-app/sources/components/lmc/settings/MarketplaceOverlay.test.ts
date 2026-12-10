@@ -222,4 +222,69 @@ describe('MarketplaceOverlay Web modal focus-trap compatibility', () => {
             tree!.unmount();
         });
     });
+
+    it('accepts direct mysql:// and postgresql:// DSNs when configuring sql-readonly', async () => {
+        const onClose = vi.fn();
+        const onSaved = vi.fn();
+        const sqlItem: MarketplaceItemView = {
+            ...makeDingTalkDocsItem(),
+            id: 'sql-readonly',
+            name: '只读 SQL 数据查询',
+            nameEn: 'Read-Only SQL (MySQL / PostgreSQL)',
+            mcp: {
+                serverName: 'sql-readonly',
+                transport: 'http',
+                fields: [
+                    {
+                        key: 'url',
+                        label: '数据库连接串或 SQL MCP 地址',
+                        labelEn: 'Database DSN or SQL MCP URL',
+                        placeholder: 'mysql://ro:pass@host:3306/db',
+                        secret: true,
+                        required: true,
+                        target: 'url',
+                    },
+                ],
+            },
+            fields: [
+                { key: 'url', configured: false, source: 'none', locked: false },
+            ],
+            missingRequiredFields: ['url'],
+        };
+
+        let tree: ReturnType<typeof create> | undefined;
+        act(() => {
+            tree = create(
+                React.createElement(ItemConfigOverlay, {
+                    item: sqlItem,
+                    managedSecrets: [],
+                    onClose,
+                    onSaved,
+                }),
+            );
+        });
+
+        const inputs = tree!.root.findAllByType('TextInput');
+        expect(inputs).toHaveLength(1);
+        const pgDsn = 'postgresql://bi_ro:secret123@10.10.0.25:5432/warehouse';
+        act(() => {
+            inputs[0].props.onChangeText(pgDsn);
+        });
+
+        const saveBtn = tree!.root.findByProps({ testID: 'marketplace-config-save' });
+        await act(async () => {
+            await saveBtn.props.onPress();
+        });
+
+        expect(updateSubscriptionMock).toHaveBeenCalledWith('sql-readonly', {
+            enabled: true,
+            secrets: { url: pgDsn },
+        });
+        expect(onSaved).toHaveBeenCalledTimes(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
+
+        act(() => {
+            tree!.unmount();
+        });
+    });
 });

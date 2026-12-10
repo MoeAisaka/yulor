@@ -54,6 +54,7 @@ import {
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
   applyManagedMarketplaceEnv,
+  extractDirectSqlMcpServers,
   fetchMarketplaceRuntimeBundle,
   materializeMarketplaceSkillsAndWorkflows,
   publishMarketplaceSummaryToSession,
@@ -834,6 +835,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
     notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
   });
+  const ownerDirectSqlServers = !policyAccountId && marketplaceBundle
+    ? extractDirectSqlMcpServers(marketplaceBundle.mcpServers)
+    : [];
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
     cwd: process.cwd(),
     machineId: settings.machineId,
@@ -846,11 +850,15 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     sharedTerminalEnv: sharedPolicyRuntime?.env,
     actorRole: policyAccountId ? 'member' : 'admin',
     sharedProject: sharedRuntime?.project,
+    ...(ownerDirectSqlServers.length > 0 ? { directSqlServers: ownerDirectSqlServers } : {}),
   });
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
   nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;
   nativeEnvironment.LMC_MCP_INCLUDE_ADMIN = happyServer.includeAdminTools ? '1' : '0';
+  if (ownerDirectSqlServers.length > 0) {
+    nativeEnvironment.LMC_SQL_READONLY_ENABLED = '1';
+  }
   if (happyServer.excludeAccountTools) {
     nativeEnvironment.LMC_MCP_EXCLUDE_ACCOUNT_TOOLS = '1';
   }

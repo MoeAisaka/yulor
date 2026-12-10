@@ -46,6 +46,7 @@ import {
     ensureIsolatedBrowser,
 } from './sharedBrowserManager';
 import { discoverHostDesktopMcpServer } from './sharedDesktopManager';
+import { createDirectSqlMcpRequestHandler } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 
 export {
     listSharedAccountProjects,
@@ -1610,15 +1611,31 @@ export async function startSharedAccountPolicyRuntime(
         }
     }
 
+    const directSqlHandlers = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>();
     // Inject Marketplace MCP servers for this shared account:
     // - HTTP/SSE servers are routed through this loopback proxy so admin-managed blind secrets
     //   and member personal credentials stay strictly in proxy memory and never touch disk/agent env.
+    // - Direct SQL (`transport: 'sql'`) servers run strictly inside host proxy memory with read-only guardrails.
     // - Stdio servers are added to stdioMcpServers without overwriting built-ins (lmc / yulor-browser).
     if (opts.marketplaceBundle?.mcpServers?.length) {
         for (const srv of opts.marketplaceBundle.mcpServers) {
             if (!srv.serverName || srv.serverName === 'lmc' || srv.serverName === 'yulor-browser' || srv.serverName === 'yulor-desktop') continue;
-            if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
-                if (upstreamMcpTargets.has(srv.serverName)) continue;
+            if (srv.transport === 'sql' && srv.url) {
+                if (upstreamMcpTargets.has(srv.serverName) || directSqlHandlers.has(srv.serverName)) continue;
+                try {
+                    directSqlHandlers.set(srv.serverName, createDirectSqlMcpRequestHandler({
+                        itemId: srv.itemId,
+                        name: srv.name,
+                        serverName: srv.serverName,
+                        url: srv.url,
+                        sqlDialect: srv.sqlDialect,
+                        adminManaged: srv.adminManaged,
+                    }));
+                } catch (error) {
+                    logger.debug(`[sharedAccountPolicyProxy] Skipping invalid direct SQL MCP ${srv.serverName}:`, error);
+                }
+            } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
+                if (upstreamMcpTargets.has(srv.serverName) || directSqlHandlers.has(srv.serverName)) continue;
                 const parsedUrl = parseHttpUrl(srv.url);
                 if (!parsedUrl) continue;
                 const lockedHeaders: Record<string, string> = { ...(srv.headers ?? {}) };
@@ -1632,7 +1649,7 @@ export async function startSharedAccountPolicyRuntime(
                     strippedHeaderNames,
                 });
             } else if (srv.transport === 'stdio' && srv.command) {
-                if (Object.hasOwn(stdioMcpServers, srv.serverName) || upstreamMcpTargets.has(srv.serverName)) continue;
+                if (Object.hasOwn(stdioMcpServers, srv.serverName) || upstreamMcpTargets.has(srv.serverName) || directSqlHandlers.has(srv.serverName)) continue;
                 const safeEnv = sanitizeManagedMcpEnv(srv.env);
                 stdioMcpServers[srv.serverName] = {
                     command: srv.command,
@@ -1670,7 +1687,7 @@ export async function startSharedAccountPolicyRuntime(
         }
     }
 
-    const needsProxy = upstreamMcpTargets.size > 0 || captureTarget !== null;
+    const needsProxy = upstreamMcpTargets.size > 0 || directSqlHandlers.size > 0 || captureTarget !== null;
     if (!needsProxy) {
         return {
             mcpServers: { ...stdioMcpServers },
@@ -1722,6 +1739,11 @@ export async function startSharedAccountPolicyRuntime(
                 sendJson(res, 400, { error: 'invalid_server_name' });
                 return;
             }
+            const sqlHandler = directSqlHandlers.get(serverName);
+            if (sqlHandler) {
+                void sqlHandler(req, res);
+                return;
+            }
             const target = upstreamMcpTargets.get(serverName);
             if (!target) {
                 sendJson(res, 404, { error: 'unknown_mcp_server' });
@@ -1764,7 +1786,7 @@ export async function startSharedAccountPolicyRuntime(
     const proxyBaseUrl = `http://127.0.0.1:${address.port}`;
     const appHeader = defaultAppNameForEngine(opts.engine);
     const mcpServers: Record<string, ManagedSharedMcpServer> = { ...stdioMcpServers };
-    for (const serverName of upstreamMcpTargets.keys()) {
+    for (const serverName of [...upstreamMcpTargets.keys(), ...directSqlHandlers.keys()]) {
         mcpServers[serverName] = {
             type: 'http',
             url: `${proxyBaseUrl}/mcp/${encodeURIComponent(serverName)}`,

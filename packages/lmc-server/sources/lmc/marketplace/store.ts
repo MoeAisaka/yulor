@@ -274,13 +274,15 @@ function validateItemPayload(
                 throw new AccessError(400, 'invalid_input', '远程 HTTP/SSE MCP 必须填写服务地址或定义 URL 配置项');
             }
             if (input.mcp.url?.trim() && !input.mcp.url.includes('${secret:')) {
-                try {
-                    const parsed = new URL(input.mcp.url.trim());
-                    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-                        throw new Error('protocol');
-                    }
-                } catch {
-                    throw new AccessError(400, 'invalid_url', '远程 MCP 地址必须是合法的 http:// 或 https:// URL');
+                const allowDirectSql = input.mcp.transport === 'http';
+                if (!isValidMarketplaceUrlValue(input.mcp.url.trim(), { allowDirectSql })) {
+                    throw new AccessError(
+                        400,
+                        'invalid_url',
+                        allowDirectSql
+                            ? '远程 MCP 地址必须是合法的 http://、https://、mysql:// 或 postgresql:// URL'
+                            : '远程 MCP 地址必须是合法的 http:// 或 https:// URL',
+                    );
                 }
                 if (opts.blockInternalUrls && isRestrictedMarketplaceUrl(input.mcp.url)) {
                     throw new AccessError(400, 'restricted_url', '个人自定义远程 MCP 禁止指向宿主机本机回环地址或云元数据地址');
@@ -455,13 +457,33 @@ function collectCatalogEntriesForAccount(
     return entries;
 }
 
-function isValidMarketplaceUrlValue(raw: string): boolean {
+export function detectDirectSqlDialect(raw: string): 'mysql' | 'postgresql' | null {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes('${secret:')) return null;
+    try {
+        const parsed = new URL(trimmed);
+        if (!parsed.hostname) return null;
+        if (parsed.protocol === 'mysql:' || parsed.protocol === 'mysql2:') return 'mysql';
+        if (parsed.protocol === 'postgres:' || parsed.protocol === 'postgresql:') return 'postgresql';
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+function entrySupportsDirectSqlUrl(entry: Pick<UnifiedCatalogEntry, 'id' | 'scope' | 'mcp'>): boolean {
+    if (entry.id === 'sql-readonly') return true;
+    return entry.mcp?.transport === 'http' && (entry.scope === 'team' || entry.scope === 'personal');
+}
+
+function isValidMarketplaceUrlValue(raw: string, opts: { allowDirectSql?: boolean } = {}): boolean {
     const trimmed = raw.trim();
     if (!trimmed) return false;
     if (trimmed.includes('${secret:')) return true;
+    if (opts.allowDirectSql && detectDirectSqlDialect(trimmed)) return true;
     try {
         const parsed = new URL(trimmed);
-        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
     } catch {
         return false;
     }
@@ -528,7 +550,8 @@ function resolveFieldsStatus(
                 } catch {
                     decrypted = undefined;
                 }
-                if (!decrypted || !isValidMarketplaceUrlValue(decrypted)) {
+                const allowDirectSql = entrySupportsDirectSqlUrl(entry);
+                if (!decrypted || !isValidMarketplaceUrlValue(decrypted, { allowDirectSql })) {
                     configured = false;
                     invalid = true;
                 }
@@ -551,7 +574,7 @@ function resolveFieldsStatus(
                 locked = Boolean(managed?.locked);
                 value = spec.defaultValue;
             }
-            if (configured && spec.target === 'url' && value && !isValidMarketplaceUrlValue(value)) {
+            if (configured && spec.target === 'url' && value && !isValidMarketplaceUrlValue(value, { allowDirectSql: entrySupportsDirectSqlUrl(entry) })) {
                 configured = false;
                 invalid = true;
             }
@@ -826,6 +849,7 @@ function resolveRuntimeMcpServer(
     const isLocked = entry.coreLocked || entry.policy === 'required' || Boolean(managed?.locked);
 
     const fieldValues: Record<string, string> = {};
+    const fieldFromAdmin: Record<string, boolean> = {};
     for (const field of spec.fields) {
         let rawVal: string | undefined;
         let fromAdmin = false;
@@ -885,10 +909,12 @@ function resolveRuntimeMcpServer(
             blindProxy = true;
         }
         fieldValues[field.key] = interpolated.value;
+        fieldFromAdmin[field.key] = fromAdmin || interpolated.usedManagedSecret;
     }
 
     if (spec.transport === 'http' || spec.transport === 'sse') {
         let resolvedUrl = spec.url ?? '';
+        let urlFromAdmin = entry.scope === 'team';
         const headers: Record<string, string> = {};
         if (spec.headers) {
             for (const [hk, hv] of Object.entries(spec.headers)) {
@@ -919,6 +945,7 @@ function resolveRuntimeMcpServer(
             if (!val) continue;
             if (field.target === 'url') {
                 resolvedUrl = val;
+                urlFromAdmin = Boolean(fieldFromAdmin[field.key]);
             } else if (field.target === 'header' && field.targetName) {
                 const prefixed = field.valuePrefix && !val.startsWith(field.valuePrefix)
                     ? `${field.valuePrefix}${val}`
@@ -927,8 +954,32 @@ function resolveRuntimeMcpServer(
             }
         }
         const urlRes = interpolateSecretTemplates(resolvedUrl.trim(), secretLookup);
-        if (urlRes.usedManagedSecret) blindProxy = true;
+        if (urlRes.usedManagedSecret) {
+            blindProxy = true;
+            urlFromAdmin = true;
+        }
         resolvedUrl = urlRes.value;
+
+        // Direct read-only SQL connection (mysql:// / postgresql://) executed strictly in host Agent memory.
+        const sqlDialect = entrySupportsDirectSqlUrl(entry) ? detectDirectSqlDialect(resolvedUrl) : null;
+        if (sqlDialect) {
+            const isAdminAuthorized = urlFromAdmin || role === 'admin';
+            if (!isAdminAuthorized && isRestrictedMarketplaceUrl(resolvedUrl)) {
+                return null;
+            }
+            return {
+                itemId: entry.id,
+                name: entry.name,
+                serverName: spec.serverName,
+                transport: 'sql',
+                sqlDialect,
+                adminManaged: isAdminAuthorized,
+                locked: isLocked,
+                blindProxy: true,
+                url: resolvedUrl,
+            };
+        }
+
         try {
             const parsed = new URL(resolvedUrl);
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -1603,12 +1654,18 @@ export const marketplaceStore = {
                 if (!trimmed) {
                     delete nextConfig[k];
                 } else {
-                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                    const allowDirectSql = entrySupportsDirectSqlUrl(entry);
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed, { allowDirectSql })) {
                         throw new AccessError(
                             400,
                             'invalid_url',
-                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符），请检查输入`,
+                            allowDirectSql
+                                ? `字段 ${spec.label || k} 必须是合法的 http://、https://、mysql:// 或 postgresql:// 地址（或 \${secret:KEY} 占位符），请检查输入`
+                                : `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符），请检查输入`,
                         );
+                    }
+                    if (spec?.target === 'url' && detectDirectSqlDialect(trimmed) && role !== 'admin' && isRestrictedMarketplaceUrl(trimmed)) {
+                        throw new AccessError(400, 'restricted_url', '个人直连数据库禁止指向宿主机本机回环地址或云元数据地址');
                     }
                     nextConfig[k] = trimmed;
                 }
@@ -1626,12 +1683,18 @@ export const marketplaceStore = {
                 if (!trimmed) {
                     delete nextSealedSecrets[k];
                 } else {
-                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                    const allowDirectSql = entrySupportsDirectSqlUrl(entry);
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed, { allowDirectSql })) {
                         throw new AccessError(
                             400,
                             'invalid_url',
-                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符），请勿填入登录密码或非网址内容`,
+                            allowDirectSql
+                                ? `字段 ${spec.label || k} 必须是合法的 http://、https://、mysql:// 或 postgresql:// 地址（或 \${secret:KEY} 占位符），请勿填入登录密码或非连接地址内容`
+                                : `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符），请勿填入登录密码或非网址内容`,
                         );
+                    }
+                    if (spec?.target === 'url' && detectDirectSqlDialect(trimmed) && role !== 'admin' && isRestrictedMarketplaceUrl(trimmed)) {
+                        throw new AccessError(400, 'restricted_url', '个人直连数据库禁止指向宿主机本机回环地址或云元数据地址');
                     }
                     nextSealedSecrets[k] = sealMarketplaceSecret(trimmed, aadFor(accountId, `sub-item:${itemId}`, k));
                 }
@@ -2080,11 +2143,14 @@ export const marketplaceStore = {
                 if (!trimmed) {
                     delete nextConfig[k];
                 } else {
-                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                    const allowDirectSql = entrySupportsDirectSqlUrl(entry);
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed, { allowDirectSql })) {
                         throw new AccessError(
                             400,
                             'invalid_url',
-                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
+                            allowDirectSql
+                                ? `字段 ${spec.label || k} 必须是合法的 http://、https://、mysql:// 或 postgresql:// 地址（或 \${secret:KEY} 占位符）`
+                                : `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
                         );
                     }
                     nextConfig[k] = trimmed;
@@ -2099,11 +2165,14 @@ export const marketplaceStore = {
                 if (!trimmed) {
                     delete nextSealedSecrets[k];
                 } else {
-                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed)) {
+                    const allowDirectSql = entrySupportsDirectSqlUrl(entry);
+                    if (spec?.target === 'url' && !isValidMarketplaceUrlValue(trimmed, { allowDirectSql })) {
                         throw new AccessError(
                             400,
                             'invalid_url',
-                            `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
+                            allowDirectSql
+                                ? `字段 ${spec.label || k} 必须是合法的 http://、https://、mysql:// 或 postgresql:// 地址（或 \${secret:KEY} 占位符）`
+                                : `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
                         );
                     }
                     nextSealedSecrets[k] = sealMarketplaceSecret(

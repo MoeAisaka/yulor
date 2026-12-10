@@ -24,6 +24,7 @@ import {
 } from '@/modules/yulor/toolSchemas';
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL } from '@/modules/common/fileDelivery';
+import { SQL_READONLY_TOOL_DEFS, SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
 
 function parseArgs(argv: string[]): {
   url: string | null;
@@ -251,6 +252,13 @@ async function main() {
   // Workspace tools (bidirectional interactive panels, worktrees, structured plan review).
   for (const name of WORKSPACE_TOOL_NAMES) {
     server.registerTool(name, WORKSPACE_TOOL_DEFS[name], forward(name));
+  }
+
+  // Built-in direct read-only SQL tools (enabled dynamically for owner Agy sessions with direct SQL MCPs).
+  if (process.env.LMC_SQL_READONLY_ENABLED === '1') {
+    for (const name of SQL_READONLY_TOOL_NAMES) {
+      server.registerTool(name, SQL_READONLY_TOOL_DEFS[name] as any, forward(name));
+    }
   }
 
   // Start STDIO transport

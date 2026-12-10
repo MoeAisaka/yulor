@@ -45,6 +45,8 @@ import {
 } from '@/modules/yulor/toolSchemas';
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { createWorkspaceSessionHub, type WorkspaceSessionHub } from '@/modules/workspace/workspaceHub';
+import { registerDirectSqlToolsOnMcpServer } from '@/modules/sqlReadonly/sqlReadonlyMcp';
+import type { DirectSqlServerSpec } from '@/modules/sqlReadonly/sqlGuard';
 import {
     createHttpYulorPort,
     runAdminManageMarketplace,
@@ -108,7 +110,12 @@ export function createMcpServer(
     shareFile: ((input: ShareFileInput) => Promise<unknown>) | null = null,
     yulor: YulorToolPort | null = null,
     workspace: WorkspaceSessionHub | null = null,
-    actorOptions?: { role?: YulorActorRole; includeAdmin?: boolean; excludeAccountTools?: boolean },
+    actorOptions?: {
+        role?: YulorActorRole;
+        includeAdmin?: boolean;
+        excludeAccountTools?: boolean;
+        directSqlServers?: DirectSqlServerSpec[];
+    },
 ): McpServer {
     const mcp = new McpServer({
         name: "Happy MCP",
@@ -368,6 +375,10 @@ export function createMcpServer(
         mcp.registerTool('browser_inspect_diagnostics', WORKSPACE_TOOL_DEFS.browser_inspect_diagnostics, (args) => wrapWs(() => workspace.browserInspectDiagnostics(args as any))());
     }
 
+    if (actorOptions?.directSqlServers && actorOptions.directSqlServers.length > 0) {
+        registerDirectSqlToolsOnMcpServer(mcp, actorOptions.directSqlServers);
+    }
+
     return mcp;
 }
 
@@ -382,6 +393,7 @@ export interface OrchestrationHost {
     sharedTerminalEnv?: Record<string, string>;
     actorRole?: YulorActorRole;
     sharedProject?: string;
+    directSqlServers?: DirectSqlServerSpec[];
 }
 
 export async function startHappyServer(client: ApiSessionClient, mail: AgentMailClient | null = null, handoff: HandoffPort | null = null, host: OrchestrationHost | null = null) {
@@ -608,6 +620,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 role: actorRole,
                 includeAdmin: includeAdminTools,
                 excludeAccountTools: isLegacyOverrideMember,
+                directSqlServers: host?.directSqlServers,
             },
         );
         try {

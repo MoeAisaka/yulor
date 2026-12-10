@@ -101,7 +101,9 @@ export interface RuntimeMcpServerSpec {
     itemId: string;
     name: string;
     serverName: string;
-    transport: 'http' | 'sse' | 'stdio';
+    transport: 'http' | 'sse' | 'stdio' | 'sql';
+    sqlDialect?: 'mysql' | 'postgresql';
+    adminManaged?: boolean;
     locked: boolean;
     blindProxy: boolean;
     url?: string;
@@ -110,6 +112,16 @@ export interface RuntimeMcpServerSpec {
     args?: string[];
     env?: Record<string, string>;
     cwd?: string;
+}
+
+export function extractDirectSqlMcpServers(
+    servers: readonly RuntimeMcpServerSpec[] | undefined,
+): Array<RuntimeMcpServerSpec & { transport: 'sql'; url: string }> {
+    if (!Array.isArray(servers)) return [];
+    return servers.filter(
+        (srv): srv is RuntimeMcpServerSpec & { transport: 'sql'; url: string } =>
+            srv.transport === 'sql' && typeof srv.url === 'string' && srv.url.trim().length > 0 && Boolean(srv.serverName),
+    );
 }
 
 export interface RuntimeSkillSpec {
