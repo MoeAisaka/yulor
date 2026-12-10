@@ -46,7 +46,11 @@ export function parseAgyModels(output: string): DiscoveredModel[] {
 export async function discoverAgyModels(): Promise<EngineModelCatalog> {
     const binary = findAgyBin();
     if (!binary) throw new Error('Antigravity CLI not installed');
-    const options = { cwd: tmpdir(), timeout: 20_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
+    const agyEnv = { ...process.env };
+    delete agyEnv.SSH_CONNECTION;
+    delete agyEnv.SSH_CLIENT;
+    delete agyEnv.SSH_TTY;
+    const options = { cwd: tmpdir(), env: agyEnv, timeout: 20_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
     let lastError: unknown;
     for (let attempt = 0; attempt < 2; attempt += 1) {
         try {

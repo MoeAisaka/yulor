@@ -92,12 +92,17 @@ export async function checkEngineAuth(engine: Engine | 'agy', cwd: string, env?:
             // Native models requires login without booting a print conversation.
             // Quota availability is independent of authentication: /usage can
             // fail or time out while the account and running session are healthy.
-            const merged = env || !inheritEnvironment
-                ? (inheritEnvironment ? { ...process.env, ...env } : { ...env })
-                : undefined;
+            // Strip inherited SSH session markers so Windows `agy` reads Windows
+            // Credential Manager rather than switching to file-only token storage.
+            const agyEnv: Record<string, string | undefined> = inheritEnvironment
+                ? { ...process.env, ...env }
+                : { ...env };
+            delete agyEnv.SSH_CONNECTION;
+            delete agyEnv.SSH_CLIENT;
+            delete agyEnv.SSH_TTY;
             const probe = await probeCommand(binary, ['models'], {
                 cwd,
-                ...(merged ? { env: merged } : {}),
+                env: agyEnv as Record<string, string>,
                 timeout: 20_000,
                 maxBuffer: 256 * 1024,
             });

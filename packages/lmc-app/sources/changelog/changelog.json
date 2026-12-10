@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.76 — Antigravity ACP 瞬时 OAuth 续期 EOF 鉴权锁死自动重启自愈（Agent 1.2.241）",
+  "latestTitle": "Yulor 2.2.77 — 修复非活动会话过期登录卡片死循环、移动端空态卡片遮挡与 Antigravity SSH 环境鉴权误报（Agent 1.2.242）",
   "entries": [
+    {
+      "title": "Yulor 2.2.77 — 修复非活动会话过期登录卡片死循环、移动端空态卡片遮挡与 Antigravity SSH 环境鉴权误报（Agent 1.2.242）",
+      "summary": "2026-12-10 · 修复非活动/已归档会话残留过期 `engineAuth: required` 时自动向已退出进程发起鉴权检查并死循环提示「目标设备或会话暂时不可用」的问题（Web + Agent `1.2.242`）；修复移动端顶部悬浮状态卡片遮挡空会话大图标与设备标题的问题；同时拦截 `yulor agy --help` 误建真实会话，并在 Antigravity 鉴权与模型目录探测时显式剥离继承的 `SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY` 环境变量，杜绝 Windows SSH 环境下误判未登录。",
+      "markdown": "- **消除非活动会话登录卡片死循环（`EngineAuthBanner.tsx` + `registerEngineLogin.ts`，Agent `1.2.242`）**：\n  - 前端 `EngineAuthBanner` 仅在活跃会话（`session.active`）上展示过期 `required` 登录卡片与触发自动复检，避免非活动/已归档会话展示误导性的过期登录提示；\n  - 宿主机守护进程 `registerEngineLogin` 对已退出会话的 `engine-login` 请求不再强行调用死会话 RPC，安全回落至设备级鉴权检查与登录（同时继续恢复同凭据域下所有活跃受影响会话，并对缺少能力的旧会话保持 `upgrade` 封闭降级）。\n- **修复移动端空会话顶部悬浮卡片遮挡重叠（`SessionView.tsx` + `AgentContentView.tsx`）**：\n  - 在窄屏/移动端实时测量顶部悬浮状态卡片容器高度并作为 `placeholderTopInset` 传入空会话容器，`EmptyMessages` 自动在卡片下方居中展示并支持滚动，彻底避免遮挡设备图标与标题。\n- **Antigravity CLI 命令行与 SSH 鉴权探测加固（`agyCommand.ts` + `engineAuth.ts` + `engineLoginContext.ts` + `modelDiscovery.ts`，Agent `1.2.242`）**：\n  - 为 `yulor agy` 补齐 `-h`/`--help` 参数拦截并输出帮助说明，不再误创建真实空会话；\n  - 在 `engineAuthCheckEnvironment`、`checkEngineAuth('agy')` 与 `discoverAgyModels` 中显式剥离继承的 `SSH_CONNECTION`、`SSH_CLIENT` 与 `SSH_TTY`，防止 Windows 下 `agy models` 回落到文件凭据而误报未登录。"
+    },
     {
       "title": "Yulor 2.2.76 — Antigravity ACP 瞬时 OAuth 续期 EOF 鉴权锁死自动重启自愈（Agent 1.2.241）",
       "summary": "2026-12-10 · 修复宿主机代理短暂闪断导致 Antigravity ACP 子进程在静默续期 Google OAuth 令牌时触发 `EOF`、永久卡死在 `Authentication required` 状态的问题（Agent `1.2.241`）：现在会自动销毁卡死的 ACP 子进程并重启单次重试，即便重试期间网络仍未恢复也会先清理僵死子进程，确保代理恢复后下一条消息自动拉起新进程无缝恢复；同时为启动期模型目录发现补充瞬时重试兜底。",

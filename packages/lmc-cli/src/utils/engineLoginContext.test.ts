@@ -75,10 +75,16 @@ it('supports agy Google OAuth context and sets SSH_CONNECTION only for interacti
     expect(okCtx.configDir).toBe(join(realpathSync(home), '.gemini', 'antigravity-cli'));
 
     const prevSshConnection = process.env.SSH_CONNECTION;
-    delete process.env.SSH_CONNECTION;
+    const prevSshClient = process.env.SSH_CLIENT;
+    const prevSshTty = process.env.SSH_TTY;
+    process.env.SSH_CONNECTION = '10.0.0.1 12345 10.0.0.2 22';
+    process.env.SSH_CLIENT = '10.0.0.1 12345 22';
+    process.env.SSH_TTY = '/dev/pts/0';
     try {
         const checkEnv = engineAuthCheckEnvironment(okCtx);
         expect(checkEnv.SSH_CONNECTION).toBeUndefined();
+        expect(checkEnv.SSH_CLIENT).toBeUndefined();
+        expect(checkEnv.SSH_TTY).toBeUndefined();
         expect(checkEnv.BROWSER).toBeUndefined();
 
         const loginEnv = engineLoginEnvironment(okCtx);
@@ -86,6 +92,11 @@ it('supports agy Google OAuth context and sets SSH_CONNECTION only for interacti
         expect(loginEnv.BROWSER).toBeTruthy();
     } finally {
         if (prevSshConnection !== undefined) process.env.SSH_CONNECTION = prevSshConnection;
+        else delete process.env.SSH_CONNECTION;
+        if (prevSshClient !== undefined) process.env.SSH_CLIENT = prevSshClient;
+        else delete process.env.SSH_CLIENT;
+        if (prevSshTty !== undefined) process.env.SSH_TTY = prevSshTty;
+        else delete process.env.SSH_TTY;
     }
 
     mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });

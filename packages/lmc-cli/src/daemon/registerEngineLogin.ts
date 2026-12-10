@@ -123,7 +123,17 @@ export function registerEngineLogin(machine: ApiMachineClient, sessions: Session
         const hasSessionId = typeof p.sessionId === 'string' && p.sessionId.length > 0 && p.sessionId.length < 256;
         const isDeviceAction = p.sessionId === undefined || p.sessionId === '';
         if (hasSessionId || isDeviceAction) {
-            const sourceId = hasSessionId ? (p.sessionId as string) : '';
+            let sourceId = hasSessionId ? (p.sessionId as string) : '';
+            if (sourceId && !(await sessions.alive(sourceId))) {
+                const metadata = await sessions.metadata(sourceId);
+                if (metadata && !metadata.sessionCapabilities?.authenticationRecovery) {
+                    return { flow: null, error: 'upgrade' };
+                }
+                // An archived/exited session has no live process to answer `engine-login-context`
+                // or `configure-session`; fall back to device-level auth check/login and recover
+                // any remaining live sessions in the same credential scope.
+                sourceId = '';
+            }
             if (p.action === 'start') return manager.start(p.engine, sourceId);
             if (p.action === 'check') return manager.recheck(p.engine, sourceId);
             if (p.action === 'auto' && hasSessionId) return manager.autoCheck(p.engine, sourceId);

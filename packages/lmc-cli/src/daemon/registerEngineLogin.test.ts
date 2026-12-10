@@ -79,3 +79,30 @@ it('does not inject synthetic SSH_CONNECTION when probing agy device-status or c
         if (prevSshConnection !== undefined) process.env.SSH_CONNECTION = prevSshConnection;
     }
 });
+
+it('falls back to device-level auth check when sessionId belongs to an inactive/exited session', async () => {
+    let handler!: (params: unknown) => Promise<any>;
+    const machine = { registerDeviceHandler: (_name: string, fn: typeof handler) => { handler = fn; } } as ApiMachineClient;
+    const call = vi.fn(async () => { throw new Error('session exited'); });
+    dispose = registerEngineLogin(machine, {
+        ids: () => [],
+        metadata: async (id) => id === 'legacy-dead'
+            ? ({ flavor: 'agy', sessionCapabilities: { authenticationRecovery: false } } as Metadata)
+            : ({ flavor: 'agy', sessionCapabilities: { authenticationRecovery: true } } as Metadata),
+        call,
+        alive: async () => false,
+        isInstalled: () => true,
+    });
+
+    // Legacy inactive sessions without authenticationRecovery still fail closed with upgrade.
+    expect(await handler({ engine: 'agy', action: 'check', sessionId: 'legacy-dead' })).toEqual({ flow: null, error: 'upgrade' });
+
+    // Inactive supported session falls back to device-level check instead of failing with offline.
+    const reply = await handler({ engine: 'agy', action: 'check', sessionId: 'archived-session' });
+    expect(reply.flow).toBeTruthy();
+    for (let i = 0; i < 100; i++) await Promise.resolve();
+    const status = await handler({ engine: 'agy', action: 'status' });
+    expect(status.flow?.state).toBe('complete');
+    expect(status.flow?.error).toBeUndefined();
+    expect(call).not.toHaveBeenCalled();
+});

@@ -52,16 +52,17 @@ export function EngineAuthBanner({ sessionId, maxWidth, minHeight }: { sessionId
     React.useEffect(() => {
         if (authStatus === 'unknown' && canCheck) void recheck();
     }, [authStatus, canCheck, recheck]);
-    const login = useEngineLogin(sessionId, supported && authStatus === 'required');
+    const login = useEngineLogin(sessionId, supported && authStatus === 'required' && !!session?.active);
     const relevant = login.flow?.sourceSessionId === sessionId || login.flow?.sessions.some(job => job.sessionId === sessionId);
     const inProgress = relevant && login.flow && !loginIsTerminal(login.flow.state);
     const recovering = inProgress && login.flow?.state === 'recovering';
     const checkingAuth = inProgress && ['checking', 'verifying'].includes(login.flow!.state);
     const wrapText = Platform.OS === 'web' ? { overflowWrap: 'anywhere' as const } : {};
     React.useEffect(() => {
-        if (supported && authStatus === 'required' && machine?.active && metadata?.engineAuth && shouldAutoRecover(sessionId, metadata.engineAuth.checkedAt)) void login.request('auto');
-    }, [sessionId, supported, authStatus, machine?.active, metadata?.engineAuth?.checkedAt, login.request]);
+        if (supported && authStatus === 'required' && !!session?.active && machine?.active && metadata?.engineAuth && shouldAutoRecover(sessionId, metadata.engineAuth.checkedAt)) void login.request('auto');
+    }, [sessionId, supported, authStatus, session?.active, machine?.active, metadata?.engineAuth?.checkedAt, login.request]);
     if (!metadata?.engineAuth || (!needsAuth && !inProgress)) return null;
+    if (authStatus === 'required' && !session?.active && !inProgress) return null;
     if (authStatus === 'unknown' && !inProgress) return <View accessibilityLiveRegion="polite" style={{ width: '100%', maxWidth: maxWidth as any, padding: 16, gap: 10, backgroundColor: theme.colors.surface, borderRadius: 16, ...lmcSurfaceBorder(theme) }}>
         <Text style={{ color: theme.colors.text, fontWeight: '600', fontSize: 16 }}>{engineLabel} · {t('localFeatures.engineAuthUnknown')}</Text>
         <Text style={{ color: theme.colors.textSecondary, ...wrapText }}>{metadata.host} · {t('localFeatures.loginErrorUnknown')}</Text>

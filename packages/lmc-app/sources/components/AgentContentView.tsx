@@ -16,6 +16,8 @@ interface AgentContentViewProps {
     floatingDock?: boolean;
     /** Measured visual inset that the inverted chat list reserves at its bottom. */
     onDockInsetChange?: (inset: number) => void;
+    /** Extra top clearance for floating status banners on narrow viewports so empty states never collide. */
+    placeholderTopInset?: number;
 }
 
 export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
@@ -24,6 +26,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
     placeholder,
     floatingDock = false,
     onDockInsetChange,
+    placeholderTopInset = 0,
 }) => {
     const { theme } = useUnistyles();
     // Fade into the chat surface instead of painting black bands over the
@@ -71,12 +74,12 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                     <ScrollView
                         style={{
                             position: 'absolute',
-                            top: safeArea.top + headerHeight,
+                            top: safeArea.top + headerHeight + placeholderTopInset,
                             left: 0,
                             right: 0,
                             bottom: dockBottom(dockHeight + safeArea.bottom),
                         }}
-                        contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', flex: 1 }}
+                        contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', flexGrow: 1, paddingVertical: 16 }}
                         keyboardShouldPersistTaps="handled"
                         alwaysBounceVertical={false}
                     >
@@ -154,8 +157,8 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                 )}
                 {placeholder && (
                     <ScrollView
-                        style={[{ position: 'absolute', top: safeArea.top + headerHeight, left: 0, right: 0, bottom: 0 }]}
-                        contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', flex: 1 }}
+                        style={[{ position: 'absolute', top: safeArea.top + headerHeight + placeholderTopInset, left: 0, right: 0, bottom: 0 }]}
+                        contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', flexGrow: 1, paddingVertical: 16 }}
                         keyboardShouldPersistTaps="handled"
                         alwaysBounceVertical={false}
                     >

@@ -89,3 +89,19 @@ it('shows a sanitized retry error without treating an RPC failure as logout', as
     expect(container.textContent).not.toContain('localFeatures.loginTitle');
     expect(mock.login).not.toHaveBeenCalled();
 });
+
+it('hides stale auth-required banner on inactive sessions without auto-triggering dead-session login RPC', async () => {
+    mock.session.active = false;
+    mock.session.metadata.flavor = 'agy';
+    mock.session.metadata.engineAuth = { status: 'required', checkedAt: 10 };
+    await render();
+    expect(container.textContent).toBe('');
+    expect(mock.login).not.toHaveBeenCalled();
+    expect(mock.check).not.toHaveBeenCalled();
+
+    // Once reactivated, the banner appears and runs the normal auto-check flow.
+    mock.session.active = true;
+    await render();
+    expect(container.textContent).toContain('localFeatures.loginTitle');
+    expect(mock.login).toHaveBeenCalledWith('auto');
+});

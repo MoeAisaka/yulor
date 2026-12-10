@@ -786,6 +786,18 @@ export const SessionView = React.memo((props: { id: string }) => {
     // As wide as the gutter allows, so the message wraps less and the card can
     // stand at the height of the sidebar card beside it.
     const statusCardWidth = Math.min(STATUS_CARD_MAX_WIDTH, gutter - STATUS_CARD_INSET * 2);
+    const [mobileBannerHeight, setMobileBannerHeight] = React.useState(0);
+    React.useEffect(() => {
+        setMobileBannerHeight(0);
+    }, [paneHasGutter, sessionId]);
+    const handleStatusBannerLayout = React.useCallback((event: LayoutChangeEvent) => {
+        if (paneHasGutter) return;
+        const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+        setMobileBannerHeight((current) => (Math.abs(current - nextHeight) < 1 ? current : nextHeight));
+    }, [paneHasGutter]);
+    const mobileBannerTopInset = !paneHasGutter && mobileBannerHeight > 0
+        ? mobileBannerHeight + 16 + (inChatSearchOpen ? 56 : 0)
+        : 0;
     const mainContent = (
         <ChatWidthContext.Provider value={chatColumnWidth}>
             <MobileGlassBackdrop enabled={deviceType === 'phone' && Platform.OS !== 'web'} />
@@ -862,6 +874,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         key={sessionId}
                         sessionId={sessionId}
                         session={session}
+                        topBannerInset={mobileBannerTopInset}
                         onHeaderBackdropVisibilityChange={contentRunsUnderHeader && Platform.OS !== 'web'
                             ? setHeaderBackdropVisible
                             : undefined}
@@ -969,6 +982,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             {session && (
                 <View
                     pointerEvents="box-none"
+                    onLayout={paneHasGutter ? undefined : handleStatusBannerLayout}
                     style={{
                         position: 'absolute',
                         zIndex: 1050,
@@ -1312,11 +1326,13 @@ export function SessionViewLoaded({
     sessionId,
     session,
     embedded = false,
+    topBannerInset = 0,
     onHeaderBackdropVisibilityChange,
 }: {
     sessionId: string;
     session: Session;
     embedded?: boolean;
+    topBannerInset?: number;
     onHeaderBackdropVisibilityChange?: (visible: boolean) => void;
 }) {
     const { theme } = useUnistyles();
@@ -2240,6 +2256,7 @@ export function SessionViewLoaded({
                     placeholder={placeholder}
                     floatingDock={usesFloatingMobileDock}
                     onDockInsetChange={handleBottomDockInsetChange}
+                    placeholderTopInset={topBannerInset}
                 />
             </View >
 

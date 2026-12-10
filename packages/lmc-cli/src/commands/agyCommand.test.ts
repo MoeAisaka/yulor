@@ -35,6 +35,19 @@ describe('handleAgyCommand', () => {
     mocks.mockRunAgy.mockResolvedValue('stopped');
   });
 
+  it.each(['-h', '--help'] as const)('prints help and exits cleanly on %s without spawning a session', async (flag) => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await handleAgyCommand([flag]);
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('yulor agy'));
+      expect(mocks.mockAuthAndSetupMachineIfNeeded).not.toHaveBeenCalled();
+      expect(mocks.mockEnsureDaemonRunning).not.toHaveBeenCalled();
+      expect(mocks.mockRunAgy).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it('forwards parsed CLI flags to runAgy after ensuring daemon is running', async () => {
     await handleAgyCommand([
       '--started-by', 'daemon',

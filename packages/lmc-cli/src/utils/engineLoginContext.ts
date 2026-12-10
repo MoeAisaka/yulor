@@ -81,6 +81,10 @@ export function engineAuthCheckEnvironment(context: EngineLoginContext): NodeJS.
         const configKey = context.engine === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME';
         if (context.configOverride === undefined) delete env[configKey];
         else env[configKey] = context.configOverride;
+    } else if (context.engine === 'agy') {
+        delete env.SSH_CONNECTION;
+        delete env.SSH_CLIENT;
+        delete env.SSH_TTY;
     }
     for (const key of Object.keys(env)) {
         if (/^(?:ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|OPENAI_API_KEY$|OPENAI_BASE_URL$|HAPPY_SESSION|LMC_SESSION)/.test(key)) delete env[key];
