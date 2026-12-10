@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.75 — 能力市场内置只读 MySQL / PostgreSQL 直连引擎（Agent 1.2.240）与零明文盲代执行",
+  "latestTitle": "Yulor 2.2.76 — Antigravity ACP 瞬时 OAuth 续期 EOF 鉴权锁死自动重启自愈（Agent 1.2.241）",
   "entries": [
+    {
+      "title": "Yulor 2.2.76 — Antigravity ACP 瞬时 OAuth 续期 EOF 鉴权锁死自动重启自愈（Agent 1.2.241）",
+      "summary": "2026-12-10 · 修复宿主机代理短暂闪断导致 Antigravity ACP 子进程在静默续期 Google OAuth 令牌时触发 `EOF`、永久卡死在 `Authentication required` 状态的问题（Agent `1.2.241`）：现在会自动销毁卡死的 ACP 子进程并重启单次重试，即便重试期间网络仍未恢复也会先清理僵死子进程，确保代理恢复后下一条消息自动拉起新进程无缝恢复；同时为启动期模型目录发现补充瞬时重试兜底。",
+      "markdown": "- **Antigravity ACP `Authentication required` 自动销毁重启自愈（`stream.ts` + `AgyBackend.ts` + `AgyBackend.acp.test.ts`，Agent `1.2.241`）**：\n  - 新增 `isAgyAcpAuthRequiredError` 识别 Antigravity ACP `boot.go` 静默登录失败返回的 `Authentication required` / `auth_required`；\n  - 命中后在严格保留既有工具副作用校验顺序的前提下，自动关闭并销毁已锁死的旧 `acp-server` 子进程，拉起全新 ACP 进程重新加载系统 Keyring 令牌并单次自动重试；\n  - 若重试期间网络仍未恢复而返回失败，抛出错误前强制清理该僵死 `acp-server` 子进程，杜绝代理恢复后后续轮次持续报错、必须手工刷新会话的问题。\n- **模型目录拉取瞬时重试兜底（`modelDiscovery.ts`）**：\n  - `discoverAgyModels` 遭遇瞬时网络 `EOF` 时自动等待 `1.5s` 重试一次，降低代理抖动窗口内会话启动失败率。"
+    },
     {
       "title": "Yulor 2.2.75 — 能力市场内置只读 MySQL / PostgreSQL 直连引擎（Agent 1.2.240）与零明文盲代执行",
       "summary": "2026-12-10 · 能力市场「只读 SQL 数据查询（`sql-readonly`）」与自定义 HTTP MCP 现已原生支持直连 MySQL（`mysql://` / `mysql2://`）与 PostgreSQL（`postgresql://` / `postgres://`）数据库，同时 100% 兼容原有的只读 SQL HTTP MCP 网关（`https://.../mcp`）；所有数据库连接均在宿主机 Agent 进程内存中零明文执行，自动内置词法只读护栏、数据库只读事务、超时与行数封顶，彻底无需额外自建外部数据库 MCP 中转服务。",

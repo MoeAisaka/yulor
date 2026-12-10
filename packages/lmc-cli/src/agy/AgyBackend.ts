@@ -38,6 +38,7 @@ import {
   appendBoundedStderr,
   extractAgyStderrError,
   isAgyTurnCancelledError,
+  isAgyAcpAuthRequiredError,
   isInvalidArgumentAgyError,
   isTransientAgyAuthError,
   isTransientAgyStreamError,
@@ -532,16 +533,21 @@ export class AgyBackend implements AgentBackend {
       const attemptFailed =
         this.transport === 'acp' || outcome.exitCode !== 0 || outcome.stderrError !== null;
 
+      const isAcpAuthRequired = isAgyAcpAuthRequiredError(outcome.rawTurnError);
       if (
         !authRetried &&
         !this.cancelled &&
         attemptFailed &&
         stickyRetrySafety !== 'unsafe_side_effects' &&
         outcome.retrySafety !== 'unsafe_side_effects' &&
-        isTransientAgyAuthError(outcome.rawTurnError)
+        (isTransientAgyAuthError(outcome.rawTurnError) || isAcpAuthRequired)
       ) {
         authRetried = true;
-        this.log('agy hit transient OAuth 401 during turn; waiting for token refresh and retrying once');
+        this.log(
+          isAcpAuthRequired
+            ? 'agy ACP server entered auth_required (transient silent sign-in/OAuth refresh failure); waiting briefly, cycling ACP server, and retrying once'
+            : 'agy hit transient OAuth 401 during turn; waiting for token refresh and retrying once',
+        );
         await this.waitForRetryDelay(this.authRetryDelayMs);
         if (this.cancelled) {
           this.emit({ type: 'status', status: 'idle' });
@@ -558,6 +564,19 @@ export class AgyBackend implements AgentBackend {
             'agy observed late tool activity or unverified conversation state during OAuth 401 backoff; skipping automatic retry to prevent duplicate side effects',
           );
         } else {
+          if (isAcpAuthRequired && this.acpSession) {
+            try {
+              await this.acpSession.closeProcess({ requireExit: true });
+            } catch (closeErr) {
+              const msg = closeErr instanceof Error ? closeErr.message : String(closeErr);
+              this.emit({ type: 'status', status: 'error', detail: msg });
+              throw closeErr instanceof Error ? closeErr : new Error(msg);
+            }
+            if (this.cancelled) {
+              this.emit({ type: 'status', status: 'idle' });
+              throw new AgyTurnCancelledError();
+            }
+          }
           const continuationPrompt = this.conversationId ? AGY_AUTH_RETRY_PROMPT : null;
           currentPrompt =
             effectiveSafety === 'continue_persisted_turn' && continuationPrompt !== null
@@ -686,6 +705,13 @@ export class AgyBackend implements AgentBackend {
             continue;
           }
         }
+      }
+
+      // Never leave a wedged `auth_required` ACP child process alive across turns; recycling it
+      // ensures the user's next turn spawns a fresh ACP server once host proxy/OAuth recovers.
+      if (isAcpAuthRequired && this.transport === 'acp' && this.acpSession) {
+        this.log('agy ACP server remains in auth_required after retry; tearing down wedged ACP server for next turn');
+        await this.acpSession.closeProcess({ requireExit: true }).catch(() => {});
       }
 
       this.emit({ type: 'status', status: 'error', detail: outcome.detail });

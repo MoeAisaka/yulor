@@ -47,7 +47,19 @@ export async function discoverAgyModels(): Promise<EngineModelCatalog> {
     const binary = findAgyBin();
     if (!binary) throw new Error('Antigravity CLI not installed');
     const options = { cwd: tmpdir(), timeout: 20_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
-    const { stdout } = await execute(binary, ['models'], options);
-    const version = (await execute(binary, ['--version'], options)).stdout.trim();
-    return { models: parseAgyModels(stdout), runtimeVersion: version, capturedAt: Date.now(), stale: false, source: 'native' };
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            const { stdout } = await execute(binary, ['models'], options);
+            const models = parseAgyModels(stdout);
+            const version = (await execute(binary, ['--version'], options)).stdout.trim();
+            return { models, runtimeVersion: version, capturedAt: Date.now(), stale: false, source: 'native' };
+        } catch (error) {
+            lastError = error;
+            if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 1_500));
+            }
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }

@@ -5106,4 +5106,133 @@ describe('AgyBackend persistent ACP mode', () => {
     expect(methodsPerSpawn[1]).not.toContain('session/new');
     await backend.dispose();
   });
+
+  it('cycles a wedged ACP process and auto-recovers once when silent sign-in hits transient Authentication required', async () => {
+    let spawnCount = 0;
+    const replies: string[] = [];
+
+    const spawnFn = ((() => {
+      spawnCount += 1;
+      const idx = spawnCount;
+      return createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+        } else if (msg.method === 'session/resume') {
+          if (idx === 1) {
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32000, message: 'Authentication required' },
+            });
+          } else {
+            self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('auth-recover-conv') });
+          }
+        } else if (msg.method === 'session/set_mode' || msg.method === 'session/set_model') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/prompt') {
+          self.send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `recovered-on-${idx}` } },
+            },
+          });
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 } },
+          });
+        }
+      });
+    }) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: '/work',
+      conversationId: 'auth-recover-conv',
+      permissionMode: 'default',
+      authRetryDelayMs: 5,
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+    backend.onMessage((m) => {
+      if (m.type === 'model-output') {
+        const chunk = m.fullText ?? m.textDelta;
+        if (chunk) replies.push(chunk);
+      }
+    });
+    await backend.startSession();
+    await backend.sendPrompt('/work', '综合下来你推荐选谁');
+
+    expect(spawnCount).toBe(2);
+    expect(replies.join('')).toContain('recovered-on-2');
+    await backend.dispose();
+  });
+
+  it('tears down a persistently wedged auth_required ACP process on error so the next user turn spawns fresh', async () => {
+    let spawnCount = 0;
+    const replies: string[] = [];
+
+    const spawnFn = ((() => {
+      spawnCount += 1;
+      const idx = spawnCount;
+      return createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+        } else if (msg.method === 'session/resume') {
+          if (idx <= 2) {
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32000, message: 'Authentication required' },
+            });
+          } else {
+            self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('auth-teardown-conv') });
+          }
+        } else if (msg.method === 'session/set_mode' || msg.method === 'session/set_model') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/prompt') {
+          self.send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `fresh-after-outage-${idx}` } },
+            },
+          });
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 } },
+          });
+        }
+      });
+    }) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: '/work',
+      conversationId: 'auth-teardown-conv',
+      permissionMode: 'default',
+      authRetryDelayMs: 5,
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+    backend.onMessage((m) => {
+      if (m.type === 'model-output') {
+        const chunk = m.fullText ?? m.textDelta;
+        if (chunk) replies.push(chunk);
+      }
+    });
+    await backend.startSession();
+
+    // First turn fails after spawning ACP #1 + recycling into ACP #2, and MUST tear down ACP #2.
+    await expect(backend.sendPrompt('/work', 'during outage')).rejects.toThrow(/Authentication required/);
+    expect(spawnCount).toBe(2);
+
+    // Next user turn after proxy recovers spawns fresh ACP #3 and succeeds immediately.
+    await backend.sendPrompt('/work', 'after proxy recovers');
+    expect(spawnCount).toBe(3);
+    expect(replies.join('')).toContain('fresh-after-outage-3');
+    await backend.dispose();
+  });
 });

@@ -75,6 +75,17 @@ export function isTransientAgyAuthError(raw: string | null | undefined): boolean
   return /\bUNAUTHENTICATED\b|\bcode\s*401\b|\binvalid authentication credentials\b/i.test(raw);
 }
 
+/**
+ * Identify Antigravity ACP `boot.go` silent sign-in failure (`Authentication required` / `auth_required`).
+ * Once an ACP server hits a transient OAuth refresh EOF at boot, that specific child process stays
+ * latched in `auth_required` until recycled; tearing it down and respawning reloads the keyring token.
+ */
+export function isAgyAcpAuthRequiredError(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  if (/\brun\s+agy\s+login\b|\bregion\b/i.test(raw)) return false;
+  return /\bAuthentication required\b|\bauth_required\b/i.test(raw);
+}
+
 export function isInvalidArgumentAgyError(raw: string | null | undefined): boolean {
   if (!raw) return false;
   return /\bINVALID_ARGUMENT\b|\bcode\s*400\b|\bRequest contains an invalid argument\b/i.test(raw);
@@ -87,7 +98,7 @@ export function isInvalidArgumentAgyError(raw: string | null | undefined): boole
  */
 export function isTransientAgyStreamError(raw: string | null | undefined): boolean {
   if (!raw) return false;
-  if (isTransientAgyAuthError(raw) || isInvalidArgumentAgyError(raw)) return false;
+  if (isTransientAgyAuthError(raw) || isAgyAcpAuthRequiredError(raw) || isInvalidArgumentAgyError(raw)) return false;
   if (/\bRESOURCE_EXHAUSTED\b|\bPERMISSION_DENIED\b|\bcode\s*(?:403|429)\b|\bquota\b|\brate[ -]?limit/i.test(raw)) return false;
   return /\bstream idle timeout\b|\bThe stream was interrupted\b|\bunexpected EOF\b|\bECONNRESET\b|\bETIMEDOUT\b|\bhttp2:\s*(?:server sent GOAWAY|client connection lost)\b|\bUNAVAILABLE\b[\s\S]*\bcode\s*503\b|\bINTERNAL\b[\s\S]*\brst_stream\b|\bACP server exited unexpectedly\b/i.test(
     raw,
@@ -99,6 +110,9 @@ export function formatAgyTurnError(rawError: string | null | undefined, fallback
   if (!clean) return fallback;
   if (isTransientAgyAuthError(rawError)) {
     return 'Antigravity OAuth token expired mid-turn (UNAUTHENTICATED 401) and automatic refresh retry did not recover; check Google login in the native CLI or send "继续"';
+  }
+  if (isAgyAcpAuthRequiredError(rawError)) {
+    return 'Antigravity Authentication required (transient OAuth token refresh failed after automatic ACP restart retry); check host network/proxy or Google login and retry';
   }
   if (/\bRESOURCE_EXHAUSTED\b|\bcode\s*429\b|\bquota\b|\brate[ -]?limit/i.test(clean)) {
     return `Antigravity quota or rate limit reached: ${clean}`;

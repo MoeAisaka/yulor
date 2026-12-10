@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.75 — Built-In Read-Only MySQL & PostgreSQL Direct SQL Engine (Agent 1.2.240) with Zero-Plaintext Blind Proxy",
+  "latestTitle": "Yulor 2.2.76 — Auto-Recycle & Self-Heal Antigravity ACP on Transient OAuth Refresh EOF (Agent 1.2.241)",
   "entries": [
+    {
+      "title": "Yulor 2.2.76 — Auto-Recycle & Self-Heal Antigravity ACP on Transient OAuth Refresh EOF (Agent 1.2.241)",
+      "summary": "2026-12-10 · Fixed Antigravity ACP child processes staying permanently wedged in `Authentication required` after a transient outbound proxy EOF during silent Google OAuth token refresh (Agent `1.2.241`). Yulor now recycles the wedged ACP process and auto-retries once, always tears down the wedged process on persistent error so the next turn starts fresh once proxy recovers, and adds a bounded retry to native model catalog discovery.",
+      "markdown": "- **Antigravity ACP `Authentication required` Auto-Recycle & Self-Healing (`stream.ts`, `AgyBackend.ts`, `AgyBackend.acp.test.ts`, Agent `1.2.241`)**:\n  - Added `isAgyAcpAuthRequiredError` to detect ACP `boot.go` silent sign-in failures (`Authentication required` / `auth_required`).\n  - Preserving all late-tool-call retry safety gates, Yulor now tears down the latched `acp-server` child process, respawns a fresh ACP server to reload OS keyring OAuth credentials, and automatically retries once.\n  - Even when an outage spans the retry window, the wedged `auth_required` ACP child process is always closed before surfacing the error, ensuring the user's very next prompt spawns fresh and succeeds immediately once network connectivity returns.\n- **Model Discovery Transient Retry (`modelDiscovery.ts`)**:\n  - Added a bounded 1-shot retry (1.5s backoff) in `discoverAgyModels` so transient proxy blips during session refresh do not immediately abort startup."
+    },
     {
       "title": "Yulor 2.2.75 — Built-In Read-Only MySQL & PostgreSQL Direct SQL Engine (Agent 1.2.240) with Zero-Plaintext Blind Proxy",
       "summary": "2026-12-10 · Capability Marketplace's Read-Only SQL (`sql-readonly`) and custom HTTP MCP items now natively support direct MySQL (`mysql://` / `mysql2://`) and PostgreSQL (`postgresql://` / `postgres://`) connections alongside full backwards compatibility with external HTTP SQL MCP gateways (`https://.../mcp`). Connections run strictly in trusted host Agent memory with zero plaintext on disk, lexical read-only validation, DB-level read-only transactions, timeouts, and row caps — no external SQL MCP gateway required.",
