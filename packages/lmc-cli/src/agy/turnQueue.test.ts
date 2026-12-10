@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { createAgyTurnQueue, resolveAgyTurnMode, type AgyTurnMode } from './turnQueue';
 import { parseAgyModels } from './modelDiscovery';
@@ -52,5 +53,12 @@ describe('Antigravity queue', () => {
         expect(f.queue.size()).toBe(2);
         expect((await f.queue.waitForMessagesAndGetAsString())?.message).toBe('a\nb');
         expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['a','b'] });
+    });
+    it('registers session.onUserMessage strictly after startAgentMail in runAgy to prevent TDZ drops on initial messages', () => {
+        const src = readFileSync(new URL('./runAgy.ts', import.meta.url), 'utf8');
+        const agentMailPos = src.indexOf('const agentMail = startAgentMail(');
+        const onUserMessagePos = src.indexOf('session.onUserMessage(');
+        expect(agentMailPos).toBeGreaterThan(-1);
+        expect(onUserMessagePos).toBeGreaterThan(agentMailPos);
     });
 });

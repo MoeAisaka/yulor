@@ -561,14 +561,22 @@ export class ApiSessionClient extends EventEmitter {
     onUserMessage(callback: (data: UserMessage) => void | Promise<void>) {
         this.pendingMessageCallback = (message) => {
             if (getSharedRuntime()) message = { ...message, meta: { ...message.meta, intent: 'queue' } };
-            const delivery = Promise.resolve(callback(message));
+            let delivery: Promise<void>;
+            try {
+                delivery = Promise.resolve(callback(message));
+            } catch (syncError) {
+                delivery = Promise.reject(syncError);
+            }
             this.incomingDeliveries.add(delivery);
-            void delivery.finally(() => this.incomingDeliveries.delete(delivery)).catch(() => {
-                logger.warn('[API] Incoming message delivery failed');
+            void delivery.finally(() => this.incomingDeliveries.delete(delivery)).catch((error) => {
+                logger.warn('[API] Incoming message delivery failed', {
+                    errorName: error instanceof Error ? error.name : typeof error,
+                    errorMessage: error instanceof Error ? error.message : String(error),
+                });
                 if (message.meta?.queueKey) {
                     this.sendSessionEvent({ type: 'queue-released', keys: [message.meta.queueKey] });
-                    this.sendSessionEvent({ type: 'message', message: '消息未能排入队列，请重试。' });
                 }
+                this.sendSessionEvent({ type: 'message', message: '消息未能排入队列，请重试。' });
             });
         };
         while (this.pendingMessages.length > 0) {

@@ -437,6 +437,7 @@ export async function runCodex(opts: {
         logger.debug('[Codex] Reset current mode defaults after abort');
     };
 
+    let thinking = false;
     const handleUserMessage = createSerialAsyncHandler<UserMessage>(async (message) => {
         const metadata = session.getMetadata();
         const workerMode = metadata?.orchestration?.role === 'worker' ? resolveWorkerPermissionMode(metadata, 'codex') : undefined;
@@ -560,7 +561,6 @@ export async function runCodex(opts: {
         if (message.meta?.queueKey) session.sendSessionEvent({ type: 'message', message: '消息未能排入队列，请重试。' });
     });
     session.onUserMessage(handleUserMessage);
-    let thinking = false;
     let currentTurnId: string | null = null;
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();

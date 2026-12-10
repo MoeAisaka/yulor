@@ -785,33 +785,6 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     idleAcpHibernateTimer.unref?.();
   };
 
-  session.onUserMessage(async (message) => {
-    clearIdleAcpHibernateTimer();
-    agentMail.autoArchive.touchActivity();
-    const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
-    const prompt = await prepareAgyAttachmentPrompt(session, message.content.text ?? '', process.cwd());
-    if (!prompt.trim()) return;
-    displayedModel = mode.model;
-    currentEffort = mode.effort;
-    permissionMode = mode.permissionMode;
-    messageBuffer.addMessage(message.content.text, 'user');
-    const intent = readMessageIntent(message.meta);
-    if (intent === 'interrupt') {
-      messageQueue.unshift(prompt, mode, undefined, { key: message.localKey });
-      if (turnActive || autonomousTurnActive) await handleAbort();
-    } else {
-      messageQueue.push(prompt, mode, undefined, { key: message.localKey });
-      if (turnActive && lastTurnActivityAt > 0 && Date.now() - lastTurnActivityAt >= turnStallNoticeMs) {
-        const silentMin = Math.max(1, Math.round((Date.now() - lastTurnActivityAt) / 60_000));
-        session.sendSessionEvent({
-          type: 'message',
-          message: `当前回合已连续约 ${silentMin} 分钟无新输出（可能有后台命令或远程 SSH 挂起），新消息已排队；如需立即打断，请点击消息旁的「插入」或底部红色停止按钮。`,
-        });
-      } else if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
-        session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
-      }
-    }
-  });
   const agentMail = startAgentMail(session, opts.credentials.token, () => {
     const meta = session.getMetadata();
     return { machine: meta?.name || meta?.host || settings.machineId!, engine: 'Antigravity',
@@ -904,6 +877,36 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     abortController = new AbortController();
     notifyAutonomousTurnSettled();
   }
+
+  // Register user message handler strictly AFTER agentMail & handleAbort are initialized
+  // so buffered initial messages flushed synchronously by onUserMessage never hit a TDZ ReferenceError.
+  session.onUserMessage(async (message) => {
+    clearIdleAcpHibernateTimer();
+    agentMail.autoArchive.touchActivity();
+    const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
+    const prompt = await prepareAgyAttachmentPrompt(session, message.content.text ?? '', process.cwd());
+    if (!prompt.trim()) return;
+    displayedModel = mode.model;
+    currentEffort = mode.effort;
+    permissionMode = mode.permissionMode;
+    messageBuffer.addMessage(message.content.text, 'user');
+    const intent = readMessageIntent(message.meta);
+    if (intent === 'interrupt') {
+      messageQueue.unshift(prompt, mode, undefined, { key: message.localKey });
+      if (turnActive || autonomousTurnActive) await handleAbort();
+    } else {
+      messageQueue.push(prompt, mode, undefined, { key: message.localKey });
+      if (turnActive && lastTurnActivityAt > 0 && Date.now() - lastTurnActivityAt >= turnStallNoticeMs) {
+        const silentMin = Math.max(1, Math.round((Date.now() - lastTurnActivityAt) / 60_000));
+        session.sendSessionEvent({
+          type: 'message',
+          message: `当前回合已连续约 ${silentMin} 分钟无新输出（可能有后台命令或远程 SSH 挂起），新消息已排队；如需立即打断，请点击消息旁的「插入」或底部红色停止按钮。`,
+        });
+      } else if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
+        session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
+      }
+    }
+  });
 
   session.rpcHandlerManager.registerHandler('abort', handleAbort);
   registerQueueControlHandlers(session, messageQueue, { isBusy: () => turnActive || autonomousTurnActive, interrupt: handleAbort });
