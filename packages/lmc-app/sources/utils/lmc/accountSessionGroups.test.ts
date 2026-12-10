@@ -1,7 +1,7 @@
 import { vi, describe, expect, it } from 'vitest';
 vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
 import type { Session } from '@/sync/storageTypes';
-import { partitionSessionsByAccount } from './accountSessionGroups';
+import { partitionSessionsByAccount, shouldUseMemberSessionsFolder, summarizeAccountSessionGroups } from './accountSessionGroups';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
     return {
@@ -19,7 +19,7 @@ function makeSession(overrides: Partial<Session> & { id: string }): Session {
             name: overrides.id,
         },
         metadataVersion: 1,
-        agentState: null,
+        agentState: overrides.agentState ?? null,
         agentStateVersion: 1,
         thinking: false,
         thinkingAt: 0,
@@ -295,5 +295,39 @@ describe('partitionSessionsByAccount', () => {
         expect(res.accountGroups[0].archived.map((s) => s.id)).toEqual(['alice-arch']);
         expect(res.accountGroups[1].sessions).toEqual([]);
         expect(res.accountGroups[1].archived.map((s) => s.id)).toEqual(['bob-arch']);
+    });
+
+    it('summarizes member account groups and enables the top-level member folder only for admins with member groups', () => {
+        const aliceActive = makeSession({ id: 'alice-act', ownerAccountId: 'm1', shared: true, accessActions: ['read', 'send'], createdAt: 200 });
+        const aliceOutboundAttention = makeSession({
+            id: 'alice-attn',
+            ownerAccountId: 'admin',
+            createdAt: 210,
+            agentState: { requests: { r1: { tool: 'Bash', arguments: {}, createdAt: 210 } } } as any,
+        });
+        const bobArchivedOnly = makeSession({ id: 'bob-arch', ownerAccountId: 'm2', shared: true, accessActions: ['read'], createdAt: 300 });
+
+        const res = partitionSessionsByAccount({
+            sessions: [aliceActive, aliceOutboundAttention, bobArchivedOnly],
+            isAdmin: true,
+            groupByAccount: true,
+            currentAccountId: 'admin',
+            outboundGrantsBySessionId: {
+                'alice-attn': [{ accountId: 'm1', actions: ['read', 'send'] }],
+            },
+            memberNameById,
+            unknownAccountLabel: 'Other account',
+            isArchived: (s) => s.id === 'bob-arch',
+        });
+
+        expect(summarizeAccountSessionGroups(res.accountGroups)).toEqual({
+            memberCount: 2,
+            activeCount: 2,
+            archivedCount: 1,
+            attentionCount: 1,
+        });
+        expect(shouldUseMemberSessionsFolder(true, res.accountGroups)).toBe(true);
+        expect(shouldUseMemberSessionsFolder(false, res.accountGroups)).toBe(false);
+        expect(shouldUseMemberSessionsFolder(true, [])).toBe(false);
     });
 });

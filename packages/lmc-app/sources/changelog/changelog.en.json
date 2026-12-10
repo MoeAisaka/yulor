@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.67 — Nightly Idle Stale-Session Auto-Refresh (01:15–01:20) & Full-Stack 13-Item Security Hardening (Agent 1.2.237 / Companion v1.4.1)",
+  "latestTitle": "Yulor 2.2.68 — Collapsible \"Member sessions\" Folder in Admin Sidebar (Collapsed by Default)",
   "entries": [
+    {
+      "title": "Yulor 2.2.68 — Collapsible \"Member sessions\" Folder in Admin Sidebar (Collapsed by Default)",
+      "summary": "2026-12-10 · Added a top-level collapsible \"Member sessions\" folder in the admin sidebar: collapsed by default with aggregated member count, active session count, and attention badge, smoothly expanding into the existing per-member list on click and auto-expanding during search; regular member sidebars remain unchanged.",
+      "markdown": "- **Collapsible \"Member sessions\" Folder for Admins (`DeviceEngineSessionList.tsx`, `accountSessionGroups.ts`, 11-locale i18n)**:\n  - Groups all member account sections under a top-level **Member sessions** collapsible category in the admin view (`isAdmin` with member groups), defaulting to collapsed so the primary sidebar stays clean and compact while still surfacing total member count, active session count, and aggregated attention count.\n  - Expanding animates smoothly with a subtle vertical nesting guide and renders the exact existing per-member groups (avatars, counts, engine sub-groups, and nested archives), lazily unmounting collapsed subtrees, remembering toggle state across route switches, and automatically expanding when filtering via search.\n  - Non-admin views remain unchanged; added unit tests covering group summary aggregation and admin folder gating."
+    },
     {
       "title": "Yulor 2.2.67 — Nightly Idle Stale-Session Auto-Refresh (01:15–01:20) & Full-Stack 13-Item Security Hardening (Agent 1.2.237 / Companion v1.4.1)",
       "summary": "2026-12-10 · Added a server-native nightly scheduler (default `01:15–01:20 Asia/Shanghai`) and full-admin settings card to align idle active sessions running older Agent versions with zero AI token usage while never interrupting busy turns or waking archived sessions; completed a full-stack security audit across Server, Agent, Companion `v1.4.1`, and Web with 13 remediated vulnerabilities and regression tests.",

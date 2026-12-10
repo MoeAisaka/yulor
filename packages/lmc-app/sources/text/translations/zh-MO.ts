@@ -2351,6 +2351,8 @@ export const zhMO: TranslationStructure = {
             onlineBadge: "在線",
             groupByAccountToggle: "按帳戶匯總",
             multiSharedGroupTitle: "多人共享",
+            memberSessionsGroupTitle: "成員會話",
+            memberSessionsGroupMeta: ({ members, sessions }: { members: number; sessions: number }) => sessions > 0 ? `${members} 人 · ${sessions}` : `${members} 人`,
             unknownAccountLabel: "其他帳戶",
             tagOutboundCollab: "我共享 · 可協作",
             tagOutboundReadOnly: "我共享 · 唯讀",

@@ -2351,6 +2351,8 @@ export const zhSG: TranslationStructure = {
             onlineBadge: "在线",
             groupByAccountToggle: "按账号汇总",
             multiSharedGroupTitle: "多人共享",
+            memberSessionsGroupTitle: "成员会话",
+            memberSessionsGroupMeta: ({ members, sessions }: { members: number; sessions: number }) => sessions > 0 ? `${members} 人 · ${sessions}` : `${members} 人`,
             unknownAccountLabel: "其他账号",
             tagOutboundCollab: "我共享 · 可协作",
             tagOutboundReadOnly: "我共享 · 唯读",

@@ -2351,6 +2351,8 @@ export const ja: TranslationStructure = {
             onlineBadge: "オンライン",
             groupByAccountToggle: "アカウント別にまとめる",
             multiSharedGroupTitle: "複数メンバーと共有",
+            memberSessionsGroupTitle: "メンバーセッション",
+            memberSessionsGroupMeta: ({ members, sessions }: { members: number; sessions: number }) => sessions > 0 ? `${members}人 · ${sessions}` : `${members}人`,
             unknownAccountLabel: "その他のアカウント",
             tagOutboundCollab: "共有中 · 送信可",
             tagOutboundReadOnly: "共有中 · 読み取り専用",

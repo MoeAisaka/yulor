@@ -287,3 +287,34 @@ export function partitionSessionsByAccount(
         shareLabelBySessionId,
     };
 }
+
+export interface LmcAccountSessionGroupsSummary {
+    memberCount: number;
+    activeCount: number;
+    archivedCount: number;
+    attentionCount: number;
+}
+
+export function summarizeAccountSessionGroups(groups: readonly LmcAccountSessionGroup[]): LmcAccountSessionGroupsSummary {
+    let activeCount = 0;
+    let archivedCount = 0;
+    let attentionCount = 0;
+    for (const group of groups) {
+        activeCount += group.totalCount;
+        archivedCount += group.archived.length;
+        attentionCount += group.attentionCount;
+    }
+    return {
+        memberCount: groups.length,
+        activeCount,
+        archivedCount,
+        attentionCount,
+    };
+}
+
+export function shouldUseMemberSessionsFolder(
+    isAdmin: boolean,
+    groups: readonly LmcAccountSessionGroup[],
+): boolean {
+    return isAdmin && groups.length > 0;
+}

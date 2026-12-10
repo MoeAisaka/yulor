@@ -2159,6 +2159,8 @@ export const en = {
             onlineBadge: 'Online',
             groupByAccountToggle: 'Group by account',
             multiSharedGroupTitle: 'Shared with multiple',
+            memberSessionsGroupTitle: 'Member sessions',
+            memberSessionsGroupMeta: ({ members, sessions }: { members: number; sessions: number }) => sessions > 0 ? `${members} · ${sessions}` : `${members}`,
             unknownAccountLabel: 'Other account',
             tagOutboundCollab: 'Shared · Can send',
             tagOutboundReadOnly: 'Shared · Read-only',

@@ -2351,6 +2351,8 @@ export const fr: TranslationStructure = {
             onlineBadge: "En ligne",
             groupByAccountToggle: "Regrouper par compte",
             multiSharedGroupTitle: "Partagé avec plusieurs comptes",
+            memberSessionsGroupTitle: "Sessions des membres",
+            memberSessionsGroupMeta: ({ members, sessions }: { members: number; sessions: number }) => sessions > 0 ? `${members} · ${sessions}` : `${members}`,
             unknownAccountLabel: "Autre compte",
             tagOutboundCollab: "Partagé · Peut envoyer",
             tagOutboundReadOnly: "Partagé · Lecture seule",

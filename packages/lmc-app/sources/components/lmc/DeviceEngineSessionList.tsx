@@ -13,7 +13,7 @@ import { Typography } from '@/constants/Typography';
 import { useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useProfile, useSessionUnread, useSetting } from '@/sync/storage';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
-import { partitionSessionsByAccount, type SessionShareLabel } from '@/utils/lmc/accountSessionGroups';
+import { partitionSessionsByAccount, shouldUseMemberSessionsFolder, summarizeAccountSessionGroups, type LmcAccountSessionGroup, type SessionShareLabel } from '@/utils/lmc/accountSessionGroups';
 import { openSessionInSplitView } from '@/utils/lmc/splitPane';
 import { useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import { openLockedChatsPinModal } from './LockedChatsPinModal';
@@ -30,6 +30,7 @@ import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 
 const accountCollapsedById = new Map<string, boolean>();
+const MEMBER_SESSIONS_FOLDER_KEY = '__lmc_member_sessions_folder__';
 
 const MEMBER_AVATAR_PALETTE = [
     { lightBg: 'rgba(0, 96, 240, 0.12)', lightFg: '#0050CC', darkBg: 'rgba(59, 130, 246, 0.24)', darkFg: '#93C5FD' },
@@ -136,6 +137,8 @@ const styles = StyleSheet.create((theme) => ({
     engineHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 8, paddingTop: 8, paddingBottom: 2 },
     engineGroup: { position: 'relative' },
     engineGuide: { position: 'absolute', left: 19, top: 2, bottom: 6, width: StyleSheet.hairlineWidth, zIndex: 2 },
+    memberFolderBody: { position: 'relative', paddingLeft: 20 },
+    memberFolderGuide: { position: 'absolute', left: 19, top: 2, bottom: 6, width: StyleSheet.hairlineWidth, zIndex: 2 },
     engineAvatar: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     engineName: { fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 24, paddingHorizontal: 10, paddingVertical: conversationRowPadding(), borderRadius: 12, alignSelf: 'stretch', minHeight: 40 },
@@ -611,6 +614,7 @@ const AccountSessionsSection = React.memo(({
     shareLabelBySessionId,
     workingHubIds,
     forceExpanded = false,
+    nested = false,
 }: {
     sectionId: string;
     title: string;
@@ -628,6 +632,7 @@ const AccountSessionsSection = React.memo(({
     shareLabelBySessionId: Record<string, SessionShareLabel>;
     workingHubIds: ReadonlySet<string>;
     forceExpanded?: boolean;
+    nested?: boolean;
 }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -690,12 +695,12 @@ const AccountSessionsSection = React.memo(({
     const effectiveArchivedOpen = archivedOpen || (forceExpanded && sessions.length === 0);
 
     return (
-        <View style={{ marginTop: 4 }} testID={`account-group-${sectionId}`}>
+        <View style={{ marginTop: nested ? 0 : 4 }} testID={`account-group-${sectionId}`}>
             <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ expanded: !collapsed }}
                 onPress={toggle}
-                style={({ pressed }) => [styles.deviceHeader, Platform.OS !== 'web' && pressed && styles.rowPressed]}
+                style={({ pressed }) => [styles.deviceHeader, nested && { marginTop: 2 }, Platform.OS !== 'web' && pressed && styles.rowPressed]}
             >
                 <MemberHeaderAvatar sectionId={sectionId} title={title} icon={icon} avatarUrl={avatarUrl} isSelf={isSelf} />
                 <Text numberOfLines={1} style={[styles.deviceName, { flexShrink: 1 }]}>{title}</Text>
@@ -804,6 +809,99 @@ const AccountSessionsSection = React.memo(({
                     )}
                 </View>
             </Animated.View>
+        </View>
+    );
+});
+
+const MemberSessionsFolderSection = React.memo(({
+    accountGroups,
+    memberAvatarById,
+    machines,
+    selectedSessionId,
+    now,
+    onNavigate,
+    shareLabelBySessionId,
+    workingHubIds,
+    forceExpanded = false,
+}: {
+    accountGroups: LmcAccountSessionGroup[];
+    memberAvatarById: Record<string, string | null | undefined>;
+    machines: Machine[];
+    selectedSessionId?: string;
+    now: number;
+    onNavigate?: () => void;
+    shareLabelBySessionId: Record<string, SessionShareLabel>;
+    workingHubIds: ReadonlySet<string>;
+    forceExpanded?: boolean;
+}) => {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const [collapsedState, setCollapsedState] = React.useState(() => accountCollapsedById.get(MEMBER_SESSIONS_FOLDER_KEY) ?? true);
+    const collapsed = forceExpanded ? false : collapsedState;
+    const summary = React.useMemo(() => summarizeAccountSessionGroups(accountGroups), [accountGroups]);
+
+    const toggle = React.useCallback(() => {
+        if (forceExpanded) return;
+        setCollapsedState((prev) => {
+            const next = !prev;
+            accountCollapsedById.set(MEMBER_SESSIONS_FOLDER_KEY, next);
+            return next;
+        });
+    }, [forceExpanded]);
+
+    return (
+        <View style={{ marginTop: 4 }} testID="member-sessions-folder">
+            <Pressable
+                testID="member-sessions-folder-toggle"
+                accessibilityRole="button"
+                accessibilityState={{ expanded: !collapsed }}
+                onPress={toggle}
+                style={({ pressed }) => [styles.deviceHeader, Platform.OS !== 'web' && pressed && styles.rowPressed]}
+            >
+                <View style={[styles.memberAvatar, { backgroundColor: colors.subtle }]}>
+                    <Ionicons name="people-outline" size={14} color={colors.brandInk} />
+                </View>
+                <Text numberOfLines={1} style={[styles.deviceName, { flexShrink: 1 }]}>
+                    {t('lmc.sharing.memberSessionsGroupTitle')}
+                </Text>
+                <Text numberOfLines={1} style={styles.deviceMeta}>
+                    {t('lmc.sharing.memberSessionsGroupMeta', { members: summary.memberCount, sessions: summary.activeCount })}
+                </Text>
+                {summary.attentionCount > 0 && (
+                    <View style={[styles.badge, { backgroundColor: colors.attention }]}>
+                        <Text style={styles.badgeText}>{summary.attentionCount}</Text>
+                    </View>
+                )}
+                <View style={styles.groupChevron}>
+                    <SmoothChevron expanded={!collapsed} mode="forward-down" size={16} color={theme.colors.textSecondary} />
+                </View>
+            </Pressable>
+            <SmoothCollapsible expanded={!collapsed} unmountWhenCollapsed>
+                <View style={styles.memberFolderBody}>
+                    {accountGroups.map((acctGroup) => (
+                        <AccountSessionsSection
+                            key={`acct:${acctGroup.accountId}`}
+                            sectionId={acctGroup.accountId}
+                            title={acctGroup.accountName}
+                            icon="person-outline"
+                            avatarUrl={memberAvatarById[acctGroup.accountId] || null}
+                            sessions={acctGroup.sessions}
+                            archived={acctGroup.archived}
+                            totalCount={acctGroup.totalCount}
+                            attentionCount={acctGroup.attentionCount}
+                            machines={machines}
+                            selectedSessionId={selectedSessionId}
+                            now={now}
+                            onNavigate={onNavigate}
+                            shareLabelBySessionId={shareLabelBySessionId}
+                            workingHubIds={workingHubIds}
+                            forceExpanded={forceExpanded}
+                            nested
+                        />
+                    ))}
+                    <View pointerEvents="none" style={[styles.memberFolderGuide, { backgroundColor: theme.colors.divider }]} />
+                </View>
+            </SmoothCollapsible>
         </View>
     );
 });
@@ -986,26 +1084,42 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         forceExpanded={Boolean(query.trim())}
                     />
                 )}
-                {isDataReady && accountGroups.map((acctGroup) => (
-                    <AccountSessionsSection
-                        key={`acct:${acctGroup.accountId}`}
-                        sectionId={acctGroup.accountId}
-                        title={acctGroup.accountName}
-                        icon="person-outline"
-                        avatarUrl={sharingOverview.memberAvatarById[acctGroup.accountId] || null}
-                        sessions={acctGroup.sessions}
-                        archived={acctGroup.archived}
-                        totalCount={acctGroup.totalCount}
-                        attentionCount={acctGroup.attentionCount}
-                        machines={machines}
-                        selectedSessionId={selectedSessionId}
-                        now={now}
-                        onNavigate={onNavigate}
-                        shareLabelBySessionId={shareLabelBySessionId}
-                        workingHubIds={workingHubIds}
-                        forceExpanded={Boolean(query.trim())}
-                    />
-                ))}
+                {isDataReady && (
+                    shouldUseMemberSessionsFolder(sharingOverview.isAdmin, accountGroups) ? (
+                        <MemberSessionsFolderSection
+                            accountGroups={accountGroups}
+                            memberAvatarById={sharingOverview.memberAvatarById}
+                            machines={machines}
+                            selectedSessionId={selectedSessionId}
+                            now={now}
+                            onNavigate={onNavigate}
+                            shareLabelBySessionId={shareLabelBySessionId}
+                            workingHubIds={workingHubIds}
+                            forceExpanded={Boolean(query.trim())}
+                        />
+                    ) : (
+                        accountGroups.map((acctGroup) => (
+                            <AccountSessionsSection
+                                key={`acct:${acctGroup.accountId}`}
+                                sectionId={acctGroup.accountId}
+                                title={acctGroup.accountName}
+                                icon="person-outline"
+                                avatarUrl={sharingOverview.memberAvatarById[acctGroup.accountId] || null}
+                                sessions={acctGroup.sessions}
+                                archived={acctGroup.archived}
+                                totalCount={acctGroup.totalCount}
+                                attentionCount={acctGroup.attentionCount}
+                                machines={machines}
+                                selectedSessionId={selectedSessionId}
+                                now={now}
+                                onNavigate={onNavigate}
+                                shareLabelBySessionId={shareLabelBySessionId}
+                                workingHubIds={workingHubIds}
+                                forceExpanded={Boolean(query.trim())}
+                            />
+                        ))
+                    )
+                )}
                 {lockedSessions.length > 0 && !query.trim() && (
                     <View style={{ marginTop: 4 }} testID="locked-chats-section">
                         <View style={styles.deviceHeader}>

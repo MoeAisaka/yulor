@@ -2351,6 +2351,8 @@ export const ru: TranslationStructure = {
             onlineBadge: "В сети",
             groupByAccountToggle: "Группировать по аккаунтам",
             multiSharedGroupTitle: "Общий доступ нескольким",
+            memberSessionsGroupTitle: "Сессии участников",
+            memberSessionsGroupMeta: ({ members, sessions }: { members: number; sessions: number }) => sessions > 0 ? `${members} · ${sessions}` : `${members}`,
             unknownAccountLabel: "Другой аккаунт",
             tagOutboundCollab: "Общий · Можно писать",
             tagOutboundReadOnly: "Общий · Только чтение",
