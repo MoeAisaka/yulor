@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.86 — Headless Cross-Machine Worker Launch & Auto-Wake via Direct Server RPC (Agent 1.2.248)",
+  "latestTitle": "Yulor 2.2.87 — Floating Popover Fix for File Card Open Dropdown Menu",
   "entries": [
+    {
+      "title": "Yulor 2.2.87 — Floating Popover Fix for File Card Open Dropdown Menu",
+      "summary": "2026-12-11 · Moved the `SavedFileCard` `Open ▾` dropdown out of normal document flow into a viewport-anchored floating `Modal` overlay so opening it no longer expands the card height or pushes the chat transcript upward; added automatic upward flip near the bottom edge, narrow-screen clamping, and dismissal on outside click, `Esc`, resize, or scroll.",
+      "markdown": "- **Floating Anchor Popover for `SavedFileCard` (`SavedFileCard.tsx`, `savedFileMenuPosition.ts`)**:\n  - Measures the split pill's live viewport rect and renders the menu inside a top-level transparent `Modal` overlay right-aligned to the button, eliminating layout shift in the inverted message list.\n  - Automatically flips above the trigger near the bottom of the screen, clamps within mobile viewports, and closes cleanly on outside tap, `Esc`, resize, or scroll."
+    },
     {
       "title": "Yulor 2.2.86 — Headless Cross-Machine Worker Launch & Auto-Wake via Direct Server RPC (Agent 1.2.248)",
       "summary": "2026-12-11 · Upgraded cross-machine Hub orchestration with direct server-to-daemon launch (`POST /v1/lmc/orchestration/spawn-worker`), allowing Hubs and unattended 24/7 scheduled routines to spawn, reuse, and auto-wake workers on remote hosts without any open Web/App client; also added remote `worktree` isolation with failure cleanup, `effort` forwarding on remote resume, hub-ownership verification, and timeout-safe deduplication (Agent `1.2.248`).",

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Platform, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,6 +7,14 @@ import { openSavedFile } from '@/components/SavedFileDialog';
 import { fileSize } from '@/utils/fileSize';
 import { useUnistyles } from 'react-native-unistyles';
 import { FileIcon } from '@/components/FileIcon';
+import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
+import {
+    computeSavedFileMenuPosition,
+    SAVED_FILE_MENU_ITEM_HEIGHT as MENU_ITEM_HEIGHT,
+    SAVED_FILE_MENU_VIEWPORT_MARGIN as VIEWPORT_MARGIN,
+    SAVED_FILE_MENU_WIDTH as MENU_WIDTH,
+    type SavedFileMenuAnchorRect as MenuAnchorRect,
+} from '@/utils/lmc/savedFileMenuPosition';
 import { isChineseLanguage, t } from '@/text';
 
 export { fileSize } from '@/utils/fileSize';
@@ -15,16 +23,69 @@ const BROWSER_TAB_EXTS = new Set(['html', 'htm', 'pdf', 'svg', 'png', 'jpg', 'jp
 
 export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: string; size: number; onOpen?: (id: string) => void }) {
     const { theme } = useUnistyles();
+    const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
     const zh = isChineseLanguage();
     const extLower = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase() ?? '';
     const extension = extLower ? extLower.toUpperCase() : '';
     const canOpenBrowserTab = Platform.OS === 'web' && BROWSER_TAB_EXTS.has(extLower);
-    const [menuOpen, setMenuOpen] = React.useState(false);
+    const splitPillRef = React.useRef<View>(null);
+    const [menuAnchor, setMenuAnchor] = React.useState<MenuAnchorRect | null>(null);
     const [busy, setBusy] = React.useState(false);
+    const menuOpen = menuAnchor !== null;
+
+    const closeMenu = React.useCallback(() => {
+        setMenuAnchor(null);
+    }, []);
+
+    React.useEffect(() => {
+        if (!menuOpen || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setMenuAnchor(null);
+            }
+        };
+        const onViewportChange = () => setMenuAnchor(null);
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('resize', onViewportChange);
+        window.addEventListener('scroll', onViewportChange, true);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown);
+            window.removeEventListener('resize', onViewportChange);
+            window.removeEventListener('scroll', onViewportChange, true);
+        };
+    }, [menuOpen]);
+
+    const toggleMenu = React.useCallback(() => {
+        if (menuOpen) {
+            setMenuAnchor(null);
+            return;
+        }
+        const node = splitPillRef.current as unknown as {
+            getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
+            measureInWindow?: (cb: (x: number, y: number, width: number, height: number) => void) => void;
+        } | null;
+        if (Platform.OS === 'web' && typeof node?.getBoundingClientRect === 'function') {
+            const rect = node.getBoundingClientRect();
+            setMenuAnchor({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+            return;
+        }
+        if (typeof node?.measureInWindow === 'function') {
+            node.measureInWindow((x, y, width, height) => {
+                setMenuAnchor({ x, y, width, height });
+            });
+            return;
+        }
+        setMenuAnchor({
+            x: Math.max(VIEWPORT_MARGIN, viewportWidth - MENU_WIDTH - VIEWPORT_MARGIN),
+            y: Math.max(VIEWPORT_MARGIN, viewportHeight / 2),
+            width: 84,
+            height: 30,
+        });
+    }, [menuOpen, viewportHeight, viewportWidth]);
 
     const runAction = React.useCallback(async (fn: () => Promise<void>) => {
         if (busy) return;
-        setMenuOpen(false);
+        setMenuAnchor(null);
         setBusy(true);
         try {
             await fn();
@@ -34,7 +95,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
     }, [busy]);
 
     const handlePrimaryOpen = React.useCallback(() => {
-        setMenuOpen(false);
+        setMenuAnchor(null);
         (onOpen ?? openSavedFile)(id);
     }, [id, onOpen]);
 
@@ -107,8 +168,12 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
         },
     ];
 
+    const menuPos = menuAnchor
+        ? computeSavedFileMenuPosition(menuAnchor, menuItems.length, { width: viewportWidth, height: viewportHeight })
+        : null;
+
     return (
-        <View style={{ width: '100%', maxWidth: 520, alignSelf: 'flex-start', marginVertical: 4, zIndex: menuOpen ? 40 : 1 }}>
+        <View style={{ width: '100%', maxWidth: 520, alignSelf: 'flex-start', marginVertical: 4 }}>
             <View
                 style={{
                     width: '100%',
@@ -149,6 +214,8 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
 
                 {/* Split Open Pill: [ 打开 | ▾ ] */}
                 <View
+                    ref={splitPillRef}
+                    collapsable={false}
                     style={{
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -188,7 +255,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                         accessibilityLabel={zh ? '更多打开方式' : 'More open options'}
                         accessibilityState={{ expanded: menuOpen }}
                         disabled={busy}
-                        onPress={() => setMenuOpen((v) => !v)}
+                        onPress={toggleMenu}
                         style={({ pressed }) => ({
                             paddingLeft: 7,
                             paddingRight: 9,
@@ -203,45 +270,64 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                 </View>
             </View>
 
-            {menuOpen && (
-                <View
-                    testID={`saved-file-open-menu-${id}`}
-                    style={{
-                        marginTop: 6,
-                        alignSelf: 'flex-end',
-                        minWidth: 204,
-                        borderRadius: 12,
-                        borderWidth: 1,
-                        borderColor: theme.colors.divider,
-                        backgroundColor: theme.colors.surface,
-                        padding: 6,
-                        gap: 2,
-                    }}
-                >
-                    {menuItems.map((item) => (
-                        <Pressable
-                            key={item.key}
-                            testID={`saved-file-action-${item.key}`}
-                            accessibilityRole="button"
-                            onPress={item.onPress}
-                            style={({ pressed }) => ({
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 9,
-                                paddingHorizontal: 10,
-                                paddingVertical: 8,
-                                borderRadius: 8,
-                                backgroundColor: pressed ? theme.colors.surfaceHigh : 'transparent',
-                            })}
+            <Modal
+                visible={menuOpen}
+                transparent
+                animationType="none"
+                statusBarTranslucent
+                onRequestClose={closeMenu}
+            >
+                <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+                    <Pressable
+                        testID={`saved-file-open-menu-backdrop-${id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? '关闭打开方式菜单' : 'Close open menu'}
+                        onPress={closeMenu}
+                        style={StyleSheet.absoluteFill}
+                    />
+                    {menuPos && (
+                        <View
+                            testID={`saved-file-open-menu-${id}`}
+                            style={{
+                                position: 'absolute',
+                                top: menuPos.top,
+                                left: menuPos.left,
+                                width: menuPos.width,
+                                borderRadius: 12,
+                                backgroundColor: theme.colors.surface,
+                                padding: 6,
+                                gap: 2,
+                                ...lmcSurfaceBorder(theme),
+                                ...lmcElevation(theme, 3),
+                            }}
                         >
-                            <Ionicons name={item.icon} size={15} color={theme.colors.textSecondary} />
-                            <Text style={{ color: theme.colors.text, fontSize: 13, lineHeight: 18, fontWeight: '500' }}>
-                                {item.label}
-                            </Text>
-                        </Pressable>
-                    ))}
+                            {menuItems.map((item) => (
+                                <Pressable
+                                    key={item.key}
+                                    testID={`saved-file-action-${item.key}`}
+                                    accessibilityRole="button"
+                                    onPress={item.onPress}
+                                    style={(state: { pressed: boolean; hovered?: boolean }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 9,
+                                        minHeight: MENU_ITEM_HEIGHT,
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 7,
+                                        borderRadius: 8,
+                                        backgroundColor: state.pressed || state.hovered ? theme.colors.surfaceHigh : 'transparent',
+                                    })}
+                                >
+                                    <Ionicons name={item.icon} size={15} color={theme.colors.textSecondary} />
+                                    <Text style={{ color: theme.colors.text, fontSize: 13, lineHeight: 18, fontWeight: '500', flex: 1 }}>
+                                        {item.label}
+                                    </Text>
+                                </Pressable>
+                            ))}
+                        </View>
+                    )}
                 </View>
-            )}
+            </Modal>
         </View>
     );
 }
