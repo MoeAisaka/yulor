@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.87 — Floating Popover Fix for File Card Open Dropdown Menu",
+  "latestTitle": "Yulor 2.2.88 — Eliminate Backdrop Flash When Closing File Card Dropdown Menu",
   "entries": [
+    {
+      "title": "Yulor 2.2.88 — Eliminate Backdrop Flash When Closing File Card Dropdown Menu",
+      "summary": "2026-12-11 · Replaced the `InteractionPressable` backdrop on `SavedFileCard`'s floating open menu with a plain transparent native `Pressable` so hovering or clicking outside to dismiss no longer triggers a full-screen surface highlight flash.",
+      "markdown": "- **Zero-Flash Backdrop for `SavedFileCard` Menu (`SavedFileCard.tsx`)**:\n  - Switched the modal dismiss backdrop from `InteractionPressable` (which applied default `surface` hover/press feedback across the viewport) to a plain transparent `Pressable`, keeping the background completely steady when opening or closing the dropdown."
+    },
     {
       "title": "Yulor 2.2.87 — Floating Popover Fix for File Card Open Dropdown Menu",
       "summary": "2026-12-11 · Moved the `SavedFileCard` `Open ▾` dropdown out of normal document flow into a viewport-anchored floating `Modal` overlay so opening it no longer expands the card height or pushes the chat transcript upward; added automatic upward flip near the bottom edge, narrow-screen clamping, and dismissal on outside click, `Esc`, resize, or scroll.",

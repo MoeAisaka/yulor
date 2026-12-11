@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, Pressable as NativePressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Ionicons } from '@expo/vector-icons';
@@ -278,12 +278,12 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                 onRequestClose={closeMenu}
             >
                 <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-                    <Pressable
+                    <NativePressable
                         testID={`saved-file-open-menu-backdrop-${id}`}
                         accessibilityRole="button"
                         accessibilityLabel={zh ? '关闭打开方式菜单' : 'Close open menu'}
                         onPress={closeMenu}
-                        style={StyleSheet.absoluteFill}
+                        style={[StyleSheet.absoluteFill, { backgroundColor: 'transparent' }]}
                     />
                     {menuPos && (
                         <View
