@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable as NativePressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Ionicons } from '@expo/vector-icons';
@@ -278,9 +278,9 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                 onRequestClose={closeMenu}
             >
                 <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-                    <NativePressable
+                    <Pressable
+                        interaction="none"
                         testID={`saved-file-open-menu-backdrop-${id}`}
-                        accessibilityRole="button"
                         accessibilityLabel={zh ? '关闭打开方式菜单' : 'Close open menu'}
                         onPress={closeMenu}
                         style={[StyleSheet.absoluteFill, { backgroundColor: 'transparent' }]}
@@ -304,10 +304,11 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                             {menuItems.map((item) => (
                                 <Pressable
                                     key={item.key}
+                                    interaction="surface"
                                     testID={`saved-file-action-${item.key}`}
-                                    accessibilityRole="button"
+                                    accessibilityRole="menuitem"
                                     onPress={item.onPress}
-                                    style={(state: { pressed: boolean; hovered?: boolean }) => ({
+                                    style={({ pressed }) => ({
                                         flexDirection: 'row',
                                         alignItems: 'center',
                                         gap: 9,
@@ -315,7 +316,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                                         paddingHorizontal: 10,
                                         paddingVertical: 7,
                                         borderRadius: 8,
-                                        backgroundColor: state.pressed || state.hovered ? theme.colors.surfaceHigh : 'transparent',
+                                        backgroundColor: Platform.OS !== 'web' && pressed ? theme.colors.surfaceHigh : 'transparent',
                                     })}
                                 >
                                     <Ionicons name={item.icon} size={15} color={theme.colors.textSecondary} />

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.88 — Eliminate Backdrop Flash When Closing File Card Dropdown Menu",
+  "latestTitle": "Yulor 2.2.89 — Fix Full-Screen Backdrop Hover Flash on File Card Dropdown Menu",
   "entries": [
+    {
+      "title": "Yulor 2.2.89 — Fix Full-Screen Backdrop Hover Flash on File Card Dropdown Menu",
+      "summary": "2026-12-11 · Fixed the full-screen background flash when hovering over `SavedFileCard` `Open ▾` menu items: the dismiss backdrop previously rendered `role=\"button\"` without `data-yulor-interaction=\"none\"`, triggering the global `[role=\"button\"]:hover::after` overlay in `interaction.css` whenever the pointer entered or left the menu.",
+      "markdown": "- **Root-Cause Fix for `SavedFileCard` Backdrop Hover Flash (`SavedFileCard.tsx`)**:\n  - Added explicit `interaction=\"none\"` (`data-yulor-interaction=\"none\"`) and removed `accessibilityRole=\"button\"` on the dismiss backdrop so global `interaction.css` hover rules never tint the viewport behind the floating menu.\n  - Switched menu rows to `accessibilityRole=\"menuitem\"` with `interaction=\"surface\"` for clean single-layer CSS hover transitions."
+    },
     {
       "title": "Yulor 2.2.88 — Eliminate Backdrop Flash When Closing File Card Dropdown Menu",
       "summary": "2026-12-11 · Replaced the `InteractionPressable` backdrop on `SavedFileCard`'s floating open menu with a plain transparent native `Pressable` so hovering or clicking outside to dismiss no longer triggers a full-screen surface highlight flash.",

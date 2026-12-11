@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.88 — 修复文件卡片浮层菜单收起时的全屏背景闪动",
+  "latestTitle": "Yulor 2.2.89 — 根治文件卡片浮层菜单移入选项时的整屏背景闪动",
   "entries": [
+    {
+      "title": "Yulor 2.2.89 — 根治文件卡片浮层菜单移入选项时的整屏背景闪动",
+      "summary": "2026-12-11 · 根治文件卡片「打开 ▾」浮层菜单鼠标移入选项时整屏背景闪动的问题：关闭遮罩因携带 `role=\"button\"` 且未声明 `interaction=\"none\"` 被全局 `interaction.css` 的 `:hover::after` 命中，现改为显式 `interaction=\"none\"` 并移除遮罩 `role=\"button\"`，菜单项悬停统一走 CSS 平滑过渡。",
+      "markdown": "- **根治文件卡片下拉菜单鼠标移入闪动（`SavedFileCard.tsx`）**：\n  - 为全屏关闭遮罩显式设置 `interaction=\"none\"`（输出 `data-yulor-interaction=\"none\"`）并移除 `accessibilityRole=\"button\"`，彻底避免被 `interaction.css` 的 `[role=\"button\"]:hover::after` 命中导致鼠标进出菜单时整屏明暗切换；\n  - 菜单项改用 `accessibilityRole=\"menuitem\"` + `interaction=\"surface\"`，由全局 CSS 统一负责平滑 hover 反馈，消除 JS/CSS 双层叠色。"
+    },
     {
       "title": "Yulor 2.2.88 — 修复文件卡片浮层菜单收起时的全屏背景闪动",
       "summary": "2026-12-11 · 修复文件卡片「打开 ▾」浮层菜单的全屏透明遮罩误用 `InteractionPressable` 默认 `surface` 交互态导致悬停与点击收起时整屏背景闪动的问题，改为无视觉反馈的原生透明 `Pressable`。",
