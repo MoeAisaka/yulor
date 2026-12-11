@@ -380,6 +380,7 @@ export function sharedRuntimeHandler(
     spawn: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
     isRunning?: (sessionId: string) => Promise<boolean> | boolean,
     getTotalLiveSessions?: () => Promise<number> | number,
+    stopSession?: (sessionId: string) => Promise<boolean> | boolean,
 ) {
     const pending = new Map<string, Promise<{ type: 'success'; sessionId: string }>>();
     const pendingBySession = new Map<string, Promise<{ type: 'success'; sessionId: string }>>();
@@ -418,10 +419,11 @@ export function sharedRuntimeHandler(
     };
 
     return async (input: unknown) => {
-        const value = input as { sessionId?: unknown; launchId?: unknown; refresh?: unknown } | null;
+        const value = input as { sessionId?: unknown; launchId?: unknown; refresh?: unknown; replaceZombie?: unknown } | null;
         if (!value || typeof value.sessionId !== 'string' || !/^[\w-]{1,191}$/.test(value.sessionId) || typeof value.launchId !== 'string' || !/^[\w-]{36}$/.test(value.launchId)) throw new Error('Invalid shared launch');
         const { sessionId, launchId } = value as { sessionId: string; launchId: string };
         const isRefreshRelaunch = value.refresh === true;
+        const shouldReplaceZombie = value.replaceZombie === true;
         if (pending.has(launchId)) return pending.get(launchId)!;
         if (pendingBySession.has(sessionId)) return pendingBySession.get(sessionId)!;
         const work = (async () => {
@@ -431,6 +433,21 @@ export function sharedRuntimeHandler(
                 const exitDeadline = Date.now() + 8_000;
                 while (await isRunning(sessionId) && Date.now() < exitDeadline) {
                     await new Promise((r) => setTimeout(r, 250));
+                }
+            }
+            if (shouldReplaceZombie && isRunning && await isRunning(sessionId)) {
+                // Server verified this session is offline (active=false), so any local
+                // OS process still tracked under this sessionId is a disconnected zombie
+                // that would otherwise make resume return a false success.
+                try {
+                    await stopSession?.(sessionId);
+                } catch {}
+                const reapDeadline = Date.now() + 5_000;
+                while (await isRunning(sessionId) && Date.now() < reapDeadline) {
+                    await new Promise((r) => setTimeout(r, 200));
+                }
+                if (await isRunning(sessionId)) {
+                    throw new Error('旧会话进程仍在退出中，请稍后重试');
                 }
             }
             if (await isRunning?.(sessionId)) return { type: 'success' as const, sessionId };

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.79 — 消除冷启动双倍拉取与共享会话心跳风暴（大幅降低流量与服务端负载）",
+  "latestTitle": "Yulor 2.2.80 — 修复 Antigravity 空闲离场进程残留导致归档会话无法唤醒（Agent 1.2.243）",
   "entries": [
+    {
+      "title": "Yulor 2.2.80 — 修复 Antigravity 空闲离场进程残留导致归档会话无法唤醒（Agent 1.2.243）",
+      "summary": "2026-12-11 · 修复 Antigravity 会话触发 240 分钟空闲自动离场（`session-idle-detach`）返回 `'stopped'` 时未强制调用 `process.exit(0)`、进程被残留连接池句柄卡住成为僵死 PID，导致守护进程误判会话仍在运行、用户点击「唤醒」假成功却无法拉活的问题（Agent `1.2.243`）；同步在服务端与守护进程补齐断联僵死进程自动清理自愈机制。",
+      "markdown": "- **根治 Antigravity 空闲离场进程残留（`agyCommand.ts` + `agyCommand.test.ts`，Agent `1.2.243`）**：\n  - `handleAgyCommand` 现对 `'stopped'`（空闲自动离场 / 正常停止）与 `'refresh-handoff'`、`'killed'` 一致执行 `process.exit(0)`，杜绝 HTTPS Keep-Alive 或盲代代理句柄把已断开的 Antigravity 会话进程长期滞留在宿主机。\n- **共享会话唤醒僵死进程自动自愈（`deviceRuns.ts` + `sharedRuntime.ts` + `apiMachine.ts`）**：\n  - 服务端处理 `/v1/lmc/sessions/:sessionId/resume` 时，若确认会话当前为离线/已归档（`active = false`），向宿主机下发 `replaceZombie: true`；\n  - 宿主机守护进程 `sharedRuntimeHandler` 检测到离线唤醒仍存在同名追踪进程时，先自动调用 `stopSession` 清理僵死 PID 并确认退出后再重新声明拉起新进程，避免再次出现 1ms 假成功。"
+    },
     {
       "title": "Yulor 2.2.79 — 消除冷启动双倍拉取与共享会话心跳风暴（大幅降低流量与服务端负载）",
       "summary": "2026-12-10 · 修复 Web 首次建连时 `apiSocket` 误触发 `onReconnected` 与初始 `pageshow` 事件导致的冷启动全量双倍拉取问题（首屏 `/v1/sessions` 传输量直降约 68%），同时在服务端对 `activity` 保活心跳按状态变化去重，彻底消除管理员浏览器在后台静置时因成员保活心跳持续触发 `GET /v1/sessions/:id` 与重复查权的流量风暴。",

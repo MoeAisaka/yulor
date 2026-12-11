@@ -49,28 +49,34 @@ describe('handleAgyCommand', () => {
   });
 
   it('forwards parsed CLI flags to runAgy after ensuring daemon is running', async () => {
-    await handleAgyCommand([
-      '--started-by', 'daemon',
-      '--model', 'gemini-4-argon-high',
-      '--effort', 'high',
-      '--permission-mode', 'bypassPermissions',
-      '--resume', 'conv-123',
-      '--verbose',
-    ]);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      await handleAgyCommand([
+        '--started-by', 'daemon',
+        '--model', 'gemini-4-argon-high',
+        '--effort', 'high',
+        '--permission-mode', 'bypassPermissions',
+        '--resume', 'conv-123',
+        '--verbose',
+      ]);
 
-    expect(mocks.mockEnsureDaemonRunning).toHaveBeenCalledTimes(1);
-    expect(mocks.mockRunAgy).toHaveBeenCalledWith({
-      credentials: { token: 'token' },
-      startedBy: 'daemon',
-      verbose: true,
-      model: 'gemini-4-argon-high',
-      effort: 'high',
-      permissionMode: 'bypassPermissions',
-      resume: 'conv-123',
-    });
+      expect(mocks.mockEnsureDaemonRunning).toHaveBeenCalledTimes(1);
+      expect(mocks.mockRunAgy).toHaveBeenCalledWith({
+        credentials: { token: 'token' },
+        startedBy: 'daemon',
+        verbose: true,
+        model: 'gemini-4-argon-high',
+        effort: 'high',
+        permissionMode: 'bypassPermissions',
+        resume: 'conv-123',
+      });
+      expect(exit).toHaveBeenCalledWith(0);
+    } finally {
+      exit.mockRestore();
+    }
   });
 
-  it.each(['refresh-handoff', 'killed'] as const)('forces process exit(0) after %s so old PID never blocks respawn', async (outcome) => {
+  it.each(['refresh-handoff', 'killed', 'stopped'] as const)('forces process exit(0) after %s so old PID never blocks respawn', async (outcome) => {
     mocks.mockRunAgy.mockResolvedValue(outcome);
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => {
       throw new Error('process exited');

@@ -66,8 +66,9 @@ export async function handleAgyCommand(args: string[]): Promise<void> {
     resume,
   });
 
-  // A refresh replacement cannot start until this exact PID is gone. Normal
-  // Node handle draining is insufficient when HTTPS keep-alive pools or
-  // sidecar sockets briefly retain handles after cleanup has completed.
-  if (result === 'refresh-handoff' || result === 'killed') process.exit(0);
+  // A refresh replacement or idle-detach exit cannot leave a lingering PID
+  // behind (otherwise daemon isRunning() treats it as alive and blocks 1-click
+  // resume). Normal Node handle draining is insufficient when HTTPS keep-alive
+  // pools or sidecar sockets retain handles after cleanup has completed.
+  if (result === 'refresh-handoff' || result === 'killed' || result === 'stopped') process.exit(0);
 }

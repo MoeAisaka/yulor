@@ -250,7 +250,7 @@ async function patchSharedSessionRefreshMetadata(
     }
 }
 
-export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean }): Promise<void> {
+export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean; replaceZombie?: boolean }): Promise<void> {
     const run = await db.lmcDeviceRun.findUniqueOrThrow({ where: { sessionId } });
     const machine = await db.machine.findUniqueOrThrow({ where: { id: run.machineId } });
     try {
@@ -262,6 +262,7 @@ export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refres
                 sessionId,
                 launchId: run.launchId,
                 ...(opts?.refresh ? { refresh: true } : {}),
+                ...(opts?.replaceZombie ? { replaceZombie: true } : {}),
             }),
         ));
         let result: unknown;
@@ -1396,18 +1397,19 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 }
                 return { type: 'success', sessionId };
             }
-            const fresh = await accessTransaction(async tx => {
+            const resumePlan = await accessTransaction(async tx => {
                 await requireSessionAction(tx, actor.userId, sessionId, 'send');
                 const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
                 if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                const sessionRow = await tx.session.findUnique({ where: { id: sessionId }, select: { active: true } });
                 const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
                 if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
                 if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
                 await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version } });
                 await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.resume' } });
-                return true;
+                return { replaceZombie: sessionRow ? !sessionRow.active : false };
             });
-            if (fresh) await dispatchSharedDeviceRun(sessionId);
+            await dispatchSharedDeviceRun(sessionId, { replaceZombie: resumePlan.replaceZombie });
             return { type: 'success', sessionId };
         });
         // Safe in-place refresh for shared-device member sessions:

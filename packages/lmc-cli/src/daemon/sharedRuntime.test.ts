@@ -182,4 +182,21 @@ describe('device-bound session bootstrap', () => {
         expect(shutdown).toHaveBeenCalledTimes(1);
         registerSharedRuntimeShutdown(null);
     });
+    it('reaps a disconnected zombie runner when replaceZombie is set on offline resume', async () => {
+        const { sharedRuntimeHandler } = await import('./sharedRuntime');
+        let alive = true;
+        const spawn = vi.fn(async () => ({ type: 'success' as const, sessionId: 's-zombie' }));
+        const stopSession = vi.fn(async () => {
+            alive = false;
+            return true;
+        });
+        const handler = sharedRuntimeHandler('device-shared', 'device-token', spawn, async () => alive, () => (alive ? 1 : 0), stopSession);
+        mock.post.mockResolvedValueOnce({ data: { ...payload(), sessionId: 's-zombie', resume: true } });
+
+        await expect(
+            handler({ sessionId: 's-zombie', launchId: '33333333-1111-4111-8111-000000000001', replaceZombie: true }),
+        ).resolves.toEqual({ type: 'success', sessionId: 's-zombie' });
+        expect(stopSession).toHaveBeenCalledWith('s-zombie');
+        expect(spawn).toHaveBeenCalledTimes(1);
+    });
 });

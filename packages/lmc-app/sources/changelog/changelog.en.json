@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.79 — Eliminate Duplicate Cold-Load Fetches & Shared-Session Heartbeat Storm",
+  "latestTitle": "Yulor 2.2.80 — Fix Antigravity Idle-Detach Zombie PID Blocking Archived Session Resume (Agent 1.2.243)",
   "entries": [
+    {
+      "title": "Yulor 2.2.80 — Fix Antigravity Idle-Detach Zombie PID Blocking Archived Session Resume (Agent 1.2.243)",
+      "summary": "2026-12-11 · Fixed Antigravity sessions returning `'stopped'` after 240-minute idle auto-detach (`session-idle-detach`) lingering without calling `process.exit(0)`, which left a disconnected zombie PID that made daemon `isRunning()` return a false success and blocked 1-click resume (Agent `1.2.243`); also added server-to-daemon zombie auto-reap self-healing on offline shared-session resume.",
+      "markdown": "- **Ensure Clean Process Exit on Antigravity Idle Detach (`agyCommand.ts`, `agyCommand.test.ts`, Agent `1.2.243`)**:\n  - `handleAgyCommand` now invokes `process.exit(0)` on `'stopped'` in addition to `'refresh-handoff'` and `'killed'`, preventing lingering keep-alive or blind-proxy handles from keeping detached Antigravity runner PIDs alive.\n- **Auto-Reap Disconnected Zombie Runners on Offline Resume (`deviceRuns.ts`, `sharedRuntime.ts`, `apiMachine.ts`)**:\n  - When `POST /v1/lmc/sessions/:sessionId/resume` sees `session.active === false` on the server, it now forwards `replaceZombie: true` in the `shared-runtime` RPC payload.\n  - `sharedRuntimeHandler` automatically calls `stopSession` to reap any lingering disconnected PID and verifies exit before claiming and spawning a fresh live runner instead of short-circuiting with a false success."
+    },
     {
       "title": "Yulor 2.2.79 — Eliminate Duplicate Cold-Load Fetches & Shared-Session Heartbeat Storm",
       "summary": "2026-12-10 · Fixed `apiSocket` firing `onReconnected` on clean initial WebSocket connect and non-bfcache `pageshow` firing a second cold-load fetch (cutting initial `/v1/sessions` wire traffic by ~68%), and deduplicated steady-state `activity` keep-alive heartbeats in `EventRouter` so idle admin tabs no longer suffer continuous `shared-session-changed` / `GET /v1/sessions/:id` polling storms.",
