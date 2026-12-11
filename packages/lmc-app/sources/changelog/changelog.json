@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.84 — 新订阅账号、流量池与新绑定设备全自动发现与自适应交互（Agent 1.2.246）",
+  "latestTitle": "Yulor 2.2.85 — 会话文件卡片「打开 ▾」复合菜单与拉回本机默认软件快捷打开（Agent 1.2.247）",
   "entries": [
+    {
+      "title": "Yulor 2.2.85 — 会话文件卡片「打开 ▾」复合菜单与拉回本机默认软件快捷打开（Agent 1.2.247）",
+      "summary": "2026-12-11 · 升级聊天内已发布文件卡片（`SavedFileCard`）为「打开 ▾」复合按钮，支持一键应用内预览、浏览器新标签页全屏打开（HTML / PDF / 图片）、拉回本机 `~/Downloads/Yulor/` 并用系统默认软件打开、在文件夹中显示、下载与复制链接；同步在 Agent 与 Yulor 增强组件新增带可执行文件拦截的安全本地打开接口（Agent `1.2.247`）。",
+      "markdown": "- **文件卡片「打开 ▾」复合菜单（`SavedFileCard.tsx` + `openSavedFileQuickActions.ts`）**：\n  - 点击主按钮「打开」立即应用内预览；点击下拉箭头「▾」展开快捷方式菜单：应用内预览、浏览器新标签页打开（HTML/PDF/图片/SVG 直接在新标签页全屏交互）、用本机默认软件打开、拉回并在文件夹中显示、下载到本地与复制文件链接；\n  - 未安装增强组件或移动端无宿主机时自动平滑回退到浏览器下载并给出提示。\n- **Agent 与增强组件安全本地拉回打开（`localFileOpen.ts` + `lanCompanion.ts`，Agent `1.2.247`）**：\n  - 新增 `open-local-file` 宿主机 RPC 与增强组件 `/rpc/file/open` 接口（带审计日志），自动落盘至 `~/Downloads/Yulor/` 并调用 macOS `open` / Windows `start` / `explorer /select` / Linux `xdg-open`；\n  - 严格拦截 30 种可执行与脚本后缀（`.exe/.bat/.cmd/.ps1/.vbs/.msi/.sh/.app/.dmg/.pkg` 等）禁止直接启动，仅允许定位文件夹或普通下载。"
+    },
     {
       "title": "Yulor 2.2.84 — 新订阅账号、流量池与新绑定设备全自动发现与自适应交互（Agent 1.2.246）",
       "summary": "2026-12-11 · 实现新增订阅账号、新增流量卡/套餐与绑定新 Yulor 设备时的全自动发现与交互适配：新机无需手写 `quota-dashboard.json` 即可自动接入额度看板，额度卡片支持行内在线编辑账号池名称/出口/池 ID，多张流量卡自动多列自适应并提供卡片筛选条，设备状态页新增集群汇总与订阅槽位直显（Agent `1.2.246`）。",

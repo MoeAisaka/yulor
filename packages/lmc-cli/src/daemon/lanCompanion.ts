@@ -5204,6 +5204,45 @@ const server = http.createServer(async (req, res) => {
         result = await handleBrowserAction(policy, body);
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'browser_action ' + String(body?.op || body?.action || 'snapshot').slice(0, 40), reason: result.ok ? undefined : result.error });
         break;
+      case '/rpc/file/open':
+        result = await (async () => {
+          const rawName = typeof body?.name === 'string' ? body.name : '';
+          const safeName = (rawName.split(/[/\\\\]/).pop() || '').replace(/[\\x00-\\x1f\\x7f<>:"|?*]/g, '_').replace(/^\\.+/, '').trim().slice(0, 160) || 'yulor-file';
+          const reveal = body?.reveal === true;
+          const blockedExts = new Set(['.app','.command','.terminal','.webloc','.scpt','.applescript','.sh','.bash','.zsh','.bat','.cmd','.ps1','.exe','.msi','.vbs','.vbe','.js','.jse','.wsf','.wsh','.scr','.com','.pif','.cpl','.hta','.pkg','.dmg','.jar','.lnk','.reg']);
+          const ext = path.extname(safeName).toLowerCase();
+          if (!reveal && ext && blockedExts.has(ext)) {
+            return { ok: false, blocked: true, error: 'Blocked executable extension: ' + ext };
+          }
+          if (typeof body?.contentBase64 !== 'string' || !body.contentBase64.trim()) {
+            return { ok: false, error: 'missing_content' };
+          }
+          const buf = Buffer.from(body.contentBase64, 'base64');
+          if (buf.length > 48 * 1024 * 1024) {
+            return { ok: false, error: 'file_too_large' };
+          }
+          const dir = path.join(os.homedir(), 'Downloads', 'Yulor');
+          fs.mkdirSync(dir, { recursive: true });
+          const targetPath = path.join(dir, safeName);
+          fs.writeFileSync(targetPath, buf);
+          const { execFile } = require('child_process');
+          await new Promise((resolveLaunch, rejectLaunch) => {
+            if (process.platform === 'darwin') {
+              execFile('open', reveal ? ['-R', targetPath] : [targetPath], { timeout: 10000 }, (e) => e ? rejectLaunch(e) : resolveLaunch());
+            } else if (process.platform === 'win32') {
+              if (reveal) {
+                execFile('explorer.exe', ['/select,' + targetPath], { timeout: 10000, windowsHide: true }, () => resolveLaunch());
+              } else {
+                execFile('cmd.exe', ['/c', 'start', '', targetPath], { timeout: 10000, windowsHide: true }, (e) => e ? rejectLaunch(e) : resolveLaunch());
+              }
+            } else {
+              execFile('xdg-open', [reveal ? dir : targetPath], { timeout: 10000 }, (e) => e ? rejectLaunch(e) : resolveLaunch());
+            }
+          });
+          return { ok: true, path: targetPath, name: safeName, bytes: buf.length, revealed: reveal };
+        })();
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'file_open ' + String(body?.name || '').slice(0, 80), reason: result.ok ? undefined : result.error });
+        break;
       default:
         return sendJson(res, 404, { ok: false, error: 'Unknown companion RPC endpoint: ' + urlPath });
     }
@@ -6429,6 +6468,7 @@ export type LanCompanionAction =
     | 'clipboard_write'
     | 'browser_tabs'
     | 'browser_action'
+    | 'file_open'
     | 'sync_to_workspace'
     | 'sync_from_workspace';
 
@@ -6453,6 +6493,7 @@ const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_t
     clipboard_write: '/rpc/clipboard/write',
     browser_tabs: '/rpc/browser/tabs',
     browser_action: '/rpc/browser/action',
+    file_open: '/rpc/file/open',
 };
 
 function resolveConfinedWorkspacePath(

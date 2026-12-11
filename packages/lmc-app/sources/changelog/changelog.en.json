@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.84 — Zero-Config Auto-Discovery & Adaptive UX for New Subscriptions, Traffic Pools & Devices (Agent 1.2.246)",
+  "latestTitle": "Yulor 2.2.85 — Quick Open Split-Menu on Session File Cards & Safe Local Default-App Launch (Agent 1.2.247)",
   "entries": [
+    {
+      "title": "Yulor 2.2.85 — Quick Open Split-Menu on Session File Cards & Safe Local Default-App Launch (Agent 1.2.247)",
+      "summary": "2026-12-11 · Upgraded chat `SavedFileCard` with an `Open ▾` split button offering in-app preview, full browser-tab open (HTML/PDF/images/SVG), pull-and-open with the local OS default app (`~/Downloads/Yulor/`), reveal in folder, download, and copy link; added safe executable-blocking local open handlers to both Agent and Yulor Companion (Agent `1.2.247`).",
+      "markdown": "- **File Card `Open ▾` Split-Menu (`SavedFileCard.tsx`, `openSavedFileQuickActions.ts`)**:\n  - Clicking `Open` launches the in-app preview while `▾` expands quick actions: Preview in Yulor, Open in browser tab (full interactive view for HTML/PDF/images/SVG), Open with default app, Save & reveal in folder, Download, and Copy link.\n  - Automatically falls back to browser download when no online host/Companion is available.\n- **Safe Pull & Default-App Launch in Agent & Companion (`localFileOpen.ts`, `lanCompanion.ts`, Agent `1.2.247`)**:\n  - Added `open-local-file` host RPC and audited `/rpc/file/open` Companion endpoint saving into `~/Downloads/Yulor/` and invoking macOS `open`, Windows `start` / `explorer /select`, or Linux `xdg-open`.\n  - Blocks 30 executable and script extensions (`.exe/.bat/.cmd/.ps1/.vbs/.msi/.sh/.app/.dmg/.pkg`, etc.) from direct launch while still allowing safe folder reveal."
+    },
     {
       "title": "Yulor 2.2.84 — Zero-Config Auto-Discovery & Adaptive UX for New Subscriptions, Traffic Pools & Devices (Agent 1.2.246)",
       "summary": "2026-12-11 · Enabled zero-config auto-discovery and scalable UI adaptation whenever new subscription accounts, traffic/SIM pools, or Yulor host devices are added: new hosts auto-report CLI quotas without manual JSON setup, quota cards support inline pool label/egress/poolId editing, multi-card traffic panels auto-scale to 1/2/3 columns with card filters, and the Devices tab adds a live fleet summary with attached subscription slot badges (Agent `1.2.246`).",

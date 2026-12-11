@@ -92,6 +92,7 @@ import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
 import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, readCliAccountSlots } from './accountQuota';
 import { createDeviceMetricsHandler } from './deviceMetrics';
+import { saveAndOpenLocalFile } from './localFileOpen';
 import { createPoeBalanceReader } from './poeBalance';
 import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
 import {
@@ -1546,6 +1547,14 @@ export async function startDaemon(): Promise<void> {
     apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler());
     apiMachine.registerDeviceHandler('set-quota-slot', createSetQuotaSlotHandler(() => notifyCapabilitiesChanged()));
     apiMachine.registerDeviceHandler('device-metrics', createDeviceMetricsHandler());
+    apiMachine.registerDeviceHandler('open-local-file', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as {
+        name?: unknown;
+        contentBase64?: unknown;
+        reveal?: unknown;
+      };
+      return saveAndOpenLocalFile(req);
+    });
     apiMachine.registerDeviceHandler('poe-balance', createPoeBalanceReader());
     apiMachine.registerDeviceHandler('probe-migration-source', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
