@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.80 — Fix Antigravity Idle-Detach Zombie PID Blocking Archived Session Resume (Agent 1.2.243)",
+  "latestTitle": "Yulor 2.2.81 — Resolve Bare Filenames in Prose to Published File Cards for Session Owners (Fix ENOENT)",
   "entries": [
+    {
+      "title": "Yulor 2.2.81 — Resolve Bare Filenames in Prose to Published File Cards for Session Owners (Fix ENOENT)",
+      "summary": "2026-12-11 · Fixed session owners getting an `ENOENT` realpath error when clicking a bare filename (e.g. `preview.html`) in assistant prose whose actual file lives in a subdirectory and was already published via `publish_file` in the same session; also added automatic `ENOENT` fallback to the matching published snapshot during file downloads.",
+      "markdown": "- **Resolve Bare Filenames to Published File Cards (`openSharedPublishedFile.ts`, `sessionFileActions.ts`)**:\n  - Clicking a bare filename (no directory separators) in prose now opens the uniquely matching published `SavedFileCard` in the current session for both shared viewers and session owners, instead of probing `<sessionRoot>/<filename>` on the host filesystem (explicit relative/absolute paths keep full owner file actions).\n  - Added an `ENOENT` fallback in `sessionFileActions.deliver` so if a host download fails because a file lives in a subdirectory or moved, Yulor automatically opens the uniquely matching published snapshot instead of showing a raw `ENOENT` alert."
+    },
     {
       "title": "Yulor 2.2.80 — Fix Antigravity Idle-Detach Zombie PID Blocking Archived Session Resume (Agent 1.2.243)",
       "summary": "2026-12-11 · Fixed Antigravity sessions returning `'stopped'` after 240-minute idle auto-detach (`session-idle-detach`) lingering without calling `process.exit(0)`, which left a disconnected zombie PID that made daemon `isRunning()` return a false success and blocked 1-click resume (Agent `1.2.243`); also added server-to-daemon zombie auto-reap self-healing on offline shared-session resume.",

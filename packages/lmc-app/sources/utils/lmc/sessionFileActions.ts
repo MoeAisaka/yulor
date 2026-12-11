@@ -13,7 +13,7 @@ import { openSavedFile } from '@/components/SavedFileDialog';
 import { filePublicationSchema } from 'lmc-wire';
 import { randomUUID } from 'expo-crypto';
 import { showToast } from '@/components/lmc/Toast';
-import { openSharedPublishedFile } from './openSharedPublishedFile';
+import { findPublishedAssetId, openSharedPublishedFile } from './openSharedPublishedFile';
 
 /**
  * The four things you can do with a file a session knows about.
@@ -73,7 +73,15 @@ async function deliver(sessionId: string, path: string, action: Delivery, onBusy
         }
         await deliverResourceFile(file, 'download');
     } catch (error) {
-        Modal.alert(t('lmc.resources.operationFailed'), error instanceof Error ? error.message : t('lmc.resources.retry'));
+        const message = error instanceof Error ? error.message : t('lmc.resources.retry');
+        if (/ENOENT|no such file/i.test(message)) {
+            const publishedId = findPublishedAssetId(sessionId, path);
+            if (publishedId) {
+                openSavedFile(publishedId);
+                return;
+            }
+        }
+        Modal.alert(t('lmc.resources.operationFailed'), message);
     } finally {
         inFlight.delete(path);
         onBusyChange?.(null);
