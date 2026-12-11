@@ -55,9 +55,17 @@ describe('sanitized dashboard projection', () => {
         expect(await fail()).toEqual({ error: 'unavailable' });
     });
     it('never probes providers or the network when the local connector is not configured', async () => {
+        const prev = process.env.LMC_QUOTA_AUTO_DISCOVER;
+        process.env.LMC_QUOTA_AUTO_DISCOVER = '0';
         const fetch = vi.spyOn(globalThis, 'fetch');
-        await expect(readDashboardQuota()).rejects.toThrow();
-        expect(fetch).not.toHaveBeenCalled(); fetch.mockRestore();
+        try {
+            await expect(readDashboardQuota()).rejects.toThrow();
+            expect(fetch).not.toHaveBeenCalled();
+        } finally {
+            fetch.mockRestore();
+            if (prev === undefined) delete process.env.LMC_QUOTA_AUTO_DISCOVER;
+            else process.env.LMC_QUOTA_AUTO_DISCOVER = prev;
+        }
     });
 });
 

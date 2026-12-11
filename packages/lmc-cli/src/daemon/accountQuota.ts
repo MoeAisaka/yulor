@@ -1,8 +1,9 @@
 import { readAgyQuota, unavailableAgy, retainAgyQuotaSample } from './antigravityQuota';
 import { readCodexCredits } from './codexCredits';
 import { createQuotaBackground } from './quotaBackground';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import os from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { configuration } from '@/configuration';
 import {
@@ -15,7 +16,23 @@ import {
 } from 'lmc-wire';
 
 const settingsPath = () => join(configuration.lmcHomeDir, 'quota-dashboard.json');
-export const hasAccountQuotaSource = () => existsSync(settingsPath());
+function hasLocalAgyInstall(): boolean {
+    if (process.env.LMC_QUOTA_AUTO_DISCOVER === '0') return false;
+    try {
+        return existsSync(join(os.homedir(), '.gemini', 'antigravity-cli'));
+    } catch {
+        return false;
+    }
+}
+function hasLocalCodexAuth(): boolean {
+    if (process.env.LMC_QUOTA_AUTO_DISCOVER === '0') return false;
+    try {
+        return existsSync(join(os.homedir(), '.codex', 'auth.json'));
+    } catch {
+        return false;
+    }
+}
+export const hasAccountQuotaSource = () => existsSync(settingsPath()) || hasLocalAgyInstall() || hasLocalCodexAuth();
 const record = (v: unknown): Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, any> : {};
 const finite = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
 const percent = (v: unknown) => { const n = finite(v); return n !== null && n >= 0 && n <= 100 ? n : null; };
@@ -103,6 +120,85 @@ async function readSmallJson(path: string) {
     return JSON.parse(await readFile(path, 'utf8'));
 }
 
+async function readEffectiveQuotaSettings(): Promise<Record<string, any>> {
+    const file = settingsPath();
+    if (existsSync(file)) {
+        return readSmallJson(file);
+    }
+    const agy = hasLocalAgyInstall();
+    const codex = hasLocalCodexAuth();
+    if (!agy && !codex) {
+        throw new Error('Invalid quota configuration');
+    }
+    return {
+        providers: {
+            agy: { enabled: agy },
+            codex: { enabled: codex },
+            claude: { enabled: false },
+        },
+    };
+}
+
+export function createSetQuotaSlotHandler(onChanged?: () => void) {
+    return async (params: unknown): Promise<{ ok: boolean; error?: string; slot?: CliAccountSlot }> => {
+        const req = record(params);
+        const engine = req.engine;
+        if (engine !== 'agy' && engine !== 'codex' && engine !== 'claude') {
+            return { ok: false, error: 'invalid_engine' };
+        }
+        const file = settingsPath();
+        let current: Record<string, any> = {};
+        if (existsSync(file)) {
+            try {
+                current = record(await readSmallJson(file));
+            } catch {
+                current = {};
+            }
+        } else {
+            current = {
+                providers: {
+                    agy: { enabled: hasLocalAgyInstall() },
+                    codex: { enabled: hasLocalCodexAuth() },
+                    claude: { enabled: false },
+                },
+            };
+        }
+        const providers = record(current.providers);
+        const prev = record(providers[engine]);
+        const nextEngine: Record<string, unknown> = {
+            ...prev,
+            enabled: typeof req.enabled === 'boolean' ? req.enabled : (prev.enabled !== false),
+        };
+        if ('poolId' in req) {
+            const p = safePoolId(req.poolId);
+            if (p) nextEngine.poolId = p;
+            else delete nextEngine.poolId;
+        }
+        if ('label' in req || 'accountLabel' in req) {
+            const l = safeLabel(req.label ?? req.accountLabel);
+            if (l) nextEngine.label = l;
+            else delete nextEngine.label;
+            delete nextEngine.accountLabel;
+        }
+        if ('egress' in req || 'egressLabel' in req) {
+            const e = safeLabel(req.egress ?? req.egressLabel);
+            if (e) nextEngine.egress = e;
+            else delete nextEngine.egress;
+            delete nextEngine.egressLabel;
+        }
+        const updated = {
+            ...current,
+            providers: {
+                ...providers,
+                [engine]: nextEngine,
+            },
+        };
+        await writeFile(file, JSON.stringify(updated, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+        onChanged?.();
+        return { ok: true, slot: sanitizeCliAccountSlot(nextEngine) };
+    };
+}
+
 /** Only an operator-configured loopback dashboard can be read. RPC callers cannot
  * supply paths, URLs or tokens. The existing credential stays on this device. */
 async function readDashboardSources(settings: Record<string, any>): Promise<AccountQuotaSnapshot> {
@@ -147,7 +243,7 @@ export function applyQuotaConfiguration(snapshot: AccountQuotaSnapshot, provider
     }) };
 }
 export function createDashboardQuotaReader(
-    readSettings = () => readSmallJson(settingsPath()),
+    readSettings = readEffectiveQuotaSettings,
     readDashboard = readDashboardSources,
     readCredits = readCodexCredits,
     readAgy = readAgyQuota,

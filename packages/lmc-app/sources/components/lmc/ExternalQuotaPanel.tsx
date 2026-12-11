@@ -52,7 +52,14 @@ export function ExternalQuotaCardsView({
 }) {
     const { theme } = useUnistyles();
     const [width, setWidth] = React.useState(320);
+    const [selectedCardId, setSelectedCardId] = React.useState<string>('all');
+    const zh = getCurrentLanguage().startsWith('zh');
     const muted = { fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary };
+    const cards = data?.cards ?? [];
+    const effectiveSelected = selectedCardId !== 'all' && cards.some((c) => c.id === selectedCardId) ? selectedCardId : 'all';
+    const visibleCards = effectiveSelected === 'all' ? cards : cards.filter((c) => c.id === effectiveSelected);
+    const cols = width >= 900 && visibleCards.length >= 3 ? 3 : width >= 550 && visibleCards.length >= 2 ? 2 : 1;
+    const cardWidth = cols === 3 ? (width - 24) / 3 : cols === 2 ? (width - 12) / 2 : '100%';
 
     return (
         <View style={{ gap: 10 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
@@ -61,13 +68,42 @@ export function ExternalQuotaCardsView({
                     {failed ? failedText(title) : loadingText(title)}
                 </Text>
             )}
+            {cards.length >= 2 && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }} testID="external-quota-card-filter">
+                    {[{ id: 'all', title: zh ? `全部 (${cards.length})` : `All (${cards.length})` }, ...cards].map((item) => {
+                        const active = effectiveSelected === item.id;
+                        return (
+                            <Pressable
+                                key={item.id}
+                                accessibilityRole="button"
+                                accessibilityState={{ selected: active }}
+                                onPress={() => setSelectedCardId(item.id)}
+                                style={({ pressed }) => [{
+                                    paddingHorizontal: 9,
+                                    paddingVertical: 4,
+                                    borderRadius: 999,
+                                    borderWidth: 1,
+                                    borderColor: active ? '#538EE8' : theme.colors.divider,
+                                    backgroundColor: active
+                                        ? (theme.dark ? 'rgba(83,142,232,0.18)' : 'rgba(83,142,232,0.10)')
+                                        : theme.colors.surface,
+                                }, pressed && { opacity: 0.72 }]}
+                            >
+                                <Text style={{ fontSize: 11, fontWeight: active ? '600' : '500', color: active ? '#538EE8' : theme.colors.text }}>
+                                    {item.title}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+            )}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' }}>
-                {data?.cards.map((card) => (
+                {visibleCards.map((card) => (
                     <DashboardCard
                         key={card.id}
                         style={{
-                            width: width >= 550 ? (width - 12) / 2 : '100%',
-                            flexGrow: 1,
+                            width: cardWidth,
+                            flexGrow: cols > 1 ? 1 : 0,
                             padding: 14,
                             borderRadius: 16,
                             borderWidth: 1,

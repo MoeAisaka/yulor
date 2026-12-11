@@ -1,6 +1,6 @@
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import * as React from 'react';
-import { View, ActivityIndicator } from 'react-native';
+import { View, ActivityIndicator, TextInput } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -86,6 +86,35 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
     const [managing, setManaging] = React.useState(false);
     const [engineFilter, setEngineFilter] = React.useState<'all' | QuotaProviderEngine>('all');
     const [containerWidth, setContainerWidth] = React.useState(360);
+    const [editingCardKey, setEditingCardKey] = React.useState<string | null>(null);
+    const [editLabel, setEditLabel] = React.useState('');
+    const [editEgress, setEditEgress] = React.useState('');
+    const [editPoolId, setEditPoolId] = React.useState('');
+    const [savingSlot, setSavingSlot] = React.useState(false);
+    const startEditSlot = (cardKey: string, p: AccountQuotaSnapshot['providers'][number]) => {
+        setEditingCardKey(cardKey);
+        setEditLabel(p.accountLabel ?? '');
+        setEditEgress(p.egressLabel ?? '');
+        setEditPoolId(p.poolId ?? '');
+    };
+    const saveEditSlot = async (p: AccountQuotaSnapshot['providers'][number]) => {
+        const targetIds = p.machineIds?.length ? p.machineIds : (p.machineId ? [p.machineId] : []);
+        if (!targetIds.length || savingSlot) return;
+        setSavingSlot(true);
+        try {
+            const { apiSocket } = await import('@/sync/apiSocket');
+            await Promise.allSettled(targetIds.map((id) => apiSocket.machineRPC(id, 'set-quota-slot', {
+                engine: p.engine,
+                label: editLabel.trim(),
+                egress: editEgress.trim(),
+                poolId: editPoolId.trim(),
+            })));
+            setEditingCardKey(null);
+            onRefresh();
+        } finally {
+            setSavingSlot(false);
+        }
+    };
     const effectiveHidden = hiddenProviders ?? storedHidden;
     const toggleProvider = (engine: QuotaProviderEngine) => {
         if (onToggleProvider) {
@@ -344,6 +373,16 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     {p.accountLabel && <Text numberOfLines={1} style={[styles.slotPill, { color: colors.brandInk }]}>{p.accountLabel}</Text>}
                     {p.egressLabel && <Text numberOfLines={1} style={styles.metaPill}>{p.egressLabel}</Text>}
                     {showSlotMeta && machineTag && <Text numberOfLines={1} style={styles.metaPill}>{machineTag}</Text>}
+                    {managing && (p.machineIds?.length || p.machineId) && (
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={currentLang.startsWith('zh') ? '编辑账号池标签' : 'Edit account pool label'}
+                            onPress={() => editingCardKey === cardKey ? setEditingCardKey(null) : startEditSlot(cardKey, p)}
+                            style={({ pressed }) => [{ paddingHorizontal: 5, paddingVertical: 2, borderRadius: 6, backgroundColor: editingCardKey === cardKey ? colors.brandSoft : 'transparent' }, pressed && { opacity: 0.7 }]}
+                        >
+                            <Ionicons name="create-outline" size={13} color={editingCardKey === cardKey ? colors.brandInk : theme.colors.textSecondary} />
+                        </Pressable>
+                    )}
                     {engine === 'codex' && <Text testID="quota-supplemental" style={[styles.supplemental, { color: credits === '—' ? theme.colors.textSecondary : quotaToneColor(p?.usageCredits?.balance === 0 ? 'low' : 'good', theme.dark) }]}
                         accessibilityLabel={`${t('localFeatures.quotaUsageCredits', { value: credits })} · ${p?.usageCredits?.capturedAt ? t('localFeatures.quotaSampled', { date: date(p.usageCredits.capturedAt, now) }) : t('localFeatures.quotaUnknown')}`}>
                         {t('localFeatures.quotaUsageCredits', { value: credits })}
@@ -355,6 +394,48 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         </Text>
                     </View>
                 </View>
+                {editingCardKey === cardKey && (
+                    <View style={{ marginBottom: 10, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)', backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#FFFFFF', gap: 6 }}>
+                        <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                            <TextInput
+                                value={editLabel}
+                                onChangeText={setEditLabel}
+                                placeholder={currentLang.startsWith('zh') ? '账号标签（如 公司 #3）' : 'Account label (e.g. Work #3)'}
+                                placeholderTextColor={theme.colors.textSecondary}
+                                style={{ flex: 1, minWidth: 110, fontSize: 12, color: theme.colors.text, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)' }}
+                            />
+                            <TextInput
+                                value={editEgress}
+                                onChangeText={setEditEgress}
+                                placeholder={currentLang.startsWith('zh') ? '出口标签（如 UK-卡3）' : 'Egress (e.g. UK-SIM3)'}
+                                placeholderTextColor={theme.colors.textSecondary}
+                                style={{ flex: 1, minWidth: 100, fontSize: 12, color: theme.colors.text, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)' }}
+                            />
+                            <TextInput
+                                value={editPoolId}
+                                onChangeText={setEditPoolId}
+                                placeholder={currentLang.startsWith('zh') ? '池 ID（同号填相同）' : 'Pool ID (same to merge)'}
+                                placeholderTextColor={theme.colors.textSecondary}
+                                autoCapitalize="none"
+                                style={{ flex: 1, minWidth: 110, fontSize: 12, color: theme.colors.text, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)' }}
+                            />
+                        </View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
+                            <Pressable onPress={() => setEditingCardKey(null)} style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7 }}>
+                                <Text style={styles.note}>{currentLang.startsWith('zh') ? '取消' : 'Cancel'}</Text>
+                            </Pressable>
+                            <Pressable
+                                disabled={savingSlot}
+                                onPress={() => { void saveEditSlot(p); }}
+                                style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, backgroundColor: colors.brand }}
+                            >
+                                <Text style={[styles.note, { color: '#FFFFFF', fontWeight: '600' }]}>
+                                    {savingSlot ? (currentLang.startsWith('zh') ? '保存中…' : 'Saving…') : (currentLang.startsWith('zh') ? '保存' : 'Save')}
+                                </Text>
+                            </Pressable>
+                        </View>
+                    </View>
+                )}
                 {engine === 'agy' ? <View style={{ gap: 12 }}>
                     {p.status && p.status !== 'ready' && !retainedAgy && <Text testID="quota-agy-status" style={styles.note}>{t(`localFeatures.quotaStatus_${p.status}`)}</Text>}
                     {(p.status === 'ready' || retainedAgy) && p.groups?.map(group => <View key={group.id} testID={`quota-agy-${group.id}`} style={{ gap: 6 }}>

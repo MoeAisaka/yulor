@@ -90,7 +90,7 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
-import { createAccountQuotaHandler, hasAccountQuotaSource, readCliAccountSlots } from './accountQuota';
+import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, readCliAccountSlots } from './accountQuota';
 import { createDeviceMetricsHandler } from './deviceMetrics';
 import { createPoeBalanceReader } from './poeBalance';
 import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
@@ -1544,6 +1544,7 @@ export async function startDaemon(): Promise<void> {
       return task;
     });
     apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler());
+    apiMachine.registerDeviceHandler('set-quota-slot', createSetQuotaSlotHandler(() => notifyCapabilitiesChanged()));
     apiMachine.registerDeviceHandler('device-metrics', createDeviceMetricsHandler());
     apiMachine.registerDeviceHandler('poe-balance', createPoeBalanceReader());
     apiMachine.registerDeviceHandler('probe-migration-source', async (params: unknown) => {

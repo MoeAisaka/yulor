@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.83 — Multi-Account Quota Cards & Dashboard Adaptation + Live Device Health Tab (Agent 1.2.245)",
+  "latestTitle": "Yulor 2.2.84 — Zero-Config Auto-Discovery & Adaptive UX for New Subscriptions, Traffic Pools & Devices (Agent 1.2.246)",
   "entries": [
+    {
+      "title": "Yulor 2.2.84 — Zero-Config Auto-Discovery & Adaptive UX for New Subscriptions, Traffic Pools & Devices (Agent 1.2.246)",
+      "summary": "2026-12-11 · Enabled zero-config auto-discovery and scalable UI adaptation whenever new subscription accounts, traffic/SIM pools, or Yulor host devices are added: new hosts auto-report CLI quotas without manual JSON setup, quota cards support inline pool label/egress/poolId editing, multi-card traffic panels auto-scale to 1/2/3 columns with card filters, and the Devices tab adds a live fleet summary with attached subscription slot badges (Agent `1.2.246`).",
+      "markdown": "- **Zero-Config Subscription Auto-Discovery & Inline Pool Editing (`accountQuota.ts`, `AccountQuotaCards.tsx`, Agent `1.2.246`)**:\n  - Newly bound hosts signed into `Antigravity` or `Codex` now automatically report quotas to Quota Cards and the Usage Dashboard even without a manually created `quota-dashboard.json`.\n  - Added a `set-quota-slot` device RPC and an inline edit form inside Quota Card manage mode so admins can update account labels, egress tags, and pool IDs directly from the UI.\n- **Scalable Multi-Card Traffic Pool Layout (`ExternalQuotaPanel.tsx`)**:\n  - Automatically scales traffic/SIM cards across 1/2/3 columns by container width and adds a compact card filter bar when 2+ cards are present so popovers stay compact.\n- **New-Device Auto-Adaptation & Fleet Summary (`DeviceStatusPanel.tsx`)**:\n  - Added a live fleet summary bar (online count, total active sessions, average CPU, aggregate RAM), platform filter chips (`All` / `Online` / `macOS` / `Linux` / `Windows`), and declared CLI subscription slot badges on each device card."
+    },
     {
       "title": "Yulor 2.2.83 — Multi-Account Quota Cards & Dashboard Adaptation + Live Device Health Tab (Agent 1.2.245)",
       "summary": "2026-12-11 · Upgraded Quota Cards, Avatar Quota Rings, and Quota Efficiency analytics for multi-account subscription pools, and added a new on-demand Devices tab to the Usage Dashboard reporting live CPU, memory, storage, and temperature telemetry across macOS, Linux, and Windows hosts (Agent `1.2.245`).",

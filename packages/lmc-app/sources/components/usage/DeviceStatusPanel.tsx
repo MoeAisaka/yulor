@@ -10,6 +10,7 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import { useDeviceMetrics } from '@/sync/useDeviceMetrics';
 import { useAllSessions } from '@/sync/storage';
+import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { isChineseLanguage } from '@/text';
 
@@ -128,6 +129,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
     const zh = isChineseLanguage();
     const { machines, byMachine, refreshing, refresh } = useDeviceMetrics(enabled);
     const sessions = useAllSessions();
+    const [platformFilter, setPlatformFilter] = React.useState<'all' | 'online' | 'darwin' | 'linux' | 'win32'>('all');
 
     const activeSessionsByMachine = React.useMemo(() => {
         const map = new Map<string, number>();
@@ -148,8 +150,37 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
         [machines],
     );
 
+    const visibleMachines = React.useMemo(() => {
+        if (platformFilter === 'all') return sortedMachines;
+        if (platformFilter === 'online') return sortedMachines.filter((m) => m.active);
+        return sortedMachines.filter((m) => (byMachine[m.id]?.snapshot?.platform ?? m.metadata?.platform) === platformFilter);
+    }, [sortedMachines, platformFilter, byMachine]);
+
     const onlineCount = sortedMachines.filter((m) => m.active).length;
-    const twoCol = width >= 780 && sortedMachines.length > 1;
+    const totalActiveSessions = sortedMachines.reduce((sum, m) => sum + (activeSessionsByMachine.get(m.id) ?? 0), 0);
+    const fleetStats = React.useMemo(() => {
+        let cpuSum = 0;
+        let cpuCount = 0;
+        let memUsed = 0;
+        let memTotal = 0;
+        for (const m of sortedMachines) {
+            const snap = byMachine[m.id]?.snapshot;
+            if (!snap) continue;
+            if (snap.cpu.usagePercent != null) {
+                cpuSum += snap.cpu.usagePercent;
+                cpuCount += 1;
+            }
+            memUsed += snap.memory.usedBytes;
+            memTotal += snap.memory.totalBytes;
+        }
+        return {
+            avgCpu: cpuCount > 0 ? cpuSum / cpuCount : null,
+            memUsed,
+            memTotal,
+        };
+    }, [sortedMachines, byMachine]);
+
+    const twoCol = width >= 780 && visibleMachines.length > 1;
     const cardWidth = twoCol ? '48.8%' : '100%';
 
     return (
@@ -159,8 +190,8 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                     <Text style={styles.title}>{zh ? 'Yulor 设备运行状态' : 'Yulor Device Health'}</Text>
                     <Text style={styles.sub}>
                         {zh
-                            ? `在线 ${onlineCount} / ${sortedMachines.length} 台 · 仅在当前页签按需每 15 秒刷新`
-                            : `${onlineCount} / ${sortedMachines.length} online · Polls every 15s only while this tab is open`}
+                            ? `在线 ${onlineCount} / ${sortedMachines.length} 台 · 总活跃会话 ${totalActiveSessions}${fleetStats.avgCpu != null ? ` · 平均 CPU ${fleetStats.avgCpu.toFixed(0)}%` : ''}${fleetStats.memTotal > 0 ? ` · 总内存 ${formatBytes(fleetStats.memUsed)} / ${formatBytes(fleetStats.memTotal)}` : ''}`
+                            : `${onlineCount} / ${sortedMachines.length} online · ${totalActiveSessions} active sessions${fleetStats.avgCpu != null ? ` · Avg CPU ${fleetStats.avgCpu.toFixed(0)}%` : ''}${fleetStats.memTotal > 0 ? ` · RAM ${formatBytes(fleetStats.memUsed)} / ${formatBytes(fleetStats.memTotal)}` : ''}`}
                     </Text>
                 </View>
                 <Pressable
@@ -177,19 +208,55 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                 </Pressable>
             </View>
 
-            {sortedMachines.length === 0 && (
+            {sortedMachines.length >= 3 && (
+                <View style={styles.metaRow} testID="device-platform-filters">
+                    {([
+                        ['all', zh ? `全部 (${sortedMachines.length})` : `All (${sortedMachines.length})`],
+                        ['online', zh ? `在线 (${onlineCount})` : `Online (${onlineCount})`],
+                        ['darwin', 'macOS'],
+                        ['linux', 'Linux'],
+                        ['win32', 'Windows'],
+                    ] as const).map(([key, label]) => {
+                        const active = platformFilter === key;
+                        return (
+                            <Pressable
+                                key={key}
+                                accessibilityRole="button"
+                                accessibilityState={{ selected: active }}
+                                onPress={() => setPlatformFilter(key)}
+                                style={({ pressed }) => [
+                                    styles.pill,
+                                    {
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        backgroundColor: active ? colors.brandSoft : colors.subtle,
+                                        borderWidth: 1,
+                                        borderColor: active ? colors.brandInk : 'transparent',
+                                    },
+                                    pressed && { opacity: 0.72 },
+                                ]}
+                            >
+                                <Text style={[styles.pillText, active && { color: colors.brandInk }]}>{label}</Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+            )}
+
+            {visibleMachines.length === 0 && (
                 <DashboardCard style={styles.card}>
-                    <Text style={styles.sub}>{zh ? '暂无已接入的 Yulor 设备' : 'No connected Yulor devices yet.'}</Text>
+                    <Text style={styles.sub}>{zh ? '当前筛选下暂无设备' : 'No matching devices.'}</Text>
                 </DashboardCard>
             )}
 
             <View style={styles.grid}>
-                {sortedMachines.map((machine) => {
+                {visibleMachines.map((machine) => {
                     const name = machineDisplayName(machine, machine.id.slice(-6));
                     const entry = byMachine[machine.id];
                     const snap = entry?.snapshot ?? null;
                     const activeSessions = activeSessionsByMachine.get(machine.id) ?? 0;
                     const cliVersion = machine.metadata?.happyCliVersion;
+                    const cliAccountSummary = summarizeMachineCliAccounts(machine.metadata?.cliAccounts);
                     const thermalBadge = thermalStateLabel(snap?.thermalState, zh);
 
                     return (
@@ -244,6 +311,11 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                                 {snap && (
                                     <View style={styles.pill}>
                                         <Text style={styles.pillText}>{zh ? `运行 ${formatUptime(snap.uptimeSec, true)}` : `Up ${formatUptime(snap.uptimeSec, false)}`}</Text>
+                                    </View>
+                                )}
+                                {cliAccountSummary && (
+                                    <View style={[styles.pill, { backgroundColor: colors.brandSoft }]}>
+                                        <Text numberOfLines={1} style={[styles.pillText, { color: colors.brandInk }]}>{cliAccountSummary}</Text>
                                     </View>
                                 )}
                             </View>
