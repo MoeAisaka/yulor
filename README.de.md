@@ -112,6 +112,11 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <br />
 
+<!-- YULOR-V230-MILESTONE-BEGIN -->
+> [!TIP]
+> **Neu in `v2.3.0` (`Agent 1.2.248`)**: **Headless-Cross-Host-Orchestrierung** (Remote-Worker & Git-Worktrees direkt per Server-RPC ohne geoeffneten Browser starten/wecken), **Multi-Account-Kontingent-Auto-Discovery & Live-Geraetestatus-Tab** (CPU/RAM/Speicher/Temperatur fuer macOS, Linux & Windows), **Floating-`Open ▾`-Dateikartenmenue** mit sicherem lokalem Start in der Standard-App, **integrierter schreibgeschuetzter MySQL/PostgreSQL Direct SQL MCP**, **Yulor Companion v1.4.1** Hintergrundsteuerung, Inline-Bearbeitung wartender Nachrichten und `changedSince`-Delta-Sync.
+<!-- YULOR-V230-MILESTONE-END -->
+
 <a id="highlights"></a>
 ## ✨ Highlights
 

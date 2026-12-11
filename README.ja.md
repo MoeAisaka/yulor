@@ -112,6 +112,11 @@
 
 <br />
 
+<!-- YULOR-V230-MILESTONE-BEGIN -->
+> [!TIP]
+> **`v2.3.0` マイルストーン新機能（`Agent 1.2.248`）**：**ヘッドレス・クロスホスト協調**（ブラウザ不要でサーバーRPC経由のリモートワーカー起動/自動復帰およびGit Worktree隔離）、**マルチアカウント枠のゼロ設定自動検出＆デバイス稼働モニター**（macOS/Linux/WindowsのCPU・メモリ・ストレージ・温度）、安全なローカル既定アプリ起動対応の**フローティング `Open ▾` ファイルカード**、**組み込み読み取り専用 MySQL/PostgreSQL Direct SQL MCP**、**Yulor Companion v1.4.1** バックグラウンド制御、キューメッセージのインライン編集、差分セッション同期。
+<!-- YULOR-V230-MILESTONE-END -->
+
 <a id="highlights"></a>
 ## ✨ 主な特長
 

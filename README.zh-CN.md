@@ -112,6 +112,11 @@
 
 <br />
 
+<!-- YULOR-V230-MILESTONE-BEGIN -->
+> [!TIP]
+> **`v2.3.0` 里程碑新特性（`Agent 1.2.248`）**：**无前端直连跨设备编排**（关掉网页照样跨机拉起/自动唤醒执行节点与远程 Git Worktree）、**多账号订阅池零配置自动发现与「设备状态」硬件监控页签**（macOS/Linux/Windows 实时 CPU/内存/存储/温度）、**会话文件卡片「打开 ▾」浮层菜单与安全本机默认软件打开**、**内置只读 MySQL/PostgreSQL 直连 SQL MCP**、**Yulor Companion v1.4.1** 后台无打扰控制、排队消息行内编辑与增量会话同步。
+<!-- YULOR-V230-MILESTONE-END -->
+
 <a id="highlights"></a>
 ## ✨ 核心体验动图速览
 

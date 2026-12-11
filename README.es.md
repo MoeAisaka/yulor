@@ -112,6 +112,11 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <br />
 
+<!-- YULOR-V230-MILESTONE-BEGIN -->
+> [!TIP]
+> **Novedades en `v2.3.0` (`Agent 1.2.248`)**: **Orquestacion multi-host sin navegador** (inicia/reactiva workers remotos y Git worktrees directamente via RPC del servidor), **autodescubrimiento de cuotas multi-cuenta y pestana de Salud de Dispositivos** (CPU/RAM/almacenamiento/temperatura en macOS, Linux y Windows), **menu flotante `Open ▾` en tarjetas de archivo** con apertura segura en la app local predeterminada, **MCP SQL directo de solo lectura para MySQL/PostgreSQL**, **Yulor Companion v1.4.1** en segundo plano, edicion en linea de mensajes en cola y sincronizacion delta `changedSince`.
+<!-- YULOR-V230-MILESTONE-END -->
+
 <a id="highlights"></a>
 ## ✨ Lo más destacado
 

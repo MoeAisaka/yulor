@@ -112,6 +112,11 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <br />
 
+<!-- YULOR-V230-MILESTONE-BEGIN -->
+> [!TIP]
+> **New in `v2.3.0` (`Agent 1.2.248`)**: **Headless Cross-Machine Orchestration** (spawn/wake remote workers & Git worktrees directly via server RPC with zero open browser tabs), **Multi-Account Quota Auto-Discovery & Live Device Health Tab** (CPU/RAM/Storage/Temp across macOS, Linux & Windows), **Floating `Open ▾` File Card Menu** with safe local default-app launch, **Built-in Read-Only MySQL/PostgreSQL Direct SQL MCP**, **Yulor Companion v1.4.1** background-first control, inline queued-message editing, and `changedSince` delta session sync.
+<!-- YULOR-V230-MILESTONE-END -->
+
 <a id="highlights"></a>
 ## ✨ See It in Action
 
