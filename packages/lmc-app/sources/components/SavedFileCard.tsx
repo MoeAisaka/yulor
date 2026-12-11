@@ -48,10 +48,14 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
         window.addEventListener('keydown', onKeyDown);
         window.addEventListener('resize', onViewportChange);
         window.addEventListener('scroll', onViewportChange, true);
+        window.addEventListener('wheel', onViewportChange, { capture: true, passive: true });
+        window.addEventListener('touchmove', onViewportChange, { capture: true, passive: true });
         return () => {
             window.removeEventListener('keydown', onKeyDown);
             window.removeEventListener('resize', onViewportChange);
             window.removeEventListener('scroll', onViewportChange, true);
+            window.removeEventListener('wheel', onViewportChange, true);
+            window.removeEventListener('touchmove', onViewportChange, true);
         };
     }, [menuOpen]);
 

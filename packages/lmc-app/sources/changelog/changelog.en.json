@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.89 — Fix Full-Screen Backdrop Hover Flash on File Card Dropdown Menu",
+  "latestTitle": "Yulor 2.2.90 — Dismiss File Card Dropdown Menu on Mouse Wheel & Touch Scroll",
   "entries": [
+    {
+      "title": "Yulor 2.2.90 — Dismiss File Card Dropdown Menu on Mouse Wheel & Touch Scroll",
+      "summary": "2026-12-11 · Added capture-phase `wheel` and `touchmove` listeners to `SavedFileCard`'s floating `Open ▾` menu so scrolling the mouse wheel or swiping immediately dismisses the popover instead of being blocked by the modal backdrop.",
+      "markdown": "- **Wheel & Touch-Scroll Dismissal for `SavedFileCard` Menu (`SavedFileCard.tsx`)**:\n  - Added passive capture-phase `wheel` and `touchmove` listeners alongside `scroll`, `resize`, and `Escape` so any scroll gesture immediately closes the floating dropdown."
+    },
     {
       "title": "Yulor 2.2.89 — Fix Full-Screen Backdrop Hover Flash on File Card Dropdown Menu",
       "summary": "2026-12-11 · Fixed the full-screen background flash when hovering over `SavedFileCard` `Open ▾` menu items: the dismiss backdrop previously rendered `role=\"button\"` without `data-yulor-interaction=\"none\"`, triggering the global `[role=\"button\"]:hover::after` overlay in `interaction.css` whenever the pointer entered or left the menu.",

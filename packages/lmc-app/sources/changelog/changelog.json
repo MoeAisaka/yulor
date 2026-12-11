@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.89 — 根治文件卡片浮层菜单移入选项时的整屏背景闪动",
+  "latestTitle": "Yulor 2.2.90 — 文件卡片浮层菜单支持滚轮与滑动自动收起",
   "entries": [
+    {
+      "title": "Yulor 2.2.90 — 文件卡片浮层菜单支持滚轮与滑动自动收起",
+      "summary": "2026-12-11 · 为文件卡片「打开 ▾」浮层菜单补充 `wheel` 鼠标滚轮与 `touchmove` 触控滑动捕获监听，展开状态下滚动鼠标或滑动页面时立即收起菜单，避免被全屏遮罩挡住无法继续滚屏。",
+      "markdown": "- **文件卡片浮层菜单滚轮即时收起（`SavedFileCard.tsx`）**：\n  - 在原有 `scroll` / `resize` / `Esc` 监听基础上新增捕获阶段 `wheel` 与 `touchmove` 监听，滚动鼠标滚轮或触屏滑动时立刻关闭浮层菜单。"
+    },
     {
       "title": "Yulor 2.2.89 — 根治文件卡片浮层菜单移入选项时的整屏背景闪动",
       "summary": "2026-12-11 · 根治文件卡片「打开 ▾」浮层菜单鼠标移入选项时整屏背景闪动的问题：关闭遮罩因携带 `role=\"button\"` 且未声明 `interaction=\"none\"` 被全局 `interaction.css` 的 `:hover::after` 命中，现改为显式 `interaction=\"none\"` 并移除遮罩 `role=\"button\"`，菜单项悬停统一走 CSS 平滑过渡。",
