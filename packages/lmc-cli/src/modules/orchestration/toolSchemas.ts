@@ -17,7 +17,7 @@ export const spawnWorkerSchema = {
     model: z.string().trim().min(1).describe('Explicit execution model ID from the target machine\'s modelCatalogs (via list_machines / get_quota_status); no inherited/default model. DIRECT is the default route.'),
     effort: z.string().trim().min(1).describe('Explicit reasoning effort supported by the chosen model (from modelCatalogs / effortsByModel).'),
     permission_mode: z.string().optional().describe('Permission mode for the worker, e.g. bypassPermissions (Claude) or yolo (Codex). Default: the engine\'s own default, which will stop to ask.'),
-    machine: z.string().optional().describe('Machine id or machine name (as list_sessions shows it). Omit for this machine. Another machine\'s worker is started by an app on the account; expect a short delay and a message when it is up.'),
+    machine: z.string().optional().describe('Machine id or machine name (as list_machines / list_sessions shows it). Omit for this machine. Cross-machine workers are launched directly via the Yulor server onto the target machine daemon (works headless without any open web/app client, including worktree isolation and archived-worker wake).'),
     isolation: z.enum(['shared', 'worktree']).optional().describe('Directory isolation mode: "shared" (default, reuses directory) or "worktree" (creates an isolated Git worktree branch automatically so parallel workers never collide on uncommitted files).'),
     worktree_branch: z.string().max(120).optional().describe('Optional Git branch name when isolation="worktree" (defaults to "lmc/wt/<slug>").'),
     force: z.boolean().optional().describe('Start another worker even though one with this duty already exists. Normally unnecessary: workers are a standing team, reused task after task.'),

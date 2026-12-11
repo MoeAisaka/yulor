@@ -376,6 +376,7 @@ export type OrchestrationBinding = {
   title?: string,
   directory?: string,
   machine?: string,
+  machineName?: string,
   agent?: 'claude' | 'codex' | 'agy',
   model?: string,
   effort?: string,

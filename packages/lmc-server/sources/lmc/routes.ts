@@ -14,15 +14,20 @@ import { registerAccountRoutes } from './access/routes';
 import { accountsService } from './access/accounts';
 import { registerResourceRoutes } from './access/resourceRoutes';
 import { registerCommandRoutes } from './access/commandRoutes';
-import { registerDeviceRunRoutes } from './access/deviceRuns';
+import { createAndDispatchSharedWorkerRun, registerDeviceRunRoutes, resumeSharedWorkerRun } from './access/deviceRuns';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged } from './access/sessionNotifications';
 import { registerMarketplaceRoutes } from './marketplace/routes';
-import { AccessError } from './access/policy';
-import { sharedMachineTarget } from './access/execution';
+import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
+import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
 import { registerHostNetworkRoutes } from './hostNetworkRoutes';
 import { registerBotTriggerRoutes } from './botTriggerRoutes';
+import {
+    pickTargetMachineFromMatches,
+    registerOrchestrationSpawnRoutes,
+    type ResolvedTargetMachine,
+} from './orchestrationSpawnRoutes';
 import type { Prisma } from '@/generated/client';
 
 const digest = (s:string)=>createHash('sha256').update(s).digest('hex');
@@ -293,6 +298,221 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 // Best-effort audit record
             }
         },
+    });
+    registerOrchestrationSpawnRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, enabled: true } });
+            return acct ? { id: acct.id, enabled: acct.enabled } : null;
+        },
+        loadHubSession: async (actorId: string, hubSessionId: string) => {
+            const session = await db.session.findFirst({
+                where: { id: hubSessionId, accountId: actorId },
+                select: { id: true, metadata: true, dataEncryptionKey: true },
+            });
+            if (!session) return null;
+            if (!session.dataEncryptionKey) {
+                return { id: session.id, role: 'none' };
+            }
+            const meta = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: actorId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => decryptResourceJson(key, session.metadata),
+                ),
+            ) as Record<string, unknown> | null;
+            const orch = meta?.orchestration as { role?: unknown } | undefined;
+            const role = orch?.role === 'worker' ? 'worker' : orch?.role === 'hub' ? 'hub' : 'none';
+            const sharedLaunch = meta?.sharedLaunch as { project?: unknown } | undefined;
+            const sharedProject = typeof sharedLaunch?.project === 'string' && sharedLaunch.project.trim()
+                ? sharedLaunch.project.trim()
+                : undefined;
+            return { id: session.id, role, ...(sharedProject ? { sharedProject } : {}) };
+        },
+        resolveTargetMachine: async (actorId, actorKind, wantedMachine, agent) => {
+            const wanted = wantedMachine.trim();
+            const wantedLower = wanted.toLowerCase();
+            const decryptMachineLabel = async (ownerId: string, keyBytes: Uint8Array | null, rawMeta: string) => {
+                if (!keyBytes) return { displayName: '', host: '' };
+                try {
+                    const meta = await db.$transaction((tx) =>
+                        lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: ownerId, ownerKey: keyBytes, keyMode: 'sealed' },
+                            (key) => decryptResourceJson(key, rawMeta),
+                        ),
+                    ) as Record<string, unknown> | null;
+                    return {
+                        displayName: typeof meta?.displayName === 'string' ? meta.displayName.trim() : '',
+                        host: typeof meta?.host === 'string' ? meta.host.trim() : '',
+                    };
+                } catch {
+                    return { displayName: '', host: '' };
+                }
+            };
+            const pickFromMatches = (matches: ResolvedTargetMachine[], rpcMethod: string): Promise<ResolvedTargetMachine | null> =>
+                pickTargetMachineFromMatches(wanted, matches, (m) => hasOnlineMachineRpc(m.ownerId, m.machineId, rpcMethod));
+
+            // 1. Owner's own machines (never accessible to confined member session tokens)
+            if (actorKind !== 'session') {
+                const ownMachines = await db.machine.findMany({
+                    where: { accountId: actorId, active: true },
+                    select: { id: true, accountId: true, metadata: true, dataEncryptionKey: true },
+                });
+                const exact = ownMachines.find((m) => m.id === wanted);
+                if (exact) {
+                    const label = await decryptMachineLabel(exact.accountId, exact.dataEncryptionKey, exact.metadata);
+                    return {
+                        kind: 'owner',
+                        machineId: exact.id,
+                        machineName: label.displayName || label.host || exact.id,
+                        ownerId: exact.accountId,
+                        hasEncryptionKey: Boolean(exact.dataEncryptionKey),
+                    };
+                }
+                const namedMatches: ResolvedTargetMachine[] = [];
+                for (const m of ownMachines) {
+                    const label = await decryptMachineLabel(m.accountId, m.dataEncryptionKey, m.metadata);
+                    if (
+                        (label.displayName && label.displayName.toLowerCase() === wantedLower)
+                        || (label.host && label.host.toLowerCase() === wantedLower)
+                    ) {
+                        namedMatches.push({
+                            kind: 'owner',
+                            machineId: m.id,
+                            machineName: label.displayName || label.host || m.id,
+                            ownerId: m.accountId,
+                            hasEncryptionKey: Boolean(m.dataEncryptionKey),
+                        });
+                    }
+                }
+                const resolvedOwn = await pickFromMatches(namedMatches, 'spawn-happy-session');
+                if (resolvedOwn) return resolvedOwn;
+            }
+
+            // 2. Shared machines where actor has live execution permission
+            if (multiAccountEnabled()) {
+                const grants = await db.lmcResourceGrant.findMany({
+                    where: { accountId: actorId, policy: { kind: 'machine' } },
+                    include: { policy: true },
+                });
+                const candidateIds = Array.from(new Set(
+                    grants
+                        .filter((g) => {
+                            const actions = Array.isArray(g.actions) ? g.actions.filter((a): a is string => typeof a === 'string') : [];
+                            return canExecuteMachine(actions) && canExecuteMachineEngine(actions, agent);
+                        })
+                        .map((g) => g.policy.resourceId),
+                ));
+                if (candidateIds.length > 0) {
+                    const sharedMachines = await db.machine.findMany({
+                        where: { id: { in: candidateIds }, active: true },
+                        select: { id: true, accountId: true, metadata: true, dataEncryptionKey: true },
+                    });
+                    const exact = sharedMachines.find((m) => m.id === wanted);
+                    if (exact) {
+                        const label = await decryptMachineLabel(exact.accountId, exact.dataEncryptionKey, exact.metadata);
+                        return {
+                            kind: 'shared',
+                            machineId: exact.id,
+                            machineName: label.displayName || label.host || exact.id,
+                            ownerId: exact.accountId,
+                            hasEncryptionKey: Boolean(exact.dataEncryptionKey),
+                        };
+                    }
+                    const namedMatches: ResolvedTargetMachine[] = [];
+                    for (const m of sharedMachines) {
+                        const label = await decryptMachineLabel(m.accountId, m.dataEncryptionKey, m.metadata);
+                        if (
+                            (label.displayName && label.displayName.toLowerCase() === wantedLower)
+                            || (label.host && label.host.toLowerCase() === wantedLower)
+                        ) {
+                            namedMatches.push({
+                                kind: 'shared',
+                                machineId: m.id,
+                                machineName: label.displayName || label.host || m.id,
+                                ownerId: m.accountId,
+                                hasEncryptionKey: Boolean(m.dataEncryptionKey),
+                            });
+                        }
+                    }
+                    const resolvedShared = await pickFromMatches(namedMatches, 'shared-runtime');
+                    if (resolvedShared) return resolvedShared;
+                }
+            }
+            return null;
+        },
+        checkResumeSession: async (actorId: string, resumeSessionId: string) => {
+            const session = await db.session.findFirst({
+                where: { id: resumeSessionId, accountId: actorId },
+                select: { id: true, metadata: true, dataEncryptionKey: true },
+            });
+            if (!session) return { exists: false };
+            if (!session.dataEncryptionKey) return { exists: true };
+            try {
+                const meta = await db.$transaction((tx) =>
+                    lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: actorId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, session.metadata),
+                    ),
+                ) as Record<string, unknown> | null;
+                const orch = meta?.orchestration as { role?: unknown; hub?: { sessionId?: unknown } } | undefined;
+                const workerHubSessionId = orch?.role === 'worker' && typeof orch?.hub?.sessionId === 'string'
+                    ? orch.hub.sessionId
+                    : undefined;
+                return {
+                    exists: true,
+                    machineId: typeof meta?.machineId === 'string' ? meta.machineId : undefined,
+                    isSharedDevice: meta?.sharedDevice === true,
+                    ...(workerHubSessionId ? { workerHubSessionId } : {}),
+                };
+            } catch {
+                return { exists: true };
+            }
+        },
+        callOwnerMachineRpc: async (ownerId, machineId, method, payload, timeoutMs) => {
+            const machine = await db.machine.findUnique({
+                where: { id: machineId },
+                select: { id: true, accountId: true, dataEncryptionKey: true },
+            });
+            if (!machine || machine.accountId !== ownerId) {
+                throw new AccessError(404, 'machine_not_found', '目标设备不存在或归属不匹配');
+            }
+            if (!machine.dataEncryptionKey) {
+                throw new AccessError(409, 'account_key_unavailable', '目标设备密钥版本不支持服务端直连拉起');
+            }
+            const target = await ownerMachineRpcTarget(ownerId, machineId, method);
+            const params = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: ownerId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, payload),
+                ),
+            );
+            let raw: unknown;
+            try {
+                raw = await target.timeout(timeoutMs).emitWithAck('rpc-request', {
+                    method: `${machineId}:${method}`,
+                    params,
+                });
+            } catch {
+                throw new AccessError(504, 'rpc_timeout', '目标设备响应超时，请确认设备在线后重试');
+            }
+            if (typeof raw !== 'string') {
+                throw new AccessError(502, 'rpc_invalid_response', '目标设备返回了无效的 RPC 响应');
+            }
+            return (await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: ownerId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => decryptResourceJson(key, raw),
+                ),
+            )) as Record<string, unknown> | null;
+        },
+        createSharedWorker: (input) => createAndDispatchSharedWorkerRun(input),
+        resumeSharedWorker: (input) => resumeSharedWorkerRun(input),
     });
     if (!origin.startsWith('https:') && !['127.0.0.1','localhost','[::1]'].includes(new URL(origin).hostname)) throw new Error('Public LMC origin requires HTTPS');
     registerLmcIdentityRoute(app, {publicOrigin: origin, verifyToken: token => lmcAuth.verifyToken(token),

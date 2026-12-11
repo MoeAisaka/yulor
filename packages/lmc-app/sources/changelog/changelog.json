@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.85 — 会话文件卡片「打开 ▾」复合菜单与拉回本机默认软件快捷打开（Agent 1.2.247）",
+  "latestTitle": "Yulor 2.2.86 — 中枢无前端直连跨设备拉起与自动唤醒执行节点（Agent 1.2.248）",
   "entries": [
+    {
+      "title": "Yulor 2.2.86 — 中枢无前端直连跨设备拉起与自动唤醒执行节点（Agent 1.2.248）",
+      "summary": "2026-12-11 · 升级跨设备中枢编排机制：新增服务端直推目标宿主机守护进程接口 `POST /v1/lmc/orchestration/spawn-worker`，中枢跨机创建、复用或自动唤醒已归档执行节点不再依赖任何打开的网页/App 前端中继，7×24 无人值守定时巡检亦可直接跨机拉起节点；同步补齐跨机 `worktree` 分支隔离、远程 `resume` 的 `effort` 透传、中枢绑定归属校验与超时防双活去重（Agent `1.2.248`）。",
+      "markdown": "- **服务端直连跨设备创建与唤醒（`orchestrationSpawnRoutes.ts` + `deviceRuns.ts` + `execution.ts`）**：\n  - 新增 `POST /v1/lmc/orchestration/spawn-worker`，通过服务端托管加密 RPC 直接呼叫目标宿主机在线守护进程（`spawn-happy-session` / `resume-happy-session`），多成员共享宿主机继续严格沿用 `LmcDeviceRun` 权限边界与中枢归属校验；\n  - 统一 95 秒总截止时间与 `requestId` 幂等去重，远程唤醒超时或断联时绝不静默回退新建，杜绝双活节点；原有前端中继 `orchestrationSpawnRelay.ts` 保留作为旧版服务端/遗留密钥账号的平滑兜底。\n- **跨机 Worktree 隔离、Effort 透传与设备名匹配增强（`apiMachine.ts` + `tools.ts` + `startHappyServer.ts`，Agent `1.2.248`）**：\n  - `spawn_worker` 与 `assign_task` 自动唤醒优先直连服务端并记录 `machineName`，跨机调用 `isolation: \"worktree\"` 可直接在目标宿主机创建受管 Git worktree 并在启动失败时自动清理；\n  - 远端 `resume-happy-session` 补齐 `effort` 参数透传，且远端目录不存在时显式返回 `directory_unavailable` 避免静默建错目录。"
+    },
     {
       "title": "Yulor 2.2.85 — 会话文件卡片「打开 ▾」复合菜单与拉回本机默认软件快捷打开（Agent 1.2.247）",
       "summary": "2026-12-11 · 升级聊天内已发布文件卡片（`SavedFileCard`）为「打开 ▾」复合按钮，支持一键应用内预览、浏览器新标签页全屏打开（HTML / PDF / 图片）、拉回本机 `~/Downloads/Yulor/` 并用系统默认软件打开、在文件夹中显示、下载与复制链接；同步在 Agent 与 Yulor 增强组件新增带可执行文件拦截的安全本地打开接口（Agent `1.2.247`）。",

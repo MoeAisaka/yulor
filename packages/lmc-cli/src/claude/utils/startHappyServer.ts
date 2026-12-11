@@ -527,6 +527,101 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         return process.env.LMC_SHARED_WORKSPACE_ROOT?.trim() || host?.cwd || undefined;
     })();
 
+    const sessionAuthToken = typeof (client as Partial<ApiSessionClient>).getAuthToken === 'function' ? client.getAuthToken() : '';
+
+    const spawnRemoteWorker: NonNullable<OrchestrationPort['spawnRemote']> = async (options) => {
+        if (isLegacyOverrideMember) {
+            return { success: false, error: 'Legacy policy-override sessions cannot spawn remote workers.' };
+        }
+        if (!sessionAuthToken) {
+            return { success: false, fallbackToAppRelay: true, error: 'Missing session authentication token.' };
+        }
+        const safePermissionMode = isSharedRuntime
+            ? (options.permissionMode && isCanonicalSharedPermissionMode(options.permissionMode) ? options.permissionMode : undefined)
+            : options.permissionMode;
+        try {
+            const res = await axios.post<{
+                type?: string;
+                sessionId?: string;
+                machineId?: string;
+                machineName?: string;
+                resumed?: boolean;
+                directory?: string;
+                worktreeBranch?: string;
+                worktreeHeadSha?: string;
+                worktreeSetupSummary?: string;
+            }>(
+                `${configuration.serverUrl.replace(/\/$/, '')}/v1/lmc/orchestration/spawn-worker`,
+                {
+                    hubSessionId: options.hubSessionId,
+                    machine: options.machine,
+                    directory: options.directory,
+                    agent: options.agent,
+                    model: options.model,
+                    effort: options.effort,
+                    ...(safePermissionMode ? { permissionMode: safePermissionMode } : {}),
+                    title: options.title,
+                    ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
+                    ...(options.resumeOnly ? { resumeOnly: true } : {}),
+                    ...(options.isolation ? { isolation: options.isolation } : {}),
+                    ...(options.worktreeBranch ? { worktreeBranch: options.worktreeBranch } : {}),
+                    ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
+                    requestId: `orch-${randomUUID()}`,
+                },
+                {
+                    headers: { Authorization: `Bearer ${sessionAuthToken}`, 'Content-Type': 'application/json' },
+                    timeout: 115_000,
+                },
+            );
+            const sid = res.data?.sessionId;
+            if (!sid) {
+                return { success: false, error: 'Server returned no worker sessionId.' };
+            }
+            return {
+                success: true,
+                sessionId: sid,
+                machineId: res.data?.machineId,
+                machineName: res.data?.machineName,
+                resumed: res.data?.resumed,
+                directory: res.data?.directory,
+                worktreeBranch: res.data?.worktreeBranch,
+                worktreeHeadSha: res.data?.worktreeHeadSha,
+                worktreeSetupSummary: res.data?.worktreeSetupSummary,
+            };
+        } catch (error) {
+            if (axios.isAxiosError(error)) {
+                const status = error.response?.status;
+                const data = error.response?.data as Record<string, any> | undefined;
+                const code = typeof data?.code === 'string' ? data.code : undefined;
+                if (
+                    (status === 404 && !code)
+                    || (status === 403 && !code && isSharedRuntime)
+                    || (status === 409 && code === 'account_key_unavailable')
+                ) {
+                    const msg = typeof data?.error === 'string' ? data.error : error.message;
+                    return { success: false, fallbackToAppRelay: true, code, error: msg };
+                }
+                if (
+                    code === 'concurrency_limit'
+                    && data?.concurrency
+                    && typeof data.concurrency.scope === 'string'
+                    && typeof data.concurrency.current === 'number'
+                    && typeof data.concurrency.limit === 'number'
+                ) {
+                    const scope = data.concurrency.scope as 'account' | 'owner' | 'machine';
+                    return {
+                        success: false,
+                        code: 'concurrency_limit',
+                        error: formatConcurrencyLimitError(scope, data.concurrency.current, data.concurrency.limit),
+                    };
+                }
+                const msg = data?.error || error.message;
+                return { success: false, code, error: typeof msg === 'string' ? msg : String(msg) };
+            }
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+    };
+
     const orchestration: OrchestrationPort | null = mail && host ? {
         selfId: client.sessionId,
         metadata: () => client.getMetadata(),
@@ -543,6 +638,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         ...(!isSharedRuntime && !isLegacyOverrideMember
             ? { resumeLocal: (options: Parameters<typeof resumeDaemonSessionWith>[0]) => resumeDaemonSessionWith(options) }
             : {}),
+        ...(!isLegacyOverrideMember ? { spawnRemote: spawnRemoteWorker } : {}),
         ...(host.onReportDone ? { onReportDone: host.onReportDone } : {}),
         sendMail: (sessionId, text) => mail.send(sessionId, text, 1),
         transcript: (opts) => client.readTranscript(opts),
@@ -551,7 +647,6 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         consumeQueuedReport: host.consumeQueuedReport,
         meter: host.meter,
     } : null;
-    const sessionAuthToken = typeof (client as Partial<ApiSessionClient>).getAuthToken === 'function' ? client.getAuthToken() : '';
     const deliverSelfRoutine = typeof (client as Partial<ApiSessionClient>).sendUserTextMessage === 'function'
         ? (prompt: string, title: string) => {
             client.sendUserTextMessage(prompt, { displayText: `[Scheduled Routine · ${title}]` });

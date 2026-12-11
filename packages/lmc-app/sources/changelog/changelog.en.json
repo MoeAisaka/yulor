@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.85 — Quick Open Split-Menu on Session File Cards & Safe Local Default-App Launch (Agent 1.2.247)",
+  "latestTitle": "Yulor 2.2.86 — Headless Cross-Machine Worker Launch & Auto-Wake via Direct Server RPC (Agent 1.2.248)",
   "entries": [
+    {
+      "title": "Yulor 2.2.86 — Headless Cross-Machine Worker Launch & Auto-Wake via Direct Server RPC (Agent 1.2.248)",
+      "summary": "2026-12-11 · Upgraded cross-machine Hub orchestration with direct server-to-daemon launch (`POST /v1/lmc/orchestration/spawn-worker`), allowing Hubs and unattended 24/7 scheduled routines to spawn, reuse, and auto-wake workers on remote hosts without any open Web/App client; also added remote `worktree` isolation with failure cleanup, `effort` forwarding on remote resume, hub-ownership verification, and timeout-safe deduplication (Agent `1.2.248`).",
+      "markdown": "- **Direct Headless Cross-Machine Launch & Wake (`orchestrationSpawnRoutes.ts`, `deviceRuns.ts`, `execution.ts`)**:\n  - Added `POST /v1/lmc/orchestration/spawn-worker` to dispatch encrypted `spawn-happy-session` and `resume-happy-session` RPCs directly to the target host daemon (while preserving strict `LmcDeviceRun` ACL and hub-binding checks for shared-device members).\n  - Enforced a bounded 95s server deadline, `requestId` idempotency cache, and no-fallback-on-timeout safeguards to prevent duplicate workers; kept `orchestrationSpawnRelay.ts` purely as a backwards-compatible fallback for older servers or legacy accounts.\n- **Remote Worktree Isolation, Effort Forwarding & Machine-Name Matching (`apiMachine.ts`, `tools.ts`, `startHappyServer.ts`, Agent `1.2.248`)**:\n  - `spawn_worker` and `assign_task` auto-wake now call the server directly, record `machineName` on bindings for reliable reuse, create managed Git worktrees natively on remote hosts with failure cleanup, forward `effort` on remote resume, and return `directory_unavailable` instead of silently creating mistyped remote paths."
+    },
     {
       "title": "Yulor 2.2.85 — Quick Open Split-Menu on Session File Cards & Safe Local Default-App Launch (Agent 1.2.247)",
       "summary": "2026-12-11 · Upgraded chat `SavedFileCard` with an `Open ▾` split button offering in-app preview, full browser-tab open (HTML/PDF/images/SVG), pull-and-open with the local OS default app (`~/Downloads/Yulor/`), reveal in folder, download, and copy link; added safe executable-blocking local open handlers to both Agent and Yulor Companion (Agent `1.2.247`).",

@@ -234,6 +234,7 @@ export const MetadataSchema = z.object({
                 title: z.string().optional(),
                 directory: z.string().optional(),
                 machine: z.string().optional(),
+                machineName: z.string().optional(),
                 agent: z.enum(['claude', 'codex', 'agy']).optional(),
                 model: z.string().optional(),
                 effort: z.string().optional(),

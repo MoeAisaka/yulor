@@ -34,6 +34,9 @@ describe('scoped runtime socket boundary', () => {
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/runs', { hubSessionId: 'session-one' })).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/runs', { hubSessionId: 'session-other' })).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-two/runs', { hubSessionId: 'session-one' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/orchestration/spawn-worker', { hubSessionId: 'session-one', machine: 'machine-two' })).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/orchestration/spawn-worker', { hubSessionId: 'session-other', machine: 'machine-two' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/orchestration/spawn-worker', { machine: 'machine-two' })).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/machines/roles')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/ssh/profile')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/machines/machine-one/role')).toBe(false);

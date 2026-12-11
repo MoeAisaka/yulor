@@ -44,7 +44,10 @@ import {
     forkAgySession,
 } from '@/agy/agySessionFork';
 import { existsSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
+import { formatWorktreeSetupSummary } from '@/modules/workspace/worktreeSetup';
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 import {
     runAgyConversationsMaintenance,
@@ -143,7 +146,7 @@ type MachineRpcHandlers = {
     isSessionRunning?: (sessionId: string) => Promise<boolean> | boolean;
     getTotalLiveSessions?: () => Promise<number> | number;
     spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
-    resumeSession?: (sessionId: string, options?: { model?: string; permissionMode?: string; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits }) => Promise<SpawnSessionResult>;
+    resumeSession?: (sessionId: string, options?: { model?: string; effort?: string; permissionMode?: string; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits }) => Promise<SpawnSessionResult>;
     stopSession: (sessionId: string) => boolean;
     requestShutdown: () => void;
 }
@@ -175,7 +178,7 @@ export class ApiMachineClient {
     private lastKnownCLIAvailability: CLIAvailability | null = null;
     private lastKnownResumeSupport: ResumeSupport | null = null;
     private rpcHandlerManager: RpcHandlerManager;
-    private resumeSessionHandler: ((sessionId: string, options?: { model?: string; permissionMode?: string; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits }) => Promise<SpawnSessionResult>) | null = null;
+    private resumeSessionHandler: ((sessionId: string, options?: { model?: string; effort?: string; permissionMode?: string; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits }) => Promise<SpawnSessionResult>) | null = null;
     private reconnectInterval: NodeJS.Timeout | null = null;
     private reconnectTimeout: NodeJS.Timeout | null = null;
     private closed = false;
@@ -228,27 +231,110 @@ export class ApiMachineClient {
         // must not fail against a daemon that has not, and vice versa. Drop the
         // old registration only once every device runs a version that has this.
         const spawnSessionHandler = async (params: any) => {
-            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, permissionMode, modelMode, effortLevel, fastMode, codexServiceTier, codexContextLimits, environmentVariables, token, resumeClaudeSessionId, resumeCodexThreadId, resumeAgyConversationId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId, title } = params || {};
+            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, permissionMode, modelMode, effortLevel, fastMode, codexServiceTier, codexContextLimits, environmentVariables, token, resumeClaudeSessionId, resumeCodexThreadId, resumeAgyConversationId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId, title, isolation, worktreeBranch, worktreeName } = params || {};
             logger.debug('[API MACHINE] Spawning session', spawnLogSummary(params ?? {}));
 
             if (!directory) {
                 throw new Error('Directory is required');
             }
+            if (isolation !== undefined && isolation !== 'shared' && isolation !== 'worktree') {
+                throw new Error(`Invalid isolation mode: ${String(isolation)}`);
+            }
+            const normalizedWorktreeBranch = typeof worktreeBranch === 'string' && worktreeBranch.trim()
+                ? worktreeBranch.trim()
+                : undefined;
+            if (
+                normalizedWorktreeBranch
+                && (
+                    !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(normalizedWorktreeBranch)
+                    || normalizedWorktreeBranch.includes('..')
+                    || normalizedWorktreeBranch.includes('//')
+                    || normalizedWorktreeBranch.endsWith('/')
+                    || normalizedWorktreeBranch.endsWith('.lock')
+                    || normalizedWorktreeBranch.includes('@{')
+                )
+            ) {
+                throw new Error(`Invalid worktree branch name: ${normalizedWorktreeBranch}`);
+            }
 
             suppliedCredentialEngine({ agent, token, environmentVariables });
             if (agent === 'codex') { validateCodexServiceTier(codexServiceTier); validateCodexContextLimits(codexContextLimits); }
-            const result = await spawnSession({ directory, sessionId, machineId, approvedNewDirectoryCreation, agent, permissionMode, modelMode, effortLevel, fastMode: typeof fastMode === 'boolean' ? fastMode : undefined, codexServiceTier, codexContextLimits, environmentVariables, token, resumeClaudeSessionId, resumeCodexThreadId, resumeAgyConversationId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId: typeof hubSessionId === 'string' ? hubSessionId : undefined, title: typeof title === 'string' ? title : undefined });
+
+            let targetDirectory = directory;
+            let createdWorktree: { worktreePath: string; branch: string; branchCreated: boolean; headSha: string; setupSummary: string } | null = null;
+            const cleanupWorktree = async () => {
+                if (!createdWorktree) return;
+                const wt = createdWorktree;
+                createdWorktree = null;
+                await new Promise<void>((res) => {
+                    execFile('git', ['worktree', 'remove', '--force', wt.worktreePath], { cwd: directory, timeout: 30_000 }, (err, _stdout, stderr) => {
+                        if (err) {
+                            logger.warn(`[API MACHINE] Failed to remove remote worktree ${wt.worktreePath}: ${stderr?.trim() || err.message}`);
+                        }
+                        res();
+                    });
+                });
+                if (wt.branchCreated) {
+                    await new Promise<void>((res) => {
+                        execFile('git', ['branch', '-D', wt.branch], { cwd: directory, timeout: 15_000 }, (err, _stdout, stderr) => {
+                            if (err) {
+                                logger.warn(`[API MACHINE] Failed to delete remote worktree branch ${wt.branch}: ${stderr?.trim() || err.message}`);
+                            }
+                            res();
+                        });
+                    });
+                }
+            };
+
+            if (isolation === 'worktree') {
+                const wt = await createManagedWorktree({
+                    repoDir: directory,
+                    name: (typeof worktreeName === 'string' && worktreeName.trim())
+                        || (typeof title === 'string' && title.trim())
+                        || 'worker',
+                    branch: normalizedWorktreeBranch,
+                });
+                targetDirectory = wt.worktreePath;
+                createdWorktree = {
+                    worktreePath: wt.worktreePath,
+                    branch: wt.branch,
+                    branchCreated: wt.branchCreated,
+                    headSha: wt.headSha,
+                    setupSummary: formatWorktreeSetupSummary(wt.setup),
+                };
+            }
+
+            let result: SpawnSessionResult;
+            try {
+                result = await spawnSession({ directory: targetDirectory, sessionId, machineId, approvedNewDirectoryCreation, agent, permissionMode, modelMode, effortLevel, fastMode: typeof fastMode === 'boolean' ? fastMode : undefined, codexServiceTier, codexContextLimits, environmentVariables, token, resumeClaudeSessionId, resumeCodexThreadId, resumeAgyConversationId, parentSessionId, forkedFromMessageId, isSideChat, hubSessionId: typeof hubSessionId === 'string' ? hubSessionId : undefined, title: typeof title === 'string' ? title : undefined });
+            } catch (error) {
+                await cleanupWorktree();
+                throw error;
+            }
 
             switch (result.type) {
                 case 'success':
                     logger.debug(`[API MACHINE] Spawned session ${result.sessionId}`);
-                    return { type: 'success', sessionId: result.sessionId };
+                    return {
+                        type: 'success',
+                        sessionId: result.sessionId,
+                        ...(createdWorktree
+                            ? {
+                                directory: targetDirectory,
+                                worktreeBranch: createdWorktree.branch,
+                                worktreeHeadSha: createdWorktree.headSha,
+                                ...(createdWorktree.setupSummary ? { worktreeSetupSummary: createdWorktree.setupSummary } : {}),
+                            }
+                            : {}),
+                    };
 
                 case 'requestToApproveDirectoryCreation':
+                    await cleanupWorktree();
                     logger.debug(`[API MACHINE] Requesting directory creation approval for: ${result.directory}`);
                     return { type: 'requestToApproveDirectoryCreation', directory: result.directory };
 
                 case 'error':
+                    await cleanupWorktree();
                     throw new Error(result.errorMessage);
             }
         };
@@ -481,7 +567,7 @@ export class ApiMachineClient {
         if (this.resumeSessionHandler) {
             if (!this.rpcHandlerManager.hasHandler(method)) {
                 this.rpcHandlerManager.registerHandler(method, async (params: any) => {
-                    const { sessionId, model, permissionMode, codexServiceTier, codexContextLimits } = params || {};
+                    const { sessionId, model, effort, permissionMode, codexServiceTier, codexContextLimits } = params || {};
 
                     if (!sessionId || typeof sessionId !== 'string') {
                         throw new Error('Session ID is required');
@@ -492,9 +578,10 @@ export class ApiMachineClient {
                         throw new Error('Resume session handler not available');
                     }
 
+                    const normalizedEffort = typeof effort === 'string' && effort.trim() ? effort.trim() : undefined;
                     validateCodexServiceTier(codexServiceTier);
                     if (codexContextLimits !== undefined) validateCodexContextLimits(codexContextLimits);
-                    const result = await handler(sessionId, { model, permissionMode, codexServiceTier, codexContextLimits });
+                    const result = await handler(sessionId, { model, effort: normalizedEffort, permissionMode, codexServiceTier, codexContextLimits });
                     switch (result.type) {
                         case 'success':
                             return { type: 'success', sessionId: result.sessionId };

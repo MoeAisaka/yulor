@@ -11,6 +11,39 @@ export async function sharedMachineTarget(ownerId: string, machineId: string) {
     if (targets.length !== 1) throw new AccessError(409, 'agent_upgrade_required', '设备未连接或需升级 Agent 才能多人共用');
     return targets[0];
 }
+export async function ownerMachineRpcTarget(ownerId: string, machineId: string, method: string) {
+    if (!io) throw new AccessError(503, 'machine_offline', '设备连接服务尚未就绪');
+    const sockets = await io.in(`rpc:${ownerId}:${machineId}:${method}`).timeout(3000).fetchSockets();
+    const targets = sockets.filter(
+        socket =>
+            socket.data.userId === ownerId
+            && socket.data.machineId === machineId
+            && socket.data.clientType === 'machine-scoped'
+            && socket.data.authKind === 'device',
+    );
+    if (targets.length === 0) {
+        throw new AccessError(503, 'machine_offline', '目标设备当前离线或 Agent 未连接');
+    }
+    if (targets.length > 1) {
+        throw new AccessError(409, 'duplicate_daemon', '目标设备存在重复在线的 Agent 连接，请先排查重复守护进程');
+    }
+    return targets[0];
+}
+export async function hasOnlineMachineRpc(ownerId: string, machineId: string, method = 'spawn-happy-session'): Promise<boolean> {
+    if (!io) return false;
+    try {
+        const sockets = await io.in(`rpc:${ownerId}:${machineId}:${method}`).timeout(1500).fetchSockets();
+        return sockets.some(
+            socket =>
+                socket.data.userId === ownerId
+                && socket.data.machineId === machineId
+                && socket.data.clientType === 'machine-scoped'
+                && socket.data.authKind === 'device',
+        );
+    } catch {
+        return false;
+    }
+}
 export async function sharedActionTarget(ownerId: string, sessionId: string, method: string) {
     if (!io) throw new AccessError(409, 'agent_unavailable', 'Agent 尚未连接');
     const sockets = await io.in(`rpc:${ownerId}:${sessionId}:${method}`).timeout(3000).fetchSockets();

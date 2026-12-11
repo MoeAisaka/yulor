@@ -765,4 +765,142 @@ describe('await_report and queued report cleanup', () => {
         const reqs = orch?.role === 'hub' ? (orch.spawnRequests ?? []) : [];
         expect(reqs.some((r) => r.resumeSessionId === 'W-remote' && r.machine === 'Yukina-work' && r.state === 'pending')).toBe(true);
     });
+
+    it('launches cross-machine workers directly via spawnRemote without writing spawnRequests (including worktree and dormant wake)', async () => {
+        const spawnRemote = vi.fn(async (opts) => ({
+            success: true,
+            sessionId: 'W-remote-direct',
+            machineId: 'mid-work2',
+            machineName: 'yukina-work2-ubuntu',
+            resumed: false,
+            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            worktreeBranch: 'lmc/wt/review',
+            worktreeHeadSha: 'deadbee',
+        }));
+        const sendMail = vi.fn(async () => ({ ok: true as const }));
+        const p = port({} as unknown as Metadata, { spawnRemote, sendMail, listPeers: async () => [] });
+
+        const spawned = await spawnWorker(p, {
+            duty: '评审',
+            name: 'review',
+            machine: 'yukina-work2-ubuntu',
+            directory: '/home/yukina/repo',
+            agent: 'claude',
+            model: 'claude-opus-5-5',
+            effort: 'high',
+            isolation: 'worktree',
+            worktree_branch: 'lmc/wt/review',
+        });
+        expect(spawned.isError).toBe(false);
+        expect(spawned.text).toContain('Worker W-remote-direct started on machine "yukina-work2-ubuntu"');
+        expect(spawned.text).toContain('isolated worktree branch lmc/wt/review @ deadbee');
+        expect(sendMail).toHaveBeenCalledWith('W-remote-direct', expect.stringContaining('[config '));
+        const orchAfterSpawn = p.metadata()?.orchestration;
+        expect(orchAfterSpawn?.role === 'hub' && (orchAfterSpawn.spawnRequests ?? []).length).toBe(0);
+        expect(orchAfterSpawn?.role === 'hub' && orchAfterSpawn.workers[0]).toMatchObject({
+            sessionId: 'W-remote-direct',
+            machine: 'mid-work2',
+            machineName: 'yukina-work2-ubuntu',
+            directory: '/home/yukina/repo/.lmc-worktrees/review',
+        });
+
+        // Subsequent spawn_worker targeting the same machineName & directory wakes the dormant worker directly
+        spawnRemote.mockResolvedValueOnce({
+            success: true,
+            sessionId: 'W-remote-direct',
+            machineId: 'mid-work2',
+            machineName: 'yukina-work2-ubuntu',
+            resumed: true,
+            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            worktreeBranch: '',
+            worktreeHeadSha: '',
+        });
+        const woken = await spawnWorker(p, {
+            duty: '评审',
+            name: 'review',
+            machine: 'yukina-work2-ubuntu',
+            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            agent: 'claude',
+            model: 'claude-opus-5-5',
+            effort: 'high',
+        });
+        expect(woken.isError).toBe(false);
+        expect(woken.text).toContain('Woke and reused archived 【评审】 worker W-remote-direct on machine "yukina-work2-ubuntu"');
+        expect(spawnRemote).toHaveBeenLastCalledWith(expect.objectContaining({
+            resumeSessionId: 'W-remote-direct',
+            machine: 'yukina-work2-ubuntu',
+        }));
+
+        // assign_task direct auto-wake passes resumeOnly: true and writes zero spawnRequests
+        spawnRemote.mockResolvedValueOnce({
+            success: true,
+            sessionId: 'W-remote-direct',
+            machineId: 'mid-work2',
+            machineName: 'yukina-work2-ubuntu',
+            resumed: true,
+            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            worktreeBranch: '',
+            worktreeHeadSha: '',
+        });
+        const assigned = await assignTask(p, {
+            sessionId: 'W-remote-direct',
+            id: 'direct-wake-1',
+            goal: 'full code review',
+            scope: 'packages/**',
+            acceptance: 'review complete',
+            model: 'claude-opus-5-5',
+            effort: 'high',
+            budget_minutes: 20,
+        });
+        expect(assigned.isError).toBe(false);
+        expect(assigned.text).toContain('automatically woken directly');
+        expect(spawnRemote).toHaveBeenLastCalledWith(expect.objectContaining({
+            resumeSessionId: 'W-remote-direct',
+            resumeOnly: true,
+        }));
+        const orchFinal = p.metadata()?.orchestration;
+        expect(orchFinal?.role === 'hub' && (orchFinal.spawnRequests ?? []).length).toBe(0);
+    });
+
+    it('falls back to legacy spawnRequests only when spawnRemote reports fallbackToAppRelay=true', async () => {
+        const pBlocked = port({} as unknown as Metadata, {
+            spawnRemote: async () => ({
+                success: false,
+                code: 'concurrency_limit',
+                error: '[CONCURRENCY_LIMIT:machine:4/4] 该设备当前已达并发上限',
+            }),
+        });
+        const blocked = await spawnWorker(pBlocked, {
+            duty: '评审',
+            machine: 'work2',
+            directory: '/tmp',
+            agent: 'claude',
+            model: 'claude-opus-5-5',
+            effort: 'high',
+        });
+        expect(blocked.isError).toBe(true);
+        expect(blocked.text).toContain('BLOCKED (concurrency_limit');
+        expect(pBlocked.metadata()?.orchestration).toBeUndefined();
+
+        const pLegacy = port({} as unknown as Metadata, {
+            spawnRemote: async () => ({
+                success: false,
+                fallbackToAppRelay: true,
+                code: 'account_key_unavailable',
+                error: 'legacy account',
+            }),
+        });
+        const queued = await spawnWorker(pLegacy, {
+            duty: '评审',
+            machine: 'work2',
+            directory: '/tmp',
+            agent: 'claude',
+            model: 'claude-opus-5-5',
+            effort: 'high',
+        });
+        expect(queued.isError).toBe(false);
+        expect(queued.text).toContain('an app on the account will start it');
+        const orch = pLegacy.metadata()?.orchestration;
+        expect(orch?.role === 'hub' && orch.spawnRequests?.length).toBe(1);
+    });
 });

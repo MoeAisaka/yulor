@@ -9,15 +9,12 @@ import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDia
 import { t } from '@/text';
 
 /**
- * Carrying out a hub's request for a worker on another machine.
+ * Carrying out a hub's request for a worker on another machine (legacy fallback).
  *
- * A runner holds only its own session key and the account token: it can spawn
- * on its own machine through the daemon's local socket, but another machine's
- * daemon speaks encrypted RPC that only the account's secret can address. The
- * app has that secret. So the hub writes the request into its metadata, and
- * whichever app on the account sees it first claims it (a versioned metadata
- * write — two apps cannot both win), spawns the worker born bound and titled,
- * adds the binding on the hub's side, and tells the hub with a message.
+ * Modern Yulor hubs invoke `POST /v1/lmc/orchestration/spawn-worker` directly so
+ * cross-machine worker creation and auto-wake work headless without any open
+ * browser/app client. This relay remains active solely as a backwards-compatible
+ * fallback for older daemons or non-LMC accounts without a server-sealed key.
  *
  * A claim older than a few minutes is treated as abandoned: the app that made
  * it may have closed mid-flight.

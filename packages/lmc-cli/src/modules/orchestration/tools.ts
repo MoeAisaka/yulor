@@ -44,6 +44,36 @@ export interface ResumeLocalOptions {
     permissionMode?: string;
     engine?: 'claude' | 'codex' | 'agy';
 }
+export interface SpawnRemoteOptions {
+    machine: string;
+    directory: string;
+    agent: 'claude' | 'codex' | 'agy';
+    model: string;
+    effort: string;
+    permissionMode?: string;
+    hubSessionId: string;
+    title: string;
+    resumeSessionId?: string;
+    resumeOnly?: boolean;
+    isolation?: 'shared' | 'worktree';
+    worktreeBranch?: string;
+    worktreeName?: string;
+}
+export interface SpawnRemoteResult {
+    success: boolean;
+    sessionId?: string;
+    machineId?: string;
+    machineName?: string;
+    resumed?: boolean;
+    directory?: string;
+    worktreeBranch?: string;
+    worktreeHeadSha?: string;
+    worktreeSetupSummary?: string;
+    error?: string;
+    code?: string;
+    /** True only when the server/account does not support direct remote launch and legacy app relay should be used. */
+    fallbackToAppRelay?: boolean;
+}
 export interface OrchestrationPort {
     selfId: string;
     metadata: () => Metadata | null;
@@ -58,6 +88,8 @@ export interface OrchestrationPort {
     spawnLocal: (options: SpawnLocalOptions) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
     /** Optional same-machine resume hook to wake an auto-archived bound worker with its native context intact. */
     resumeLocal?: (options: ResumeLocalOptions) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
+    /** Optional server-mediated direct cross-machine worker spawn/resume hook (works headless without any open web/app client). */
+    spawnRemote?: (options: SpawnRemoteOptions) => Promise<SpawnRemoteResult>;
     /** Called on a worker after report_task(done) succeeds so its idle auto-archive fallback timer arms. */
     onReportDone?: (taskId?: string) => void;
     sendMail: (sessionId: string, text: string) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -119,12 +151,33 @@ function bindingMatchesDuty(binding: { duty?: string; title?: string }, cleanDut
     return false;
 }
 
-function bindingMatchesMachine(bindingMachine: string | undefined, isLocal: boolean, port: OrchestrationPort, requestedMachine: string | undefined): boolean {
+function bindingMatchesMachine(
+    binding: { machine?: string; machineName?: string } | undefined,
+    isLocal: boolean,
+    port: OrchestrationPort,
+    requestedMachine: string | undefined,
+): boolean {
+    const bindingMachine = binding?.machine;
+    const bindingMachineName = binding?.machineName;
     if (!bindingMachine) return isLocal;
     if (isLocal) {
-        return bindingMachine === port.machineId || bindingMachine.toLowerCase() === port.machineName().toLowerCase();
+        const localName = port.machineName().toLowerCase();
+        return bindingMachine === port.machineId
+            || bindingMachine.toLowerCase() === localName
+            || (!!bindingMachineName && bindingMachineName.toLowerCase() === localName);
     }
-    return !!requestedMachine && bindingMachine.toLowerCase() === requestedMachine.toLowerCase();
+    if (!requestedMachine) return false;
+    const reqLower = requestedMachine.toLowerCase();
+    return bindingMachine.toLowerCase() === reqLower
+        || (!!bindingMachineName && bindingMachineName.toLowerCase() === reqLower);
+}
+
+function formatRemoteConcurrencyBlocked(errorMessage: string | undefined): string | null {
+    const limitHit = parseConcurrencyLimitError(errorMessage);
+    if (!limitHit) return null;
+    return `BLOCKED (concurrency_limit · ${limitHit.scope} ${limitHit.current}/${limitHit.limit}): ${limitHit.message} `
+        + `Do NOT retry spawn_worker automatically. Inform the user clearly that the active session concurrency limit has been reached, `
+        + `and guide them to archive unused sessions to free concurrency slots and host memory (or reuse an existing live worker via assign_task).`;
 }
 
 export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs): Promise<ToolResult> {
@@ -170,7 +223,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         const reusableLive = matchingAgentLive.find((w) => {
             if (busyWorkerIds.has(w.sessionId)) return false;
             const binding = bindingsById.get(w.sessionId);
-            if (!bindingMatchesMachine(binding?.machine, isLocal, port, machine)) return false;
+            if (!bindingMatchesMachine(binding, isLocal, port, machine)) return false;
             if (binding?.directory && binding.directory !== directory) return false;
             return true;
         });
@@ -226,7 +279,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                 .filter((w) =>
                     !allLiveIds.has(w.sessionId)
                     && bindingMatchesDuty(w, cleanDuty)
-                    && bindingMatchesMachine(w.machine, isLocal, port, machine)
+                    && bindingMatchesMachine(w, isLocal, port, machine)
                     && (!w.directory || w.directory === directory)
                     && (!w.agent || w.agent === agent),
                 );
@@ -260,6 +313,96 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                     }
                     // Resume failed (e.g. session no longer tracked locally) — fall through seamlessly to fresh spawn.
                 } else if (!isLocal) {
+                    if (port.spawnRemote) {
+                        const woken = await port.spawnRemote({
+                            machine: machine!,
+                            directory: dormant.directory ?? directory,
+                            agent,
+                            model: args.model!,
+                            effort: args.effort!,
+                            permissionMode: args.permission_mode,
+                            hubSessionId: port.selfId,
+                            title: dormant.title ?? title,
+                            resumeSessionId: dormant.sessionId,
+                            worktreeName: args.name || args.duty,
+                        });
+                        if (woken.success && woken.sessionId) {
+                            const sid = woken.sessionId;
+                            const resolvedMachineId = woken.machineId ?? dormant.machine ?? machine!;
+                            const resolvedMachineName = woken.machineName ?? dormant.machineName ?? (woken.machineId ? machine : undefined);
+                            const effectiveDir = woken.directory ?? dormant.directory ?? directory;
+                            const machineLabel = resolvedMachineName || resolvedMachineId;
+                            if (woken.resumed !== false && sid === dormant.sessionId) {
+                                await port.updateMetadata((m) => {
+                                    const hub = becomeHub(m);
+                                    const o = hub.orchestration!;
+                                    if (o.role !== 'hub') return hub;
+                                    return {
+                                        ...hub,
+                                        orchestration: {
+                                            ...o,
+                                            workers: o.workers.map((w) => w.sessionId === sid
+                                                ? {
+                                                    ...w,
+                                                    duty: cleanDuty,
+                                                    title: w.title ?? title,
+                                                    directory: effectiveDir,
+                                                    machine: resolvedMachineId,
+                                                    ...(resolvedMachineName ? { machineName: resolvedMachineName } : {}),
+                                                    agent,
+                                                    model: args.model,
+                                                    effort: args.effort,
+                                                }
+                                                : w),
+                                        },
+                                    };
+                                }).catch(() => undefined);
+                                return ok(`Woke and reused archived 【${cleanDuty}】 worker ${sid} on machine "${machineLabel}" (${dormant.title ?? title}, ${agent} · ${args.model}) — native context preserved. Give it a moment to reconnect, then dispatch with assign_task.`);
+                            }
+                            const boundAt = port.now?.() ?? Date.now();
+                            try {
+                                await port.updateMetadata((m) => {
+                                    const hub = becomeHub(m);
+                                    const o = hub.orchestration!;
+                                    if (o.role !== 'hub') return hub;
+                                    return {
+                                        ...hub,
+                                        orchestration: {
+                                            ...o,
+                                            workers: [
+                                                ...o.workers.filter((w) => w.sessionId !== sid),
+                                                {
+                                                    sessionId: sid,
+                                                    boundAt,
+                                                    by: 'auto' as const,
+                                                    duty: cleanDuty,
+                                                    title,
+                                                    directory: effectiveDir,
+                                                    machine: resolvedMachineId,
+                                                    ...(resolvedMachineName ? { machineName: resolvedMachineName } : {}),
+                                                    agent,
+                                                    model: args.model,
+                                                    effort: args.effort,
+                                                },
+                                            ],
+                                        },
+                                    };
+                                });
+                            } catch {
+                                return fail(`Worker ${sid} was started on machine "${machineLabel}", but its hub binding was not confirmed. No default permission grant was sent. Preserve this SID; do not repeat spawn_worker to recover the binding.`);
+                            }
+                            const configured = await port.sendMail(sid, formatConfigMail(sid, { workerDefault: true }));
+                            if (!configured.ok) {
+                                return fail(`Worker ${sid} is bound on machine "${machineLabel}", but its default permission notice was not delivered. Reuse this SID with assign_task; do not spawn a replacement.`);
+                            }
+                            return ok(`Worker ${sid} started on machine "${machineLabel}" as ${title} (${agent}${args.model ? ` · ${args.model}` : ''}) in ${effectiveDir}, and bound to you. Give it a moment to come up, then dispatch with assign_task.`);
+                        }
+                        if (!woken.fallbackToAppRelay) {
+                            const blocked = formatRemoteConcurrencyBlocked(woken.error);
+                            if (blocked) return fail(blocked);
+                            return fail(`Could not wake or start worker on machine "${machine}": ${woken.error ?? 'the remote daemon gave no session id'}.`);
+                        }
+                    }
                     const wakeRequest: SpawnRequest = {
                         id: randomUUID().slice(0, 8), machine: machine!, directory, agent, model: args.model, effort: args.effort, permissionMode: args.permission_mode,
                         title: dormant.title ?? title,
@@ -340,8 +483,8 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                             directory: targetDirectory,
                             machine: port.machineId,
                             agent,
-                            model: args.model,
-                            effort: args.effort,
+                            model: args.model!,
+                            effort: args.effort!,
                         },
                     ],
                 },
@@ -352,6 +495,74 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         const configured = await port.sendMail(sessionId, formatConfigMail(sessionId, { workerDefault: true }));
         if (!configured.ok) return fail(`Worker ${sessionId} is bound, but its default permission notice was not delivered. Reuse this SID with assign_task; do not spawn a replacement.`);
         return ok(`Worker ${sessionId} started on this machine as ${title} (${agent}${args.model ? ` · ${args.model}` : ''}) in ${targetDirectory}${worktreeNote}, and bound to you. Give it a moment to come up, then dispatch with assign_task.`);
+    }
+
+    if (port.spawnRemote) {
+        const result = await port.spawnRemote({
+            machine,
+            directory,
+            agent,
+            model: args.model,
+            effort: args.effort,
+            permissionMode: args.permission_mode,
+            hubSessionId: port.selfId,
+            title,
+            ...(args.isolation ? { isolation: args.isolation } : {}),
+            ...(args.worktree_branch ? { worktreeBranch: args.worktree_branch } : {}),
+            worktreeName: args.name || args.duty,
+        });
+        if (result.success && result.sessionId) {
+            const sessionId = result.sessionId;
+            const resolvedMachineId = result.machineId ?? machine;
+            const resolvedMachineName = result.machineName ?? (result.machineId ? machine : undefined);
+            const effectiveDir = result.directory ?? directory;
+            const machineLabel = resolvedMachineName || resolvedMachineId;
+            const worktreeNote = result.worktreeBranch
+                ? ` [isolated worktree branch ${result.worktreeBranch}${result.worktreeHeadSha ? ` @ ${result.worktreeHeadSha}` : ''}${result.worktreeSetupSummary ?? ''}]`
+                : '';
+            const boundAt = port.now?.() ?? Date.now();
+            try {
+                await port.updateMetadata((m) => {
+                    const hub = becomeHub(m);
+                    const o = hub.orchestration!;
+                    if (o.role !== 'hub') return hub;
+                    return {
+                        ...hub,
+                        orchestration: {
+                            ...o,
+                            workers: [
+                                ...o.workers.filter((w) => w.sessionId !== sessionId),
+                                {
+                                    sessionId,
+                                    boundAt,
+                                    by: 'auto' as const,
+                                    duty: cleanDuty,
+                                    title,
+                                    directory: effectiveDir,
+                                    machine: resolvedMachineId,
+                                    ...(resolvedMachineName ? { machineName: resolvedMachineName } : {}),
+                                    agent,
+                                    model: args.model,
+                                    effort: args.effort,
+                                },
+                            ],
+                        },
+                    };
+                });
+            } catch {
+                return fail(`Worker ${sessionId} was started on machine "${machineLabel}", but its hub binding was not confirmed. No default permission grant was sent. Preserve this SID; do not repeat spawn_worker to recover the binding.`);
+            }
+            const configured = await port.sendMail(sessionId, formatConfigMail(sessionId, { workerDefault: true }));
+            if (!configured.ok) {
+                return fail(`Worker ${sessionId} is bound on machine "${machineLabel}", but its default permission notice was not delivered. Reuse this SID with assign_task; do not spawn a replacement.`);
+            }
+            return ok(`Worker ${sessionId} started on machine "${machineLabel}" as ${title} (${agent}${args.model ? ` · ${args.model}` : ''}) in ${effectiveDir}${worktreeNote}, and bound to you. Give it a moment to come up, then dispatch with assign_task.`);
+        }
+        if (!result.fallbackToAppRelay) {
+            const blocked = formatRemoteConcurrencyBlocked(result.error);
+            if (blocked) return fail(blocked);
+            return fail(`Could not start the worker on machine "${machine}": ${result.error ?? 'the remote daemon gave no session id'}.`);
+        }
     }
 
     const request: SpawnRequest = {
@@ -482,38 +693,65 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
                         wakeNote = ` (Worker ${args.sessionId} had auto-archived and was automatically woken to pick up this task.)`;
                     }
                 } else if (!workerIsLocal && workerMachine) {
-                    const nowMs = port.now?.() ?? Date.now();
-                    const existingWake = latestMeta?.orchestration?.role === 'hub'
-                        ? (latestMeta.orchestration.spawnRequests ?? []).find((r) =>
-                            r.resumeSessionId === args.sessionId
-                            && (r.state === 'pending' || r.state === 'claimed')
-                            && r.requestedAt > nowMs - 120_000,
-                        )
-                        : undefined;
-                    if (existingWake) {
-                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" already has wake request ${existingWake.id} in flight and will pick up this task once online.)`;
-                    } else {
-                        const wakeRequest: SpawnRequest = {
-                            id: randomUUID().slice(0, 8),
+                    let handledDirectWake = false;
+                    if (port.spawnRemote) {
+                        const woken = await port.spawnRemote({
                             machine: workerMachine,
                             directory: binding?.directory || port.cwd,
                             agent: binding?.agent ?? 'claude',
-                            model: args.model,
-                            effort: args.effort,
+                            model: args.model!,
+                            effort: args.effort!,
                             permissionMode: args.permission_mode,
+                            hubSessionId: port.selfId,
                             title: binding?.title || `worker-${args.sessionId.slice(0, 8)}`,
                             resumeSessionId: args.sessionId,
-                            requestedAt: nowMs,
-                            state: 'pending',
-                        };
-                        await port.updateMetadata((m) => {
-                            if (m.orchestration?.role !== 'hub') return m;
-                            const rest = (m.orchestration.spawnRequests ?? [])
-                                .filter((r) => r.state === 'pending' || r.state === 'claimed' || (r.requestedAt > wakeRequest.requestedAt - 24 * 3600_000))
-                                .slice(-19);
-                            return { ...m, orchestration: { ...m.orchestration, spawnRequests: [...rest, wakeRequest] } };
-                        }).catch(() => undefined);
-                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" had auto-archived; auto-wake request ${wakeRequest.id} was queued so it will resume and pick up this task automatically.)`;
+                            resumeOnly: true,
+                        }).catch((err): SpawnRemoteResult => ({
+                            success: false,
+                            error: err instanceof Error ? err.message : String(err),
+                        }));
+                        if (woken.success) {
+                            handledDirectWake = true;
+                            wakeNote = ` (Worker ${args.sessionId} on "${woken.machineName ?? binding?.machineName ?? workerMachine}" had auto-archived and was automatically woken directly to pick up this task.)`;
+                        } else if (!woken.fallbackToAppRelay) {
+                            handledDirectWake = true;
+                            wakeNote = ` (Worker ${args.sessionId} on "${binding?.machineName ?? workerMachine}" appears offline and direct auto-wake failed: ${woken.error ?? 'unavailable'}; the task mail is queued durably until it reconnects.)`;
+                        }
+                    }
+                    if (!handledDirectWake) {
+                        const nowMs = port.now?.() ?? Date.now();
+                        const existingWake = latestMeta?.orchestration?.role === 'hub'
+                            ? (latestMeta.orchestration.spawnRequests ?? []).find((r) =>
+                                r.resumeSessionId === args.sessionId
+                                && (r.state === 'pending' || r.state === 'claimed')
+                                && r.requestedAt > nowMs - 120_000,
+                            )
+                            : undefined;
+                        if (existingWake) {
+                            wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" already has wake request ${existingWake.id} in flight and will pick up this task once online.)`;
+                        } else {
+                            const wakeRequest: SpawnRequest = {
+                                id: randomUUID().slice(0, 8),
+                                machine: workerMachine,
+                                directory: binding?.directory || port.cwd,
+                                agent: binding?.agent ?? 'claude',
+                                model: args.model,
+                                effort: args.effort,
+                                permissionMode: args.permission_mode,
+                                title: binding?.title || `worker-${args.sessionId.slice(0, 8)}`,
+                                resumeSessionId: args.sessionId,
+                                requestedAt: nowMs,
+                                state: 'pending',
+                            };
+                            await port.updateMetadata((m) => {
+                                if (m.orchestration?.role !== 'hub') return m;
+                                const rest = (m.orchestration.spawnRequests ?? [])
+                                    .filter((r) => r.state === 'pending' || r.state === 'claimed' || (r.requestedAt > wakeRequest.requestedAt - 24 * 3600_000))
+                                    .slice(-19);
+                                return { ...m, orchestration: { ...m.orchestration, spawnRequests: [...rest, wakeRequest] } };
+                            }).catch(() => undefined);
+                            wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" had auto-archived; auto-wake request ${wakeRequest.id} was queued so it will resume and pick up this task automatically.)`;
+                        }
                     }
                 }
             }

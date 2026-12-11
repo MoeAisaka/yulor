@@ -80,6 +80,9 @@ export async function allowsRuntimeHttp(
         if (body?.hubSessionId !== undefined && body.hubSessionId !== scope.sessionId) return false;
         return true;
     }
+    if (method === 'POST' && pathname === '/v1/lmc/orchestration/spawn-worker') {
+        return typeof body?.hubSessionId === 'string' && body.hubSessionId === scope.sessionId;
+    }
     const sshAliasPattern = '[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}';
     if (method === 'GET' && pathname === `/v1/lmc/machines/${mid}/ssh`) return true;
     if (method === 'POST' && pathname === `/v1/lmc/machines/${mid}/ssh/test`) return true;

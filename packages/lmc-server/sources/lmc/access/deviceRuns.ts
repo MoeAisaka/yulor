@@ -159,14 +159,14 @@ export async function authorizeDeviceRun(tx: Prisma.TransactionClient, sessionId
 
 const CONCURRENCY_LIMIT_TAG_RE = /^\[CONCURRENCY_LIMIT:(account|owner|machine):(\d+)\/(\d+)\]\s*([\s\S]+)$/;
 
-type ExtractedConcurrencyLimit = {
+export type ExtractedConcurrencyLimit = {
     message: string;
     scope?: 'account' | 'owner' | 'machine';
     current?: number;
     limit?: number;
 };
 
-function extractConcurrencyLimitError(raw: unknown): ExtractedConcurrencyLimit | null {
+export function extractConcurrencyLimitError(raw: unknown): ExtractedConcurrencyLimit | null {
     if (typeof raw !== 'string') return null;
     const trimmed = raw.trim();
     if (!trimmed) return null;
@@ -316,6 +316,305 @@ async function cleanupFailedFreshSharedSession(sessionId: string): Promise<boole
         await tx.session.deleteMany({ where: { id: sessionId, seq: 0, active: false } });
         return true;
     }).catch(() => false);
+}
+
+/**
+ * Create and dispatch a shared-device worker run for an actor who holds live
+ * execution permission on `machineId`. Used by cross-machine orchestration so
+ * multi-machine shared members follow the exact same ACL, model policy,
+ * auto-admin read grants, and cleanup-on-failure invariants as `/machines/:id/runs`.
+ */
+export async function createAndDispatchSharedWorkerRun(input: {
+    actorId: string;
+    machineId: string;
+    engine: SharedMachineEngine;
+    title?: string;
+    project?: string;
+    modelMode?: string;
+    effortLevel?: string;
+    permissionMode?: string;
+    hubSessionId: string;
+    requestId: string;
+}): Promise<{ sessionId: string }> {
+    const safePermissionMode = input.permissionMode && SHARED_PERMISSION_MODE_SET.has(input.permissionMode)
+        ? input.permissionMode
+        : undefined;
+    const access = await accessTransaction(tx => requireMachineExecution(tx, input.actorId, input.machineId, input.engine));
+    const actorAccount = await db.account.findUnique({ where: { id: input.actorId }, select: { role: true } });
+    const actorRole = actorAccount?.role ?? 'member';
+    assertModelSelectionAllowed({
+        role: actorRole,
+        policy: resolveEffectiveMemberPolicy(input.actorId, actorRole),
+        engine: input.engine,
+        modelMode: input.modelMode ?? null,
+        effortLevel: input.effortLevel ?? null,
+        fastMode: null,
+    });
+    await sharedMachineTarget(access.machine.accountId, input.machineId);
+    const created = await accessTransaction(async tx => {
+        const current = await requireMachineExecution(tx, input.actorId, input.machineId, input.engine);
+        const parentSession = await tx.session.findFirst({
+            where: { id: input.hubSessionId, accountId: input.actorId },
+            select: { id: true, metadata: true, dataEncryptionKey: true },
+        });
+        if (!parentSession) {
+            throw new AccessError(404, 'hub_not_found', '指定的中枢会话不存在或不属于当前账号');
+        }
+        let inheritedProject = input.project?.trim() || undefined;
+        if (parentSession.dataEncryptionKey) {
+            const parentMeta = await lmcAuth.withResourceKey(
+                tx,
+                { accountId: input.actorId, ownerKey: parentSession.dataEncryptionKey, keyMode: 'sealed' },
+                (parentKey) => decryptResourceJson(parentKey, parentSession.metadata),
+            ) as Record<string, unknown> | null;
+            const parentOrch = parentMeta?.orchestration as { role?: unknown } | undefined;
+            if (parentOrch?.role === 'worker') {
+                throw new AccessError(403, 'worker_cannot_spawn', '执行单元不能再创建子执行单元，请向所属中枢汇报');
+            }
+            if (!inheritedProject) {
+                const parentSharedLaunch = parentMeta?.sharedLaunch as { project?: unknown } | undefined;
+                if (typeof parentSharedLaunch?.project === 'string' && parentSharedLaunch.project.trim()) {
+                    inheritedProject = parentSharedLaunch.project.trim();
+                }
+            }
+        }
+        const existing = await tx.lmcDeviceRun.findUnique({
+            where: { accountId_requestId: { accountId: input.actorId, requestId: input.requestId } },
+        });
+        if (existing) {
+            if (existing.machineId !== input.machineId || existing.engine !== input.engine) {
+                throw new AccessError(409, 'request_conflict', '创建请求已用于另一台设备或引擎');
+            }
+            return { id: existing.sessionId, fresh: false, autoReadRecipients: [] as string[] };
+        }
+        const key = new Uint8Array(randomBytes(32));
+        try {
+            const sharedLaunch = {
+                ...(inheritedProject ? { project: inheritedProject } : {}),
+                ...(input.modelMode?.trim() ? { modelMode: input.modelMode.trim() } : {}),
+                ...(input.effortLevel?.trim() ? { effortLevel: input.effortLevel.trim() } : {}),
+                ...(safePermissionMode ? { permissionMode: safePermissionMode } : {}),
+            };
+            const now = Date.now();
+            const trimmedTitle = input.title?.trim();
+            const normalizedTitle = trimmedTitle ? trimmedTitle.slice(0, 120) : undefined;
+            const metadata = {
+                ...(normalizedTitle ? { name: normalizedTitle, summary: { text: normalizedTitle, updatedAt: now } } : {}),
+                flavor: input.engine,
+                machineId: input.machineId,
+                sharedDevice: true,
+                orchestration: {
+                    role: 'worker',
+                    hub: { sessionId: input.hubSessionId, boundAt: now, by: 'auto' },
+                },
+                ...(Object.keys(sharedLaunch).length > 0 ? { sharedLaunch } : {}),
+            };
+            const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, input.actorId, key));
+            const session = await tx.session.create({
+                data: {
+                    accountId: input.actorId,
+                    tag: randomUUID(),
+                    metadata: encryptResourceJson(key, metadata),
+                    metadataVersion: 1,
+                    dataEncryptionKey: ownerWrappedKey,
+                    active: false,
+                },
+            });
+            await tx.lmcDeviceRun.create({
+                data: {
+                    sessionId: session.id,
+                    accountId: input.actorId,
+                    machineId: input.machineId,
+                    hostOwnerId: current.machine.accountId,
+                    engine: input.engine,
+                    requestId: input.requestId,
+                    launchId: randomUUID(),
+                    policyVersion: current.version,
+                },
+            });
+            await tx.lmcAccessAudit.create({
+                data: {
+                    actorId: input.actorId,
+                    kind: 'machine',
+                    targetId: input.machineId,
+                    action: 'device.session.create',
+                    after: {
+                        sessionId: session.id,
+                        engine: input.engine,
+                        hubSessionId: input.hubSessionId,
+                        crossMachine: true,
+                        ...(sharedLaunch.project ? { project: sharedLaunch.project } : {}),
+                    },
+                },
+            });
+            const autoCollabActions = ['read', 'send', 'stop', 'approve', 'configure'];
+            const autoReadRecipients: string[] = [];
+            if (current.machine.accountId !== input.actorId) {
+                const candidates = await tx.account.findMany({
+                    where: {
+                        enabled: true,
+                        id: { not: input.actorId },
+                        OR: [{ role: 'admin' }, { id: current.machine.accountId }],
+                    },
+                    select: { id: true },
+                });
+                const envelopes: Array<{ accountId: string; keyEnvelope: Uint8Array<ArrayBuffer> }> = [];
+                for (const recipient of candidates) {
+                    try {
+                        const wrapped = await lmcAuth.rewrapResourceKey(
+                            tx,
+                            { accountId: input.actorId, ownerKey: ownerWrappedKey, keyMode: 'sealed' },
+                            recipient.id,
+                        );
+                        envelopes.push({ accountId: recipient.id, keyEnvelope: new Uint8Array(wrapped) });
+                    } catch {
+                        // Best-effort auto-admin envelope.
+                    }
+                }
+                if (envelopes.length > 0) {
+                    const policy = await tx.lmcResourcePolicy.create({
+                        data: {
+                            kind: 'session',
+                            resourceId: session.id,
+                            ownerAccountId: input.actorId,
+                            version: 1,
+                            adminManaged: false,
+                        },
+                    });
+                    for (const item of envelopes) {
+                        await tx.lmcResourceGrant.create({
+                            data: {
+                                policyId: policy.id,
+                                accountId: item.accountId,
+                                actions: autoCollabActions,
+                                keyEnvelope: item.keyEnvelope,
+                            },
+                        });
+                        autoReadRecipients.push(item.accountId);
+                    }
+                }
+            }
+            return { id: session.id, fresh: true, autoReadRecipients };
+        } finally {
+            key.fill(0);
+        }
+    });
+    if (created.fresh) {
+        try {
+            await dispatchSharedDeviceRun(created.id);
+        } catch (error) {
+            const cleaned = await cleanupFailedFreshSharedSession(created.id);
+            if (!cleaned && created.autoReadRecipients.length > 0) {
+                const affected = Array.from(new Set([input.actorId, ...created.autoReadRecipients]));
+                sharingChanges.emit('change', { kind: 'session', resourceId: created.id, accountIds: affected });
+                notifySessionAccessChanged(created.id, created.autoReadRecipients);
+            }
+            throw error;
+        }
+        if (created.autoReadRecipients.length > 0) {
+            const affected = Array.from(new Set([input.actorId, ...created.autoReadRecipients]));
+            sharingChanges.emit('change', { kind: 'session', resourceId: created.id, accountIds: affected });
+            notifySessionAccessChanged(created.id, created.autoReadRecipients);
+        }
+    }
+    return { sessionId: created.id };
+}
+
+export async function resumeSharedWorkerRun(input: {
+    actorId: string;
+    hubSessionId: string;
+    sessionId: string;
+    machineId: string;
+    modelMode?: string;
+    effortLevel?: string;
+    permissionMode?: string;
+}): Promise<{ sessionId: string }> {
+    const resumePlan = await accessTransaction(async tx => {
+        const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId: input.sessionId } });
+        if (!run || run.accountId !== input.actorId || run.machineId !== input.machineId) {
+            throw new AccessError(404, 'not_found', '共享设备执行单元不存在或不属于目标设备');
+        }
+        const sessionRow = await tx.session.findUnique({
+            where: { id: input.sessionId },
+            select: { active: true, dataEncryptionKey: true, metadata: true, metadataVersion: true },
+        });
+        if (!sessionRow?.dataEncryptionKey) {
+            throw new AccessError(403, 'resume_hub_mismatch', '无法校验目标执行单元的中枢归属，禁止唤醒');
+        }
+        const currentMeta = await lmcAuth.withResourceKey(
+            tx,
+            { accountId: input.actorId, ownerKey: sessionRow.dataEncryptionKey, keyMode: 'sealed' },
+            (key) => decryptResourceJson(key, sessionRow.metadata),
+        ) as Record<string, unknown> | null;
+        const workerOrch = currentMeta?.orchestration as { role?: unknown; hub?: { sessionId?: unknown } } | undefined;
+        if (workerOrch?.role !== 'worker' || workerOrch?.hub?.sessionId !== input.hubSessionId) {
+            throw new AccessError(403, 'resume_hub_mismatch', '目标会话不是当前中枢绑定的执行单元，禁止唤醒或修改其运行配置');
+        }
+        const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+        if (access.machine.accountId !== run.hostOwnerId) {
+            throw new AccessError(409, 'device_changed', '设备归属已变化');
+        }
+        if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) {
+            throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
+        }
+        const actorAccount = await tx.account.findUnique({ where: { id: input.actorId }, select: { role: true } });
+        const actorRole = actorAccount?.role ?? 'member';
+        if (input.modelMode || input.effortLevel) {
+            assertModelSelectionAllowed({
+                role: actorRole,
+                policy: resolveEffectiveMemberPolicy(input.actorId, actorRole),
+                engine: run.engine,
+                modelMode: input.modelMode ?? null,
+                effortLevel: input.effortLevel ?? null,
+                fastMode: null,
+            });
+        }
+        // Persist updated model/effort/permissionMode into sharedLaunch so the resumed runner picks them up.
+        if (input.modelMode || input.effortLevel || input.permissionMode) {
+            const safePermission = input.permissionMode && SHARED_PERMISSION_MODE_SET.has(input.permissionMode)
+                ? input.permissionMode
+                : undefined;
+            const nextEncrypted = await lmcAuth.withResourceKey(
+                tx,
+                { accountId: input.actorId, ownerKey: sessionRow.dataEncryptionKey, keyMode: 'sealed' },
+                (key) => {
+                    const prevLaunch = (currentMeta?.sharedLaunch && typeof currentMeta.sharedLaunch === 'object' && !Array.isArray(currentMeta.sharedLaunch))
+                        ? currentMeta.sharedLaunch as Record<string, unknown>
+                        : {};
+                    const nextMeta = {
+                        ...(currentMeta ?? {}),
+                        sharedLaunch: {
+                            ...prevLaunch,
+                            ...(input.modelMode?.trim() ? { modelMode: input.modelMode.trim() } : {}),
+                            ...(input.effortLevel?.trim() ? { effortLevel: input.effortLevel.trim() } : {}),
+                            ...(safePermission ? { permissionMode: safePermission } : {}),
+                        },
+                    };
+                    return encryptResourceJson(key, nextMeta);
+                },
+            );
+            await tx.session.update({
+                where: { id: input.sessionId },
+                data: { metadata: nextEncrypted, metadataVersion: { increment: 1 } },
+            });
+        }
+        await tx.lmcDeviceRun.update({
+            where: { sessionId: input.sessionId },
+            data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version },
+        });
+        await tx.lmcAccessAudit.create({
+            data: {
+                actorId: input.actorId,
+                kind: 'session',
+                targetId: input.sessionId,
+                action: 'device.session.resume',
+                after: { machineId: input.machineId, hubSessionId: input.hubSessionId, crossMachine: true },
+            },
+        });
+        return { replaceZombie: !sessionRow.active };
+    });
+    await dispatchSharedDeviceRun(input.sessionId, { replaceZombie: resumePlan.replaceZombie });
+    return { sessionId: input.sessionId };
 }
 
 export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string }) {
