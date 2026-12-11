@@ -9,7 +9,7 @@ import { useQuotaHistory } from '@/sync/useQuotaHistory';
 import { quotaEfficiency } from '@/sync/quotaEfficiency';
 import { compactTokens as fmt } from '@/sync/usageAnalytics';
 import { getDateLocale, t } from '@/text';
-import type { UsageRecord } from 'lmc-wire';
+import type { AccountQuotaSnapshot, UsageRecord } from 'lmc-wire';
 const styles=StyleSheet.create(theme=>({
     card:{padding:16,gap:14,borderRadius:16,backgroundColor:theme.colors.surface,borderWidth:1,borderColor:lmcColors(theme).border},
     title:{fontSize:16,lineHeight:24,fontWeight:'600',color:theme.colors.text},
@@ -18,19 +18,36 @@ const styles=StyleSheet.create(theme=>({
     chip:{paddingHorizontal:12,paddingVertical:8,borderRadius:10,backgroundColor:lmcColors(theme).subtle},
     active:{backgroundColor:lmcColors(theme).brand},cell:{width:140,padding:10,color:theme.colors.text,fontSize:13,lineHeight:20},
 }));
-export function QuotaEfficiencyCard({records,range,machineNames}:{records:UsageRecord[];range:{start:number;end:number};machineNames:Record<string,string>}){
+export function QuotaEfficiencyCard({records,range,machineNames,quotaSnapshot}:{records:UsageRecord[];range:{start:number;end:number};machineNames:Record<string,string>;quotaSnapshot?:AccountQuotaSnapshot|null}){
     const history=useQuotaHistory(range.start,range.end);
     const [source,setSource]=React.useState('');const [engine,setEngine]=React.useState('agy');
     const [pool,setPool]=React.useState('gemini');const [window,setWindow]=React.useState('five_hour');const [allMachines,setAllMachines]=React.useState(false);
     const sources=[...new Set(history.observations.map(s=>s.machineId))];
     const machineId=sources.includes(source)?source:sources[0]??'';
     const selectedPool=engine==='agy'?pool:'account';
-    const analysis=React.useMemo(()=>quotaEfficiency(history.observations,records,{machineId,engine,pool:selectedPool,window,allMachines}),[history.observations,records,machineId,engine,selectedPool,window,allMachines]);
+    const poolInfoByMachine=React.useMemo(()=>{
+        const map=new Map<string,{label?:string;egress?:string;machineIds:string[]}>();
+        for(const p of quotaSnapshot?.providers??[]){
+            if(p.engine!==engine)continue;
+            const ids=p.machineIds?.length?p.machineIds:(p.machineId?[p.machineId]:[]);
+            for(const id of ids){
+                map.set(id,{label:p.accountLabel??p.poolId,egress:p.egressLabel,machineIds:ids});
+            }
+        }
+        return map;
+    },[quotaSnapshot,engine]);
+    const selectedPoolMachines=poolInfoByMachine.get(machineId)?.machineIds;
+    const analysis=React.useMemo(()=>quotaEfficiency(history.observations,records,{machineId,engine,pool:selectedPool,window,allMachines,poolMachineIds:selectedPoolMachines}),[history.observations,records,machineId,engine,selectedPool,window,allMachines,selectedPoolMachines]);
     const choice=(id:string,label:string,active:boolean,fn:()=>void)=><Pressable key={id} accessibilityRole="button" accessibilityState={{selected:active}} onPress={fn} style={[styles.chip,active&&styles.active]}><Text style={[styles.text,active&&{color:'#fff'}]}>{label}</Text></Pressable>;
+    const formatSourceLabel=(id:string)=>{
+        const name=machineNames[id]??t('lmc.usage.deviceFallback',{id:id.slice(-6)});
+        const meta=poolInfoByMachine.get(id);
+        return meta?.label?`${meta.label} · ${name}`:name;
+    };
     return <DashboardCard testID="quota-efficiency" style={styles.card}>
         <Text style={styles.title}>{t('lmc.usage.efficiencyTitle')}</Text>
         <View style={styles.row}>{[['agy','Antigravity'],['codex','Codex'],['claude','Claude Code']].map(([id,label])=>choice(id,label,engine===id,()=>setEngine(id)))}</View>
-        {sources.length>0&&<View style={styles.row}><Text style={styles.muted}>{t('lmc.usage.quotaSource')}</Text>{sources.map(id=>choice(id,machineNames[id]??t('lmc.usage.deviceFallback',{id:id.slice(-6)}),machineId===id,()=>{setSource(id);setAllMachines(false);} ))}</View>}
+        {sources.length>0&&<View style={styles.row}><Text style={styles.muted}>{t('lmc.usage.quotaSource')}</Text>{sources.map(id=>choice(id,formatSourceLabel(id),machineId===id,()=>{setSource(id);setAllMachines(false);} ))}</View>}
         <View style={styles.row}>{engine==='agy'&&[['gemini',t('lmc.usage.poolGemini')],['claude_gpt',t('lmc.usage.poolClaudeGpt')]].map(([id,label])=>choice(id,label,pool===id,()=>setPool(id)))}
             {choice('5h',t('lmc.usage.window5h'),window==='five_hour',()=>setWindow('five_hour'))}{choice('week',t('lmc.usage.windowWeek'),window==='seven_day',()=>setWindow('seven_day'))}</View>
         <View style={styles.row}>{choice('scope',allMachines?t('lmc.usage.scopeMerged'):t('lmc.usage.scopeSourceOnly'),allMachines,()=>setAllMachines(v=>!v))}<Text style={styles.muted}>{t('lmc.usage.scopeHint')}</Text></View>

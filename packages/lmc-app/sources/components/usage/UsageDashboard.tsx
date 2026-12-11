@@ -27,10 +27,11 @@ import { emptyUsage, usageTotal, type AccountQuotaSnapshot } from 'lmc-wire';
 import { UsageSessionDetails } from './UsageSessionDetails';
 import { AiTrafficCard, type AiTrafficMachine } from './AiTrafficCard';
 import { UsageCalendar } from './UsageCalendar';
+import { DeviceStatusPanel } from './DeviceStatusPanel';
 import type { UsageSessionRole } from '@/sync/usageSessionGroups';
-import { getDateLocale, t } from '@/text';
+import { getDateLocale, isChineseLanguage, t } from '@/text';
 
-export type UsageDashboardTab = 'overview' | 'members' | 'details' | 'resources';
+export type UsageDashboardTab = 'overview' | 'members' | 'details' | 'resources' | 'devices';
 
 const palette = { input: '#0060F0', output: '#DE7358', cacheWrite: '#9981CF', cacheRead: '#4D9C78' };
 const ENGINE_COLORS: Record<string, string> = {
@@ -426,9 +427,12 @@ export function UsageDashboard(props: UsageDashboardProps) {
 
     const hasMembersTab = Boolean(props.teamBreakdown);
     const hasResourcesTab = props.aiTraffic !== undefined;
+    const hasDevicesTab = props.aiTraffic !== undefined;
     const rawTab = props.activeTab ?? internalTab;
     const activeTab: UsageDashboardTab = (
-        (rawTab === 'members' && !hasMembersTab) || (rawTab === 'resources' && !hasResourcesTab)
+        (rawTab === 'members' && !hasMembersTab)
+        || (rawTab === 'resources' && !hasResourcesTab)
+        || (rawTab === 'devices' && !hasDevicesTab)
             ? 'overview'
             : rawTab
     );
@@ -517,6 +521,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
         ...(hasMembersTab ? [{ id: 'members' as const, label: t('lmc.usage.tabMembers') }] : []),
         { id: 'details', label: t('lmc.usage.tabDetails') },
         ...(hasResourcesTab ? [{ id: 'resources' as const, label: t('lmc.usage.tabResources') }] : []),
+        ...(hasDevicesTab ? [{ id: 'devices' as const, label: isChineseLanguage() ? '设备状态' : 'Devices' }] : []),
     ];
 
     const selectedDeviceLabel = machineId
@@ -1056,9 +1061,14 @@ export function UsageDashboard(props: UsageDashboardProps) {
                             </DashboardCard>
                         )}
                         <View testID="usage-efficiency-section">
-                            <QuotaEfficiencyCard records={props.records} range={summary.range} machineNames={props.machineNames} />
+                            <QuotaEfficiencyCard records={props.records} range={summary.range} machineNames={props.machineNames} quotaSnapshot={props.quotaSnapshot} />
                         </View>
                     </View>
+                )}
+
+                {/* Tab 5: Device Health & Telemetry (CPU, Memory, Storage, Temperature) */}
+                {activeTab === 'devices' && hasDevicesTab && (
+                    <DeviceStatusPanel enabled={activeTab === 'devices'} width={width} />
                 )}
 
                 {/* Compact single-line footer metadata */}

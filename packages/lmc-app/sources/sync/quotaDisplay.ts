@@ -130,11 +130,19 @@ export function quotaProviderDisplayName(engine: QuotaProviderEngine): string {
     return engine === 'codex' ? 'Codex' : engine === 'agy' ? 'Antigravity' : 'Claude';
 }
 
+export function quotaProviderHideKey(provider: AccountQuotaProvider): string {
+    return provider.poolId
+        ? `${provider.engine}:${provider.poolId}`
+        : provider.machineId
+            ? `${provider.engine}:${provider.machineId}`
+            : provider.engine;
+}
+
 export function isQuotaProviderHidden(
-    engine: QuotaProviderEngine,
+    engineOrKey: string,
     hiddenProviders?: readonly string[] | null,
 ): boolean {
-    return !!hiddenProviders?.includes(engine);
+    return !!hiddenProviders?.includes(engineOrKey);
 }
 
 export function filterVisibleQuotaProviders(
@@ -143,7 +151,19 @@ export function filterVisibleQuotaProviders(
 ): AccountQuotaProvider[] {
     if (!providers?.length) return [];
     if (!hiddenProviders?.length) return [...providers];
-    return providers.filter((p) => !hiddenProviders.includes(p.engine));
+    return providers.filter((p) => !hiddenProviders.includes(p.engine) && !hiddenProviders.includes(quotaProviderHideKey(p)));
+}
+
+export function quotaProviderLowestRemaining(provider: AccountQuotaProvider, now: number): number | null {
+    if (provider.engine === 'agy') {
+        const g = antigravityPoolRemaining(provider, 'gemini', now);
+        const cg = antigravityPoolRemaining(provider, 'claude_gpt', now);
+        if (g === null && cg === null) return null;
+        if (g === null) return cg;
+        if (cg === null) return g;
+        return Math.min(g, cg);
+    }
+    return weeklyRemaining(provider, now);
 }
 
 export function configurableQuotaEngines(
@@ -164,11 +184,11 @@ export function configurableQuotaEngines(
 
 export function toggleHiddenQuotaProvider(
     hiddenProviders: readonly string[] | null | undefined,
-    engine: QuotaProviderEngine,
+    engineOrKey: string,
 ): string[] {
     const next = new Set((hiddenProviders ?? []).filter((v) => typeof v === 'string' && v.length > 0));
-    if (next.has(engine)) next.delete(engine);
-    else next.add(engine);
+    if (next.has(engineOrKey)) next.delete(engineOrKey);
+    else next.add(engineOrKey);
     return [...next];
 }
 

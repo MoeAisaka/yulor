@@ -1,0 +1,390 @@
+import * as React from 'react';
+import { ActivityIndicator, Platform, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { DeviceMetricsSnapshot } from 'lmc-wire';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { lmcColors } from '@/components/lmc/lmcColors';
+import { DashboardCard } from '@/components/usage/DashboardCard';
+import { useDeviceMetrics } from '@/sync/useDeviceMetrics';
+import { useAllSessions } from '@/sync/storage';
+import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
+import { isChineseLanguage } from '@/text';
+
+const styles = StyleSheet.create((theme) => ({
+    root: { gap: 12 },
+    headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
+    title: { fontSize: 15, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
+    sub: { fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() },
+    grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'stretch' },
+    card: {
+        padding: 14,
+        gap: 12,
+        borderRadius: 16,
+        backgroundColor: theme.colors.surface,
+        borderWidth: 1,
+        borderColor: lmcColors(theme).border,
+    },
+    cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+    cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 1 },
+    deviceName: { fontSize: 15, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
+    pill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
+        backgroundColor: lmcColors(theme).subtle,
+    },
+    pillText: { fontSize: 11, lineHeight: 15, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
+    metaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+    section: { gap: 6 },
+    metricHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
+    metricLabel: { fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
+    metricValue: { fontSize: 13, lineHeight: 18, color: theme.colors.text, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    track: { height: 6, borderRadius: 3, backgroundColor: theme.dark ? '#38383D' : '#E5E7EB', overflow: 'hidden' },
+    bar: { height: 6, borderRadius: 3 },
+    tempRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    tempPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: lmcColors(theme).border,
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : '#FAFAFA',
+    },
+    diskRow: { gap: 4 },
+    refreshBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 10,
+        backgroundColor: lmcColors(theme).subtle,
+    },
+}));
+
+function formatBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes < 0) return '—';
+    const gb = bytes / (1024 ** 3);
+    if (gb >= 1024) return `${(gb / 1024).toFixed(2)} TB`;
+    if (gb >= 100) return `${gb.toFixed(0)} GB`;
+    if (gb >= 10) return `${gb.toFixed(1)} GB`;
+    return `${gb.toFixed(2)} GB`;
+}
+
+function formatUptime(sec: number, zh: boolean): string {
+    if (!Number.isFinite(sec) || sec <= 0) return '—';
+    const days = Math.floor(sec / 86400);
+    const hours = Math.floor((sec % 86400) / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    if (days > 0) return zh ? `${days}天 ${hours}小时` : `${days}d ${hours}h`;
+    if (hours > 0) return zh ? `${hours}小时 ${mins}分` : `${hours}h ${mins}m`;
+    return zh ? `${Math.max(1, mins)}分钟` : `${Math.max(1, mins)}m`;
+}
+
+function usageColor(pct: number | null | undefined, dark: boolean): string {
+    if (pct == null || !Number.isFinite(pct)) return dark ? '#5A5A60' : '#C7C7C7';
+    if (pct >= 85) return dark ? '#F07378' : '#E3484D';
+    if (pct >= 65) return dark ? '#F0B84A' : '#E09A0D';
+    return dark ? '#3DBE8B' : '#21A06B';
+}
+
+function tempColor(celsius: number, dark: boolean): string {
+    if (celsius >= 80) return dark ? '#F07378' : '#E3484D';
+    if (celsius >= 65) return dark ? '#F0B84A' : '#E09A0D';
+    return dark ? '#3DBE8B' : '#21A06B';
+}
+
+function platformLabel(platform: DeviceMetricsSnapshot['platform'] | string | undefined, arch?: string): string {
+    const p = platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : platform === 'linux' ? 'Linux' : (platform || 'Host');
+    return arch ? `${p} · ${arch}` : p;
+}
+
+function thermalStateLabel(state: DeviceMetricsSnapshot['thermalState'], zh: boolean): { text: string; tone: 'good' | 'warn' | 'low' } | null {
+    if (!state) return null;
+    if (state === 'nominal') return { text: zh ? '散热正常' : 'Thermal nominal', tone: 'good' };
+    if (state === 'fair') return { text: zh ? '温度偏高' : 'Thermal fair', tone: 'warn' };
+    if (state === 'serious') return { text: zh ? '触发降频保护' : 'Thermal serious', tone: 'low' };
+    return { text: zh ? '严重过热' : 'Thermal critical', tone: 'low' };
+}
+
+export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
+    enabled,
+    width,
+}: {
+    enabled: boolean;
+    width: number;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const zh = isChineseLanguage();
+    const { machines, byMachine, refreshing, refresh } = useDeviceMetrics(enabled);
+    const sessions = useAllSessions();
+
+    const activeSessionsByMachine = React.useMemo(() => {
+        const map = new Map<string, number>();
+        for (const s of sessions) {
+            if (!s.active) continue;
+            const mid = s.metadata?.machineId;
+            if (!mid) continue;
+            map.set(mid, (map.get(mid) ?? 0) + 1);
+        }
+        return map;
+    }, [sessions]);
+
+    const sortedMachines = React.useMemo(
+        () => [...machines].sort((a, b) => {
+            if (a.active !== b.active) return a.active ? -1 : 1;
+            return machineDisplayName(a, a.id).localeCompare(machineDisplayName(b, b.id));
+        }),
+        [machines],
+    );
+
+    const onlineCount = sortedMachines.filter((m) => m.active).length;
+    const twoCol = width >= 780 && sortedMachines.length > 1;
+    const cardWidth = twoCol ? '48.8%' : '100%';
+
+    return (
+        <View style={styles.root} testID="usage-devices-panel">
+            <View style={styles.headerRow}>
+                <View>
+                    <Text style={styles.title}>{zh ? 'Yulor 设备运行状态' : 'Yulor Device Health'}</Text>
+                    <Text style={styles.sub}>
+                        {zh
+                            ? `在线 ${onlineCount} / ${sortedMachines.length} 台 · 仅在当前页签按需每 15 秒刷新`
+                            : `${onlineCount} / ${sortedMachines.length} online · Polls every 15s only while this tab is open`}
+                    </Text>
+                </View>
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={zh ? '刷新设备状态' : 'Refresh device status'}
+                    onPress={refresh}
+                    disabled={refreshing}
+                    style={({ pressed }) => [styles.refreshBtn, pressed && { opacity: 0.72 }]}
+                >
+                    {refreshing
+                        ? <ActivityIndicator size="small" color={colors.brandInk} />
+                        : <Ionicons name="refresh-outline" size={14} color={theme.colors.text} />}
+                    <Text style={[styles.pillText, { color: theme.colors.text }]}>{zh ? '刷新' : 'Refresh'}</Text>
+                </Pressable>
+            </View>
+
+            {sortedMachines.length === 0 && (
+                <DashboardCard style={styles.card}>
+                    <Text style={styles.sub}>{zh ? '暂无已接入的 Yulor 设备' : 'No connected Yulor devices yet.'}</Text>
+                </DashboardCard>
+            )}
+
+            <View style={styles.grid}>
+                {sortedMachines.map((machine) => {
+                    const name = machineDisplayName(machine, machine.id.slice(-6));
+                    const entry = byMachine[machine.id];
+                    const snap = entry?.snapshot ?? null;
+                    const activeSessions = activeSessionsByMachine.get(machine.id) ?? 0;
+                    const cliVersion = machine.metadata?.happyCliVersion;
+                    const thermalBadge = thermalStateLabel(snap?.thermalState, zh);
+
+                    return (
+                        <DashboardCard
+                            key={machine.id}
+                            testID={`device-status-card-${machine.id}`}
+                            {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})}
+                            style={[styles.card, { width: cardWidth, flexGrow: twoCol ? 1 : 0 }]}
+                        >
+                            {/* Header */}
+                            <View style={styles.cardHeader}>
+                                <View style={styles.cardTitleRow}>
+                                    <Ionicons
+                                        name={machine.metadata?.platform === 'darwin' ? 'laptop-outline' : machine.metadata?.platform === 'win32' ? 'desktop-outline' : 'server-outline'}
+                                        size={17}
+                                        color={machine.active ? colors.brandInk : theme.colors.textSecondary}
+                                    />
+                                    <Text numberOfLines={1} style={styles.deviceName}>{name}</Text>
+                                </View>
+                                <View style={[
+                                    styles.pill,
+                                    { backgroundColor: machine.active ? (theme.dark ? 'rgba(61,190,139,0.18)' : 'rgba(33,160,107,0.12)') : colors.subtle },
+                                ]}>
+                                    <View style={{
+                                        width: 6,
+                                        height: 6,
+                                        borderRadius: 3,
+                                        backgroundColor: machine.active ? (theme.dark ? '#3DBE8B' : '#21A06B') : theme.colors.textSecondary,
+                                    }} />
+                                    <Text style={[
+                                        styles.pillText,
+                                        { color: machine.active ? (theme.dark ? '#3DBE8B' : '#21A06B') : theme.colors.textSecondary },
+                                    ]}>
+                                        {machine.active ? (zh ? '在线' : 'Online') : (zh ? '离线' : 'Offline')}
+                                    </Text>
+                                </View>
+                            </View>
+
+                            {/* Basic metadata pills */}
+                            <View style={styles.metaRow}>
+                                <View style={styles.pill}>
+                                    <Text style={styles.pillText}>{platformLabel(snap?.platform ?? machine.metadata?.platform, snap?.arch)}</Text>
+                                </View>
+                                {cliVersion && (
+                                    <View style={styles.pill}>
+                                        <Text style={styles.pillText}>Agent {cliVersion}</Text>
+                                    </View>
+                                )}
+                                <View style={styles.pill}>
+                                    <Text style={styles.pillText}>{zh ? `活跃会话 ${activeSessions}` : `${activeSessions} active`}</Text>
+                                </View>
+                                {snap && (
+                                    <View style={styles.pill}>
+                                        <Text style={styles.pillText}>{zh ? `运行 ${formatUptime(snap.uptimeSec, true)}` : `Up ${formatUptime(snap.uptimeSec, false)}`}</Text>
+                                    </View>
+                                )}
+                            </View>
+
+                            {!machine.active && (
+                                <Text style={styles.sub}>{zh ? '设备当前离线，上线后自动恢复硬件遥测。' : 'Device is offline; hardware telemetry resumes when online.'}</Text>
+                            )}
+
+                            {machine.active && !snap && entry?.loading && (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 }}>
+                                    <ActivityIndicator size="small" color={colors.brandInk} />
+                                    <Text style={styles.sub}>{zh ? '正在采集实时硬件状态…' : 'Sampling live hardware telemetry…'}</Text>
+                                </View>
+                            )}
+
+                            {machine.active && !snap && !entry?.loading && entry?.error && (
+                                <Text style={styles.sub}>
+                                    {zh
+                                        ? `暂未获取到硬件状态（请确认该机 Agent 已升级至 1.2.245+）：${entry.error}`
+                                        : `Telemetry unavailable (requires Agent 1.2.245+): ${entry.error}`}
+                                </Text>
+                            )}
+
+                            {snap && (
+                                <>
+                                    {/* CPU */}
+                                    <View style={styles.section}>
+                                        <View style={styles.metricHeader}>
+                                            <Text style={styles.metricLabel}>
+                                                CPU · {snap.cpu.cores} {zh ? '核' : 'cores'}
+                                                {snap.cpu.loadAvg ? ` · Load ${snap.cpu.loadAvg[0].toFixed(1)}` : ''}
+                                            </Text>
+                                            <Text style={[styles.metricValue, { color: usageColor(snap.cpu.usagePercent, theme.dark) }]}>
+                                                {snap.cpu.usagePercent != null ? `${snap.cpu.usagePercent.toFixed(1)}%` : '—'}
+                                            </Text>
+                                        </View>
+                                        <View style={styles.track}>
+                                            <View style={[
+                                                styles.bar,
+                                                {
+                                                    width: `${snap.cpu.usagePercent ?? 0}%`,
+                                                    backgroundColor: usageColor(snap.cpu.usagePercent, theme.dark),
+                                                },
+                                            ]} />
+                                        </View>
+                                        <Text numberOfLines={1} style={styles.sub}>{snap.cpu.model}</Text>
+                                    </View>
+
+                                    {/* Memory */}
+                                    <View style={styles.section}>
+                                        <View style={styles.metricHeader}>
+                                            <Text style={styles.metricLabel}>{zh ? '内存' : 'Memory'}</Text>
+                                            <Text style={styles.metricValue}>
+                                                {formatBytes(snap.memory.usedBytes)} / {formatBytes(snap.memory.totalBytes)} ({snap.memory.usagePercent.toFixed(0)}%)
+                                            </Text>
+                                        </View>
+                                        <View style={styles.track}>
+                                            <View style={[
+                                                styles.bar,
+                                                {
+                                                    width: `${snap.memory.usagePercent}%`,
+                                                    backgroundColor: usageColor(snap.memory.usagePercent, theme.dark),
+                                                },
+                                            ]} />
+                                        </View>
+                                    </View>
+
+                                    {/* Temperatures */}
+                                    <View style={styles.section}>
+                                        <View style={styles.metricHeader}>
+                                            <Text style={styles.metricLabel}>{zh ? '温度与散热' : 'Temperature & Thermal'}</Text>
+                                            {thermalBadge && (
+                                                <Text style={[
+                                                    styles.sub,
+                                                    {
+                                                        fontWeight: '600',
+                                                        color: thermalBadge.tone === 'good'
+                                                            ? (theme.dark ? '#3DBE8B' : '#21A06B')
+                                                            : thermalBadge.tone === 'warn'
+                                                                ? (theme.dark ? '#F0B84A' : '#E09A0D')
+                                                                : (theme.dark ? '#F07378' : '#E3484D'),
+                                                    },
+                                                ]}>
+                                                    {thermalBadge.text}
+                                                </Text>
+                                            )}
+                                        </View>
+                                        {snap.temperatures.length > 0 ? (
+                                            <View style={styles.tempRow}>
+                                                {snap.temperatures.map((reading, idx) => (
+                                                    <View key={`${reading.label}-${idx}`} style={styles.tempPill}>
+                                                        <Ionicons name="thermometer-outline" size={12} color={tempColor(reading.celsius, theme.dark)} />
+                                                        <Text style={styles.sub}>{reading.label}</Text>
+                                                        <Text style={[styles.metricValue, { fontSize: 12, color: tempColor(reading.celsius, theme.dark) }]}>
+                                                            {reading.celsius.toFixed(1)}°C
+                                                        </Text>
+                                                    </View>
+                                                ))}
+                                            </View>
+                                        ) : (
+                                            <Text style={styles.sub}>
+                                                {zh
+                                                    ? (thermalBadge ? '系统未暴露独立温度传感器读数' : '当前平台/权限未暴露温度传感器')
+                                                    : (thermalBadge ? 'No individual sensor readings exposed' : 'Temperature sensors not exposed on this host')}
+                                            </Text>
+                                        )}
+                                    </View>
+
+                                    {/* Storage */}
+                                    {snap.disks.length > 0 && (
+                                        <View style={styles.section}>
+                                            <Text style={styles.metricLabel}>{zh ? '存储空间' : 'Storage'}</Text>
+                                            {snap.disks.map((disk) => (
+                                                <View key={disk.mount} style={styles.diskRow}>
+                                                    <View style={styles.metricHeader}>
+                                                        <Text numberOfLines={1} style={[styles.sub, { color: theme.colors.text, flexShrink: 1 }]}>
+                                                            {disk.mount}
+                                                        </Text>
+                                                        <Text style={[styles.sub, { fontVariant: ['tabular-nums'] }]}>
+                                                            {formatBytes(disk.usedBytes)} / {formatBytes(disk.totalBytes)} · {zh ? `剩 ${formatBytes(disk.availableBytes)}` : `${formatBytes(disk.availableBytes)} free`} ({disk.usagePercent.toFixed(0)}%)
+                                                        </Text>
+                                                    </View>
+                                                    <View style={styles.track}>
+                                                        <View style={[
+                                                            styles.bar,
+                                                            {
+                                                                width: `${disk.usagePercent}%`,
+                                                                backgroundColor: usageColor(disk.usagePercent, theme.dark),
+                                                            },
+                                                        ]} />
+                                                    </View>
+                                                </View>
+                                            ))}
+                                        </View>
+                                    )}
+                                </>
+                            )}
+                        </DashboardCard>
+                    );
+                })}
+            </View>
+        </View>
+    );
+});

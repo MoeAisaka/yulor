@@ -16,6 +16,7 @@ import {
     formatQuotaPercent,
     isQuotaProviderHidden,
     quotaProviderDisplayName,
+    quotaProviderHideKey,
     quotaProviderKey,
     quotaTimestamp,
     quotaTone,
@@ -83,6 +84,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
     const colors = lmcColors(theme);
     const [storedHidden, setStoredHidden] = useSettingMutable('hiddenQuotaProviders');
     const [managing, setManaging] = React.useState(false);
+    const [engineFilter, setEngineFilter] = React.useState<'all' | QuotaProviderEngine>('all');
     const [containerWidth, setContainerWidth] = React.useState(360);
     const effectiveHidden = hiddenProviders ?? storedHidden;
     const toggleProvider = (engine: QuotaProviderEngine) => {
@@ -92,9 +94,27 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         }
         setStoredHidden(toggleHiddenQuotaProvider(storedHidden, engine));
     };
+    const toggleProviderKey = (key: string) => {
+        setStoredHidden(toggleHiddenQuotaProvider(storedHidden, key));
+    };
     const configurableEngines = configurableQuotaEngines(snapshot?.providers, effectiveHidden);
-    const visibleProviders = filterVisibleQuotaProviders(snapshot?.providers, effectiveHidden);
-    const hiddenCount = configurableEngines.filter(engine => isQuotaProviderHidden(engine, effectiveHidden)).length;
+    const allVisibleProviders = filterVisibleQuotaProviders(snapshot?.providers, effectiveHidden);
+    const uniqueVisibleEngines = React.useMemo(() => {
+        const list: QuotaProviderEngine[] = [];
+        for (const p of allVisibleProviders) {
+            if (!list.includes(p.engine)) list.push(p.engine);
+        }
+        return list;
+    }, [allVisibleProviders]);
+    const hasMultiAccountPool = allVisibleProviders.length > uniqueVisibleEngines.length;
+    const effectiveFilter: 'all' | QuotaProviderEngine = (
+        engineFilter !== 'all' && uniqueVisibleEngines.includes(engineFilter) ? engineFilter : 'all'
+    );
+    const visibleProviders = effectiveFilter === 'all'
+        ? allVisibleProviders
+        : allVisibleProviders.filter(p => p.engine === effectiveFilter);
+    const hiddenCount = configurableEngines.filter(engine => isQuotaProviderHidden(engine, effectiveHidden)).length
+        + (snapshot?.providers ?? []).filter(p => !isQuotaProviderHidden(p.engine, effectiveHidden) && isQuotaProviderHidden(quotaProviderHideKey(p), effectiveHidden)).length;
     const autoCount = containerWidth >= 950 ? 3 : containerWidth >= 620 ? 2 : 1;
     const count = columns === 'auto' ? Math.min(autoCount, Math.max(1, visibleProviders.length)) : columns;
     const purple = theme.dark ? '#AC98E9' : '#9981CF';
@@ -133,6 +153,13 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         <View style={styles.heading}>
             <View style={styles.headingLeft}>
                 <Text style={styles.label}>{t('localFeatures.quotaTitle')}</Text>
+                {hasMultiAccountPool && (
+                    <View style={styles.hiddenBadge} testID="quota-multi-account-badge">
+                        <Text style={styles.hiddenBadgeText}>
+                            {currentLang.startsWith('zh') ? `${allVisibleProviders.length} 套账号` : `${allVisibleProviders.length} accounts`}
+                        </Text>
+                    </View>
+                )}
                 {!managing && hiddenCount > 0 && visibleProviders.length > 0 && (
                     <Pressable
                         testID="quota-hidden-pill"
@@ -168,33 +195,104 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
             </View>
         </View>
         {managing && configurableEngines.length > 0 && (
-            <View style={styles.manageBar} testID="quota-provider-toggles">
-                {configurableEngines.map(engine => {
-                    const visible = !isQuotaProviderHidden(engine, effectiveHidden);
-                    const label = quotaProviderDisplayName(engine);
+            <View style={{ gap: 6 }}>
+                <View style={styles.manageBar} testID="quota-provider-toggles">
+                    {configurableEngines.map(engine => {
+                        const visible = !isQuotaProviderHidden(engine, effectiveHidden);
+                        const label = quotaProviderDisplayName(engine);
+                        return (
+                            <Pressable
+                                key={engine}
+                                testID={`quota-toggle-${engine}`}
+                                accessibilityRole="switch"
+                                accessibilityLabel={t(visible ? 'localFeatures.quotaHideEngine' : 'localFeatures.quotaShowEngine', { engine: label })}
+                                accessibilityState={{ checked: visible }}
+                                onPress={() => toggleProvider(engine)}
+                                style={({ pressed }) => [
+                                    styles.manageChip,
+                                    visible ? styles.manageChipActive : styles.manageChipHidden,
+                                    pressed && { opacity: 0.75 },
+                                ]}
+                            >
+                                <ProviderIcon kind={engine} size={13} />
+                                <Text style={[styles.manageChipText, !visible && { color: theme.colors.textSecondary, textDecorationLine: 'line-through' }]}>
+                                    {label}
+                                </Text>
+                                <Ionicons
+                                    name={visible ? 'eye-outline' : 'eye-off-outline'}
+                                    size={13}
+                                    color={visible ? colors.brandInk : theme.colors.textSecondary}
+                                />
+                            </Pressable>
+                        );
+                    })}
+                </View>
+                {!onToggleProvider && (snapshot?.providers?.length ?? 0) > configurableEngines.length && (
+                    <View style={styles.manageBar} testID="quota-pool-toggles">
+                        {(snapshot?.providers ?? []).map((p, idx) => {
+                            const key = quotaProviderHideKey(p);
+                            const engineHidden = isQuotaProviderHidden(p.engine, effectiveHidden);
+                            const visible = !engineHidden && !isQuotaProviderHidden(key, effectiveHidden);
+                            const slotLabel = p.accountLabel || p.machineNames?.[0] || p.poolId || `#${idx + 1}`;
+                            return (
+                                <Pressable
+                                    key={key}
+                                    disabled={engineHidden}
+                                    accessibilityRole="switch"
+                                    accessibilityState={{ checked: visible, disabled: engineHidden }}
+                                    onPress={() => toggleProviderKey(key)}
+                                    style={({ pressed }) => [
+                                        styles.manageChip,
+                                        visible ? styles.manageChipActive : styles.manageChipHidden,
+                                        engineHidden && { opacity: 0.45 },
+                                        pressed && { opacity: 0.75 },
+                                    ]}
+                                >
+                                    <ProviderIcon kind={p.engine} size={12} />
+                                    <Text style={[styles.manageChipText, { fontSize: 11 }, !visible && { color: theme.colors.textSecondary, textDecorationLine: 'line-through' }]}>
+                                        {quotaProviderDisplayName(p.engine)} · {slotLabel}
+                                    </Text>
+                                    <Ionicons
+                                        name={visible ? 'eye-outline' : 'eye-off-outline'}
+                                        size={12}
+                                        color={visible ? colors.brandInk : theme.colors.textSecondary}
+                                    />
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+                )}
+            </View>
+        )}
+        {!managing && hasMultiAccountPool && uniqueVisibleEngines.length > 1 && (
+            <View style={styles.manageBar} testID="quota-engine-filter-bar">
+                {(['all', ...uniqueVisibleEngines] as const).map((item) => {
+                    const active = effectiveFilter === item;
+                    const itemCount = item === 'all'
+                        ? allVisibleProviders.length
+                        : allVisibleProviders.filter(p => p.engine === item).length;
+                    const label = item === 'all'
+                        ? (currentLang.startsWith('zh') ? `全部 (${itemCount})` : `All (${itemCount})`)
+                        : (itemCount > 1 ? `${quotaProviderDisplayName(item)} (${itemCount})` : quotaProviderDisplayName(item));
                     return (
                         <Pressable
-                            key={engine}
-                            testID={`quota-toggle-${engine}`}
-                            accessibilityRole="switch"
-                            accessibilityLabel={t(visible ? 'localFeatures.quotaHideEngine' : 'localFeatures.quotaShowEngine', { engine: label })}
-                            accessibilityState={{ checked: visible }}
-                            onPress={() => toggleProvider(engine)}
+                            key={item}
+                            testID={`quota-filter-${item}`}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setEngineFilter(item)}
                             style={({ pressed }) => [
                                 styles.manageChip,
-                                visible ? styles.manageChipActive : styles.manageChipHidden,
+                                active
+                                    ? { backgroundColor: colors.brandSoft, borderColor: colors.brandInk }
+                                    : styles.manageChipActive,
                                 pressed && { opacity: 0.75 },
                             ]}
                         >
-                            <ProviderIcon kind={engine} size={13} />
-                            <Text style={[styles.manageChipText, !visible && { color: theme.colors.textSecondary, textDecorationLine: 'line-through' }]}>
+                            {item !== 'all' && <ProviderIcon kind={item} size={12} />}
+                            <Text style={[styles.manageChipText, { fontSize: 11 }, active && { color: colors.brandInk }]}>
                                 {label}
                             </Text>
-                            <Ionicons
-                                name={visible ? 'eye-outline' : 'eye-off-outline'}
-                                size={13}
-                                color={visible ? colors.brandInk : theme.colors.textSecondary}
-                            />
                         </Pressable>
                     );
                 })}

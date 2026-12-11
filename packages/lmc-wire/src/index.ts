@@ -22,3 +22,4 @@ export * from './permissionModes';
 
 export * from './sessionStartup';
 export * from './sharedRuntime';
+export * from './deviceMetrics';

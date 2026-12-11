@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.82 — 默认开启文件与资源侧栏（补齐成员右上角图标）并优化跨机迁移打包（Agent 1.2.244）",
+  "latestTitle": "Yulor 2.2.83 — 多账号额度卡片/看板适配与仪表盘「设备状态」实时硬件监控（Agent 1.2.245）",
   "entries": [
+    {
+      "title": "Yulor 2.2.83 — 多账号额度卡片/看板适配与仪表盘「设备状态」实时硬件监控（Agent 1.2.245）",
+      "summary": "2026-12-11 · 全面适配多套订阅账号并行使用场景（卡片多账号池筛选与独立显隐、头像栏低水位提醒、烧点效率看板按账号池隔离合并），并在用量仪表盘新增「设备状态」Tab，支持跨 macOS / Linux / Windows 按需采集各 Yulor 宿主机 CPU、内存、存储与温度信息（Agent `1.2.245`）。",
+      "markdown": "- **多账号额度卡片、圆环与烧点效率适配（`AccountQuotaCards.tsx` + `QuotaRings.tsx` + `QuotaEfficiencyCard.tsx` + `quotaDisplay.ts`）**：\n  - 当同一引擎挂载多套订阅账号池（如主号与分流号）时，额度卡片自动展示账号池数量徽标与引擎快捷筛选条（防止窄弹窗纵向过长），并在管理模式支持按单个账号池粒度独立隐藏/显示；\n  - 左下角头像栏圆环保留 `×N` 紧凑展示，同时在任一账号池进入低水位时展示醒目色点并在悬停/无障碍文案中列出全部账号池水位；\n  - 烧点效率看板来源芯片自动标注账号池标签 + 宿主机名，开启「合并同池设备」时严格按同一 `poolId` 聚合，杜绝不同订阅账号混算。\n- **仪表盘新增「设备状态」Tab 与跨平台硬件遥测（`deviceMetrics.ts` + `useDeviceMetrics.ts` + `DeviceStatusPanel.tsx`，Agent `1.2.245`）**：\n  - Agent 新增 `device-metrics` 设备 RPC（5 秒短期缓存），原生采集 CPU 型号/核数/实时使用率/Load、内存精确占用（Linux `/proc/meminfo` `MemAvailable`、macOS `vm_stat`、Windows 全局内存）、各主要挂载盘/盘符存储空间与剩余容量，以及 Linux `thermal_zone`/`hwmon`、macOS `smctemp`/`ioreg`/`pmset` 热状态、Windows WMI ACPI 温度传感器；\n  - 用量仪表盘新增第 5 个「设备状态」Tab，仅在切入该页签时按需每 15 秒轮询在线设备，平时零后台流量开销。"
+    },
     {
       "title": "Yulor 2.2.82 — 默认开启文件与资源侧栏（补齐成员右上角图标）并优化跨机迁移打包（Agent 1.2.244）",
       "summary": "2026-12-11 · 将 `fileDiffsSidebar`（文件与资源侧栏）改为默认开启，并为沿用旧默认值的老账号增加一次性迁移，补齐成员视角右上角缺失的文件夹图标（手动关闭后仍尊重个人偏好）；同步包含跨机迁移打包排除浏览器缓存目录优化（Agent `1.2.244`）。",
