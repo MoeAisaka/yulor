@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.81 — 修复会话本人点击正文裸文件名未关联已发布文件卡片报 ENOENT",
+  "latestTitle": "Yulor 2.2.82 — 默认开启文件与资源侧栏（补齐成员右上角图标）并优化跨机迁移打包（Agent 1.2.244）",
   "entries": [
+    {
+      "title": "Yulor 2.2.82 — 默认开启文件与资源侧栏（补齐成员右上角图标）并优化跨机迁移打包（Agent 1.2.244）",
+      "summary": "2026-12-11 · 将 `fileDiffsSidebar`（文件与资源侧栏）改为默认开启，并为沿用旧默认值的老账号增加一次性迁移，补齐成员视角右上角缺失的文件夹图标（手动关闭后仍尊重个人偏好）；同步包含跨机迁移打包排除浏览器缓存目录优化（Agent `1.2.244`）。",
+      "markdown": "- **默认开启文件与资源侧栏并平滑迁移老账号（`settings.ts` + `settings.spec.ts`）**：\n  - 将 `settingsDefaults.fileDiffsSidebar` 默认值改为 `true`，桌面端所有新账号默认显示右上角「文件与资源侧栏（文件夹）」按钮；\n  - 新增 `fileDiffsSidebarDefaultMigrated` 一次性迁移标记，自动为沿用旧 `false` 默认值的老成员开启该按钮，若用户后续在设置中手动关闭则永久保留其选择。\n- **跨机迁移打包排除非可移植缓存目录（`memberMigrationBundle.ts`，Agent `1.2.244`）**：\n  - 成员换机迁移自动跳过 `browser-profile`、`tmp`、`.npm`、`.pnpm-store` 与 `browser-config.json`，并将单包未压缩上限调整为 40 MiB，避免跨系统迁移时因大体积浏览器缓存触发 64 MiB Base64 缓冲限制。"
+    },
     {
       "title": "Yulor 2.2.81 — 修复会话本人点击正文裸文件名未关联已发布文件卡片报 ENOENT",
       "summary": "2026-12-11 · 修复 AI 通过 `publish_file` 发布子目录文件并在正文提及裸文件名（如 `preview.html`）时，会话本人点击该文件名未自动关联同会话云端已发布卡片、直接向宿主机根目录读盘触发 `ENOENT` 的问题；同时在文件下载遇 `ENOENT` 时自动回退打开唯一匹配的已发布快照。",

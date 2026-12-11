@@ -74,6 +74,7 @@ export const SettingsSchema = z.object({
     // newer fork/duplicate RPC on older daemons.
     expResumeSession: z.boolean().describe('Enable session fork and duplicate actions'),
     fileDiffsSidebar: z.boolean().describe('Show the file diffs sidebar next to the chat on desktop'),
+    fileDiffsSidebarDefaultMigrated: z.boolean().optional().describe('Marks accounts whose file-diffs sidebar preference was explicitly chosen after enabled default rolled out'),
     groupToolCalls: z.boolean().describe('Collapse consecutive tool calls into grouped containers in chat'),
     sessionListGroupByEngine: z.boolean().describe('Sidebar list: nest sessions under their engine within each device, or list them directly under the device with the engine as a badge'),
     sessionListGroupByAccount: z.boolean().describe('Admin sidebar list: summarize other accounts and shared sessions into collapsible per-account sections below personal sessions'),
@@ -176,7 +177,7 @@ export const settingsDefaults: Settings = {
     hideInactiveSessions: true,
     sortSessionsByActivity: true,
     expResumeSession: true,
-    fileDiffsSidebar: false,
+    fileDiffsSidebar: true,
     groupToolCalls: true,
     sessionListGroupByEngine: true,
     sessionListGroupByAccount: true,
@@ -256,6 +257,14 @@ function applySettingsMigrations(data: Partial<Settings>): void {
     ) {
         data.groupToolCalls = true;
         data.compactToolCalls = true;
+    }
+    // Same one-time migration for accounts that persisted the legacy fileDiffsSidebar=false
+    // default before the resources/files sidebar button became enabled by default for all members.
+    if (
+        data.fileDiffsSidebarDefaultMigrated !== true
+        && data.fileDiffsSidebar === false
+    ) {
+        data.fileDiffsSidebar = true;
     }
 }
 
@@ -343,6 +352,9 @@ export function applySettings(settings: Settings, delta: Partial<Settings>): Set
     const result = { ...settings, ...delta };
     if ('groupToolCalls' in delta || 'compactToolCalls' in delta) {
         result.toolCallDisplayDefaultMigrated = true;
+    }
+    if ('fileDiffsSidebar' in delta) {
+        result.fileDiffsSidebarDefaultMigrated = true;
     }
     if (delta.projectAvatarOverrides) result.projectAvatarOverrides = { ...settings.projectAvatarOverrides, ...delta.projectAvatarOverrides };
     if (delta.sessionProjectOrder) result.sessionProjectOrder = { ...settings.sessionProjectOrder, ...delta.sessionProjectOrder };

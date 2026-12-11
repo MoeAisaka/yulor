@@ -202,7 +202,7 @@ describe('settings', () => {
                 hideInactiveSessions: true,
                 sortSessionsByActivity: true,
                 expResumeSession: true,
-                fileDiffsSidebar: false,
+                fileDiffsSidebar: true,
                 groupToolCalls: true,
                 sessionListGroupByEngine: true,
                 sessionListGroupByAccount: true,
@@ -257,6 +257,16 @@ describe('settings', () => {
             const reparsed = settingsParse(optedOut);
             expect(reparsed.groupToolCalls).toBe(false);
             expect(reparsed.compactToolCalls).toBe(false);
+        });
+
+        it('migrates legacy fileDiffsSidebar=false default to enabled while respecting explicit user opt-outs', () => {
+            const legacy = settingsParse({ fileDiffsSidebar: false });
+            expect(legacy.fileDiffsSidebar).toBe(true);
+
+            const optedOut = applySettings(legacy, { fileDiffsSidebar: false });
+            expect(optedOut.fileDiffsSidebarDefaultMigrated).toBe(true);
+            const reparsed = settingsParse(optedOut);
+            expect(reparsed.fileDiffsSidebar).toBe(false);
         });
     });
 

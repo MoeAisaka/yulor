@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.2.81 — Resolve Bare Filenames in Prose to Published File Cards for Session Owners (Fix ENOENT)",
+  "latestTitle": "Yulor 2.2.82 — Enable Files & Resources Sidebar by Default for All Members & Slim Cross-Machine Migration Bundles (Agent 1.2.244)",
   "entries": [
+    {
+      "title": "Yulor 2.2.82 — Enable Files & Resources Sidebar by Default for All Members & Slim Cross-Machine Migration Bundles (Agent 1.2.244)",
+      "summary": "2026-12-11 · Enabled `fileDiffsSidebar` (Files & Resources sidebar) by default with a one-time migration for legacy accounts so all new and existing members see the top-right folder toolbar button out of the box (while honoring explicit opt-outs); also includes Agent `1.2.244` cross-machine migration cache exclusions.",
+      "markdown": "- **Enable Files & Resources Sidebar by Default (`settings.ts`, `settings.spec.ts`)**:\n  - Flipped `settingsDefaults.fileDiffsSidebar` to `true` so desktop accounts display the top-right Files & Resources sidebar button by default.\n  - Added a one-time `fileDiffsSidebarDefaultMigrated` migration for existing accounts carrying the legacy `false` default, while preserving any explicit user toggle afterward.\n- **Exclude Non-Portable Caches from Cross-Machine Migration Bundles (`memberMigrationBundle.ts`, Agent `1.2.244`)**:\n  - Excluded `browser-profile`, `tmp`, `.npm`, `.pnpm-store`, and `browser-config.json` from member workspace migration archives and lowered the raw bundle cap to 40 MiB to stay safely within the 64 MiB Base64 buffer limit."
+    },
     {
       "title": "Yulor 2.2.81 — Resolve Bare Filenames in Prose to Published File Cards for Session Owners (Fix ENOENT)",
       "summary": "2026-12-11 · Fixed session owners getting an `ENOENT` realpath error when clicking a bare filename (e.g. `preview.html`) in assistant prose whose actual file lives in a subdirectory and was already published via `publish_file` in the same session; also added automatic `ENOENT` fallback to the matching published snapshot during file downloads.",
