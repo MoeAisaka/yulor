@@ -23,7 +23,7 @@ import { ensureSharedAccountSsh } from './sharedUserEnv';
 
 const SAFE_ACCOUNT_ID = /^[A-Za-z0-9_-]{1,191}$/;
 const MAX_SINGLE_FILE_BYTES = 8 * 1024 * 1024; // 8 MiB per file
-const MAX_UNCOMPRESSED_BUNDLE_BYTES = 48 * 1024 * 1024; // 48 MiB uncompressed payload budget
+const MAX_UNCOMPRESSED_BUNDLE_BYTES = 40 * 1024 * 1024; // 40 MiB raw (~53 MiB base64 JSON, safely below 64 MiB gunzip/buffer ceiling)
 const MAX_GUNZIP_BYTES = 64 * 1024 * 1024; // Hard zip-bomb ceiling on import
 const MAX_COMPRESSED_BYTES = 40 * 1024 * 1024;
 const CHUNK_BYTE_SIZE = 256 * 1024; // 256 KiB raw gzip bytes (~341 KiB base64, well below Socket.IO 1 MiB limit)
@@ -33,6 +33,10 @@ const MAX_ACTIVE_TRANSFERS = 4;
 const WORKSPACE_SKIP_DIRS = new Set([
     '.ssh',
     '.agents',
+    'browser-profile',
+    'tmp',
+    '.npm',
+    '.pnpm-store',
     'node_modules',
     '.venv',
     'venv',
@@ -52,6 +56,7 @@ const WORKSPACE_SKIP_FILES = new Set([
     '.DS_Store',
     'Thumbs.db',
     'desktop.ini',
+    'browser-config.json',
 ]);
 
 export interface BundledFileEntry {
