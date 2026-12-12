@@ -34,7 +34,7 @@ Where v1 and v2 differ, v2 wins. Requirement IDs below are stable.
 | R-15 | Reuse existing account/session/disable/audit/permission mechanisms; additive migration only | `repo.ts` mirrors `accountsService.update`; migration `202612120001_dingtalk_login` | §7 migration verification |
 | R-16 | Every new endpoint: server-side identity + role check, strict whitelist schemas; errors never echo secrets or DingTalk tokens | `access/dingtalk/routes.ts` | unit authz cases; `assertNoSecretLeak` |
 | R-17 | Front end: settings panel, personal status, member management status/bind/unbind/offboarded badge/restore; existing components/theme; wide and narrow; all 11 locales | `components/lmc/dingtalk/*`, translations | `lmcTranslations.test.ts` (parity, no CJK in Latin locales); **real browser: not done** |
-| R-18 | LAN first: redirect URI may be an internal `http://` origin decided by `LMC_PUBLIC_ORIGIN`; cookie `Secure` follows the scheme; going public only changes config | `routes.ts` nonce cookie, `CALLBACK_PATH` | unit uses `http://192.168.10.20:4193` and asserts no `Secure` |
+| R-18 | LAN first: redirect URI may be an internal `http://` origin decided by `LMC_PUBLIC_ORIGIN`; cookie `Secure` follows the scheme; going public only changes config | `routes.ts` nonce cookie, `CALLBACK_PATH` | unit uses `http://192.0.2.10:4193` and asserts no `Secure` |
 | R-19 | DingTalk endpoints verified against official docs; permission list for app creation | §2, §8 | — |
 
 ## 2. DingTalk endpoints used (verified 2026-12-12 against official docs)
@@ -141,9 +141,9 @@ Changed existing endpoints (no change while off):
 1. **App type**: DingTalk developer console → enterprise internal development → create an **enterprise internal app** (企业内部应用). H5 micro-app or web app with "login" capability enabled.
 2. **Credentials**: in Basic info / Credentials, copy the **Client ID (AppKey)** and **Client Secret (AppSecret)**. Copy the **CorpId** from the developer console home page or org info. Enter all three in Yulor under Settings → Account → DingTalk sign-in. The secret field is write-only.
 3. **Redirect URL** (Development config → Security settings → redirect URL / callback domain). Register exactly what the Yulor panel shows as "Redirect URL":
-   - LAN first: `http://<LAN-IP-or-host>:<port>/v1/lmc/dingtalk/callback`, which must equal `LMC_PUBLIC_ORIGIN` + path. Example placeholder: `http://192.168.1.10:4193/v1/lmc/dingtalk/callback`.
+   - LAN first: `http://<LAN-IP-or-host>:<port>/v1/lmc/dingtalk/callback`, which must equal `LMC_PUBLIC_ORIGIN` + path. Example placeholder: `http://192.0.2.10:4193/v1/lmc/dingtalk/callback`.
    - Public later: `https://<public-domain>/v1/lmc/dingtalk/callback`. Change `LMC_PUBLIC_ORIGIN` and re-register the redirect URL; no code change.
-   - **Caveat**: the centre currently refuses to start with a non-loopback `http:` `LMC_PUBLIC_ORIGIN` (`routes.ts`: "Public LMC origin requires HTTPS"). A LAN `http://192.168.x.x` origin therefore needs either a LAN HTTPS endpoint or a decision on that existing rule (P-6). Whether DingTalk accepts an `http://` private-IP redirect is not verified (P-7).
+   - **Caveat**: the centre currently refuses to start with a non-loopback `http:` `LMC_PUBLIC_ORIGIN` (`routes.ts`: "Public LMC origin requires HTTPS"). A LAN `http://` private-address origin therefore needs either a LAN HTTPS endpoint or a decision on that existing rule (P-6). Whether DingTalk accepts an `http://` private-IP redirect is not verified (P-7).
 4. **Permissions to request** (Permission management):
    - Personal contact information read (`Contact.User.Read`, 通讯录个人信息读权限) → D3.
    - Member information read (`qyapi_get_member`, 成员信息读权限) → D5, D6.
@@ -160,7 +160,8 @@ Changed existing endpoints (no change while off):
 - Server unit + contract: `npx vitest run sources/lmc/access/dingtalk` → 26 passed. The integration spec is skipped unless opted in.
 - Server integration on a throwaway MySQL 8.4.11 (loopback, `*_dingtalk_test`): `LMC_DINGTALK_INTEGRATION=1 DATABASE_URL=mysql://root@127.0.0.1:<port>/lmc_dingtalk_test npx vitest run sources/lmc/access/dingtalk` → 32 passed (26 + 6).
 - Server full suite with the CI env from `.github/workflows/server.yml` against the same throwaway DB → 62 files passed, 3 skipped; 316 tests passed.
-- App: `npx vitest run sources/sync/apiDingtalk.spec.ts sources/text/lmcTranslations.test.ts` → all passed. Full app suite: see the task report.
+- App: `npx vitest run sources/sync/apiDingtalk.spec.ts sources/text/lmcTranslations.test.ts` → 11 passed.
+- App full suite: `npx vitest run` → 327 files passed, 8 failed, 1 skipped; 2,719 tests passed, 16 failed. Those 8 files and 16 tests fail identically on the base commit `b3a7c71`, checked by stashing the branch's changes and rerunning the same files: `AgentGoalBar`, `HomeHeader`, `MultiTextInput.web`, `bodyLineHeight`, `SettingsSelect`, `UsageDialog`, `LmcSettingsDialog`, `dialogAppearance`. One branch-only regression, `AccountMenu.test.ts`, was found this way and fixed: the admin-dialog fallback is now imported lazily.
 - Migration: (a) empty DB: `prisma migrate deploy` applies all 11 migrations; (b) previous-release DB: 10 migrations applied, rows seeded (3 accounts, a login, an audit), then upgraded. `CHECKSUM TABLE Account, LmcLogin, LmcAccessAudit` were identical before and after, and `prisma migrate diff --from-url … --to-schema-datamodel …` reported no drift.
 - Negative controls. Each was mutated, run, observed to fail, then reverted:
   - NC1: drop `consumedAt: null` in `consumeState` → IT replay fails.

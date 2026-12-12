@@ -9,7 +9,7 @@ import { NONCE_COOKIE, dingtalkLoginOptions, registerDingtalkRoutes } from './ro
 import { CALLBACK_PATH, createDingtalkService, massOffboardingThreshold, sanitizeReturnPath, STATE_TTL_MS } from './service';
 import { createDingtalkSimulator, createMemoryRepo, TEST_SECRETS } from './testkit';
 
-const ORIGIN = 'http://192.168.10.20:4193'; // LAN http origin on purpose: no HTTPS requirement in this module
+const ORIGIN = 'http://192.0.2.10:4193'; // non-loopback http origin (RFC 5737 doc range) on purpose: no HTTPS requirement in this module
 const CORP = 'dingTESTCORP01';
 const APP_KEY = 'dingTESTAPPKEY01';
 const OTHER_CORP = 'dingOTHERCORP9';
