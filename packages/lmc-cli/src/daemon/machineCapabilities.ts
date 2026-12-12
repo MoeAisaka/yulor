@@ -88,7 +88,7 @@ function sanitizeShortString(value: unknown, maxLen: number): string | undefined
     return cleaned.length > 0 ? cleaned.slice(0, maxLen) : undefined;
 }
 
-function sanitizeCliAccountSlot(raw: unknown): { poolId?: string; label?: string; egress?: string } | undefined {
+function sanitizeCliAccountSlot(raw: unknown): { poolId?: string; label?: string; egress?: string; concurrencyLimit?: number } | undefined {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const obj = raw as Record<string, unknown>;
     const poolId = typeof obj.poolId === 'string' && /^[a-zA-Z0-9._-]{1,48}$/.test(obj.poolId.trim())
@@ -96,11 +96,14 @@ function sanitizeCliAccountSlot(raw: unknown): { poolId?: string; label?: string
         : undefined;
     const label = sanitizeShortString(obj.label, 40);
     const egress = sanitizeShortString(obj.egress, 40);
-    if (!poolId && !label && !egress) return undefined;
+    const concurrencyLimit = typeof obj.concurrencyLimit === 'number' && Number.isInteger(obj.concurrencyLimit)
+        && obj.concurrencyLimit >= 1 && obj.concurrencyLimit <= 99 ? obj.concurrencyLimit : undefined;
+    if (!poolId && !label && !egress && concurrencyLimit === undefined) return undefined;
     return {
         ...(poolId ? { poolId } : {}),
         ...(label ? { label } : {}),
         ...(egress ? { egress } : {}),
+        ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}),
     };
 }
 

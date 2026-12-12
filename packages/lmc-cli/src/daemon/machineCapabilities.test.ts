@@ -103,7 +103,7 @@ describe('machineCapabilities snapshot builder & KV publisher', () => {
             agentVersion: '0.15.9',
             now: () => 1796000005000,
             detectCli: () => ({ claude: true, codex: true, agy: true, gemini: false, openclaw: false, detectedAt: 1796000004000 }),
-            readAccounts: () => ({ claude: { poolId: 'claude-main', label: 'Primary', egress: 'JP' } }),
+            readAccounts: () => ({ claude: { poolId: 'claude-main', label: 'Primary', egress: 'JP' }, codex: { concurrencyLimit: 4 }, agy: { concurrencyLimit: 500 } as any }),
             readPoe: () => ({ version: 1, enabled: true, apiKey: 'poe-super-secret-token-999' }),
             readCatalogs: () => sampleCatalogs,
         });
@@ -115,6 +115,8 @@ describe('machineCapabilities snapshot builder & KV publisher', () => {
         expect(entry.claudeProvider).toBe('poe');
         expect(entry.cliAvailability).toMatchObject({ claude: true, codex: true, agy: true });
         expect(entry.cliAccounts?.claude).toEqual({ poolId: 'claude-main', label: 'Primary', egress: 'JP' });
+        expect(entry.cliAccounts?.codex).toEqual({ concurrencyLimit: 4 });
+        expect(entry.cliAccounts?.agy).toBeUndefined();
         expect(entry.modelCatalogs.claude?.models[0]).toEqual({
             id: 'claude-sonnet-4-6',
             name: 'Sonnet 4.6',

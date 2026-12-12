@@ -120,6 +120,16 @@ export async function notifyDaemonSessionStarted(
   }
 }
 
+/** Best effort: tell the daemon whether this runner's turn is in progress. Never throws. */
+export async function notifyDaemonSessionActivity(sessionId: string, thinking: boolean): Promise<boolean> {
+  try {
+    const result = await daemonPost('/session-activity', { sessionId, pid: process.pid, thinking }, 2_000);
+    return !result?.error;
+  } catch {
+    return false;
+  }
+}
+
 export async function listDaemonSessions(): Promise<any[]> {
   const result = await daemonPost('/list');
   return result.children || [];
