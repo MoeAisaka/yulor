@@ -10,6 +10,8 @@ import { searchSessionResources } from '@/modules/common/resourceSearch';
 import { join as joinResourcePath } from 'node:path';
 import { logger } from '@/ui/logger'
 import { getSharedRuntime, authorizeSharedRuntimeRpc, handleSharedRuntimeAuthError } from '@/daemon/sharedRuntime';
+import { notifyDaemonSessionActivity } from '@/daemon/controlClient';
+import { createSessionActivityReporter } from '@/daemon/engineConcurrency';
 import { EventEmitter } from 'node:events'
 import { io, Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, FileEventMessage, FileEventMessageSchema, Metadata, ServerToClientEvents, Session, Update, UserMessage, UserMessageSchema, Usage } from './types'
@@ -349,6 +351,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly sendSync: InvalidateSync;
     private readonly receiveSync: InvalidateSync;
     private readonly usageOutbox: UsageOutbox;
+    /** Tells this machine's daemon when a turn starts or ends, for per-engine concurrency. */
+    private readonly reportActivity = createSessionActivityReporter(thinking => notifyDaemonSessionActivity(this.sessionId, thinking));
 
     constructor(token: string, session: Session, wrapFileKey?: (key: Uint8Array) => Promise<OwnerFileKey>) {
         super()
@@ -1425,6 +1429,7 @@ export class ApiSessionClient extends EventEmitter {
      */
     keepAlive(thinking: boolean, mode: 'local' | 'remote') {
         void this.usageOutbox.flush();
+        this.reportActivity(thinking);
         this.desiredWorking = thinking;
         if (!this.runtimeWrite && this.persistedWorking !== thinking) {
             this.runtimeWrite = (async () => {

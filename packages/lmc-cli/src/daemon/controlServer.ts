@@ -15,6 +15,14 @@ import { decodeBase64 } from '@/api/encryption';
 import { TrackedSession, SessionEncryptionData } from './types';
 import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
 
+/** Body of POST /session-activity. Strict: unknown keys (engine, account, role…) are refused. */
+export const SessionActivityBodySchema = z.object({
+  sessionId: z.string().min(1).max(256),
+  pid: z.number().int().positive().max(2 ** 31 - 1),
+  thinking: z.boolean(),
+}).strict();
+export type SessionActivityReport = z.infer<typeof SessionActivityBodySchema>;
+
 export function startDaemonControlServer({
   getChildren,
   stopSession,
@@ -24,8 +32,12 @@ export function startDaemonControlServer({
   onHappySessionWebhook,
   prepareSessionRefresh,
   canAuthorizeLegacyRefresh,
+  onSessionActivity,
   controlToken: providedControlToken,
 }: {
+  /** A runner reports whether its turn is in progress. Returns false when the daemon does not
+   * track this session at this pid; the daemon decides engine and account from its own records. */
+  onSessionActivity?: (report: SessionActivityReport) => boolean;
   prepareSessionRefresh?: (sessionId: string, pid: number, options: SessionRefreshOptions) => Promise<{ error?: string }>;
   canAuthorizeLegacyRefresh?: (sessionId: string, pid: number) => Promise<boolean> | boolean;
   getChildren: () => TrackedSession[];
@@ -159,6 +171,22 @@ export function startDaemonControlServer({
         throw error;
       }
 
+      return { status: 'ok' as const };
+    });
+
+    // A runner reports a change of its turn state (and repeats it while busy)
+    typed.post('/session-activity', {
+      schema: {
+        body: SessionActivityBodySchema,
+        response: {
+          200: z.object({ status: z.literal('ok') }),
+          404: z.object({ error: z.string() }),
+        },
+      },
+    }, async (request, reply) => {
+      if (!onSessionActivity || !onSessionActivity(request.body)) {
+        return reply.code(404).send({ error: 'Session not tracked by this daemon' });
+      }
       return { status: 'ok' as const };
     });
 

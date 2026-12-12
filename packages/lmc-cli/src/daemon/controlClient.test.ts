@@ -6,7 +6,7 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }));
 vi.mock('@/configuration', () => ({ configuration: { currentCliVersion: '1.2.96' } }));
 vi.mock('./sessionProcesses', () => ({ listSessionProcesses: mocks.processes }));
 
-import { checkIfDaemonRunningAndCleanupStaleState, cleanupDaemonState, notifyDaemonSessionStarted, prepareDaemonSessionRefresh } from './controlClient';
+import { checkIfDaemonRunningAndCleanupStaleState, cleanupDaemonState, notifyDaemonSessionActivity, notifyDaemonSessionStarted, prepareDaemonSessionRefresh } from './controlClient';
 
 const state = { pid: 123, httpPort: 5001, startedWithCliVersion: '1.2.96' };
 const daemon = { pid: 123, cmd: String.raw`"C:\Program Files\nodejs\node.exe" --no-warnings C:\Users\alice\AppData\Roaming\npm\node_modules\link-my-cli\dist\index.mjs daemon start-sync` };
@@ -110,5 +110,22 @@ describe('prepareDaemonSessionRefresh across daemon handoff', () => {
         const result = await prepareDaemonSessionRefresh('session-selfheal', 4242, { receiveSeq: 9 }, { timeoutMs: 2_000, intervalMs: 5 });
         expect(result).toEqual({});
         expect(fetch).toHaveBeenCalledTimes(4);
+    });
+});
+
+describe('runner turn state report', () => {
+    it('posts only the session id, its own pid and the turn state', async () => {
+        vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ status: 'ok' }), { status: 200 }));
+        expect(await notifyDaemonSessionActivity('s-1', true)).toBe(true);
+        const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+        expect(url).toBe('http://127.0.0.1:5001/session-activity');
+        expect(JSON.parse(String(init.body))).toEqual({ sessionId: 's-1', pid: process.pid, thinking: true });
+    });
+    it('reports failure without throwing when the daemon is unreachable or does not track the session', async () => {
+        expect(await notifyDaemonSessionActivity('s-1', false)).toBe(false);
+        vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 404 }));
+        expect(await notifyDaemonSessionActivity('s-1', true)).toBe(false);
+        mocks.read.mockRejectedValue(new Error('no state'));
+        expect(await notifyDaemonSessionActivity('s-1', true)).toBe(false);
     });
 });

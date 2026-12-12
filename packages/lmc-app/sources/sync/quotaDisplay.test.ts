@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountQuotaProvider } from 'lmc-wire';
-import { antigravityPoolRemaining, exhaustedSlot, formatQuotaPercent, quotaCardsCollapsedByDefault, quotaMeterGroups, quotaRingsDensity, quotaRingsWidth, quotaSummaryFigures, weeklyRemaining, exhaustedWindow, quotaTone, resetCountdown, weeklyResetLabel } from './quotaDisplay';
+import { DEFAULT_QUOTA_CONCURRENCY_LIMITS, parseConcurrencyLimitInput, quotaConcurrency, quotaConcurrencyOverLimit, quotaConcurrencySummary, antigravityPoolRemaining, exhaustedSlot, formatQuotaPercent, quotaCardsCollapsedByDefault, quotaMeterGroups, quotaRingsDensity, quotaRingsWidth, quotaSummaryFigures, weeklyRemaining, exhaustedWindow, quotaTone, resetCountdown, weeklyResetLabel } from './quotaDisplay';
 
 const now = Date.UTC(2026, 8, 28, 4, 0);
 const provider = (five: number | null, week: number | null, extra: Partial<AccountQuotaProvider> = {}): AccountQuotaProvider => ({
@@ -230,5 +230,40 @@ describe('avatar-row rings give way to the name', () => {
     it('never asks for more than a ring per engine when space is short', () => {
         expect(quotaRingsWidth(['codex', 'claude', 'agy'], 'rings')).toBe(78);
         expect(quotaRingsDensity(['codex', 'claude', 'agy'], 109)).toBe('rings');
+    });
+});
+
+describe('concurrency against the recommended limit', () => {
+    it('reads busy against the owner limit, else the per-engine default suggestion', () => {
+        expect(DEFAULT_QUOTA_CONCURRENCY_LIMITS).toEqual({ claude: 5, codex: 5, agy: 3 });
+        expect(quotaConcurrency(provider(50, 50, { concurrency: { busy: 2, live: 3 } })))
+            .toEqual({ busy: 2, live: 3, limit: 5, defaultLimit: true, tone: 'good' });
+        expect(quotaConcurrency(provider(50, 50, { engine: 'agy', concurrency: { busy: 1, live: 1 } }))?.limit).toBe(3);
+        expect(quotaConcurrency(provider(50, 50, { concurrency: { busy: 1, live: 1 }, concurrencyLimit: 2 })))
+            .toMatchObject({ limit: 2, defaultLimit: false });
+    });
+    it('is green up to 80 % of the limit, amber above that up to the limit, red over it', () => {
+        const tone = (busy: number, concurrencyLimit = 5) => quotaConcurrency(provider(50, 50, { concurrency: { busy, live: busy }, concurrencyLimit }))?.tone;
+        expect([0, 4, 5, 6].map(busy => tone(busy))).toEqual(['good', 'good', 'warn', 'low']);
+        expect([1, 2, 3].map(busy => tone(busy, 1))).toEqual(['warn', 'low', 'low']);
+        expect([8, 9, 10, 11].map(busy => tone(busy, 10))).toEqual(['good', 'warn', 'warn', 'low']);
+    });
+    it('folds into the summary only above 80 % and marks the ring only over the limit', () => {
+        const at = (busy: number) => provider(50, 50, { concurrency: { busy, live: busy } });
+        expect(quotaConcurrencySummary(at(4))).toBeNull();
+        expect(quotaConcurrencySummary(at(5))?.busy).toBe(5);
+        expect(quotaConcurrencyOverLimit(at(5))).toBe(false);
+        expect(quotaConcurrencyOverLimit(at(6))).toBe(true);
+    });
+    it('adds nothing for agents that do not report concurrency', () => {
+        expect(quotaConcurrency(provider(50, 50, { concurrencyLimit: 2 }))).toBeNull();
+        expect(quotaConcurrencySummary(provider(50, 50))).toBeNull();
+        expect(quotaConcurrencyOverLimit(provider(50, 50))).toBe(false);
+    });
+    it('accepts an empty field or a whole number from 1 to 99 for the limit', () => {
+        expect(parseConcurrencyLimitInput('')).toEqual({ ok: true, limit: null });
+        expect(parseConcurrencyLimitInput(' 7 ')).toEqual({ ok: true, limit: 7 });
+        expect(parseConcurrencyLimitInput('99')).toEqual({ ok: true, limit: 99 });
+        for (const bad of ['0', '100', '2.5', '-1', 'abc', '1e1', '05x']) expect(parseConcurrencyLimitInput(bad)).toEqual({ ok: false });
     });
 });

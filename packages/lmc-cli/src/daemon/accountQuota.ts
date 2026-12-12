@@ -6,11 +6,13 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { configuration } from '@/configuration';
+import type { EngineConcurrency } from './engineConcurrency';
 import {
     AccountQuotaSnapshotSchema,
     type AccountQuotaProvider,
     type AccountQuotaSnapshot,
     type AccountQuotaWindow,
+    type AccountQuotaMachineConcurrency,
     type CliAccountsMetadata,
     type CliAccountSlot,
 } from 'lmc-wire';
@@ -45,6 +47,8 @@ const safeLabel = (v: unknown) => {
     const cleaned = v.replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ').trim();
     return cleaned.length > 0 && cleaned.length <= 40 ? cleaned : undefined;
 };
+/** Owner-chosen recommended concurrency: an integer from 1 to 99. */
+const safeConcurrencyLimit = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 99 ? v : undefined;
 
 function sanitizeCliAccountSlot(raw: unknown): CliAccountSlot | undefined {
     const cfg = record(raw);
@@ -52,11 +56,13 @@ function sanitizeCliAccountSlot(raw: unknown): CliAccountSlot | undefined {
     const poolId = safePoolId(cfg.poolId);
     const label = safeLabel(cfg.label ?? cfg.accountLabel);
     const egress = safeLabel(cfg.egress ?? cfg.egressLabel);
-    if (!poolId && !label && !egress) return undefined;
+    const concurrencyLimit = safeConcurrencyLimit(cfg.concurrencyLimit);
+    if (!poolId && !label && !egress && concurrencyLimit === undefined) return undefined;
     return {
         ...(poolId ? { poolId } : {}),
         ...(label ? { label } : {}),
         ...(egress ? { egress } : {}),
+        ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}),
     };
 }
 
@@ -146,6 +152,10 @@ export function createSetQuotaSlotHandler(onChanged?: () => void) {
         if (engine !== 'agy' && engine !== 'codex' && engine !== 'claude') {
             return { ok: false, error: 'invalid_engine' };
         }
+        // null clears the limit; anything else must be an integer from 1 to 99.
+        if ('concurrencyLimit' in req && req.concurrencyLimit !== null && safeConcurrencyLimit(req.concurrencyLimit) === undefined) {
+            return { ok: false, error: 'invalid_concurrency_limit' };
+        }
         const file = settingsPath();
         let current: Record<string, any> = {};
         if (existsSync(file)) {
@@ -185,6 +195,11 @@ export function createSetQuotaSlotHandler(onChanged?: () => void) {
             if (e) nextEngine.egress = e;
             else delete nextEngine.egress;
             delete nextEngine.egressLabel;
+        }
+        if ('concurrencyLimit' in req) {
+            const limit = safeConcurrencyLimit(req.concurrencyLimit);
+            if (limit !== undefined) nextEngine.concurrencyLimit = limit;
+            else delete nextEngine.concurrencyLimit;
         }
         const updated = {
             ...current,
@@ -233,12 +248,14 @@ export function applyQuotaConfiguration(snapshot: AccountQuotaSnapshot, provider
         const poolId = safePoolId(cfg.poolId);
         const accountLabel = safeLabel(cfg.label ?? cfg.accountLabel);
         const egressLabel = safeLabel(cfg.egress ?? cfg.egressLabel);
+        const concurrencyLimit = safeConcurrencyLimit(cfg.concurrencyLimit);
         return {
             ...p,
             plan: plan(cfg.plan) ?? p.plan,
             ...(poolId ? { poolId } : {}),
             ...(accountLabel ? { accountLabel } : {}),
             ...(egressLabel ? { egressLabel } : {}),
+            ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}),
         };
     }) };
 }
@@ -312,17 +329,36 @@ export function createDashboardQuotaReader(
 }
 export const readDashboardQuota = createDashboardQuotaReader();
 
-export function createAccountQuotaHandler(read = readDashboardQuota) {
-    type Reply = { snapshot?: AccountQuotaSnapshot; error?: 'unavailable' };
+/**
+ * This machine's sessions per engine as sent on every account-quota reply, beside the quota
+ * reading and never inside it, so a machine with no reading for an engine (or none at all) still
+ * counts toward the subscription its slot names. Each count carries the machine's slot pool id for
+ * that engine when it has one; the app joins counts to pools by (engine, poolId).
+ */
+export function machineConcurrencyCounts(counts: EngineConcurrency, slots: CliAccountsMetadata | undefined): AccountQuotaMachineConcurrency[] {
+    return (['claude', 'codex', 'agy'] as const).map(engine => {
+        const poolId = slots?.[engine]?.poolId;
+        return { engine, ...(poolId ? { poolId } : {}), busy: counts[engine].busy, live: counts[engine].live };
+    });
+}
+
+export function createAccountQuotaHandler(read = readDashboardQuota, readConcurrency?: () => AccountQuotaMachineConcurrency[]) {
+    type Reply = { snapshot?: AccountQuotaSnapshot; error?: 'unavailable'; machineConcurrency?: AccountQuotaMachineConcurrency[] };
     let pending: Promise<Reply> | null = null;
     let last: Reply | null = null;
     let at = 0;
-    return (options?: { force?: boolean }) => {
+    // Counted at reply time, on a reading and on a failure alike, and never cached with the reading.
+    const fresh = (reply: Reply): Reply => {
+        if (!readConcurrency) return reply;
+        try { return { ...reply, machineConcurrency: readConcurrency() }; } catch { return reply; }
+    };
+    return (options?: { force?: boolean }): Promise<Reply> => {
         const force = options?.force === true;
-        if (!force && last && Date.now() - at < (last.snapshot?.refreshing ? 1_000 : 15_000)) return Promise.resolve(last);
-        if (pending) return pending;
-        pending = read(force).then(snapshot => ({ snapshot }), () => ({ error: 'unavailable' as const }))
-            .then(result => { last = result; at = Date.now(); return result; }).finally(() => { pending = null; });
-        return pending;
+        if (!force && last && Date.now() - at < (last.snapshot?.refreshing ? 1_000 : 15_000)) return Promise.resolve(fresh(last));
+        if (!pending) {
+            pending = read(force).then(snapshot => ({ snapshot }), () => ({ error: 'unavailable' as const }))
+                .then(result => { last = result; at = Date.now(); return result; }).finally(() => { pending = null; });
+        }
+        return pending.then(fresh);
     };
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
     AccountQuotaSnapshotSchema,
+    AccountQuotaMachineConcurrencyListSchema,
+    CliAccountSlotSchema,
     fableWeeklyShare,
     mergeMachineQuotaSnapshots,
     quotaDailyPace,
@@ -129,5 +131,99 @@ describe('multi-machine quota pool merging', () => {
         ]);
         expect(merged.providers).toHaveLength(2);
         expect(merged.providers.map((p) => p.machineId)).toEqual(['m-1', 'm-2']);
+    });
+});
+
+describe('pool concurrency from per-machine counts', () => {
+    const base = (overrides: Partial<AccountQuotaProvider>): AccountQuotaProvider => ({
+        engine: 'claude', plan: null, capturedAt: start, refreshFailed: false, stale: false,
+        windows: [], resetCredits: null, ...overrides,
+    });
+    const count = (engine: AccountQuotaProvider['engine'], busy: number, live: number, poolId?: string) =>
+        ({ engine, busy, live, ...(poolId ? { poolId } : {}) });
+
+    it('sums a machine that has no provider for the engine into the pool its slot names', () => {
+        // Claude is read on m-1 only; m-2 reads Codex but runs Claude sessions on the same subscription.
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-1', snapshot: { providers: [base({ poolId: 'max', concurrencyLimit: 6 })] } },
+            { machineId: 'm-2', snapshot: { providers: [base({ engine: 'codex', poolId: 'pro' })] } },
+        ], [
+            { machineId: 'm-1', counts: [count('claude', 1, 2, 'max'), count('codex', 0, 0), count('agy', 0, 0)] },
+            { machineId: 'm-2', counts: [count('claude', 2, 3, 'max'), count('codex', 1, 1, 'pro'), count('agy', 0, 0)] },
+        ]);
+        const claude = merged.providers.find((p) => p.engine === 'claude')!;
+        expect(claude.concurrency).toEqual({ busy: 3, live: 5 });
+        expect(claude.concurrencyLimit).toBe(6);
+        expect(claude.machineIds).toEqual(['m-1']);
+        expect(merged.providers.find((p) => p.engine === 'codex')!.concurrency).toEqual({ busy: 1, live: 1 });
+    });
+
+    it('counts a machine with no quota reading at all, which adds no card', () => {
+        const merged = mergeMachineQuotaSnapshots(
+            [{ machineId: 'm-1', snapshot: { providers: [base({ poolId: 'max' })] } }],
+            [{ machineId: 'm-1', counts: [count('claude', 0, 1, 'max')] }, { machineId: 'm-offline-reading', counts: [count('claude', 2, 2, 'max')] }],
+        );
+        expect(merged.providers).toHaveLength(1);
+        expect(merged.providers[0]).toMatchObject({ concurrency: { busy: 2, live: 3 }, machineIds: ['m-1'], stale: false, refreshFailed: false });
+    });
+
+    it('joins a count without a slot pool id to that engine on that machine, and drops counts that match no card', () => {
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-1', snapshot: { providers: [base({ engine: 'agy' })] } },
+        ], [
+            { machineId: 'm-1', counts: [count('agy', 1, 2), count('claude', 4, 4), count('codex', 1, 1, 'nowhere')] },
+            { machineId: 'm-2', counts: [count('agy', 3, 3)] },
+        ]);
+        expect(merged.providers).toHaveLength(1);
+        expect(merged.providers[0].concurrency).toEqual({ busy: 1, live: 2 });
+    });
+
+    it('counts each machine once per pool', () => {
+        const merged = mergeMachineQuotaSnapshots(
+            [{ machineId: 'm-1', snapshot: { providers: [base({ poolId: 'max' })] } }],
+            [
+                { machineId: 'm-1', counts: [count('claude', 2, 2, 'max'), count('claude', 5, 5, 'max')] },
+                { machineId: 'm-1', counts: [count('claude', 2, 2, 'max')] },
+            ],
+        );
+        expect(merged.providers[0].concurrency).toEqual({ busy: 2, live: 2 });
+    });
+
+    it('in a mixed fleet shows the sum of the machines that report, and nothing where none do', () => {
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-new', snapshot: { providers: [base({ poolId: 'max' })] } },
+            { machineId: 'm-old', snapshot: { providers: [base({ poolId: 'max' }), base({ engine: 'codex' })] } },
+        ], [{ machineId: 'm-new', counts: [count('claude', 1, 1, 'max'), count('codex', 0, 0)] }]);
+        expect(merged.providers.find((p) => p.engine === 'claude')!.concurrency).toEqual({ busy: 1, live: 1 });
+        expect(merged.providers.find((p) => p.engine === 'codex')).not.toHaveProperty('concurrency');
+        // Without any counts the merge is what it was.
+        const old = mergeMachineQuotaSnapshots([{ machineId: 'm-old', snapshot: { providers: [base({ poolId: 'max', concurrency: { busy: 9, live: 9 } })] } }]);
+        expect(old.providers[0]).not.toHaveProperty('concurrency');
+    });
+
+    it('takes the smallest positive limit when machines disagree', () => {
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-1', snapshot: { providers: [base({ poolId: 'max', concurrencyLimit: 6 })] } },
+            { machineId: 'm-2', snapshot: { providers: [base({ poolId: 'max', concurrencyLimit: 4 })] } },
+            { machineId: 'm-3', snapshot: { providers: [base({ poolId: 'max' })] } },
+        ]);
+        expect(merged.providers[0].concurrencyLimit).toBe(4);
+    });
+
+    it('parses old snapshots unchanged and validates counts', () => {
+        const old = { providers: [base({})] };
+        expect(AccountQuotaSnapshotSchema.parse(old)).toEqual(old);
+        expect(AccountQuotaSnapshotSchema.safeParse({ providers: [base({ concurrencyLimit: 0 })] }).success).toBe(false);
+        expect(AccountQuotaSnapshotSchema.safeParse({ providers: [base({ concurrencyLimit: 100 })] }).success).toBe(false);
+        expect(CliAccountSlotSchema.safeParse({ concurrencyLimit: 5 }).success).toBe(true);
+        expect(CliAccountSlotSchema.safeParse({ concurrencyLimit: 100 }).success).toBe(false);
+        expect(AccountQuotaMachineConcurrencyListSchema.safeParse([count('claude', 1, 2, 'max'), count('codex', 0, 0)]).success).toBe(true);
+        for (const bad of [
+            [{ engine: 'gemini', busy: 0, live: 0 }],
+            [{ engine: 'claude', busy: -1, live: 0 }],
+            [{ engine: 'claude', busy: 1.5, live: 2 }],
+            [{ engine: 'claude', poolId: 'bad pool', busy: 0, live: 0 }],
+            [count('claude', 0, 0), count('codex', 0, 0), count('agy', 0, 0), count('claude', 0, 0)],
+        ]) expect(AccountQuotaMachineConcurrencyListSchema.safeParse(bad).success).toBe(false);
     });
 });

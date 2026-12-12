@@ -8,7 +8,7 @@ import { ProviderIcon } from '@/components/ProviderIcon';
 import { Typography } from '@/constants/Typography';
 import {
     QUOTA_RING_SIZE, filterVisibleQuotaProviders, weeklyRemaining, antigravityPoolRemaining, quotaProviderLowestRemaining,
-    formatQuotaPercent, quotaRingsDensity, quotaTone, quotaToneColor,
+    formatQuotaPercent, quotaConcurrencyOverLimit, quotaRingsDensity, quotaTone, quotaToneColor,
 } from '@/sync/quotaDisplay';
 import { t } from '@/text';
 
@@ -108,9 +108,13 @@ export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availa
                 const color = quotaToneColor(tone, theme.dark);
                 const value = formatQuotaPercent(remaining);
                 const minTone = poolCount > 1 ? quotaTone(minRemaining) : 'good';
-                const lowDot = poolCount > 1 && (minTone === 'low' || minTone === 'warn')
-                    ? <View testID={`avatar-quota-low-${engine}`} style={{ position: 'absolute', top: -2, right: -2, width: 6, height: 6, borderRadius: 3, backgroundColor: quotaToneColor(minTone, theme.dark) }} />
+                // The same dot says an account of this engine is generating above its recommended concurrency.
+                const overConcurrency = items.some(quotaConcurrencyOverLimit);
+                const dotTone = overConcurrency ? 'low' : minTone;
+                const lowDot = overConcurrency || (poolCount > 1 && (minTone === 'low' || minTone === 'warn'))
+                    ? <View testID={`avatar-quota-low-${engine}`} style={{ position: 'absolute', top: -2, right: -2, width: 6, height: 6, borderRadius: 3, backgroundColor: quotaToneColor(dotTone, theme.dark) }} />
                     : null;
+                const overNote = overConcurrency ? ` · ${t('localFeatures.quotaConcurrencyOver')}` : '';
                 const poolSummaryTooltip = poolCount > 1
                     ? items.map((item, idx) => {
                         const slot = item.accountLabel || item.machineNames?.[0] || `#${idx + 1}`;
@@ -125,9 +129,9 @@ export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availa
                         id, name: id === 'gemini' ? 'Gemini' : 'Claude / GPT',
                         short: id === 'gemini' ? 'G' : 'C/G', remaining: antigravityPoolRemaining(provider, id, now),
                     }));
-                    const a11yLabel = poolSummaryTooltip
+                    const a11yLabel = (poolSummaryTooltip
                         ? `Antigravity ×${poolCount} · ${poolSummaryTooltip}`
-                        : `Antigravity · ${pools.map(p => `${p.name} ${formatQuotaPercent(p.remaining)}`).join(' · ')}`;
+                        : `Antigravity · ${pools.map(p => `${p.name} ${formatQuotaPercent(p.remaining)}`).join(' · ')}`) + overNote;
                     const poolColor = (value: number | null) => quotaToneColor(quotaTone(value), theme.dark);
                     return <View key={engine} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                         {...({ title: a11yLabel } as any)}
@@ -143,9 +147,9 @@ export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availa
                         }}>{p.short} {formatQuotaPercent(p.remaining)}</Text>)}</View>}
                     </View>;
                 }
-                const ringA11y = poolSummaryTooltip
+                const ringA11y = (poolSummaryTooltip
                     ? `${engine === 'claude' ? 'Claude' : 'Codex'} ×${poolCount} · ${poolSummaryTooltip}`
-                    : t('localFeatures.quotaRing', { engine: engine === 'claude' ? 'Claude' : 'Codex', value });
+                    : t('localFeatures.quotaRing', { engine: engine === 'claude' ? 'Claude' : 'Codex', value })) + overNote;
                 return (
                     <View key={engine} {...({ title: ringA11y } as any)} accessibilityLabel={ringA11y}
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>

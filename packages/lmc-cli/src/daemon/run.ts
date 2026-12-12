@@ -96,7 +96,8 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
-import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, readCliAccountSlots } from './accountQuota';
+import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
+import { createEngineConcurrencyTracker, engineFromFlavor, type EngineConcurrency } from './engineConcurrency';
 import { createDeviceMetricsHandler } from './deviceMetrics';
 import { saveAndOpenLocalFile } from './localFileOpen';
 import { createPoeBalanceReader } from './poeBalance';
@@ -372,6 +373,22 @@ export async function startDaemon(): Promise<void> {
           maxMachineTotal: limits.maxMachineTotal,
         },
       );
+    };
+    // Per-engine sessions on this machine (owner and shared alike): live runners and those mid-turn.
+    const engineConcurrency = createEngineConcurrencyTracker();
+    const getEngineConcurrency = (): EngineConcurrency => {
+      pruneAndCountLiveSessions();
+      return engineConcurrency.count(Array.from(pidToTrackedSession.values(), tracked => ({
+        pid: tracked.pid,
+        engine: engineFromFlavor(tracked.happySessionMetadataFromLocalWebhook?.flavor),
+      })));
+    };
+    // A runner's turn state counts only for a live session this daemon tracks at that pid.
+    const onSessionActivity = ({ sessionId, pid, thinking }: { sessionId: string; pid: number; thinking: boolean }): boolean => {
+      const tracked = pidToTrackedSession.get(pid);
+      if (!tracked || tracked.happySessionId !== sessionId || !isProcessAlive(pid)) return false;
+      engineConcurrency.report(pid, thinking);
+      return true;
     };
     const checkOwnerConcurrencyLimit = (): string | null => {
       const limits = readConcurrencyLimits(null, configuration.lmcHomeDir);
@@ -1129,6 +1146,7 @@ export async function startDaemon(): Promise<void> {
         logger.debug(`[DAEMON RUN] Removing exited process PID ${pid} from tracking`);
       }
       pidToTrackedSession.delete(pid);
+      engineConcurrency.forget(pid);
       notifyCapabilitiesChanged();
     };
 
@@ -1260,7 +1278,8 @@ export async function startDaemon(): Promise<void> {
       spawnSession,
       resumeSession,
       requestShutdown: () => requestShutdown('happy-cli'),
-      onHappySessionWebhook
+      onHappySessionWebhook,
+      onSessionActivity,
     });
 
     // Write initial daemon state (no lock needed for state file)
@@ -1550,7 +1569,7 @@ export async function startDaemon(): Promise<void> {
       concurrencyWriteChain = task;
       return task;
     });
-    apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler());
+    apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler(undefined, () => machineConcurrencyCounts(getEngineConcurrency(), readCliAccountSlots())));
     apiMachine.registerDeviceHandler('set-quota-slot', createSetQuotaSlotHandler(() => notifyCapabilitiesChanged()));
     apiMachine.registerDeviceHandler('device-metrics', createDeviceMetricsHandler());
     apiMachine.registerDeviceHandler('open-local-file', async (params: unknown) => {
