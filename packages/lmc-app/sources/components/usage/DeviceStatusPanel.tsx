@@ -9,6 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import { useDeviceMetrics } from '@/sync/useDeviceMetrics';
+import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import { useAllSessions } from '@/sync/storage';
 import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
@@ -128,6 +129,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
     const colors = lmcColors(theme);
     const zh = isChineseLanguage();
     const { machines, byMachine, refreshing, refresh } = useDeviceMetrics(enabled);
+    const { egressByMachine } = useTrafficEgresses(enabled);
     const sessions = useAllSessions();
     const [platformFilter, setPlatformFilter] = React.useState<'all' | 'online' | 'darwin' | 'linux' | 'win32'>('all');
 
@@ -257,6 +259,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                     const activeSessions = activeSessionsByMachine.get(machine.id) ?? 0;
                     const cliVersion = machine.metadata?.happyCliVersion;
                     const cliAccountSummary = summarizeMachineCliAccounts(machine.metadata?.cliAccounts);
+                    const boundEgress = egressByMachine[machine.id] ?? null;
                     const thermalBadge = thermalStateLabel(snap?.thermalState, zh);
 
                     return (
@@ -316,6 +319,30 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                                 {cliAccountSummary && (
                                     <View style={[styles.pill, { backgroundColor: colors.brandSoft }]}>
                                         <Text numberOfLines={1} style={[styles.pillText, { color: colors.brandInk }]}>{cliAccountSummary}</Text>
+                                    </View>
+                                )}
+                                {boundEgress && (
+                                    <View
+                                        testID={`device-status-egress-${machine.id}`}
+                                        style={[
+                                            styles.pill,
+                                            {
+                                                backgroundColor: theme.dark ? 'rgba(61,190,139,0.16)' : 'rgba(33,160,107,0.11)',
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons
+                                            name={boundEgress.mode === 'clash'
+                                                ? 'git-network-outline'
+                                                : boundEgress.mode === 'proxy'
+                                                    ? 'globe-outline'
+                                                    : 'pricetag-outline'}
+                                            size={11}
+                                            color={theme.dark ? '#3DBE8B' : '#21A06B'}
+                                        />
+                                        <Text numberOfLines={1} style={[styles.pillText, { color: theme.dark ? '#3DBE8B' : '#21A06B' }]}>
+                                            {boundEgress.name}
+                                        </Text>
                                     </View>
                                 )}
                             </View>

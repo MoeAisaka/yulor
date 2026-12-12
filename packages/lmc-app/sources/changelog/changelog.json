@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.0 — 里程碑发布：无前端跨机编排、多账号额度与设备状态看板、文件快捷打开与直连只读 SQL MCP（Agent 1.2.248）",
+  "latestTitle": "Yulor 2.3.1 — 设备管理新增自定义流量出口绑定、可选代理/Clash 直切与看板联动（Agent 1.2.249）",
   "entries": [
+    {
+      "title": "Yulor 2.3.1 — 设备管理新增自定义流量出口绑定、可选代理/Clash 直切与看板联动（Agent 1.2.249）",
+      "summary": "2026-12-12 · 在「设置 → 设备管理」新增自定义流量出口管理与按设备手动绑定能力（Agent `1.2.249`）：支持「仅标记归属」「代理地址下发」「Clash / Mihomo 策略组直切」三种模式，并在设备列表徽标、仪表盘「设备状态」卡片与「AI 流量」按出口分组汇总中全链路联动。",
+      "markdown": "- **自定义流量出口管理与手动绑定（`trafficEgressRoutes.ts` + `DevicesUpgradePane.tsx` + `TrafficEgressManageDialog.tsx`）**：\n  - 在「设置 → 设备管理」新增「自定义流量出口」管理区，支持自由增删改流量出口（名称、备注及切换模式），并在每台设备展开面板提供一键绑定、切换、解绑与离线后「重新下发」按钮；折叠行同步展示当前绑定出口徽标。\n  - 服务端新增 `/v1/lmc/traffic-egresses` 与 `PUT /v1/lmc/machines/:id/traffic-egress` 审计接口，严格校验权限边界、禁止 Clash 控制接口指向公网或云元数据地址，且密钥仅存于服务端永不回显。\n- **Agent 托管代理下发与 Clash 策略组直切（`hostNetworkEnv.ts`，Agent `1.2.249`）**：\n  - `host-network-env` RPC 新增 `apply-egress` 动作：代理模式自动写入并托管 CLI `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`；Clash 模式直连本机/局域网控制口调用 `PUT /proxies/<策略组>` 切换节点；解绑或切回仅标记模式时仅清理出口托管代理，不误覆盖手工网络配置。\n- **仪表盘「设备状态」与「AI 流量」全链路联动（`DeviceStatusPanel.tsx` + `AiTrafficCard.tsx` + `aiTraffic.ts`）**：\n  - 「设备状态」每张设备卡自动展示已绑定的流量出口徽标；\n  - 「AI 流量」页签在存在出口绑定时新增「按流量出口 / 按设备」视图切换，按出口聚合汇总上行/下行总流量并列出归属设备明细。"
+    },
     {
       "title": "Yulor 2.3.0 — 里程碑发布：无前端跨机编排、多账号额度与设备状态看板、文件快捷打开与直连只读 SQL MCP（Agent 1.2.248）",
       "summary": "2026-12-11 · 面向开源社区与多机团队协作的 `v2.3.0` 里程碑汇总发布（涵盖 `v2.2.20`–`v2.2.90` 全部演进，同步发布多架构 GHCR 容器镜像与独立 CLI 安装包，Agent `1.2.248`）：上线中枢无前端直连跨设备拉起与自动唤醒（含跨机 Git Worktree）、多账号订阅/流量池零配置自动发现与「设备状态」硬件监控看板、会话文件卡片「打开 ▾」浮层菜单与安全本机默认软件打开、内置只读 MySQL/PostgreSQL 直连 SQL MCP、Yulor Companion v1.4.1 后台无打扰控制、排队消息行内编辑与 Codex 风格行内引用，以及冷启动加载与共享会话并发性能优化。",

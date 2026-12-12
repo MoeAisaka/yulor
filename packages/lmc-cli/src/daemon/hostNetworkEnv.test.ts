@@ -769,5 +769,87 @@ describe('hostNetworkEnv', () => {
             // 6. unsupported action throws
             await expect(handler({ action: 'unknown-action' })).rejects.toThrow(/Unsupported host-network-env action/);
         });
+
+        it('handles apply-egress (proxy, clash, clear-proxy) safely and blocks non-LAN Clash URLs', async () => {
+            const http = await import('node:http');
+            const received: Array<{ url?: string; auth?: string; body: string }> = [];
+            const clashServer = http.createServer((req, res) => {
+                let body = '';
+                req.on('data', (chunk) => { body += chunk; });
+                req.on('end', () => {
+                    received.push({ url: req.url, auth: req.headers.authorization, body });
+                    res.statusCode = 204;
+                    res.end();
+                });
+            });
+            await new Promise<void>((resolve) => clashServer.listen(0, '127.0.0.1', () => resolve()));
+            const addr = clashServer.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+            const tmpDir = makeTempDir();
+            try {
+                const handler = hostNetworkEnvHandler({ lmcHomeDir: tmpDir });
+
+                // 1. Apply proxy egress
+                const proxyRes = await handler({
+                    action: 'apply-egress',
+                    mode: 'proxy',
+                    egressName: 'Office Proxy',
+                    proxyUrl: 'http://192.168.10.2:7890',
+                });
+                expect(proxyRes.ok).toBe(true);
+                const loaded1 = readHostNetworkProfile(tmpDir);
+                expect(loaded1.proxyUrl).toBe('http://192.168.10.2:7890');
+                expect(loaded1.injectCliEnv).toBe(true);
+                expect(loaded1.egressManagedProxy).toBe(true);
+                expect(loaded1.egressBindingName).toBe('Office Proxy');
+
+                // 2. Apply Clash egress without proxyUrl — switches Clash group AND clears stale egress-managed proxy
+                const clashRes = await handler({
+                    action: 'apply-egress',
+                    mode: 'clash',
+                    egressName: 'Office Clash',
+                    clashApiUrl: `http://127.0.0.1:${port}`,
+                    clashGroup: 'AI Proxy',
+                    clashNode: 'Office-SIM',
+                    clashSecret: 'clash-secret-123',
+                });
+                expect(clashRes.ok).toBe(true);
+                expect(received).toHaveLength(1);
+                expect(received[0].url).toBe('/proxies/AI%20Proxy');
+                expect(received[0].auth).toBe('Bearer clash-secret-123');
+                expect(JSON.parse(received[0].body)).toEqual({ name: 'Office-SIM' });
+                const loaded2 = readHostNetworkProfile(tmpDir);
+                expect(loaded2.proxyUrl).toBe('');
+                expect(loaded2.injectCliEnv).toBe(false);
+                expect(loaded2.egressManagedProxy).toBeUndefined();
+
+                // 3. Rejects public internet Clash URL (SSRF guard)
+                await expect(
+                    handler({
+                        action: 'apply-egress',
+                        mode: 'clash',
+                        clashApiUrl: 'https://evil.example.com:9090',
+                        clashGroup: 'PROXY',
+                        clashNode: 'NodeA',
+                    }),
+                ).rejects.toThrow(/仅允许本机回环或局域网地址/);
+
+                // 4. clear-proxy does NOT clobber manually configured proxyUrl
+                saveHostNetworkProfile(
+                    {
+                        ...createDefaultHostNetworkProfile(),
+                        proxyUrl: 'http://127.0.0.1:8888',
+                        injectCliEnv: true,
+                    },
+                    tmpDir,
+                );
+                const clearManual = await handler({ action: 'apply-egress', mode: 'clear-proxy' });
+                expect(clearManual.ok).toBe(true);
+                expect(readHostNetworkProfile(tmpDir).proxyUrl).toBe('http://127.0.0.1:8888');
+            } finally {
+                await new Promise<void>((resolve) => clashServer.close(() => resolve()));
+            }
+        });
     });
 });

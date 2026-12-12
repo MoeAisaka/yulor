@@ -77,6 +77,8 @@ export interface HostNetworkProfile {
     proxyUrl: string;
     noProxy: string;
     injectCliEnv: boolean;
+    egressManagedProxy?: boolean;
+    egressBindingName?: string;
     tunnelProvider: HostTunnelProvider;
     frp?: HostNetworkFrpConfig;
     tailscale?: HostNetworkTailscaleConfig;
@@ -715,6 +717,8 @@ export function sanitizeProfileForResponse(profile: HostNetworkProfile): HostNet
         proxyUrl: profile.proxyUrl,
         noProxy: profile.noProxy,
         injectCliEnv: profile.injectCliEnv,
+        ...(profile.egressManagedProxy ? { egressManagedProxy: true } : {}),
+        ...(profile.egressBindingName ? { egressBindingName: profile.egressBindingName } : {}),
         tunnelProvider: profile.tunnelProvider,
     };
 
@@ -792,6 +796,10 @@ function normalizeLoadedProfile(raw: unknown): HostNetworkProfile {
         proxyUrl: typeof raw.proxyUrl === 'string' ? raw.proxyUrl.trim() : defaults.proxyUrl,
         noProxy: typeof raw.noProxy === 'string' ? raw.noProxy.trim() : defaults.noProxy,
         injectCliEnv: typeof raw.injectCliEnv === 'boolean' ? raw.injectCliEnv : defaults.injectCliEnv,
+        ...(raw.egressManagedProxy === true ? { egressManagedProxy: true } : {}),
+        ...(typeof raw.egressBindingName === 'string' && raw.egressBindingName.trim()
+            ? { egressBindingName: raw.egressBindingName.trim().slice(0, 48) }
+            : {}),
         tunnelProvider,
     };
 
@@ -2782,6 +2790,8 @@ export function mergeHostNetworkProfileUpdate(
         nextDnsServers = [...existing.dnsServers];
     }
 
+    const nextProxyUrl = patch.proxyUrl !== undefined ? String(patch.proxyUrl).trim() : existing.proxyUrl;
+    const proxyManuallyChanged = patch.proxyUrl !== undefined && nextProxyUrl !== existing.proxyUrl;
     const merged: HostNetworkProfile = {
         updatedAt: Date.now(),
         regionPreset: nextRegionPreset,
@@ -2801,9 +2811,11 @@ export function mergeHostNetworkProfileUpdate(
         dnsMode: nextDnsMode,
         dnsServers: nextDnsServers,
         disableIpv6: patch.disableIpv6 !== undefined ? Boolean(patch.disableIpv6) : existing.disableIpv6,
-        proxyUrl: patch.proxyUrl !== undefined ? String(patch.proxyUrl).trim() : existing.proxyUrl,
+        proxyUrl: nextProxyUrl,
         noProxy: patch.noProxy !== undefined ? String(patch.noProxy).trim() : existing.noProxy,
         injectCliEnv: patch.injectCliEnv !== undefined ? Boolean(patch.injectCliEnv) : existing.injectCliEnv,
+        ...(!proxyManuallyChanged && existing.egressManagedProxy ? { egressManagedProxy: true } : {}),
+        ...(!proxyManuallyChanged && existing.egressBindingName ? { egressBindingName: existing.egressBindingName } : {}),
         tunnelProvider: patch.tunnelProvider !== undefined ? patch.tunnelProvider : existing.tunnelProvider,
     };
 
@@ -2907,6 +2919,74 @@ export function mergeHostNetworkProfileUpdate(
     return merged;
 }
 
+export function isValidLocalClashControllerUrl(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 256) return false;
+    if (/[\r\n\t\0"'`$;|&<>\\]/.test(trimmed)) return false;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        if (parsed.username || parsed.password) return false;
+        const h = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+        if (!h) return false;
+        if (h === 'localhost' || h === '::1' || h === '127.0.0.1' || h.endsWith('.local')) {
+            return true;
+        }
+        const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+        if (!ipv4) return false;
+        const octets = ipv4.slice(1).map((p) => Number.parseInt(p, 10));
+        if (octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+        const [a, b] = octets;
+        if (a === 169 && b === 254) return false;
+        if (a === 127 || a === 10) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true;
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+async function switchLocalClashProxy(params: {
+    clashApiUrl: string;
+    clashGroup: string;
+    clashNode: string;
+    clashSecret?: string;
+    timeoutMs?: number;
+}): Promise<void> {
+    const url = `${params.clashApiUrl.replace(/\/+$/, '')}/proxies/${encodeURIComponent(params.clashGroup)}`;
+    const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+    };
+    if (params.clashSecret) {
+        headers.Authorization = `Bearer ${params.clashSecret}`;
+    }
+    let res;
+    try {
+        res = await axios.put(
+            url,
+            { name: params.clashNode },
+            {
+                headers,
+                proxy: false,
+                timeout: params.timeoutMs ?? 8000,
+                validateStatus: () => true,
+            },
+        );
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`无法连接 Clash 控制接口（${params.clashApiUrl}）：${msg}`);
+    }
+    if (res.status < 200 || res.status >= 300) {
+        const apiMsg =
+            isPlainRecord(res.data) && typeof res.data.message === 'string'
+                ? res.data.message
+                : `HTTP ${res.status}`;
+        throw new Error(`Clash 切换节点失败（${apiMsg}）`);
+    }
+}
+
 export function hostNetworkEnvHandler(opts: { lmcHomeDir?: string; deps?: AuditDeps } = {}) {
     return async (input: unknown) => {
         const req = isPlainRecord(input) ? input : {};
@@ -3006,6 +3086,136 @@ export function hostNetworkEnvHandler(opts: { lmcHomeDir?: string; deps?: AuditD
                 profile: sanitized,
                 script,
             };
+        }
+
+        if (action === 'apply-egress') {
+            const mode = typeof req.mode === 'string' ? req.mode.trim() : '';
+            const egressName = typeof req.egressName === 'string' ? req.egressName.trim().slice(0, 48) : '';
+            const existing = readHostNetworkProfile(lmcHomeDir);
+
+            if (mode === 'clear-proxy') {
+                if (existing.egressManagedProxy !== true) {
+                    return {
+                        ok: true as const,
+                        mode,
+                        appliedActions: ['not_egress_managed'],
+                        detail: '宿主机当前代理非流量出口托管，已保持原样',
+                        profile: sanitizeProfileForResponse(existing),
+                    };
+                }
+                const nextProfile: HostNetworkProfile = {
+                    ...existing,
+                    updatedAt: Date.now(),
+                    proxyUrl: '',
+                    injectCliEnv: false,
+                    egressManagedProxy: false,
+                    egressBindingName: undefined,
+                };
+                saveHostNetworkProfile(nextProfile, lmcHomeDir);
+                return {
+                    ok: true as const,
+                    mode,
+                    appliedActions: ['cleared_egress_proxy'],
+                    detail: '已清理流量出口托管的 CLI 代理配置',
+                    profile: sanitizeProfileForResponse(nextProfile),
+                };
+            }
+
+            if (mode === 'proxy') {
+                const proxyUrl = typeof req.proxyUrl === 'string' ? req.proxyUrl.trim() : '';
+                const noProxy = typeof req.noProxy === 'string' ? req.noProxy.trim() : '';
+                if (!proxyUrl || !isValidProxyUrl(proxyUrl)) {
+                    throw new Error('无效的代理地址（仅支持 http/https/socks5/socks5h）');
+                }
+                if (noProxy && !isValidNoProxy(noProxy)) {
+                    throw new Error('NO_PROXY 包含非法字符');
+                }
+                const nextProfile: HostNetworkProfile = {
+                    ...existing,
+                    updatedAt: Date.now(),
+                    proxyUrl,
+                    noProxy: noProxy || existing.noProxy || DEFAULT_NO_PROXY,
+                    injectCliEnv: true,
+                    egressManagedProxy: true,
+                    ...(egressName ? { egressBindingName: egressName } : {}),
+                };
+                validateHostNetworkProfile(nextProfile);
+                saveHostNetworkProfile(nextProfile, lmcHomeDir);
+                return {
+                    ok: true as const,
+                    mode,
+                    appliedActions: ['saved_egress_proxy'],
+                    detail: `${egressName ? `${egressName} · ` : ''}已下发 CLI 代理 ${proxyUrl}`,
+                    profile: sanitizeProfileForResponse(nextProfile),
+                };
+            }
+
+            if (mode === 'clash') {
+                const clashApiUrl = typeof req.clashApiUrl === 'string' ? req.clashApiUrl.trim().replace(/\/+$/, '') : '';
+                const clashGroup = typeof req.clashGroup === 'string' ? req.clashGroup.trim() : '';
+                const clashNode = typeof req.clashNode === 'string' ? req.clashNode.trim() : '';
+                const clashSecret = typeof req.clashSecret === 'string' ? req.clashSecret.trim() : '';
+                const proxyUrl = typeof req.proxyUrl === 'string' ? req.proxyUrl.trim() : '';
+                const noProxy = typeof req.noProxy === 'string' ? req.noProxy.trim() : '';
+
+                if (!clashApiUrl || !isValidLocalClashControllerUrl(clashApiUrl)) {
+                    throw new Error('Clash 控制接口仅允许本机回环或局域网地址');
+                }
+                if (!clashGroup || !clashNode) {
+                    throw new Error('Clash 模式需要提供策略组与目标节点名称');
+                }
+                if (proxyUrl && !isValidProxyUrl(proxyUrl)) {
+                    throw new Error('无效的代理地址（仅支持 http/https/socks5/socks5h）');
+                }
+                if (noProxy && !isValidNoProxy(noProxy)) {
+                    throw new Error('NO_PROXY 包含非法字符');
+                }
+
+                await switchLocalClashProxy({
+                    clashApiUrl,
+                    clashGroup,
+                    clashNode,
+                    clashSecret: clashSecret || undefined,
+                });
+
+                const appliedActions: string[] = ['switched_clash_proxy'];
+                let nextProfile = existing;
+                if (proxyUrl) {
+                    nextProfile = {
+                        ...existing,
+                        updatedAt: Date.now(),
+                        proxyUrl,
+                        noProxy: noProxy || existing.noProxy || DEFAULT_NO_PROXY,
+                        injectCliEnv: true,
+                        egressManagedProxy: true,
+                        ...(egressName ? { egressBindingName: egressName } : {}),
+                    };
+                    validateHostNetworkProfile(nextProfile);
+                    saveHostNetworkProfile(nextProfile, lmcHomeDir);
+                    appliedActions.push('saved_egress_proxy');
+                } else if (existing.egressManagedProxy === true) {
+                    nextProfile = {
+                        ...existing,
+                        updatedAt: Date.now(),
+                        proxyUrl: '',
+                        injectCliEnv: false,
+                        egressManagedProxy: false,
+                        egressBindingName: undefined,
+                    };
+                    saveHostNetworkProfile(nextProfile, lmcHomeDir);
+                    appliedActions.push('cleared_stale_egress_proxy');
+                }
+
+                return {
+                    ok: true as const,
+                    mode,
+                    appliedActions,
+                    detail: `Clash 策略组「${clashGroup}」已切换至「${clashNode}」${proxyUrl ? ` · 代理 ${proxyUrl}` : ''}`,
+                    profile: sanitizeProfileForResponse(nextProfile),
+                };
+            }
+
+            throw new Error(`Unsupported apply-egress mode: ${mode}`);
         }
 
         if (action === 'reset') {

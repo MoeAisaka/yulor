@@ -55,6 +55,10 @@ vi.mock('./QuotaEfficiencyCard', () => ({ QuotaEfficiencyCard: 'QuotaEfficiencyC
 vi.mock('./UsageSessionDetails', () => ({ UsageSessionDetails: 'UsageSessionDetails' }));
 vi.mock('./AiTrafficCard', () => ({ AiTrafficCard: 'AiTrafficCard' }));
 vi.mock('./UsageCalendar', () => ({ UsageCalendar: 'UsageCalendar' }));
+vi.mock('./DeviceStatusPanel', () => ({ DeviceStatusPanel: 'DeviceStatusPanel' }));
+vi.mock('@/sync/useTrafficEgresses', () => ({
+    useTrafficEgresses: () => ({ egresses: [], bindings: {}, egressById: {}, egressByMachine: {}, loaded: true, loading: false, refresh: vi.fn() }),
+}));
 vi.mock('@/components/lmc/lmcColors', () => ({
     lmcColors: () => ({ brand: '#0060F0', brandInk: '#60A5FA', border: '#1F2937', subtle: '#1F2937', attention: '#F59E0B' }),
 }));

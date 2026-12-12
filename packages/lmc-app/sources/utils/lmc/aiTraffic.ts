@@ -75,6 +75,49 @@ export function summarizeAiTraffic(machines: Array<{ id: string; name: string; t
     return { total, machines: rows, reporting, projection: Number.isFinite(fewest) ? { monthlyBytes: dailyBytes * 30, dailyBytes, days: fewest } : null };
 }
 
+export interface AiTrafficEgressGroup {
+    id: string;
+    name: string;
+    bound: boolean;
+    traffic: ProviderTraffic;
+    machines: Array<{ id: string; name: string; traffic: ProviderTraffic }>;
+}
+
+/**
+ * Group per-machine AI traffic rows by their bound custom traffic egress,
+ * summing provider totals per egress (sorted largest total first, unbound last).
+ */
+export function groupAiTrafficByEgress(
+    machines: Array<{ id: string; name: string; traffic: ProviderTraffic }>,
+    egressByMachine: Record<string, { id: string; name: string }> | undefined,
+    unboundLabel: string,
+): AiTrafficEgressGroup[] {
+    const map = new Map<string, AiTrafficEgressGroup>();
+    for (const machine of machines) {
+        const eg = egressByMachine?.[machine.id];
+        const key = eg ? eg.id : '__unbound__';
+        let group = map.get(key);
+        if (!group) {
+            group = {
+                id: key,
+                name: eg ? eg.name : unboundLabel,
+                bound: Boolean(eg),
+                traffic: zero(),
+                machines: [],
+            };
+            map.set(key, group);
+        }
+        addInto(group.traffic, machine.traffic);
+        group.machines.push(machine);
+    }
+    const groups = Array.from(map.values());
+    groups.sort((a, b) => {
+        if (a.bound !== b.bound) return a.bound ? -1 : 1;
+        return providerSum(b.traffic) - providerSum(a.traffic);
+    });
+    return groups;
+}
+
 const GB = 1024 ** 3, MB = 1024 ** 2;
 /** "4.62 GB", "440 MB", "0 MB": a plan is bought in gigabytes, so those get two decimals. */
 export function formatTraffic(bytes: number): string {

@@ -22,6 +22,7 @@ import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './acces
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
 import { registerHostNetworkRoutes } from './hostNetworkRoutes';
+import { registerTrafficEgressRoutes } from './access/trafficEgressRoutes';
 import { registerBotTriggerRoutes } from './botTriggerRoutes';
 import {
     pickTargetMachineFromMatches,
@@ -121,87 +122,94 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
         },
     });
+    const loadHostAccount = async (userId: string) => {
+        const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+        if (!acct) return null;
+        return {
+            id: acct.id,
+            role: multiAccountEnabled() ? acct.role : 'admin',
+            enabled: acct.enabled,
+        };
+    };
+    const callMachineHostNetworkRpc = async (
+        actorUserId: string,
+        machineId: string,
+        payload: Record<string, unknown>,
+        timeoutMs = 20_000,
+    ) => {
+        const machine = await db.machine.findUnique({ where: { id: machineId } });
+        if (!machine) {
+            throw new AccessError(404, 'machine_not_found', '找不到该宿主机');
+        }
+        if (!machine.dataEncryptionKey) {
+            throw new AccessError(409, 'legacy_machine', '该宿主机密钥版本较旧，请升级 Agent 并重新配对');
+        }
+        let target;
+        try {
+            target = await sharedMachineTarget(machine.accountId, machineId);
+        } catch (error) {
+            if (error instanceof AccessError) {
+                throw new AccessError(
+                    503,
+                    'machine_offline',
+                    '宿主机当前离线或 Agent 未连接，可使用下方离线一键脚本配置',
+                );
+            }
+            throw error;
+        }
+        const params = await db.$transaction((tx) =>
+            lmcAuth.withResourceKey(
+                tx,
+                { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                (key) => encryptResourceJson(key, { ...payload, actorUserId }),
+            ),
+        );
+        let raw: unknown;
+        try {
+            raw = await target.timeout(timeoutMs).emitWithAck('rpc-request', {
+                method: `${machineId}:host-network-env`,
+                params,
+            });
+        } catch {
+            throw new AccessError(504, 'host_network_rpc_timeout', '宿主机响应超时，请确认设备在线后重试或使用离线脚本');
+        }
+        if (typeof raw !== 'string') {
+            throw new AccessError(
+                409,
+                'agent_upgrade_required',
+                '该宿主机 Agent 版本较旧，暂不支持在线风控体检与下发，请先升级 Agent 或使用离线脚本',
+            );
+        }
+        const response = (await db.$transaction((tx) =>
+            lmcAuth.withResourceKey(
+                tx,
+                { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                (key) => decryptResourceJson(key, raw),
+            ),
+        )) as Record<string, unknown> | null;
+        if (!response || typeof response !== 'object') {
+            throw new AccessError(502, 'host_network_rpc_invalid', '宿主机返回了无效的网络环境响应');
+        }
+        if (typeof response.error === 'string' && response.ok !== true) {
+            const isOldAgent =
+                response.error.includes('not found')
+                || response.error.includes('Unsupported')
+                || response.error.includes('RPC method not available');
+            throw new AccessError(
+                409,
+                isOldAgent ? 'agent_upgrade_required' : 'host_network_rpc_error',
+                isOldAgent
+                    ? '该宿主机 Agent 版本较旧，暂不支持在线风控体检与下发，请先升级 Agent 或使用离线脚本'
+                    : response.error,
+            );
+        }
+        return response;
+    };
     registerHostNetworkRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
-        loadAccount: async (userId: string) => {
-            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
-            if (!acct) return null;
-            return {
-                id: acct.id,
-                role: multiAccountEnabled() ? acct.role : 'admin',
-                enabled: acct.enabled,
-            };
-        },
-        callMachineHostNetworkRpc: async (actorUserId, machineId, payload, timeoutMs = 20_000) => {
-            const machine = await db.machine.findUnique({ where: { id: machineId } });
-            if (!machine) {
-                throw new AccessError(404, 'machine_not_found', '找不到该宿主机');
-            }
-            if (!machine.dataEncryptionKey) {
-                throw new AccessError(409, 'legacy_machine', '该宿主机密钥版本较旧，请升级 Agent 并重新配对');
-            }
-            let target;
-            try {
-                target = await sharedMachineTarget(machine.accountId, machineId);
-            } catch (error) {
-                if (error instanceof AccessError) {
-                    throw new AccessError(
-                        503,
-                        'machine_offline',
-                        '宿主机当前离线或 Agent 未连接，可使用下方离线一键脚本配置',
-                    );
-                }
-                throw error;
-            }
-            const params = await db.$transaction((tx) =>
-                lmcAuth.withResourceKey(
-                    tx,
-                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
-                    (key) => encryptResourceJson(key, { ...payload, actorUserId }),
-                ),
-            );
-            let raw: unknown;
-            try {
-                raw = await target.timeout(timeoutMs).emitWithAck('rpc-request', {
-                    method: `${machineId}:host-network-env`,
-                    params,
-                });
-            } catch {
-                throw new AccessError(504, 'host_network_rpc_timeout', '宿主机响应超时，请确认设备在线后重试或使用离线脚本');
-            }
-            if (typeof raw !== 'string') {
-                throw new AccessError(
-                    409,
-                    'agent_upgrade_required',
-                    '该宿主机 Agent 版本较旧，暂不支持在线风控体检与下发，请先升级 Agent 或使用离线脚本',
-                );
-            }
-            const response = (await db.$transaction((tx) =>
-                lmcAuth.withResourceKey(
-                    tx,
-                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
-                    (key) => decryptResourceJson(key, raw),
-                ),
-            )) as Record<string, unknown> | null;
-            if (!response || typeof response !== 'object') {
-                throw new AccessError(502, 'host_network_rpc_invalid', '宿主机返回了无效的网络环境响应');
-            }
-            if (typeof response.error === 'string' && response.ok !== true) {
-                const isOldAgent =
-                    response.error.includes('not found')
-                    || response.error.includes('Unsupported')
-                    || response.error.includes('RPC method not available');
-                throw new AccessError(
-                    409,
-                    isOldAgent ? 'agent_upgrade_required' : 'host_network_rpc_error',
-                    isOldAgent
-                        ? '该宿主机 Agent 版本较旧，暂不支持在线风控体检与下发，请先升级 Agent 或使用离线脚本'
-                        : response.error,
-                );
-            }
-            return response;
-        },
+        loadAccount: loadHostAccount,
+        callMachineHostNetworkRpc,
         onAudit: async (actorId, action, detail) => {
             try {
                 await db.lmcAccessAudit.create({
@@ -215,6 +223,52 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 });
             } catch {
                 // Best-effort audit record; never fail host network operations.
+            }
+        },
+    });
+    registerTrafficEgressRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: loadHostAccount,
+        listAccessibleMachineIds: async (userId: string) => {
+            const [owned, policies] = await Promise.all([
+                db.machine.findMany({ where: { accountId: userId }, select: { id: true } }),
+                db.lmcResourcePolicy.findMany({
+                    where: { kind: 'machine' },
+                    select: {
+                        resourceId: true,
+                        grants: { where: { accountId: userId }, select: { actions: true } },
+                    },
+                }),
+            ]);
+            const ids = new Set<string>(owned.map((m) => m.id));
+            for (const pol of policies) {
+                if (pol.grants.some((g) => Array.isArray(g.actions) && (g.actions as string[]).includes('read'))) {
+                    ids.add(pol.resourceId);
+                }
+            }
+            return ids;
+        },
+        findMachine: async (machineId: string) =>
+            db.machine.findUnique({ where: { id: machineId }, select: { id: true, accountId: true } }),
+        callMachineHostNetworkRpc,
+        onAudit: async (actorId, action, detail) => {
+            try {
+                await db.lmcAccessAudit.create({
+                    data: {
+                        actorId,
+                        targetId: typeof detail?.machineId === 'string'
+                            ? detail.machineId
+                            : typeof detail?.egressId === 'string'
+                                ? detail.egressId
+                                : 'traffic-egress',
+                        kind: typeof detail?.machineId === 'string' ? 'machine' : 'traffic_egress',
+                        action,
+                        after: (detail ?? {}) as unknown as Prisma.InputJsonValue,
+                    },
+                });
+            } catch {
+                // Best-effort audit record; never fail traffic egress operations.
             }
         },
     });

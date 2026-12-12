@@ -28,6 +28,7 @@ import { UsageSessionDetails } from './UsageSessionDetails';
 import { AiTrafficCard, type AiTrafficMachine } from './AiTrafficCard';
 import { UsageCalendar } from './UsageCalendar';
 import { DeviceStatusPanel } from './DeviceStatusPanel';
+import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import type { UsageSessionRole } from '@/sync/usageSessionGroups';
 import { getDateLocale, isChineseLanguage, t } from '@/text';
 
@@ -527,6 +528,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const selectedDeviceLabel = machineId
         ? (props.machineNames[machineId] ?? t('lmc.usage.deviceFallback', { id: machineId.slice(-6) }))
         : t('lmc.usage.allDevices');
+    const { egressByMachine } = useTrafficEgresses(activeTab === 'resources' && Boolean(props.aiTraffic));
 
     return (
         <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surfaceHigh }} contentContainerStyle={{ flexGrow: 1 }}>
@@ -1057,6 +1059,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                     now={props.now}
                                     machineId={machineId}
                                     phone={phone}
+                                    egressByMachine={egressByMachine}
                                 />
                             </DashboardCard>
                         )}

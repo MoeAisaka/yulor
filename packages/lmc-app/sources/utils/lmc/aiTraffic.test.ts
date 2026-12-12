@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aiTrafficOf, formatTraffic, providerSum, summarizeAiTraffic, trafficDays } from './aiTraffic';
+import { aiTrafficOf, formatTraffic, groupAiTrafficByEgress, providerSum, summarizeAiTraffic, trafficDays } from './aiTraffic';
 
 const GB = 1024 ** 3, MB = 1024 ** 2;
 const now = new Date(2026, 9, 8, 21, 30).getTime();
@@ -68,5 +68,29 @@ describe('AI traffic summary', () => {
         expect(formatTraffic(440 * MB)).toBe('440 MB');
         expect(formatTraffic(300 * 1024)).toBe('0.3 MB');
         expect(formatTraffic(0)).toBe('0 MB');
+    });
+    it('groups machine AI traffic by bound egress and places unbound last', () => {
+        const summary = summarizeAiTraffic([
+            { id: 'm1', name: 'Work-1', traffic: { updatedAt: 1, days: { '2026-10-08': day(2 * GB, 0, 100 * MB, 0) } } },
+            { id: 'm2', name: 'Work-2', traffic: { updatedAt: 1, days: { '2026-10-08': day(1 * GB, 0, 50 * MB, 0) } } },
+            { id: 'm3', name: 'Laptop', traffic: { updatedAt: 1, days: { '2026-10-08': day(5 * GB, 0, 0, 0) } } },
+        ], 'today', now);
+        const groups = groupAiTrafficByEgress(
+            summary.machines,
+            {
+                m1: { id: 'eg-office', name: 'Office Router' },
+                m2: { id: 'eg-office', name: 'Office Router' },
+            },
+            'Unbound',
+        );
+        expect(groups).toHaveLength(2);
+        expect(groups[0].id).toBe('eg-office');
+        expect(groups[0].bound).toBe(true);
+        expect(groups[0].machines.map((m) => m.id)).toEqual(['m1', 'm2']);
+        expect(providerSum(groups[0].traffic)).toBe(3 * GB + 150 * MB);
+        expect(groups[1].id).toBe('__unbound__');
+        expect(groups[1].bound).toBe(false);
+        expect(groups[1].name).toBe('Unbound');
+        expect(providerSum(groups[1].traffic)).toBe(5 * GB);
     });
 });

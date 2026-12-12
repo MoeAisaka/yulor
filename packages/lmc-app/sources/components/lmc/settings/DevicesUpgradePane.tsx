@@ -5,14 +5,16 @@ import { openAdminMachineSessionsDialog } from '@/components/lmc/AdminMachineSes
 import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
 import { openHostNetworkEnvDialog } from '@/components/lmc/HostNetworkEnvDialog';
 import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
+import { openTrafficEgressManageDialog } from '@/components/lmc/settings/TrafficEgressManageDialog';
 import { OnboardingWorkbench } from '@/components/lmc/OnboardingWorkbench';
 import { DeviceCliAuthRows } from '@/components/lmc/DeviceCliAuthSection';
 import * as React from 'react';
-import { Platform, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
@@ -29,6 +31,13 @@ import {
 } from '@/sync/adminOpsApi';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { fetchMachineRoles, updateMachineRole, type MachineDeviceRole } from '@/sync/apiAccounts';
+import {
+    bindMachineTrafficEgress,
+    type MachineTrafficEgressBinding,
+    type TrafficEgressMode,
+    type TrafficEgressProfile,
+} from '@/sync/apiTrafficEgress';
+import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import { useAllMachines } from '@/sync/storage';
 import { machineStopDaemon } from '@/sync/ops';
 import { sync } from '@/sync/sync';
@@ -89,6 +98,40 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     const [open, setOpen] = React.useState<string | null>(null);
     const [rolesMap, setRolesMap] = React.useState<Record<string, MachineDeviceRole>>({});
     const [savingRoleId, setSavingRoleId] = React.useState<string | null>(null);
+    const [savingEgressMachineId, setSavingEgressMachineId] = React.useState<string | null>(null);
+    const {
+        egresses: trafficEgresses,
+        bindings: egressBindings,
+        egressById,
+        refresh: refreshEgresses,
+    } = useTrafficEgresses(canManageDevices);
+
+    const boundCountByEgressId = React.useMemo(() => {
+        const counts: Record<string, number> = {};
+        for (const binding of Object.values(egressBindings)) {
+            counts[binding.egressId] = (counts[binding.egressId] ?? 0) + 1;
+        }
+        return counts;
+    }, [egressBindings]);
+
+    const handleBindEgress = React.useCallback(async (machineId: string, egressId: string | null) => {
+        setSavingEgressMachineId(machineId);
+        try {
+            const res = await bindMachineTrafficEgress(machineId, egressId, true);
+            await refreshEgresses();
+            const toastText = res.applyResult?.detail
+                || (egressId ? (zh ? '已更新流量出口绑定' : 'Traffic egress updated') : (zh ? '已解除流量出口绑定' : 'Traffic egress unbound'));
+            const toastKind = res.applyResult?.status === 'failed' ? 'error' : 'info';
+            void import('../Toast').then((m) => m.showToast(toastText, toastKind)).catch(() => {});
+        } catch (err) {
+            Modal.alert(
+                t('common.error'),
+                err instanceof Error ? err.message : (zh ? '更新流量出口绑定失败，请重试' : 'Failed to bind traffic egress.'),
+            );
+        } finally {
+            setSavingEgressMachineId((cur) => (cur === machineId ? null : cur));
+        }
+    }, [refreshEgresses, zh]);
 
     React.useEffect(() => {
         if (!canManageDevices) return;
@@ -251,22 +294,117 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                     : 'Expand a device to set its role and manage runtimes. Work and Shared hosts auto-sync member SSH keys and LAN PC bindings across hosts.'
                             }
                         >
-                            {machines.map((machine, idx) => (
-                                <DeviceCard
-                                    key={machine.id}
-                                    machine={machine}
-                                    role={rolesMap[machine.id] ?? 'personal'}
-                                    savingRole={savingRoleId === machine.id}
-                                    onChangeRole={(nextRole) => void handleRoleChange(machine.id, nextRole)}
-                                    canManageHostNetwork={canManageHostNetwork}
-                                    expanded={open === machine.id}
-                                    isLast={idx === machines.length - 1}
-                                    onToggle={() => setOpen((current) => (current === machine.id ? null : machine.id))}
-                                    onNavigate={onNavigate}
-                                />
-                            ))}
+                            {machines.map((machine, idx) => {
+                                const binding = egressBindings[machine.id] ?? null;
+                                const boundEgress = binding ? (egressById[binding.egressId] ?? null) : null;
+                                return (
+                                    <DeviceCard
+                                        key={machine.id}
+                                        machine={machine}
+                                        role={rolesMap[machine.id] ?? 'personal'}
+                                        savingRole={savingRoleId === machine.id}
+                                        onChangeRole={(nextRole) => void handleRoleChange(machine.id, nextRole)}
+                                        egresses={trafficEgresses}
+                                        egressBinding={binding}
+                                        boundEgress={boundEgress}
+                                        savingEgress={savingEgressMachineId === machine.id}
+                                        onBindEgress={(egressId) => void handleBindEgress(machine.id, egressId)}
+                                        onAddEgress={() => openTrafficEgressManageDialog()}
+                                        canManageHostNetwork={canManageHostNetwork}
+                                        expanded={open === machine.id}
+                                        isLast={idx === machines.length - 1}
+                                        onToggle={() => setOpen((current) => (current === machine.id ? null : machine.id))}
+                                        onNavigate={onNavigate}
+                                    />
+                                );
+                            })}
                         </ItemGroup>
                     )}
+
+                    <ItemGroup
+                        title={zh ? '自定义流量出口' : 'Custom Traffic Egresses'}
+                        footer={
+                            zh
+                                ? '先在此维护自定义流量出口（仅作归属标记、或配置代理地址 / Clash 策略组直切），即可在上方设备展开面板中随时手动绑定或切换。'
+                                : 'Define custom traffic egresses here (label-only, Proxy URL, or Clash policy group switch), then bind or switch each device above.'
+                        }
+                    >
+                        <View
+                            testID="devices-traffic-egress-manager"
+                            style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 10 }}
+                        >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                    <SettingsRowIcon name="git-network-outline" tone="accent" size={15} />
+                                    <Text style={{ fontSize: 13.5, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {trafficEgresses.length > 0
+                                            ? (zh ? `已配置 ${trafficEgresses.length} 个流量出口` : `${trafficEgresses.length} configured egresses`)
+                                            : (zh ? '尚未配置自定义流量出口' : 'No custom traffic egresses yet')}
+                                    </Text>
+                                </View>
+                                <SettingsButton
+                                    testID="devices-add-traffic-egress-btn"
+                                    label={zh ? '新增出口' : 'Add Egress'}
+                                    icon="add-outline"
+                                    variant="secondary"
+                                    size="sm"
+                                    onPress={() => openTrafficEgressManageDialog()}
+                                />
+                            </View>
+                            {trafficEgresses.length > 0 && (
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                    {trafficEgresses.map((eg) => {
+                                        const count = boundCountByEgressId[eg.id] ?? 0;
+                                        const modeIcon: keyof typeof Ionicons.glyphMap = eg.mode === 'clash'
+                                            ? 'git-network-outline'
+                                            : eg.mode === 'proxy'
+                                                ? 'globe-outline'
+                                                : 'pricetag-outline';
+                                        const modeText = eg.mode === 'clash'
+                                            ? `Clash · ${eg.clashNode || eg.clashGroup || ''}`
+                                            : eg.mode === 'proxy'
+                                                ? (eg.proxyUrl || (zh ? '代理' : 'Proxy'))
+                                                : (zh ? '仅标记' : 'Label');
+                                        return (
+                                            <Pressable
+                                                key={eg.id}
+                                                testID={`traffic-egress-chip-${eg.id}`}
+                                                accessibilityRole="button"
+                                                onPress={() => openTrafficEgressManageDialog({
+                                                    existing: eg,
+                                                    boundMachineCount: count,
+                                                })}
+                                                style={({ pressed }) => [{
+                                                    flexDirection: 'row',
+                                                    alignItems: 'center',
+                                                    gap: 6,
+                                                    paddingHorizontal: 10,
+                                                    paddingVertical: 7,
+                                                    borderRadius: 10,
+                                                    borderWidth: 1,
+                                                    borderColor: tokens.divider,
+                                                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : '#FAFAFA',
+                                                    maxWidth: '100%',
+                                                }, pressed && { opacity: 0.72 }]}
+                                            >
+                                                <Ionicons name={modeIcon} size={13} color={tokens.tones.accent.fg} />
+                                                <View style={{ gap: 1, minWidth: 0, flexShrink: 1 }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                        {eg.name}
+                                                        {count > 0 ? ` · ${count}${zh ? '台' : ''}` : ''}
+                                                    </Text>
+                                                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 14, color: theme.colors.textSecondary }}>
+                                                        {eg.note ? `${modeText} · ${eg.note}` : modeText}
+                                                    </Text>
+                                                </View>
+                                                <Ionicons name="create-outline" size={13} color={theme.colors.textSecondary} />
+                                            </Pressable>
+                                        );
+                                    })}
+                                </View>
+                            )}
+                        </View>
+                    </ItemGroup>
                 </>
             )}
 
@@ -577,6 +715,12 @@ function DeviceCard({
     role,
     savingRole,
     onChangeRole,
+    egresses,
+    egressBinding,
+    boundEgress,
+    savingEgress,
+    onBindEgress,
+    onAddEgress,
     canManageHostNetwork,
     expanded,
     isLast,
@@ -587,6 +731,12 @@ function DeviceCard({
     role: MachineDeviceRole;
     savingRole: boolean;
     onChangeRole: (next: MachineDeviceRole) => void;
+    egresses: TrafficEgressProfile[];
+    egressBinding: MachineTrafficEgressBinding | null;
+    boundEgress: TrafficEgressProfile | null;
+    savingEgress: boolean;
+    onBindEgress: (egressId: string | null) => void;
+    onAddEgress: () => void;
     canManageHostNetwork: boolean;
     expanded: boolean;
     isLast: boolean;
@@ -671,7 +821,22 @@ function DeviceCard({
                 showChevron={false}
                 showDivider={!expanded && !isLast}
                 rightElement={
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {boundEgress && (
+                            <SettingsBadge
+                                label={boundEgress.name}
+                                tone={egressBinding?.lastApplyStatus === 'failed'
+                                    ? 'warning'
+                                    : egressBinding?.lastApplyStatus === 'applied'
+                                        ? 'success'
+                                        : 'neutral'}
+                                icon={boundEgress.mode === 'clash'
+                                    ? 'git-network-outline'
+                                    : boundEgress.mode === 'proxy'
+                                        ? 'globe-outline'
+                                        : 'pricetag-outline'}
+                            />
+                        )}
                         <SettingsBadge
                             label={formatMachineRoleLabel(role, zh)}
                             tone={machineRoleTone(role)}
@@ -732,6 +897,113 @@ function DeviceCard({
                                 : (zh
                                     ? '仅作个人主机使用；不会参与共享成员的跨机 SSH 自动同步。'
                                     : 'Personal host only; excluded from automatic cross-host member SSH syncing.')}
+                        </Text>
+                    </View>
+
+                    {/* Custom Traffic Egress Binding selector */}
+                    <View
+                        testID={`device-egress-row-${machine.id}`}
+                        style={{
+                            paddingHorizontal: 16,
+                            paddingVertical: 12,
+                            gap: 8,
+                            borderBottomWidth: 1,
+                            borderBottomColor: tokens.divider,
+                        }}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <SettingsRowIcon name="git-network-outline" tone={boundEgress ? 'accent' : 'neutral'} size={15} />
+                                <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {zh ? '流量出口' : 'Traffic Egress'}
+                                </Text>
+                                {savingEgress && <ActivityIndicator size="small" color={tokens.tones.accent.fg} />}
+                            </View>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                {boundEgress && boundEgress.mode !== 'label' && online && (egressBinding?.lastApplyStatus === 'pending_offline' || egressBinding?.lastApplyStatus === 'failed') && (
+                                    <SettingsButton
+                                        label={zh ? '重新下发' : 'Re-apply'}
+                                        icon="refresh-outline"
+                                        variant="secondary"
+                                        size="sm"
+                                        disabled={savingEgress}
+                                        onPress={() => onBindEgress(boundEgress.id)}
+                                    />
+                                )}
+                                <SettingsButton
+                                    label={zh ? '新增出口' : 'New Egress'}
+                                    icon="add-outline"
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={savingEgress}
+                                    onPress={onAddEgress}
+                                />
+                            </View>
+                        </View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingLeft: 36 }}>
+                            {[
+                                { id: null as string | null, name: zh ? '未绑定' : 'Unbound', mode: 'label' as TrafficEgressMode },
+                                ...egresses.map((e) => ({ id: e.id as string | null, name: e.name, mode: e.mode })),
+                            ].map((opt) => {
+                                const selected = (boundEgress?.id ?? null) === opt.id;
+                                return (
+                                    <Pressable
+                                        key={opt.id ?? '__none__'}
+                                        testID={`device-egress-opt-${machine.id}-${opt.id ?? 'none'}`}
+                                        accessibilityRole="button"
+                                        accessibilityState={{ selected }}
+                                        disabled={savingEgress}
+                                        onPress={() => {
+                                            if (selected) return;
+                                            onBindEgress(opt.id);
+                                        }}
+                                        style={({ pressed }) => [{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 5,
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 5,
+                                            borderRadius: 999,
+                                            borderWidth: 1,
+                                            borderColor: selected ? tokens.tones.accent.fg : tokens.divider,
+                                            backgroundColor: selected
+                                                ? tokens.tones.accent.bg
+                                                : (theme.dark ? 'rgba(255,255,255,0.04)' : '#FAFAFA'),
+                                            opacity: savingEgress ? 0.6 : pressed ? 0.72 : 1,
+                                        }]}
+                                    >
+                                        {opt.id !== null && (
+                                            <Ionicons
+                                                name={opt.mode === 'clash' ? 'git-network-outline' : opt.mode === 'proxy' ? 'globe-outline' : 'pricetag-outline'}
+                                                size={12}
+                                                color={selected ? tokens.tones.accent.fg : theme.colors.textSecondary}
+                                            />
+                                        )}
+                                        <Text
+                                            style={{
+                                                fontSize: 12,
+                                                lineHeight: 16,
+                                                color: selected ? tokens.tones.accent.fg : theme.colors.text,
+                                                ...Typography.default(selected ? 'semiBold' : 'regular'),
+                                            }}
+                                        >
+                                            {opt.name}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, paddingLeft: 36 }}>
+                            {boundEgress
+                                ? (egressBinding?.lastApplyDetail
+                                    || (boundEgress.mode === 'clash'
+                                        ? `Clash ${boundEgress.clashGroup} → ${boundEgress.clashNode}`
+                                        : boundEgress.mode === 'proxy'
+                                            ? `${zh ? '代理' : 'Proxy'}: ${boundEgress.proxyUrl}`
+                                            : (boundEgress.note || (zh ? '仅标记流量归属（不修改宿主机代理）' : 'Label-only attribution (host proxy unchanged)'))))
+                                : (egresses.length > 0
+                                    ? (zh ? '点选上方出口即可手动绑定；带代理或 Clash 配置的出口将自动下发至在线宿主机生效。' : 'Pick an egress above to bind; proxy/Clash egresses automatically apply on online hosts.')
+                                    : (zh ? '点击「新增出口」创建自定义流量出口后即可为本机绑定。' : 'Click "New Egress" to create a custom traffic egress and bind it here.'))}
                         </Text>
                     </View>
 
