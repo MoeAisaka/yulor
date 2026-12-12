@@ -171,6 +171,7 @@ export function ExternalQuotaCardsView({
                         >
                             {collapsible ? (
                                 <Pressable
+                                    interaction="none"
                                     testID={`external-quota-toggle-${card.id}`}
                                     accessibilityRole="button"
                                     accessibilityState={{ expanded: !collapsed }}

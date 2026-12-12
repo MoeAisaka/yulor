@@ -441,7 +441,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
             </View>;
             return <DashboardCard key={cardKey} style={[styles.card, { width: count === 3 ? '32%' : count === 2 ? '49%' : '100%', flexGrow: count === 1 ? 0 : 1 }]} testID={cardTestID}>
                 {canToggle
-                    ? <Pressable testID={`${cardTestID}-toggle`} accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
+                    ? <Pressable interaction="none" testID={`${cardTestID}-toggle`} accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
                         accessibilityLabel={t(collapsed ? 'localFeatures.quotaExpandCard' : 'localFeatures.quotaCollapseCard', { name: p.accountLabel ? `${name} ${p.accountLabel}` : name })}
                         onPress={() => toggleCollapsed(cardKey)} hitSlop={8}>{header}</Pressable>
                     : header}
