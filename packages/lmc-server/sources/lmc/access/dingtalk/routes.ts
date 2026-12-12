@@ -23,12 +23,14 @@ type Deps = {
 const accountParams = z.object({ accountId: z.string().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/) }).strict();
 const startBody = z.object({ returnPath: z.string().max(512).optional() }).strict();
 const adminBindBody = z.object({ userId: z.string().min(1).max(128) }).strict();
+// The redirect comes back from DingTalk, which may add parameters of its own: read the ones named here and
+// drop the rest, rather than refuse the sign-in (strict) or carry unknown input along (passthrough).
 const callbackQuery = z.object({
     authCode: z.string().max(512).optional(),
     code: z.string().max(512).optional(),
     state: z.string().max(128).optional(),
     error: z.string().max(256).optional(),
-}).passthrough();
+});
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
     const parsed = schema.safeParse(value);
