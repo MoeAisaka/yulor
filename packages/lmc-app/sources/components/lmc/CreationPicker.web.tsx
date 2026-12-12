@@ -4,12 +4,12 @@ import { FloatingOverlayMaxHeightContext } from '@/components/FloatingOverlay';
 import { t } from '@/text';
 import type { CreationPickerProps } from './CreationPicker';
 import { usePopoverPresence } from './PopoverPresence';
+import { isPressOutsidePopover } from './popoverOutside';
 
 /** Portal keeps the centered composer completely outside the menu's layout. */
 export function CreationPicker({
     open = true,
     anchor,
-    area,
     onClose,
     align = 'left',
     width: preferredWidth = 380,
@@ -57,9 +57,9 @@ export function CreationPicker({
         window.visualViewport?.addEventListener('scroll', place);
         const scroll = (e: Event) => { if (!root.current?.contains(e.target as Node)) place(); };
         window.addEventListener('scroll', scroll, true);
+        // The anchor, not the composer area around it, is what counts as inside.
         const outside = (e: PointerEvent) => {
-            const n = e.target as Node;
-            if (!root.current?.contains(n) && !(area.current as unknown as HTMLElement)?.contains(n)) onClose();
+            if (isPressOutsidePopover(e.target, root.current, element)) onClose();
         };
         const key = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
@@ -78,7 +78,7 @@ export function CreationPicker({
             document.removeEventListener('pointerdown', outside, true);
             document.removeEventListener('keydown', key);
         };
-    }, [open, anchor, area, onClose, align, preferredWidth, preferredMaxHeight]);
+    }, [open, anchor, onClose, align, preferredWidth, preferredMaxHeight]);
 
     if (!presence.mounted || !box) return null;
     const origin = box.dir === 'down'

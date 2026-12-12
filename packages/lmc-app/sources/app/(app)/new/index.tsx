@@ -88,6 +88,7 @@ import { getNewSessionSidebarLayout } from '@/utils/newSessionSidebarLayout';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { refreshAdminSharingOverview, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { filterEffortsByPolicy, filterModelsByPolicy, isEffortAllowedByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
+import { filterAgentsBySignIn, useDeviceEngineStatuses } from '@/sync/deviceEngineReadiness';
 import { formatMachineQuotaHint, type QuotaProviderEngine } from '@/sync/quotaDisplay';
 import { getAgentPickerItems, getModePickerItems } from '@/utils/newSessionPickerItems';
 import {
@@ -952,15 +953,24 @@ function NewSessionScreen() {
 
     // Filter available agents based on the daemon that actually runs each harness on this
     // computer, AND enforce per-CLI authorization on shared devices.
+    // Installed is not the same as usable: ask the computer which of its CLIs
+    // are signed in. Only the account's own machines can be asked; a shared
+    // device is governed by what its owner allowed, below.
+    const ownEngineMachine = selectedSharedMachine ? null : selectedChoice?.lmcMachine ?? null;
+    const deviceEngineStatuses = useDeviceEngineStatuses(
+        ownEngineMachine?.id,
+        Boolean(ownEngineMachine && isMachineOnline(ownEngineMachine) && ownEngineMachine.metadata?.engineLogin),
+        activePicker === 'settings',
+    );
     const availableAgents = React.useMemo(() => {
         const base = ALL_AGENTS.filter((agent) => machineChoiceAgentAvailable(selectedChoice, agent.key));
-        if (!selectedSharedMachine) return base;
+        if (!selectedSharedMachine) return filterAgentsBySignIn(base, deviceEngineStatuses);
         const allowed = Array.isArray(selectedSharedMachine.allowedEngines)
             ? selectedSharedMachine.allowedEngines
             : SHARED_MACHINE_ENGINES;
         const allowedSet = new Set<string>(allowed);
         return base.filter((agent) => allowedSet.has(agent.key));
-    }, [selectedChoice, selectedSharedMachine]);
+    }, [selectedChoice, selectedSharedMachine, deviceEngineStatuses]);
 
     // If current agent not available on this machine, switch to first available
     React.useEffect(() => {
