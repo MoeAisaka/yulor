@@ -18,6 +18,11 @@ import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { QuotaRings } from './QuotaRings';
 
+/** What the row spends before the name and the rings: its padding, the avatar, the chevron and three gaps. */
+const ROW_CHROME = 20 + 30 + 16 + 3 * 10;
+/** Room the name and its subtitle keep however many subscriptions there are. */
+const NAME_ROOM = 120;
+
 const styles = StyleSheet.create((theme) => ({
     row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12 },
     rowPressed: { backgroundColor: theme.colors.surfacePressed },
@@ -113,9 +118,10 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
                 <Text numberOfLines={1} style={styles.name}>{displayName}</Text>
                 <Text numberOfLines={1} style={styles.sub}>{subtitle}</Text>
             </View>
-            {/* Narrow rows keep the rings and drop the figures (D23). Non-admin members never see quota cards/rings. */}
+            {/* The name keeps its room first; the rings add their figures only with what is left (D23).
+                Non-admin members never see quota cards/rings. */}
             {showQuota && (
-                <QuotaRings snapshot={quota.snapshot} now={quota.now} showPercent={rowWidth >= 300} hiddenProviders={hiddenQuotaProviders} />
+                <QuotaRings snapshot={quota.snapshot} now={quota.now} availableWidth={Math.max(0, rowWidth - ROW_CHROME - NAME_ROOM)} hiddenProviders={hiddenQuotaProviders} />
             )}
             <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
         </Pressable>

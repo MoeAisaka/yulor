@@ -11,13 +11,16 @@ import { Typography } from '@/constants/Typography';
 import { t, getCurrentLanguage, getDateLocale } from '@/text';
 import {
     configurableQuotaEngines,
-    exhaustedWindow,
+    exhaustedSlot,
     filterVisibleQuotaProviders,
     formatQuotaPercent,
     isQuotaProviderHidden,
+    quotaCardsCollapsedByDefault,
+    quotaMeterGroups,
     quotaProviderDisplayName,
     quotaProviderHideKey,
     quotaProviderKey,
+    quotaSummaryFigures,
     quotaTimestamp,
     quotaTone,
     quotaToneColor,
@@ -25,7 +28,9 @@ import {
     toggleHiddenQuotaProvider,
     usageCreditLabel,
     weeklyResetLabel,
+    type QuotaMeterSlot,
     type QuotaProviderEngine,
+    type QuotaSummaryFigure,
 } from '@/sync/quotaDisplay';
 import { useSettingMutable } from '@/sync/storage';
 import { lmcColors } from './lmcColors';
@@ -45,21 +50,31 @@ const styles = StyleSheet.create(theme => ({
     emptyHidden: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)', backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#F8F8F8' },
     restoreBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
     card: { backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : '#F8F8F8', borderRadius: 14, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.04)', padding: 10 },
-    provider: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 10 },
+    // Every engine's card has the same anatomy: one header line, an optional
+    // line of secondary tags, then its meters.
+    header: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 20 },
+    headerMain: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 },
+    headerSide: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto', flexShrink: 0 },
+    meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 },
+    body: { marginTop: 10, gap: 10 },
+    groupLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
+    summary: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    summaryLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
+    summaryFigure: { fontSize: 11, lineHeight: 16, ...Typography.default('semiBold') },
     plan: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 110, ...Typography.default() },
-    slotPill: { fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: lmcColors(theme).brandSoft, maxWidth: 120, ...Typography.default('semiBold') },
+    slotPill: { fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: lmcColors(theme).brandSoft, maxWidth: 120, flexShrink: 1, ...Typography.default('semiBold') },
     metaPill: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 130, ...Typography.default() },
     supplemental: { fontSize: 10, lineHeight: 16, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: theme.dark ? 'rgba(61,190,139,0.12)' : 'rgba(33,160,107,0.08)', ...Typography.default('semiBold') },
-    sampled: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, marginLeft: 'auto' },
-    name: { color: theme.colors.text, fontSize: 15, ...Typography.default('semiBold') },
+    sampled: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
+    name: { color: theme.colors.text, fontSize: 14, lineHeight: 20, flexShrink: 0, ...Typography.default('semiBold') },
     label: { color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16, ...Typography.default() },
     note: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
-    windowValue: { flexDirection: 'row', alignItems: 'center', columnGap: 6 },
-    paceBalance: { minWidth: 0, flexShrink: 1, fontSize: 10, lineHeight: 14 },
-    value: { color: theme.colors.text, fontSize: 24, lineHeight: 28, ...Typography.default('semiBold') },
+    windowHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 },
+    windowNotes: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 6 },
+    value: { color: theme.colors.text, fontSize: 16, lineHeight: 20, ...Typography.default('semiBold') },
     columns: { flexDirection: 'row' },
-    window: { flex: 1, minWidth: 0, gap: 5, paddingRight: 10 },
-    weekly: { paddingLeft: 10, paddingRight: 0, borderLeftWidth: 1, borderLeftColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
+    window: { flex: 1, minWidth: 0, gap: 4 },
+    windowNext: { marginLeft: 10, paddingLeft: 10, borderLeftWidth: 1, borderLeftColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
     details: { marginTop: 10, paddingTop: 8, gap: 6, borderTopWidth: 1, borderTopColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
     detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
     detailValue: { flex: 1, textAlign: 'right' },
@@ -74,11 +89,16 @@ const date = (value: number, now: number) => new Date(value).toLocaleString(getD
     hour: '2-digit', minute: '2-digit',
 });
 
-export function AccountQuotaCards({ snapshot, loading, failed, available, now, onRefresh, columns = 1, renderProviderFooter, hiddenProviders, onToggleProvider }: {
+/** Which cards a person opened or closed, kept for as long as the page lives so the menu reopens as they left it. */
+const rememberedCollapse = new Map<string, boolean>();
+
+export function AccountQuotaCards({ snapshot, loading, failed, available, now, onRefresh, columns = 1, renderProviderFooter, hiddenProviders, onToggleProvider, collapsible = false }: {
     snapshot: AccountQuotaSnapshot | null; loading: boolean; failed: boolean; available: boolean; now: number; onRefresh: () => void; columns?: 1 | 2 | 3 | 'auto';
     renderProviderFooter?: (engine: AccountQuotaSnapshot['providers'][number]['engine']) => React.ReactNode;
     hiddenProviders?: readonly string[];
     onToggleProvider?: (engine: QuotaProviderEngine) => void;
+    /** The account menu: each card folds to one summary line, and does so by default once there are several. */
+    collapsible?: boolean;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -91,6 +111,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
     const [editEgress, setEditEgress] = React.useState('');
     const [editPoolId, setEditPoolId] = React.useState('');
     const [savingSlot, setSavingSlot] = React.useState(false);
+    const [collapseOverrides, setCollapseOverrides] = React.useState<Record<string, boolean>>(() => Object.fromEntries(rememberedCollapse));
     const startEditSlot = (cardKey: string, p: AccountQuotaSnapshot['providers'][number]) => {
         setEditingCardKey(cardKey);
         setEditLabel(p.accountLabel ?? '');
@@ -150,34 +171,53 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
     const warn = theme.dark ? '#E6AE66' : '#A16C24';
     const currentLang = getCurrentLanguage();
     const retainedFailure = visibleProviders.some(p => p.refreshFailed && !!p.capturedAt);
-    // D23: the bar says how urgent the window is; a window the other one has
-    // used up is greyed with the reason, since its headroom cannot be spent.
-    const renderWindow = (w: AccountQuotaWindow | undefined, label: string, weekly = false, overlay?: { left: number; width: number; color: string }[], blocked?: string, balance?: number | null) => {
+    // Two windows share a card's width: its padding and border (22) and the rule between them (21) come off first.
+    const tightColumns = (containerWidth / (typeof count === 'number' ? count : 1) - 43) / 2 < 125;
+    // Managing shows every card in full: its tags and the label editor live there.
+    const collapsedByDefault = quotaCardsCollapsedByDefault(allVisibleProviders.length);
+    const isCollapsed = (key: string) => collapsible && !managing && (collapseOverrides[key] ?? collapsedByDefault);
+    const toggleCollapsed = (key: string) => {
+        const next = !isCollapsed(key);
+        rememberedCollapse.set(key, next);
+        setCollapseOverrides(prev => ({ ...prev, [key]: next }));
+    };
+    // One window, the same for every engine: label and figure on a line, the
+    // bar (D23: its colour says how urgent, a window the other one has used up
+    // is greyed with the reason), then when it resets and what the pace allows.
+    const renderWindow = (slot: QuotaMeterSlot, next: boolean, overlay?: { left: number; width: number; color: string }[], blocked?: string) => {
+        const w = slot.window;
+        const label = t(slot.id === 'five_hour' ? 'localFeatures.quotaFiveHour' : 'localFeatures.quotaWeekly');
+        // On the narrowest phones a full label and "100.0%" do not share a line; say it shorter rather than cut it off.
+        const shownLabel = tightColumns ? t(slot.id === 'five_hour' ? 'localFeatures.quotaFiveHourShort' : 'localFeatures.quotaWeeklyShort') : label;
         const expired = !!w?.resetsAt && w.resetsAt <= now && !w.pending;
         const remaining = w?.remaining ?? null;
         const pace = w ? quotaDailyPace(w, now) : null;
-        const diff = remaining !== null && pace ? remaining - pace.floor : null;
-        return <View style={[styles.window, weekly && styles.weekly]}>
-            <View>
-                <Text style={styles.label}>{label}</Text>
-                <View style={styles.windowValue}>
-                    <Text style={[styles.value, blocked && { color: theme.colors.textSecondary }]}>{formatQuotaPercent(remaining)}</Text>
-                    {balance != null && <Text testID="quota-weekly-balance" style={[styles.note, styles.paceBalance, balance < 0 && { color: warn }]}>
-                        {t(balance < 0 ? 'localFeatures.quotaOverLabel' : 'localFeatures.quotaTodayLabel')} {t('localFeatures.quotaPoints', { points: n(Math.abs(balance)) })}
-                    </Text>}
-                </View>
+        const balance = slot.id === 'seven_day' && remaining !== null && pace ? remaining - pace.floor : null;
+        return <View key={slot.id} style={[styles.window, next && styles.windowNext]}>
+            <View style={styles.windowHead}>
+                <Text numberOfLines={1} style={[styles.label, { flexShrink: 1 }]}>{shownLabel}</Text>
+                <Text style={[styles.value, blocked && { color: theme.colors.textSecondary }]}>{formatQuotaPercent(remaining)}</Text>
             </View>
             <View accessibilityRole="progressbar" accessibilityLabel={label}
                 accessibilityValue={remaining === null ? { text: t('localFeatures.quotaUnknown') } : { min: 0, max: 100, now: remaining, text: formatQuotaPercent(remaining) }} style={styles.track}>
                 <View style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${remaining ?? 0}%`, backgroundColor: blocked ? quotaToneColor('unknown', theme.dark) : quotaToneColor(quotaTone(remaining), theme.dark), opacity: expired ? 0.4 : 1 }} />
                 {remaining !== null && !expired && overlay?.filter(s => s.width > 0).map((s, i) => <View key={i} style={{ position: 'absolute', height: 5, left: `${s.left}%`, width: `${s.width}%`, backgroundColor: s.color, borderRadius: 2 }} />)}
-                {pace && <View {...({ title: t('localFeatures.quotaPaceMarker', { floor: n(pace.floor) }) } as any)} accessibilityLabel={t('localFeatures.quotaPaceMarker', { floor: n(pace.floor) })} style={{ position: 'absolute', width: 2, height: 11, top: -3, left: `${pace.floor}%`, marginLeft: -Math.round((pace.floor / 100) * 2 * 10) / 10, backgroundColor: diff !== null && diff < 0 ? warn : theme.colors.textSecondary }} />}
+                {pace && <View {...({ title: t('localFeatures.quotaPaceMarker', { floor: n(pace.floor) }) } as any)} accessibilityLabel={t('localFeatures.quotaPaceMarker', { floor: n(pace.floor) })} style={{ position: 'absolute', width: 2, height: 11, top: -3, left: `${pace.floor}%`, marginLeft: -1, borderRadius: 1, backgroundColor: theme.colors.text, opacity: 0.72 }} />}
             </View>
-            <Text style={[styles.note, blocked && { color: quotaToneColor('low', theme.dark) }]}>{blocked ? blocked : w?.pending ? t('localFeatures.quotaPending') : expired ? t('localFeatures.quotaAwaitReset') : w?.resetsAt
-                ? (w.id === 'seven_day' ? t('localFeatures.quotaResetOn', { date: weeklyResetLabel(w.resetsAt, currentLang) }) : t('localFeatures.quotaResetIn', resetCountdown(w.resetsAt, now)))
-                : t('localFeatures.quotaUnknown')}</Text>
+            <View style={styles.windowNotes}>
+                <Text style={[styles.note, blocked && { color: quotaToneColor('low', theme.dark) }]}>{blocked ? blocked : w?.pending ? t('localFeatures.quotaPending') : expired ? t('localFeatures.quotaAwaitReset') : w?.resetsAt
+                    ? (w.id === 'seven_day' ? t('localFeatures.quotaResetOn', { date: weeklyResetLabel(w.resetsAt, currentLang) }) : t('localFeatures.quotaResetIn', resetCountdown(w.resetsAt, now)))
+                    : t('localFeatures.quotaUnknown')}</Text>
+                {balance != null && <Text testID="quota-weekly-balance" style={[styles.note, balance < 0 && { color: warn }]}>
+                    {t(balance < 0 ? 'localFeatures.quotaOverLabel' : 'localFeatures.quotaTodayLabel')} {t('localFeatures.quotaPoints', { points: n(Math.abs(balance)) })}
+                </Text>}
+            </View>
         </View>;
     };
+    // A collapsed card's line: a glance, so whole percentages.
+    const summaryPercent = (remaining: number | null) => remaining === null ? '—' : remaining > 0 && remaining < 1 ? '<1%' : `${Math.round(remaining)}%`;
+    const summaryLabel = (id: QuotaSummaryFigure['id'], long = false) => id === 'gemini' ? (long ? 'Gemini' : 'G') : id === 'claude_gpt' ? (long ? 'Claude / GPT' : 'C/G')
+        : t(id === 'five_hour' ? (long ? 'localFeatures.quotaFiveHour' : 'localFeatures.quotaFiveHourShort') : (long ? 'localFeatures.quotaWeekly' : 'localFeatures.quotaWeeklyShort'));
     return <View style={styles.section} testID="account-quota-cards" onLayout={e => setContainerWidth(e.nativeEvent.layout.width)}>
         <View style={styles.heading}>
             <View style={styles.headingLeft}>
@@ -293,7 +333,8 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                 )}
             </View>
         )}
-        {!managing && hasMultiAccountPool && uniqueVisibleEngines.length > 1 && (
+        {/* Where cards fold, the list is already short; a second way to shorten it only adds height. */}
+        {!managing && !collapsible && hasMultiAccountPool && uniqueVisibleEngines.length > 1 && (
             <View style={styles.manageBar} testID="quota-engine-filter-bar">
                 {(['all', ...uniqueVisibleEngines] as const).map((item) => {
                     const active = effectiveFilter === item;
@@ -344,7 +385,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         {visibleProviders.length > 0 && (() => {
             const engineCounts: Record<string, number> = {};
             for (const item of visibleProviders) engineCounts[item.engine] = (engineCounts[item.engine] ?? 0) + 1;
-            return <View style={{ flexDirection: count === 1 ? 'column' : 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-start' }}>
+            return <View style={{ flexDirection: count === 1 ? 'column' : 'row', flexWrap: 'wrap', gap: count === 1 ? 8 : 10, alignItems: 'flex-start' }}>
         {visibleProviders.map((p, index) => {
             const engine = p.engine;
             const multiForEngine = (engineCounts[engine] ?? 0) > 1;
@@ -359,20 +400,56 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
             const comparable = !weekly?.pending && !fable?.pending && weekly?.resetsAt && fable?.resetsAt && weekly.resetsAt > now && fable.resetsAt > now && Math.abs(weekly.resetsAt - fable.resetsAt) < 60_000;
             const share = comparable ? fableWeeklyShare(weekly?.remaining ?? null, fable?.remaining ?? null) : null;
             const stale = p?.stale || !p?.capturedAt || now - p.capturedAt > (engine === 'codex' ? 65 : 30) * 60_000;
-            const pace = weekly ? quotaDailyPace(weekly, now) : null;
-            const today = weekly?.remaining != null && pace ? weekly.remaining - pace.floor : null;
             const showStatus = !p?.capturedAt || failed || p.refreshFailed || stale;
-            const exhausted = exhaustedWindow(p, now);
             const credits = usageCreditLabel(p, now);
             const timestamp = quotaTimestamp(p);
             const timeLabel = timestamp ? t(timestamp.checked ? 'localFeatures.quotaChecked' : 'localFeatures.quotaSampled', { date: date(timestamp.at, now) }) : t('localFeatures.quotaWaiting');
-            return <DashboardCard key={cardKey} style={[styles.card, { width: count === 3 ? '32%' : count === 2 ? '49%' : '100%', flexGrow: count === 1 ? 0 : 1 }]} testID={cardTestID}>
-                <View style={styles.provider}>
-                    <ProviderIcon kind={engine} size={18} /><Text style={styles.name}>{engine === 'codex' ? 'Codex' : engine === 'agy' ? 'Antigravity' : 'Claude'}</Text>
-                    {p?.plan && <Text numberOfLines={1} style={styles.plan}>{p.plan.toUpperCase()}</Text>}
+            const name = quotaProviderDisplayName(engine);
+            const collapsed = isCollapsed(cardKey);
+            const canToggle = collapsible && !managing;
+            const showMeters = engine !== 'agy' || p.status === 'ready' || retainedAgy;
+            const figures = showMeters ? quotaSummaryFigures(p, now) : [];
+            const hasMeta = Boolean(p.egressLabel || (showSlotMeta && machineTag) || engine === 'codex' || (managing && (p.machineIds?.length || p.machineId)));
+            const header = <View style={styles.header}>
+                <View style={styles.headerMain}>
+                    <ProviderIcon kind={engine} size={16} /><Text numberOfLines={1} style={styles.name}>{name}</Text>
+                    {/* Folded, the line is name, account and figures; the plan waits for the open card. */}
+                    {p?.plan && !collapsed && <Text numberOfLines={1} style={styles.plan}>{p.plan.toUpperCase()}</Text>}
                     {p.accountLabel && <Text numberOfLines={1} style={[styles.slotPill, { color: colors.brandInk }]}>{p.accountLabel}</Text>}
+                </View>
+                <View style={styles.headerSide}>
+                    {collapsed
+                        ? <View testID={`${cardTestID}-summary`} style={styles.summary}
+                            accessibilityLabel={figures.length ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : timeLabel}>
+                            {showStatus && timestamp && <Ionicons name="alert-circle-outline" size={11} color={warn} />}
+                            {figures.length
+                                ? figures.map(figure => <Text key={figure.id} numberOfLines={1} style={styles.summaryLabel}>
+                                    {summaryLabel(figure.id)} <Text style={[styles.summaryFigure, { color: figure.remaining === null ? theme.colors.textSecondary : quotaTone(figure.remaining) === 'good' ? theme.colors.text : quotaToneColor(quotaTone(figure.remaining), theme.dark) }]}>{summaryPercent(figure.remaining)}</Text>
+                                </Text>)
+                                : <Text numberOfLines={1} style={[styles.note, { maxWidth: 140 }]}>{p.status && p.status !== 'ready' ? t(`localFeatures.quotaStatus_${p.status}`) : '—'}</Text>}
+                        </View>
+                        : <View style={styles.sampled} accessibilityLabel={`${showStatus && !timestamp?.checked && timestamp ? `${t('localFeatures.quotaStale')} · ` : ''}${timeLabel}`}>
+                            <Ionicons name={showStatus && timestamp ? 'alert-circle-outline' : 'time-outline'} size={11} color={showStatus && timestamp ? warn : theme.colors.textSecondary} />
+                            <Text numberOfLines={1} style={[styles.note, { flexShrink: 1, textAlign: 'right' }, showStatus && timestamp ? { color: warn } : undefined]}>
+                                {timestamp ? (timestamp.checked ? timeLabel : date(timestamp.at, now)) : t('localFeatures.quotaWaiting')}
+                            </Text>
+                        </View>}
+                    {canToggle && <Ionicons name={collapsed ? 'chevron-down' : 'chevron-up'} size={14} color={theme.colors.textSecondary} />}
+                </View>
+            </View>;
+            return <DashboardCard key={cardKey} style={[styles.card, { width: count === 3 ? '32%' : count === 2 ? '49%' : '100%', flexGrow: count === 1 ? 0 : 1 }]} testID={cardTestID}>
+                {canToggle
+                    ? <Pressable testID={`${cardTestID}-toggle`} accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
+                        accessibilityLabel={t(collapsed ? 'localFeatures.quotaExpandCard' : 'localFeatures.quotaCollapseCard', { name: p.accountLabel ? `${name} ${p.accountLabel}` : name })}
+                        onPress={() => toggleCollapsed(cardKey)} hitSlop={8}>{header}</Pressable>
+                    : header}
+                {!collapsed && hasMeta && <View style={styles.meta}>
                     {p.egressLabel && <Text numberOfLines={1} style={styles.metaPill}>{p.egressLabel}</Text>}
                     {showSlotMeta && machineTag && <Text numberOfLines={1} style={styles.metaPill}>{machineTag}</Text>}
+                    {engine === 'codex' && <Text testID="quota-supplemental" style={[styles.supplemental, { color: credits === '—' ? theme.colors.textSecondary : quotaToneColor(p?.usageCredits?.balance === 0 ? 'low' : 'good', theme.dark) }]}
+                        accessibilityLabel={`${t('localFeatures.quotaUsageCredits', { value: credits })} · ${p?.usageCredits?.capturedAt ? t('localFeatures.quotaSampled', { date: date(p.usageCredits.capturedAt, now) }) : t('localFeatures.quotaUnknown')}`}>
+                        {t('localFeatures.quotaUsageCredits', { value: credits })}
+                    </Text>}
                     {managing && (p.machineIds?.length || p.machineId) && (
                         <Pressable
                             accessibilityRole="button"
@@ -383,19 +460,10 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                             <Ionicons name="create-outline" size={13} color={editingCardKey === cardKey ? colors.brandInk : theme.colors.textSecondary} />
                         </Pressable>
                     )}
-                    {engine === 'codex' && <Text testID="quota-supplemental" style={[styles.supplemental, { color: credits === '—' ? theme.colors.textSecondary : quotaToneColor(p?.usageCredits?.balance === 0 ? 'low' : 'good', theme.dark) }]}
-                        accessibilityLabel={`${t('localFeatures.quotaUsageCredits', { value: credits })} · ${p?.usageCredits?.capturedAt ? t('localFeatures.quotaSampled', { date: date(p.usageCredits.capturedAt, now) }) : t('localFeatures.quotaUnknown')}`}>
-                        {t('localFeatures.quotaUsageCredits', { value: credits })}
-                    </Text>}
-                    <View style={styles.sampled} accessibilityLabel={`${showStatus && !timestamp?.checked && timestamp ? `${t('localFeatures.quotaStale')} · ` : ''}${timeLabel}`}>
-                        <Ionicons name={showStatus && timestamp ? 'alert-circle-outline' : 'time-outline'} size={11} color={showStatus && timestamp ? warn : theme.colors.textSecondary} />
-                        <Text numberOfLines={1} style={[styles.note, { flexShrink: 1, textAlign: 'right' }, showStatus && timestamp ? { color: warn } : undefined]}>
-                            {timestamp ? (timestamp.checked ? timeLabel : date(timestamp.at, now)) : t('localFeatures.quotaWaiting')}
-                        </Text>
-                    </View>
-                </View>
+                </View>}
+                {!collapsed && <>
                 {editingCardKey === cardKey && (
-                    <View style={{ marginBottom: 10, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)', backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#FFFFFF', gap: 6 }}>
+                    <View style={{ marginTop: 10, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)', backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#FFFFFF', gap: 6 }}>
                         <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
                             <TextInput
                                 value={editLabel}
@@ -436,22 +504,20 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         </View>
                     </View>
                 )}
-                {engine === 'agy' ? <View style={{ gap: 12 }}>
-                    {p.status && p.status !== 'ready' && !retainedAgy && <Text testID="quota-agy-status" style={styles.note}>{t(`localFeatures.quotaStatus_${p.status}`)}</Text>}
-                    {(p.status === 'ready' || retainedAgy) && p.groups?.map(group => <View key={group.id} testID={`quota-agy-${group.id}`} style={{ gap: 6 }}>
-                        <Text style={styles.label}>{group.id === 'gemini' ? 'Gemini' : 'Claude / GPT'}</Text>
-                        <View style={styles.columns}>
-                            {group.windows.map((window, index) => <React.Fragment key={window.id}>
-                                {renderWindow(window, t(window.id === 'five_hour' ? 'localFeatures.quotaFiveHour' : 'localFeatures.quotaWeekly'), index > 0)}
-                            </React.Fragment>)}
-                        </View>
-                    </View>)}
-                </View> : <>
-                <View style={styles.columns}>
-                    {renderWindow(p?.windows.find(w => w.id === 'five_hour'), t('localFeatures.quotaFiveHour'), false, undefined, exhausted === 'seven_day' ? t('localFeatures.quotaBlockedByWeekly') : undefined)}
-                    {renderWindow(weekly, t('localFeatures.quotaWeekly'), true, share ? [{ left: 0, width: share.covered, color: purple }, { left: weekly!.remaining!, width: share.overflow, color: warn }] : undefined, exhausted === 'five_hour' ? t('localFeatures.quotaBlockedByFiveHour') : undefined, today)}
+                <View style={styles.body}>
+                    {engine === 'agy' && p.status && p.status !== 'ready' && !retainedAgy && <Text testID="quota-agy-status" style={styles.note}>{t(`localFeatures.quotaStatus_${p.status}`)}</Text>}
+                    {showMeters && quotaMeterGroups(p).map(group => {
+                        const exhausted = exhaustedSlot(group.slots, now);
+                        return <View key={group.id} testID={engine === 'agy' ? `quota-agy-${group.id}` : undefined} style={{ gap: 5 }}>
+                            {group.label && <Text style={styles.groupLabel}>{group.label}</Text>}
+                            <View style={styles.columns}>
+                                {group.slots.map((slot, slotIndex) => renderWindow(slot, slotIndex > 0,
+                                    engine === 'claude' && slot.id === 'seven_day' && share ? [{ left: 0, width: share.covered, color: purple }, { left: weekly!.remaining!, width: share.overflow, color: warn }] : undefined,
+                                    exhausted && exhausted !== slot.id ? t(exhausted === 'seven_day' ? 'localFeatures.quotaBlockedByWeekly' : 'localFeatures.quotaBlockedByFiveHour') : undefined))}
+                            </View>
+                        </View>;
+                    })}
                 </View>
-                </>}
                 {(engine === 'claude' || p?.resetCredits) && <View style={styles.details}>
                 {engine === 'claude' && <View style={styles.detailRow} testID="quota-fable-legend">
                     <View style={styles.legend}>
@@ -470,6 +536,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                 </View>}
                 </View>}
                 {renderProviderFooter?.(engine)}
+                </>}
             </DashboardCard>;
         })}
         </View>;

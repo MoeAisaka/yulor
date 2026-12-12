@@ -1,0 +1,242 @@
+// Exercise the real exported sidebar, phone drawer and account menu in Chrome
+// with a fixture machine that reports several subscriptions: the avatar row
+// must keep the person's name readable, the account menu must stay a short
+// list, and an opened card must read the same for every engine. No app
+// bootstrap, authentication, browser profile or production API.
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const assert = require('node:assert/strict');
+const { chromium } = require(process.env.LMC_PLAYWRIGHT_MODULE || 'playwright-core');
+const root = path.resolve(process.argv[2] || '/tmp/lmc-web-export');
+const out = process.env.LMC_SMOKE_OUT ? path.resolve(process.env.LMC_SMOKE_OUT) : fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lmc-account-quota-layout-'));
+fs.mkdirSync(out, { recursive: true });
+console.log('Artifacts: '+out);
+const originalHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const scripts = [...originalHtml.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
+const main = scripts.at(-1);
+const capture = `window.modules = new Map(); const define = window.__d;
+window.__d = (factory,id,deps) => { window.modules.set(id,{factory,deps}); define(factory,id,deps); };
+window.moduleExport = name => {
+ const re = new RegExp('\\\\.'+name+'\\\\s*=(?!=)');
+ for (const [id,m] of window.modules) if (re.test(m.factory.toString()) || m.factory.toString().includes(JSON.stringify(name))) { const e=window.__r(id); if(e[name]) return e; }
+ throw new Error('Module export not found: '+name);
+};`;
+const fixture = `
+for(const id of window.__entryRequires.slice(0,-1)) __r(id);
+const init=modules.get(window.__entryRequires.at(-1)); __r(init.deps[0]);__r(init.deps[1]);
+const React=moduleExport('useState'),h=React.createElement,{createRoot}=moduleExport('createRoot');
+const {AccountMenuLayer,useAccountMenu}=moduleExport('AccountMenuLayer'),{AuthProvider}=moduleExport('AuthProvider');
+const {FloatingSessionDrawer}=moduleExport('FloatingSessionDrawer');
+const {useSessionDrawer}=moduleExport('useSessionDrawer');
+const {GestureHandlerRootView}=moduleExport('GestureHandlerRootView');
+useSessionDrawer.getState().setOpen(true);
+const {SidebarView}=moduleExport('SidebarView');
+window.closeQuotaMenu=()=>useAccountMenu.getState().close();
+const {storage}=moduleExport('storage'),{apiSocket}=moduleExport('apiSocket');
+const {UnistylesRuntime}=moduleExport('UnistylesRuntime');
+const {SafeAreaProvider}=moduleExport('SafeAreaProvider');
+// A single-account centre, where the owner sees quota. The real answer comes
+// from the server, which this page never reaches.
+function override(name,value) {
+ const re=new RegExp('\\\\.'+name+'\\\\s*=');let count=0;
+ for(const [id,m] of modules) if(re.test(m.factory.toString())){
+  const e=__r(id),desc=Object.getOwnPropertyDescriptor(e,name);
+  if(desc&&desc.writable){e[name]=value;count++}
+ }
+ if(!count) throw new Error('Cannot stub '+name);
+}
+const owner={loaded:true,accountId:null,username:null,role:null,isAdmin:false,isCoAdmin:false,canManageDevices:true,canManageMarketplace:true,canViewTeamUsage:false,showQuota:true,effectivePolicy:null,hasOtherAccounts:false};
+override('useCurrentLmcAccount',()=>owner);
+const now=Date.now();
+const w=(id,left,days=4)=>({id,remaining:left,resetsAt:id==='five_hour'?now+4.3*3600000:now+days*86400000,durationMins:id==='five_hour'?300:10080,pending:false});
+// Antigravity reports its weekly window first; the card must not.
+const agy=(pool,label,egress,host,g,c)=>({engine:'agy',poolId:pool,accountLabel:label,egressLabel:egress,machineId:pool,machineIds:[pool],machineNames:[host],status:'ready',plan:null,capturedAt:now-60000,refreshFailed:false,stale:false,windows:[],resetCredits:null,groups:[{id:'gemini',windows:[w('seven_day',g,6),w('five_hour',100)]},{id:'claude_gpt',windows:[w('seven_day',c,6),w('five_hour',100)]}]});
+const all=[
+ {engine:'claude',plan:'max',poolId:'claude-main',accountLabel:'Main #1',egressLabel:'UK-1',machineId:'m1',machineIds:['m1'],machineNames:['Studio'],capturedAt:now-60000,refreshFailed:false,stale:false,windows:[w('five_hour',98),w('seven_day',100),w('fable_week',99)],resetCredits:null},
+ agy('agy-work','Work #2','UK-2','build-server-ubuntu',95.5,100),
+ agy('agy-home','Home #3','UK-1','Studio',12,0.4),
+ {engine:'codex',plan:'pro',poolId:'codex-main',accountLabel:'Main #1',machineId:'m1',machineIds:['m1'],machineNames:['Studio'],capturedAt:now-120000,refreshFailed:false,stale:false,windows:[w('five_hour',64),w('seven_day',72)],usageCredits:{balance:53480.07,capturedAt:now,unlimited:false,stale:false},resetCredits:null},
+ {engine:'claude',plan:'max',poolId:'claude-work',accountLabel:'Work #2',egressLabel:'UK-2',machineId:'m2',machineIds:['m2'],machineNames:['build-server-ubuntu'],capturedAt:now-60000,refreshFailed:false,stale:false,windows:[w('five_hour',41),w('seven_day',33),w('fable_week',20)],resetCredits:null},
+ agy('agy-spare','Spare #4','UK-3','laptop',70,55),
+];
+window.accountCount=Number(new URLSearchParams(location.search).get('accounts')||4);
+apiSocket.machineRPC=async(id,method)=>{if(id!=='quota-fixture'||method!=='account-quota')throw Error('Unexpected RPC '+method);return {snapshot:{providers:structuredClone(all.slice(0,window.accountCount))}};};
+const name=new URLSearchParams(location.search).get('name')||'Aisaka Demo';
+storage.setState({isDataReady:true,profile:{id:'demo',firstName:name.split(' ')[0],lastName:name.split(' ').slice(1).join(' ')},machines:{'quota-fixture':{id:'quota-fixture',active:true,createdAt:1,metadata:{host:'Demo',accountQuota:true,happyCliVersion:'1.2.256'}}}});
+window.setTheme=theme=>{UnistylesRuntime.setAdaptiveThemes(false);UnistylesRuntime.setTheme(theme);document.body.style.background=theme==='dark'?'#141414':'#efeff2'};
+function App(){const [size,setSize]=React.useState({w:innerWidth,h:innerHeight});React.useEffect(()=>{const f=()=>setSize({w:innerWidth,h:innerHeight});addEventListener('resize',f);return()=>removeEventListener('resize',f)},[]);
+return h(SafeAreaProvider,{initialMetrics:{frame:{x:0,y:0,width:size.w,height:size.h},insets:{top:0,bottom:0,left:0,right:0}}},h(AuthProvider,{initialCredentials:null},h('div',{style:{width:size.w,height:size.h}},size.w>=768?h('div',{style:{display:'flex',height:size.h,width:360}},h(SidebarView,{})):h(GestureHandlerRootView,{style:{flex:1}},h(FloatingSessionDrawer,{})),h(AccountMenuLayer,{}))));}
+// The chosen language's strings load on demand; wait for them so the first paint is already in that language.
+(async()=>{const lang=new URLSearchParams(location.search).get('lang');if(lang)await moduleExport('ensureLanguageLoaded').ensureLanguageLoaded(lang);createRoot(document.getElementById('root')).render(h(App));})();
+`;
+const fonts=fs.readdirSync(path.join(root,'assets/sources/assets/fonts')).filter(f=>f.startsWith('IBMPlexSans-')).map(f=>`@font-face{font-family:'${f.split('.')[0]}';src:url('/assets/sources/assets/fonts/${f}')}`).join('');
+const styles=[...originalHtml.matchAll(/<style[^>]*>[\s\S]*?<\/style>|<link[^>]+rel="stylesheet"[^>]*>/g)].map(m=>m[0]).join('');
+const html = `<!doctype html>${styles}<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${fonts}body{margin:0;font-family:IBMPlexSans-Regular,Arial,sans-serif}</style><div id="root"></div>${scripts.map(s=>`<script src="${s}"></script>`).join('')}<script src="/fixture.js"></script>`;
+const server=http.createServer((req,res)=>{
+ let content, type='text/javascript';
+ const pathname=decodeURIComponent(req.url.split('?')[0]);
+ if(pathname==='/'){content=html;type='text/html';}
+ else if(pathname==='/fixture.js')content=fixture;
+ else {
+  const file=path.resolve(root,'.'+pathname);
+  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);res.end();return;}
+  content=fs.readFileSync(file);
+  if(pathname===main){
+   // The export is one script: Metro's prelude, every module, then the entry
+   // requires. Hook module definitions right after the prelude and hold the
+   // entry requires back so the fixture decides what boots.
+   let text=content.toString();
+   const entry=[...text.matchAll(/\n__r\((\d+)\);/g)].map(m=>Number(m[1]));
+   text=text.replace(/(\n__r\(\d+\);)+\s*$/,'');
+   const firstDefine=text.indexOf('\n__d(');
+   if(firstDefine<0||!entry.length)throw new Error('Unexpected bundle layout');
+   content=text.slice(0,firstDefine)+'\n'+capture+text.slice(firstDefine)+'\nwindow.__entryRequires='+JSON.stringify(entry)+';';
+  }
+  if(pathname.endsWith('.ttf'))type='font/ttf';
+  if(pathname.endsWith('.png'))type='image/png';
+  if(pathname.endsWith('.css'))type='text/css';
+ }
+ res.setHeader('Content-Type',type);res.end(content);
+});
+(async()=>{
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const browser=await chromium.launch({headless:true,executablePath:process.env.LMC_CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',args:['--disk-cache-size=0','--renderer-process-limit=4','--disable-extensions']});
+ const errors=[];
+ const language=process.env.LMC_UI_LANGUAGE || 'en';
+ const origin='http://127.0.0.1:'+server.address().port;
+ try{
+  // Phone widths open the drawer, desktop the sidebar. 440 is the widest phone, 360 a narrow one.
+  for(const [width,height] of [[440,956],[360,740],[1280,820]]){
+   for(const theme of ['light','dark']){
+    const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:2,locale:language==='zh-Hans'?'zh-CN':'en-US'});
+    await context.addInitScript(language=>localStorage.setItem(['lmc-signed-out','settings'].join(String.fromCharCode(92)),JSON.stringify({settings:{preferredLanguage:language},version:1})),language);
+    await context.route('**/*',route=>route.request().url().startsWith(origin)||route.request().url().startsWith('data:')?route.continue():route.abort());
+    const page=await context.newPage();page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
+    // A long name is what the rings used to squeeze out.
+    await page.goto(origin+'/?lang='+language+'&name='+encodeURIComponent('Aisaka Moe Demo'));
+    await page.evaluate(theme=>setTheme(theme),theme);
+    const labels=await page.evaluate(()=>{const {t}=moduleExport('getCurrentLanguage');return {
+     account:t('lmc.list.accountAndSettings'),five:t('localFeatures.quotaFiveHour'),weekly:t('localFeatures.quotaWeekly'),signOut:t('lmc.menu.signOut')}});
+    const tag=`${width}-${theme}`;
+    const row=page.getByRole('button',{name:labels.account,exact:true});
+    await row.waitFor({timeout:15000});
+    await page.getByTestId('avatar-quota-rings').waitFor({timeout:15000});
+    // Wait for the row to settle on a density after its first layout.
+    await page.waitForTimeout(300);
+
+    // 1. The avatar row: three engines, one ring each, and the whole name.
+    const rowFit=await row.evaluate((node)=>{
+     const rings=node.querySelector('[data-testid=avatar-quota-rings]');
+     const texts=[...node.querySelectorAll('div[dir=auto]')].filter(t=>!rings.contains(t));
+     const r=node.getBoundingClientRect(),g=rings.getBoundingClientRect();
+     return {row:r.width,rings:g.width,ringCount:[...rings.querySelectorAll('svg')].filter(svg=>svg.getAttribute('width')==='22').length,ringText:rings.innerText.trim(),
+      texts:texts.map(t=>({text:t.innerText,clipped:t.scrollWidth>t.clientWidth+0.5,width:t.getBoundingClientRect().width}))};
+    });
+    assert.equal(rowFit.ringCount,3,'one ring per engine, however many accounts: '+JSON.stringify(rowFit));
+    const nameText=rowFit.texts.find(text=>text.text==='Aisaka Moe Demo');
+    assert.ok(nameText,'the row shows the whole name: '+JSON.stringify(rowFit));
+    // The name always keeps its guaranteed room. On the narrowest phone that room is all there is, so a
+    // fifteen-character name may still be shortened there; everywhere else it is whole.
+    assert.ok(nameText.width>=100,'the name keeps its room: '+JSON.stringify(rowFit));
+    for(const text of rowFit.texts)if(width>=400||text!==nameText)assert.equal(text.clipped,false,`"${text.text}" is cut off in the ${width}px avatar row: ${JSON.stringify(rowFit)}`);
+    await row.screenshot({path:path.join(out,`row-${tag}.png`)});
+
+    // 2. The menu with four accounts: four lines, nothing to scroll past.
+    await row.click();
+    const cards=page.getByTestId('account-quota-cards');
+    await cards.waitFor({timeout:10000});
+    await page.getByTestId('quota-claude-summary').waitFor();
+    assert.equal(await page.getByRole('progressbar').count(),0,'several accounts start folded');
+    const folded=await page.evaluate(()=>{
+     const scroll=document.querySelector('[data-testid=account-menu-scroll]');
+     const heights=[...document.querySelectorAll('[data-testid^=quota-]')].filter(n=>/^quota-(claude|codex|agy)(-[a-z-]+)?$/.test(n.dataset.testid)&&!/-(summary|toggle)$/.test(n.dataset.testid)&&!/^quota-agy-(gemini|claude_gpt)$/.test(n.dataset.testid)).map(n=>Math.round(n.getBoundingClientRect().height));
+     return {scrollable:scroll.scrollHeight>scroll.clientHeight+1,menu:Math.round(scroll.getBoundingClientRect().height),heights,overflowX:document.documentElement.scrollWidth>innerWidth};
+    });
+    assert.equal(folded.heights.length,4,'four account cards: '+JSON.stringify(folded));
+    assert.ok(new Set(folded.heights).size===1&&folded.heights[0]<=46,'folded cards are one line each and all alike: '+JSON.stringify(folded));
+    assert.equal(folded.scrollable,false,`four folded accounts fit a ${width}x${height} screen without scrolling: ${JSON.stringify(folded)}`);
+    assert.equal(folded.overflowX,false);
+    assert.equal(await page.getByTestId('quota-engine-filter-bar').count(),0,'a folding list needs no second way to shorten it');
+    assert.ok(folded.menu<=height*0.62,'four accounts leave the menu well short of the screen: '+JSON.stringify(folded));
+    for(const id of ['quota-claude-summary','quota-agy-agy-work-summary','quota-agy-agy-home-summary','quota-codex-summary']){
+     const fit=await page.getByTestId(id).evaluate(n=>{const card=n.closest('[data-testid^=quota-]:not([data-testid$=-summary])');const texts=[...card.querySelectorAll('div[dir=auto]')];return {right:n.getBoundingClientRect().right,card:card.getBoundingClientRect().right,clippedSummary:[...n.querySelectorAll('div[dir=auto]')].some(t=>t.scrollWidth>t.clientWidth+0.5),name:texts[0].innerText,nameClipped:texts[0].scrollWidth>texts[0].clientWidth+0.5}});
+     assert.ok(fit.right<=fit.card&&!fit.clippedSummary&&!fit.nameClipped,`${id} fits its line at ${width}px: ${JSON.stringify(fit)}`);
+    }
+    assert.match(await page.getByTestId('quota-agy-agy-home-summary').innerText(),/12%[\s\S]*<1%/,'a nearly empty pool is not rounded to 0%');
+    await page.waitForTimeout(450); // the popover's entrance
+    await page.screenshot({path:path.join(out,`menu-folded-${tag}.png`)});
+
+    // 3. Opening a card: the same anatomy for Claude and Antigravity, 5-hour window on the left.
+    const columns=async(scope)=>scope.getByRole('progressbar').evaluateAll(nodes=>nodes.map(n=>({label:n.getAttribute('aria-label'),x:Math.round(n.getBoundingClientRect().x),y:Math.round(n.getBoundingClientRect().y),w:Math.round(n.getBoundingClientRect().width)})));
+    await page.getByTestId('quota-claude-toggle').click();
+    await page.getByTestId('quota-fable-legend').waitFor();
+    const claude=await columns(page.getByTestId('quota-claude'));
+    assert.deepEqual(claude.map(c=>c.label),[labels.five,labels.weekly]);
+    assert.ok(claude[0].x<claude[1].x&&claude[0].y===claude[1].y&&Math.abs(claude[0].w-claude[1].w)<=1,'Claude windows sit side by side: '+JSON.stringify(claude));
+    await page.getByTestId('quota-agy-agy-work-toggle').click();
+    await page.getByTestId('quota-agy-agy-work').getByTestId('quota-agy-claude_gpt').waitFor();
+    for(const group of ['gemini','claude_gpt']){
+     const pool=await columns(page.getByTestId('quota-agy-agy-work').getByTestId('quota-agy-'+group));
+     assert.deepEqual(pool.map(c=>c.label),[labels.five,labels.weekly],'Antigravity '+group+' follows the shared order');
+     assert.ok(pool[0].x===claude[0].x&&pool[1].x===claude[1].x&&pool[0].w===claude[0].w,'Antigravity columns line up with the Claude card: '+JSON.stringify({pool,claude}));
+    }
+    // What the pace allows is said for every weekly window, not only Claude's.
+    assert.equal(await page.getByTestId('quota-claude').getByTestId('quota-weekly-balance').count(),1);
+    assert.equal(await page.getByTestId('quota-agy-agy-work').getByTestId('quota-weekly-balance').count(),2);
+    const open=await page.evaluate(()=>({claude:Math.round(document.querySelector('[data-testid=quota-claude]').getBoundingClientRect().height),agy:Math.round(document.querySelector('[data-testid=quota-agy-agy-work]').getBoundingClientRect().height),overflowX:document.documentElement.scrollWidth>innerWidth,
+     clipped:[...document.querySelectorAll('[data-testid=account-quota-cards] div[dir=auto]')].filter(t=>t.scrollWidth>t.clientWidth+0.5).map(t=>t.innerText)}));
+    // On a 360px phone a folded line may shorten its account label to keep the figures whole; nothing else gives way.
+    if(width<400)open.clipped=open.clipped.filter(text=>!/^(Main|Work|Home|Spare) #\d$/.test(text));
+    await page.getByTestId('account-menu-scroll').evaluate(n=>n.scrollTo(0,0));
+    await page.screenshot({path:path.join(out,`menu-open-${tag}.png`)});
+    // Narrow phones wrap the notes under each bar onto more lines.
+    assert.ok(open.claude<=(width>=400?190:215)&&open.agy<=(width>=400?270:300),'opened cards stay compact: '+JSON.stringify(open));
+    assert.equal(open.overflowX,false);
+    assert.deepEqual(open.clipped,[],'nothing inside an opened card is cut off at '+width+'px');
+    // The other two stayed folded, and the sign-out row is still reachable.
+    assert.equal(await page.getByTestId('quota-agy-agy-home').getByRole('progressbar').count(),0);
+    await page.getByText(labels.signOut,{exact:true}).scrollIntoViewIfNeeded();
+
+    // 4. Closing and reopening keeps what was opened; folding again restores the line.
+    await page.evaluate(()=>closeQuotaMenu());
+    await cards.waitFor({state:'detached'});
+    await row.click();
+    await page.getByTestId('quota-fable-legend').waitFor();
+    assert.equal(await page.getByTestId('quota-claude-toggle').getAttribute('aria-expanded'),'true');
+    await page.getByTestId('quota-claude-toggle').click();
+    await page.getByTestId('quota-agy-agy-work-toggle').click();
+    await page.getByTestId('quota-claude-summary').waitFor();
+    assert.equal(await page.getByRole('progressbar').count(),0);
+    await page.evaluate(()=>closeQuotaMenu());
+    await cards.waitFor({state:'detached'});
+
+    // 5. Two accounts need no folding: both open, the menu still short. A fresh
+    //    context, so neither the cached snapshot nor what was opened carries over.
+    await context.close();
+    const small=await browser.newContext({viewport:{width,height},deviceScaleFactor:2,locale:language==='zh-Hans'?'zh-CN':'en-US'});
+    await small.addInitScript(language=>localStorage.setItem(['lmc-signed-out','settings'].join(String.fromCharCode(92)),JSON.stringify({settings:{preferredLanguage:language},version:1})),language);
+    await small.route('**/*',route=>route.request().url().startsWith(origin)||route.request().url().startsWith('data:')?route.continue():route.abort());
+    const two=await small.newPage();two.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
+    await two.goto(origin+'/?accounts=2&lang='+language+'&name='+encodeURIComponent('Aisaka Moe Demo'));
+    await two.evaluate(theme=>setTheme(theme),theme);
+    const twoRow=two.getByRole('button',{name:labels.account,exact:true});
+    await twoRow.waitFor({timeout:15000});await two.getByTestId('avatar-quota-rings').waitFor({timeout:15000});
+    await two.waitForTimeout(300);
+    // Two engines leave room on a wide row: the figures come back beside the rings.
+    const twoFit=await twoRow.evaluate((node)=>{const rings=node.querySelector('[data-testid=avatar-quota-rings]');const name=[...node.querySelectorAll('div[dir=auto]')].find(t=>t.innerText==='Aisaka Moe Demo');return {rings:[...rings.querySelectorAll('svg')].filter(svg=>svg.getAttribute('width')==='22').length,figures:rings.innerText.trim().length>0,nameClipped:name.scrollWidth>name.clientWidth+0.5,name:Math.round(name.getBoundingClientRect().width)}});
+    assert.equal(twoFit.rings,2);assert.equal(twoFit.nameClipped,false,'with two engines the name is whole at every width: '+JSON.stringify(twoFit));
+    assert.ok(twoFit.name>=100,JSON.stringify(twoFit));
+    await twoRow.click();
+    await two.getByTestId('quota-claude').getByRole('progressbar').first().waitFor();
+    assert.equal(await two.getByRole('progressbar').count(),2+4,'two accounts open in full');
+    assert.equal(await two.getByTestId('quota-claude-toggle').getAttribute('aria-expanded'),'true');
+    await two.waitForTimeout(450);
+    await two.screenshot({path:path.join(out,`menu-two-${tag}.png`)});
+    await small.close();
+   }
+  }
+  assert.deepEqual(errors,[]);
+  console.log('PASS '+out);
+ } finally { await browser.close(); server.close(); }
+})().catch(e=>{console.error(e);process.exit(1)});

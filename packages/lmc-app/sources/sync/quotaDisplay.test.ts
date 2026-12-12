@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountQuotaProvider } from 'lmc-wire';
-import { antigravityPoolRemaining, formatQuotaPercent, weeklyRemaining, exhaustedWindow, quotaTone, resetCountdown, weeklyResetLabel } from './quotaDisplay';
+import { antigravityPoolRemaining, exhaustedSlot, formatQuotaPercent, quotaCardsCollapsedByDefault, quotaMeterGroups, quotaRingsDensity, quotaRingsWidth, quotaSummaryFigures, weeklyRemaining, exhaustedWindow, quotaTone, resetCountdown, weeklyResetLabel } from './quotaDisplay';
 
 const now = Date.UTC(2026, 8, 28, 4, 0);
 const provider = (five: number | null, week: number | null, extra: Partial<AccountQuotaProvider> = {}): AccountQuotaProvider => ({
@@ -165,5 +165,70 @@ describe('multi-machine CLI account hints', () => {
             agy: { poolId: 'gemini-main', label: 'Gemini #1', egress: 'UK' },
             claude: { poolId: 'claude-max', label: 'Claude Max' },
         })).toBe('Claude Max · Gemini #1 (UK)');
+    });
+});
+
+describe('one card shape for every engine', () => {
+    const agy = (extra: Partial<AccountQuotaProvider> = {}): AccountQuotaProvider => ({
+        engine: 'agy', status: 'ready', plan: null, capturedAt: now - 60_000, refreshFailed: false, stale: false, resetCredits: null, windows: [],
+        groups: [
+            // Antigravity reports the weekly window first; the card must not.
+            { id: 'gemini', windows: [
+                { id: 'seven_day', remaining: 95.5, resetsAt: now + 5 * 86_400_000, durationMins: 10080, pending: false },
+                { id: 'five_hour', remaining: 100, resetsAt: now + 5 * 3_600_000, durationMins: 300, pending: false },
+            ] },
+            { id: 'claude_gpt', windows: [{ id: 'seven_day', remaining: 0, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] },
+        ], ...extra,
+    });
+
+    it('puts the 5-hour window first for every engine and keeps a group per Antigravity pool', () => {
+        expect(quotaMeterGroups(provider(98, 100)).map((g) => [g.id, g.label, g.slots.map((slot) => slot.id)]))
+            .toEqual([['all', null, ['five_hour', 'seven_day']]]);
+        expect(quotaMeterGroups(agy()).map((g) => [g.id, g.label, g.slots.map((slot) => slot.id)]))
+            .toEqual([['gemini', 'Gemini', ['five_hour', 'seven_day']], ['claude_gpt', 'Claude / GPT', ['seven_day']]]);
+    });
+
+    it('keeps both columns for Claude and Codex when a window has not been read, and never invents one for a pool', () => {
+        const partial = provider(98, 100, { windows: [{ id: 'seven_day', remaining: 40, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] });
+        expect(quotaMeterGroups(partial)[0].slots.map((slot) => [slot.id, slot.window?.remaining ?? null])).toEqual([['five_hour', null], ['seven_day', 40]]);
+        expect(quotaMeterGroups(agy({ groups: undefined }))).toEqual([]);
+    });
+
+    it('greys the other window of the same group only', () => {
+        const groups = quotaMeterGroups(agy());
+        expect(exhaustedSlot(groups[0].slots, now)).toBeNull();
+        expect(exhaustedSlot(groups[1].slots, now)).toBe('seven_day');
+        expect(exhaustedSlot(quotaMeterGroups(provider(0, 60))[0].slots, now)).toBe('five_hour');
+    });
+
+    it('summarises a collapsed card: both windows, or the weekly figure of each pool', () => {
+        expect(quotaSummaryFigures(provider(98, 100), now)).toEqual([{ id: 'five_hour', remaining: 98 }, { id: 'seven_day', remaining: 100 }]);
+        expect(quotaSummaryFigures(agy(), now)).toEqual([{ id: 'gemini', remaining: 95.5 }, { id: 'claude_gpt', remaining: 0 }]);
+    });
+
+    it('summarises a stale reading as unknown, never as empty', () => {
+        expect(quotaSummaryFigures(provider(98, 100, { stale: true }), now).map((figure) => figure.remaining)).toEqual([null, null]);
+        expect(quotaSummaryFigures(agy({ stale: true }), now).map((figure) => figure.remaining)).toEqual([null, null]);
+        expect(quotaSummaryFigures(agy({ status: 'sign_in_required', groups: undefined }), now)).toEqual([]);
+    });
+
+    it('collapses cards from the third account on', () => {
+        expect([0, 1, 2, 3, 6].map(quotaCardsCollapsedByDefault)).toEqual([false, false, false, true, true]);
+    });
+});
+
+describe('avatar-row rings give way to the name', () => {
+    it('shows figures only when they fit in the room left over', () => {
+        expect(quotaRingsWidth(['claude', 'agy'], 'rings')).toBe(50);
+        expect(quotaRingsWidth(['claude', 'agy'], 'full')).toBe(168);
+        expect(quotaRingsDensity(['claude', 'agy'], 168)).toBe('full');
+        expect(quotaRingsDensity(['claude', 'agy'], 167)).toBe('rings');
+        expect(quotaRingsDensity(['claude'], 72)).toBe('full');
+        expect(quotaRingsWidth([], 'full')).toBe(0);
+    });
+
+    it('never asks for more than a ring per engine when space is short', () => {
+        expect(quotaRingsWidth(['codex', 'claude', 'agy'], 'rings')).toBe(78);
+        expect(quotaRingsDensity(['codex', 'claude', 'agy'], 109)).toBe('rings');
     });
 });

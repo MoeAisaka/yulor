@@ -82,7 +82,7 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
 
 const AccountMenuQuotaSection = React.memo(function AccountMenuQuotaSection() {
     const quota = useAccountQuota({ enabled: true });
-    return <ExternalQuotaPanel {...quota} onRefresh={quota.refresh} />;
+    return <ExternalQuotaPanel {...quota} onRefresh={quota.refresh} collapsible />;
 });
 
 /**

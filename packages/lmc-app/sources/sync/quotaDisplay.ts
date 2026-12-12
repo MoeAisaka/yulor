@@ -67,6 +67,84 @@ export function exhaustedWindow(provider: AccountQuotaProvider | undefined, now:
     return null;
 }
 
+/**
+ * A card's meters, the same shape for every engine: named groups of windows
+ * with the 5-hour window first. Claude and Codex have one unnamed group;
+ * Antigravity has one per model pool. The card draws this, so the engines
+ * cannot drift apart in order, pace marks or what a used-up window greys out.
+ */
+export type QuotaMeterSlot = { id: 'five_hour' | 'seven_day'; window: AccountQuotaWindow | undefined };
+export type QuotaMeterGroup = { id: string; label: string | null; slots: QuotaMeterSlot[] };
+
+const METER_ORDER = ['five_hour', 'seven_day'] as const;
+
+export function quotaMeterGroups(provider: AccountQuotaProvider): QuotaMeterGroup[] {
+    if (provider.engine === 'agy') {
+        return (provider.groups ?? []).map((group) => ({
+            id: group.id,
+            label: group.id === 'gemini' ? 'Gemini' : 'Claude / GPT',
+            // A pool reports only the windows it has; never invent the other.
+            slots: METER_ORDER.flatMap((id) => {
+                const window = group.windows.find((w) => w.id === id);
+                return window ? [{ id, window }] : [];
+            }),
+        }));
+    }
+    return [{ id: 'all', label: null, slots: METER_ORDER.map((id) => ({ id, window: provider.windows.find((w) => w.id === id) })) }];
+}
+
+/** `exhaustedWindow` for one group of meters: Antigravity pools run dry independently. */
+export function exhaustedSlot(slots: readonly QuotaMeterSlot[], now: number): 'five_hour' | 'seven_day' | null {
+    for (const id of ['seven_day', 'five_hour'] as const) {
+        const remaining = usableRemaining(slots.find((slot) => slot.id === id)?.window, now);
+        if (remaining !== null && remaining <= 0) return id;
+    }
+    return null;
+}
+
+/**
+ * What a collapsed card says in one line: both windows for Claude and Codex,
+ * the weekly figure of each pool for Antigravity. Unknown, never 0, when the
+ * reading is stale.
+ */
+export type QuotaSummaryFigure = { id: 'five_hour' | 'seven_day' | 'gemini' | 'claude_gpt'; remaining: number | null };
+
+export function quotaSummaryFigures(provider: AccountQuotaProvider, now: number): QuotaSummaryFigure[] {
+    if (provider.engine === 'agy') {
+        return (provider.groups ?? []).map((group) => ({ id: group.id, remaining: antigravityPoolRemaining(provider, group.id, now) }));
+    }
+    const live = !(provider.status && provider.status !== 'ready') && !quotaProviderStale(provider, now);
+    return [
+        { id: 'five_hour', remaining: live ? usableRemaining(provider.windows.find((w) => w.id === 'five_hour'), now) : null },
+        { id: 'seven_day', remaining: weeklyRemaining(provider, now) },
+    ];
+}
+
+/**
+ * Three accounts already fill a phone's account menu. From there on a card
+ * opens on demand and the menu stays a list that can be read at a glance.
+ */
+export function quotaCardsCollapsedByDefault(visibleCount: number): boolean {
+    return visibleCount >= 3;
+}
+
+/**
+ * The avatar row's rings, sized before they are drawn: the figures beside a
+ * ring are shown only when the name next to them keeps its room.
+ */
+export type QuotaRingsDensity = 'full' | 'rings';
+export const QUOTA_RING_SIZE = 22;
+
+export function quotaRingsWidth(engines: readonly AccountQuotaProvider['engine'][], density: QuotaRingsDensity): number {
+    if (engines.length === 0) return 0;
+    if (density === 'rings') return engines.length * QUOTA_RING_SIZE + (engines.length - 1) * 6;
+    return engines.reduce((sum, engine) => sum + QUOTA_RING_SIZE + 4 + (engine === 'agy' ? 60 : 46), 0) + (engines.length - 1) * 10;
+}
+
+export function quotaRingsDensity(engines: readonly AccountQuotaProvider['engine'][], availableWidth: number): QuotaRingsDensity {
+    return quotaRingsWidth(engines, 'full') <= availableWidth ? 'full' : 'rings';
+}
+
 /** Hours and minutes until a reset, rounded up to the next minute. */
 export function resetCountdown(resetsAt: number, now: number): { hours: number; minutes: number } {
     const total = Math.max(1, Math.ceil((resetsAt - now) / 60_000));

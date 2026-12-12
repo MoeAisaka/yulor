@@ -205,6 +205,78 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         vi.unstubAllGlobals();
     });
 
+    it('folds each card to a one-line summary once there are three accounts, in the account menu only', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        storageState.hiddenQuotaProviders = [];
+        const week = (remaining: number) => ({ id: 'seven_day' as const, remaining, resetsAt: now + 3 * 86_400_000, durationMins: 10080, pending: false });
+        const five = (remaining: number) => ({ id: 'five_hour' as const, remaining, resetsAt: now + 3_600_000, durationMins: 300, pending: false });
+        const agy = (poolId: string, gemini: number, other: number): AccountQuotaSnapshot['providers'][number] => ({
+            engine: 'agy', poolId, accountLabel: poolId, machineId: poolId, machineIds: [poolId], machineNames: [poolId], status: 'ready', plan: null,
+            capturedAt: now - 30_000, refreshFailed: false, stale: false, windows: [], resetCredits: null,
+            // Antigravity reports the week first; the card shows the 5-hour window first like every other engine.
+            groups: [{ id: 'gemini', windows: [week(gemini), five(100)] }, { id: 'claude_gpt', windows: [week(other), five(100)] }],
+        });
+        const three: AccountQuotaSnapshot = { refreshing: false, providers: [snapshot.providers[1], agy('work', 95.5, 100), agy('home', 12, 0.4)] };
+        const render = (props: Record<string, unknown>) => create(React.createElement(AccountQuotaCards, {
+            snapshot: three, loading: false, failed: false, available: true, now, onRefresh: vi.fn(), ...props,
+        } as any));
+        const text = (node: any): string => node.children.map((child: any) => typeof child === 'string' ? child : text(child)).join('');
+        const bars = (tree: any) => tree.root.findAllByProps({ accessibilityRole: 'progressbar' }).length;
+
+        // The usage dashboard has the room: every card stays open and cannot be folded.
+        let tree: any;
+        await act(async () => { tree = render({}); });
+        expect(bars(tree)).toBe(2 + 4 + 4);
+        expect(tree.root.findAllByProps({ testID: 'quota-claude-toggle' })).toHaveLength(0);
+        await act(async () => tree.unmount());
+
+        // The account menu: three accounts fold to three lines.
+        await act(async () => { tree = render({ collapsible: true }); });
+        expect(bars(tree)).toBe(0);
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('quotaFiveHourShort 88%quotaWeeklyShort 75%'.replace(/quota(FiveHour|Weekly)Short/g, 'localFeatures.$&'));
+        expect(text(tree.root.findByProps({ testID: 'quota-agy-work-summary' }))).toBe('G 96%C/G 100%');
+        // Nearly empty is not empty: never round a remainder down to 0%.
+        expect(text(tree.root.findByProps({ testID: 'quota-agy-home-summary' }))).toBe('G 12%C/G <1%');
+        expect(tree.root.findByProps({ testID: 'quota-agy-home-summary' }).props.accessibilityLabel).toBe('Gemini 12.0% · Claude / GPT 0.4%');
+
+        // Opening one leaves the others folded, and shows it in the shared order.
+        const toggle = tree.root.findByProps({ testID: 'quota-agy-work-toggle' });
+        expect(toggle.props.accessibilityState).toEqual({ expanded: false });
+        await act(async () => toggle.props.onPress());
+        expect(bars(tree)).toBe(4);
+        expect(tree.root.findByProps({ testID: 'quota-agy-work-toggle' }).props.accessibilityState).toEqual({ expanded: true });
+        const gemini = tree.root.findByProps({ testID: 'quota-agy-gemini' });
+        expect(gemini.findAllByProps({ accessibilityRole: 'progressbar' }).map((bar: any) => bar.props.accessibilityLabel)).toEqual(['5 小时剩余', '本周剩余']);
+        // Every weekly window says what the pace allows, Antigravity pools included.
+        expect(tree.root.findAllByProps({ testID: 'quota-weekly-balance' })).toHaveLength(2);
+
+        // Managing shows every card in full, then returns to how the person left them.
+        await act(async () => tree.root.findByProps({ testID: 'quota-manage-toggle' }).props.onPress());
+        expect(bars(tree)).toBe(10);
+        expect(tree.root.findAllByProps({ testID: 'quota-agy-work-toggle' })).toHaveLength(0);
+        await act(async () => tree.root.findByProps({ testID: 'quota-manage-toggle' }).props.onPress());
+        expect(bars(tree)).toBe(4);
+        await act(async () => tree.unmount());
+
+        // The choice outlives the menu: reopening shows the same card open.
+        await act(async () => { tree = render({ collapsible: true }); });
+        expect(bars(tree)).toBe(4);
+        await act(async () => tree.root.findByProps({ testID: 'quota-agy-work-toggle' }).props.onPress());
+        expect(bars(tree)).toBe(0);
+        await act(async () => tree.unmount());
+
+        // Two accounts fit: open by default, still foldable.
+        await act(async () => {
+            tree = create(React.createElement(AccountQuotaCards, { snapshot, loading: false, failed: false, available: true, now, onRefresh: vi.fn(), collapsible: true } as any));
+        });
+        expect(bars(tree)).toBe(4);
+        await act(async () => tree.root.findByProps({ testID: 'quota-codex-toggle' }).props.onPress());
+        expect(bars(tree)).toBe(2);
+        await act(async () => tree.root.findByProps({ testID: 'quota-codex-toggle' }).props.onPress());
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
     it('filters hidden providers from QuotaRings and renders nothing when all providers are hidden', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         let tree: any;
@@ -212,7 +284,7 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
             tree = create(React.createElement(QuotaRings, {
                 snapshot,
                 now,
-                showPercent: true,
+                availableWidth: 400,
                 hiddenProviders: ['codex'],
             }));
         });
@@ -223,7 +295,7 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
             tree.update(React.createElement(QuotaRings, {
                 snapshot,
                 now,
-                showPercent: true,
+                availableWidth: 400,
                 hiddenProviders: ['codex', 'claude'],
             }));
         });
@@ -303,15 +375,25 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
             ringsTree = create(React.createElement(QuotaRings, {
                 snapshot: multiAgySnapshot,
                 now,
-                showPercent: true,
+                availableWidth: 400,
             }));
         });
         expect(ringsTree.root.findAllByType('ProviderIcon')).toHaveLength(1);
         const ringTexts = ringsTree.root.findAllByType('Text').map((node: any) =>
             Array.isArray(node.props.children) ? node.props.children.join('') : String(node.props.children ?? ''),
         );
-        expect(ringTexts).toContain('×2');
+        // The count is not spelled out in the row; the label read on hover and by assistive tech carries it.
+        expect(ringTexts).not.toContain('×2');
         expect(ringTexts).toContain('G 95.0%');
+        expect(ringsTree.root.findAllByProps({ accessibilityLabel: 'Antigravity ×2 · Gemini #1: G 62.0% / C — | Gemini #2: G 95.0% / C —' }).length).toBeGreaterThan(0);
+
+        // Short of room, the rings stay and the figures go; the name beside them keeps its space.
+        await act(async () => {
+            ringsTree.update(React.createElement(QuotaRings, { snapshot: multiAgySnapshot, now, availableWidth: 60 }));
+        });
+        expect(ringsTree.root.findAllByType('ProviderIcon')).toHaveLength(1);
+        expect(ringsTree.root.findAllByType('Text')).toHaveLength(0);
+        expect(ringsTree.root.findAllByType('Svg')).toHaveLength(1);
         await act(async () => ringsTree.unmount());
         vi.unstubAllGlobals();
     });
