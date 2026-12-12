@@ -31,6 +31,11 @@ import {
     type ResolvedTargetMachine,
 } from './orchestrationSpawnRoutes';
 import type { Prisma } from '@/generated/client';
+import { createDingtalkClient, type DingtalkCredentials, type DingtalkClient, type FetchLike } from './access/dingtalk/client';
+import { dingtalkConfigView, resolveDingtalkRuntime, updateDingtalkConfig } from './access/dingtalk/config';
+import { prismaDingtalkRepo } from './access/dingtalk/repo';
+import { createDingtalkService } from './access/dingtalk/service';
+import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
 
 const digest = (s:string)=>createHash('sha256').update(s).digest('hex');
 function safeHexEqual(a: string, b: string): boolean {
@@ -580,6 +585,32 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerInternalIdentityRoutes(app, {publicOrigin: origin, findLogin: hash => db.lmcLogin.findUnique({
         where: {hash}, select: {kind: true, expiresAt: true, account: {select: {id: true, username: true, enabled: true}}}})});
     const cookie=(token:string,maxAge:number)=>`lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${origin.startsWith('https:')?'; Secure':''}`;
+    // DingTalk sign-in: off unless an admin switches it on with complete credentials.
+    let dingtalkClient: { key: string; client: DingtalkClient } | null = null;
+    const dingtalk = createDingtalkService({
+        repo: prismaDingtalkRepo,
+        runtime: resolveDingtalkRuntime,
+        clientFor: (credentials: DingtalkCredentials) => {
+            const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}\u0000${credentials.corpId}`);
+            if (dingtalkClient?.key !== key) dingtalkClient = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
+            return dingtalkClient.client;
+        },
+        origin,
+        onSuspended: (accountId: string) => authRevocations.emit('user', accountId),
+        log: (message: string) => console.log(message),
+    });
+    registerDingtalkRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        service: dingtalk,
+        multiAccountEnabled,
+        config: { view: dingtalkConfigView, update: updateDingtalkConfig },
+        audit: async (entry) => {
+            await db.lmcAccessAudit.create({ data: { actorId: entry.actorId, targetId: entry.targetId, kind: 'account', action: entry.action, ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}) } });
+        },
+        sessionCookie: (token: string) => cookie(token, 30 * 86400),
+    });
+    dingtalk.reconcileScheduler();
     const attempts=new Map<string,{count:number,until:number}>();
     const accountAttempts=new Map<string,{count:number,until:number}>();
     app.addHook('onRequest',async(req,reply)=>{
@@ -587,7 +618,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     app.addHook('onRequest',async(req,reply)=>{if(req.url.startsWith('/v1/lmc')||req.url.startsWith('/v1/auth'))reply.header('Cache-Control','no-store');});
     app.get('/v1/lmc/setup/status', async () => {
-        return getFirstRunSetupStatus(origin);
+        const status = await getFirstRunSetupStatus(origin);
+        const loginMethods = dingtalkLoginOptions(dingtalk, () => resolveDingtalkRuntime().allowPasswordLogin);
+        return loginMethods ? { ...status, loginMethods } : status;
     });
     app.post('/v1/lmc/setup', async (req, reply) => {
         if (req.headers.origin !== origin) return reply.code(403).send({ error: '请求来源无效' });
@@ -638,8 +671,12 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         if(!parsed.success)return reply.code(400).send({error:'请输入账号和密码'});
         const normalizedUser=parsed.data.username.trim().toLowerCase();
         if(!checkRateBucket(accountAttempts,normalizedUser,20,15*60_000))return reply.code(429).send({error:'该账号登录尝试次数过多，请稍后重试'});
-        const result=await lmcAuth.login(parsed.data.username,parsed.data.password);
-        if(!result)return reply.code(401).send({error:'账号或密码错误'});
+        // Only while DingTalk sign-in is active does a gate exist; otherwise the original path runs unchanged.
+        const gate=dingtalk.active()?(account:{id:string;role:string})=>dingtalk.passwordLoginAllowed({id:account.id,role:account.role as 'admin'|'co_admin'|'member'}):undefined;
+        const outcome=await lmcAuth.loginWithGate(parsed.data.username,parsed.data.password,gate);
+        if(!outcome.ok&&outcome.reason==='blocked')return reply.code(403).send({error:'该账号已绑定钉钉，请使用钉钉登录',code:'password_login_disabled'});
+        if(!outcome.ok)return reply.code(401).send({error:'账号或密码错误'});
+        const result={token:outcome.token,secret:outcome.secret};
         attempts.delete(req.ip);accountAttempts.delete(normalizedUser);reply.header('Set-Cookie',cookie(result.token,30*86400));return result;
     });
     app.get('/v1/lmc/session',async(req,reply)=>{

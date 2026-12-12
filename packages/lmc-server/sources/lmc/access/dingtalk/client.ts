@@ -1,0 +1,192 @@
+/**
+ * DingTalk Open Platform client for enterprise internal apps.
+ *
+ * Endpoints follow the official docs (see docs/specs/dingtalk-login/spec.md §接口清单).
+ * Every network call is injectable through `fetch` so tests never reach DingTalk.
+ *
+ * Safety rules:
+ * - Errors never carry response bodies, tokens, codes or secrets: only a short kind.
+ * - Membership answers are tri-state. Only an explicit "user not found" (errcode 60121)
+ *   counts as gone; timeouts, HTTP errors, rate limits, unknown errcodes and malformed
+ *   payloads are `unknown` so callers never change an account on an ambiguous answer.
+ */
+
+export const DINGTALK_AUTHORIZE_URL = 'https://login.dingtalk.com/oauth2/auth';
+export const DINGTALK_API_BASE = 'https://api.dingtalk.com';
+export const DINGTALK_OAPI_BASE = 'https://oapi.dingtalk.com';
+/** errcode documented for "找不到该用户/未找到对应员工" (left, pending or never joined). */
+export const DINGTALK_ERRCODE_USER_NOT_FOUND = 60121;
+
+export type FetchLike = (input: string, init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+}) => Promise<{ status: number; ok: boolean; json: () => Promise<unknown> }>;
+
+export type DingtalkCredentials = { appKey: string; appSecret: string; corpId: string };
+
+export type DingtalkUserIdentity = { unionId: string; corpId: string | null };
+export type MemberLookup =
+    | { kind: 'active'; userId: string; unionId: string | null }
+    | { kind: 'gone' }
+    | { kind: 'unknown' };
+export type UnionLookup =
+    | { kind: 'found'; userId: string }
+    | { kind: 'not_found' }
+    | { kind: 'unknown' };
+
+export class DingtalkUpstreamError extends Error {
+    constructor(readonly kind: 'network' | 'timeout' | 'http' | 'invalid_response' | 'rejected') {
+        super(`DingTalk request failed (${kind})`);
+        this.name = 'DingtalkUpstreamError';
+    }
+}
+
+export type DingtalkClient = ReturnType<typeof createDingtalkClient>;
+
+export function buildAuthorizeUrl(input: { appKey: string; corpId: string; redirectUri: string; state: string }): string {
+    const url = new URL(DINGTALK_AUTHORIZE_URL);
+    url.searchParams.set('redirect_uri', input.redirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('client_id', input.appKey);
+    // `openid corpid` makes the user-token response carry the organisation the user chose.
+    url.searchParams.set('scope', 'openid corpid');
+    url.searchParams.set('state', input.state);
+    url.searchParams.set('prompt', 'consent');
+    // Pre-selects our organisation; the returned corpId is still verified server-side.
+    url.searchParams.set('corpId', input.corpId);
+    return url.toString();
+}
+
+const isNonEmptyString = (value: unknown, max = 256): value is string =>
+    typeof value === 'string' && value.length > 0 && value.length <= max;
+
+export function createDingtalkClient(options: {
+    credentials: DingtalkCredentials;
+    fetch: FetchLike;
+    timeoutMs?: number;
+    now?: () => number;
+}) {
+    const timeoutMs = options.timeoutMs ?? 8_000;
+    const now = options.now ?? Date.now;
+    let appToken: { value: string; expiresAt: number } | null = null;
+    let appTokenInflight: Promise<string> | null = null;
+
+    async function request(url: string, init: { method: string; headers?: Record<string, string>; body?: unknown }): Promise<{ status: number; body: unknown }> {
+        let response;
+        try {
+            response = await options.fetch(url, {
+                method: init.method,
+                headers: { Accept: 'application/json', ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
+                ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+        } catch (error) {
+            const name = (error as { name?: string } | null)?.name;
+            throw new DingtalkUpstreamError(name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network');
+        }
+        let body: unknown = null;
+        try {
+            body = await response.json();
+        } catch {
+            body = null;
+        }
+        return { status: response.status, body };
+    }
+
+    /** POST /v1.0/oauth2/accessToken (enterprise internal app token), cached until 5 minutes before expiry. */
+    async function getAppToken(): Promise<string> {
+        if (appToken && appToken.expiresAt > now()) return appToken.value;
+        if (appTokenInflight) return appTokenInflight;
+        appTokenInflight = (async () => {
+            const { status, body } = await request(`${DINGTALK_API_BASE}/v1.0/oauth2/accessToken`, {
+                method: 'POST',
+                body: { appKey: options.credentials.appKey, appSecret: options.credentials.appSecret },
+            });
+            if (status !== 200) throw new DingtalkUpstreamError(status === 400 || status === 401 || status === 403 ? 'rejected' : 'http');
+            const record = body as { accessToken?: unknown; expireIn?: unknown } | null;
+            if (!isNonEmptyString(record?.accessToken, 1024)) throw new DingtalkUpstreamError('invalid_response');
+            const expireIn = typeof record!.expireIn === 'number' && record!.expireIn > 0 ? record!.expireIn : 7200;
+            appToken = { value: record!.accessToken, expiresAt: now() + Math.max(60, expireIn - 300) * 1000 };
+            return appToken.value;
+        })();
+        try {
+            return await appTokenInflight;
+        } finally {
+            appTokenInflight = null;
+        }
+    }
+
+    /** Old-style oapi endpoints answer HTTP 200 with errcode; anything else is ambiguous. */
+    async function oapi(path: string, payload: Record<string, string>): Promise<{ errcode: number | null; result: Record<string, unknown> | null } | null> {
+        let token: string;
+        try {
+            token = await getAppToken();
+        } catch {
+            return null;
+        }
+        let res;
+        try {
+            res = await request(`${DINGTALK_OAPI_BASE}${path}?access_token=${encodeURIComponent(token)}`, { method: 'POST', body: payload });
+        } catch {
+            return null;
+        }
+        if (res.status !== 200 || !res.body || typeof res.body !== 'object') return null;
+        const record = res.body as { errcode?: unknown; result?: unknown };
+        const errcode = typeof record.errcode === 'number' ? record.errcode
+            : typeof record.errcode === 'string' && /^-?\d+$/.test(record.errcode) ? Number(record.errcode) : null;
+        if (errcode === 40014 || errcode === 42001) appToken = null; // token invalid/expired: refresh next time
+        const result = record.result && typeof record.result === 'object' && !Array.isArray(record.result)
+            ? record.result as Record<string, unknown>
+            : null;
+        return { errcode, result };
+    }
+
+    return {
+        /** POST /v1.0/oauth2/userAccessToken then GET /v1.0/contact/users/me. */
+        async identify(authCode: string): Promise<DingtalkUserIdentity> {
+            const tokenRes = await request(`${DINGTALK_API_BASE}/v1.0/oauth2/userAccessToken`, {
+                method: 'POST',
+                body: {
+                    clientId: options.credentials.appKey,
+                    clientSecret: options.credentials.appSecret,
+                    code: authCode,
+                    grantType: 'authorization_code',
+                },
+            });
+            if (tokenRes.status !== 200) throw new DingtalkUpstreamError(tokenRes.status >= 400 && tokenRes.status < 500 ? 'rejected' : 'http');
+            const tokenBody = tokenRes.body as { accessToken?: unknown; corpId?: unknown } | null;
+            if (!isNonEmptyString(tokenBody?.accessToken, 1024)) throw new DingtalkUpstreamError('invalid_response');
+            const userToken = tokenBody!.accessToken;
+            const corpId = isNonEmptyString(tokenBody!.corpId, 64) ? tokenBody!.corpId : null;
+            const meRes = await request(`${DINGTALK_API_BASE}/v1.0/contact/users/me`, {
+                method: 'GET',
+                headers: { 'x-acs-dingtalk-access-token': userToken },
+            });
+            if (meRes.status !== 200) throw new DingtalkUpstreamError(meRes.status >= 400 && meRes.status < 500 ? 'rejected' : 'http');
+            const me = meRes.body as { unionId?: unknown } | null;
+            if (!isNonEmptyString(me?.unionId, 128)) throw new DingtalkUpstreamError('invalid_response');
+            return { unionId: me!.unionId, corpId };
+        },
+        /** POST /topapi/user/getbyunionid. */
+        async userIdByUnionId(unionId: string): Promise<UnionLookup> {
+            const res = await oapi('/topapi/user/getbyunionid', { unionid: unionId });
+            if (!res) return { kind: 'unknown' };
+            if (res.errcode === DINGTALK_ERRCODE_USER_NOT_FOUND) return { kind: 'not_found' };
+            if (res.errcode !== 0 || !isNonEmptyString(res.result?.userid, 128)) return { kind: 'unknown' };
+            return { kind: 'found', userId: res.result!.userid as string };
+        },
+        /** POST /topapi/v2/user/get. Only errcode 60121 means the member is gone. */
+        async memberStatus(userId: string, expectedUnionId?: string): Promise<MemberLookup> {
+            const res = await oapi('/topapi/v2/user/get', { userid: userId, language: 'zh_CN' });
+            if (!res) return { kind: 'unknown' };
+            if (res.errcode === DINGTALK_ERRCODE_USER_NOT_FOUND) return { kind: 'gone' };
+            if (res.errcode !== 0 || !res.result) return { kind: 'unknown' };
+            if (res.result.userid !== userId) return { kind: 'unknown' };
+            const unionId = isNonEmptyString(res.result.unionid, 128) ? res.result.unionid : null;
+            if (expectedUnionId !== undefined && unionId !== expectedUnionId) return { kind: 'unknown' };
+            return { kind: 'active', userId, unionId };
+        },
+    };
+}

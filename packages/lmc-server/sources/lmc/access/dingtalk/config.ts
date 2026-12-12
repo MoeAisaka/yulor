@@ -1,0 +1,300 @@
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+import { multiAccountEnabled } from '../features';
+
+/**
+ * Admin-managed DingTalk sign-in settings.
+ *
+ * Stored like the other admin stores (DATA_DIR JSON, mode 0600). The app secret is sealed
+ * with the centre master key (HKDF purpose label + AES-256-GCM + AAD), the same scheme the
+ * portable SSH and marketplace secret stores use. It is write-only: nothing here ever
+ * returns the plaintext except `resolveDingtalkRuntime()`, which only the server-side
+ * client consumes.
+ *
+ * Environment variables DINGTALK_APP_KEY / DINGTALK_APP_SECRET / DINGTALK_CORP_ID and
+ * DINGTALK_SYNC_INTERVAL_MINUTES are optional presets; stored values win. Neither presets
+ * nor stored credentials enable the feature: only the admin switch does.
+ */
+
+export const APP_KEY_RE = /^[A-Za-z0-9_-]{4,128}$/;
+export const CORP_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+export const APP_SECRET_RE = /^[\x21-\x7e]{8,256}$/;
+export const DEFAULT_SYNC_MINUTES = 30;
+export const MIN_SYNC_MINUTES = 5;
+export const MAX_SYNC_MINUTES = 1440;
+
+const StoredSchema = z.object({
+    schemaVersion: z.literal(1),
+    enabled: z.boolean(),
+    allowPasswordLogin: z.boolean(),
+    appKey: z.string().regex(APP_KEY_RE).nullable(),
+    corpId: z.string().regex(CORP_ID_RE).nullable(),
+    appSecretSealed: z.string().max(2048).nullable(),
+    secretUpdatedAt: z.number().int().nullable(),
+    syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable(),
+    updatedAt: z.number().int().nullable(),
+    updatedBy: z.string().max(191).nullable(),
+});
+type Stored = z.infer<typeof StoredSchema>;
+
+const EMPTY: Stored = {
+    schemaVersion: 1,
+    enabled: false,
+    allowPasswordLogin: true,
+    appKey: null,
+    corpId: null,
+    appSecretSealed: null,
+    secretUpdatedAt: null,
+    syncIntervalMinutes: null,
+    updatedAt: null,
+    updatedBy: null,
+};
+
+export const DingtalkConfigPatchSchema = z.object({
+    enabled: z.boolean().optional(),
+    allowPasswordLogin: z.boolean().optional(),
+    appKey: z.string().trim().regex(APP_KEY_RE).nullable().optional(),
+    corpId: z.string().trim().regex(CORP_ID_RE).nullable().optional(),
+    appSecret: z.string().regex(APP_SECRET_RE).optional(),
+    clearAppSecret: z.literal(true).optional(),
+    syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable().optional(),
+}).strict().refine((patch) => !(patch.appSecret !== undefined && patch.clearAppSecret), 'appSecret and clearAppSecret are exclusive');
+export type DingtalkConfigPatch = z.infer<typeof DingtalkConfigPatchSchema>;
+
+export type DingtalkRuntime = {
+    active: boolean;
+    enabled: boolean;
+    allowPasswordLogin: boolean;
+    credentials: { appKey: string; appSecret: string; corpId: string } | null;
+    syncIntervalMinutes: number;
+};
+
+/** Admin view: never contains the secret. */
+export type DingtalkConfigView = {
+    enabled: boolean;
+    active: boolean;
+    allowPasswordLogin: boolean;
+    appKey: string | null;
+    appKeySource: 'stored' | 'env' | null;
+    corpId: string | null;
+    corpIdSource: 'stored' | 'env' | null;
+    appSecret: { configured: boolean; source: 'stored' | 'env' | null; updatedAt: number | null };
+    syncIntervalMinutes: number;
+    syncIntervalSource: 'stored' | 'env' | 'default';
+    multiAccountEnabled: boolean;
+    updatedAt: number | null;
+};
+
+export class DingtalkConfigError extends Error {
+    constructor(readonly code: 'incomplete_config' | 'invalid_config') {
+        super(code);
+    }
+}
+
+const SECRET_AAD = 'lmc-dingtalk:app-secret';
+
+function storePath(): string {
+    return join(process.env.DATA_DIR || './data', 'lmc-dingtalk.json');
+}
+
+function deriveKey(): Buffer {
+    const raw = process.env.LMC_MASTER_KEY;
+    if (!raw || !/^[a-f0-9]{64}$/i.test(raw)) throw new Error('LMC_MASTER_KEY must contain 32 random bytes encoded as hex');
+    const master = Buffer.from(raw, 'hex');
+    try {
+        return Buffer.from(hkdfSync('sha256', master, Buffer.alloc(0), Buffer.from('lmc-dingtalk-v1'), 32));
+    } finally {
+        master.fill(0);
+    }
+}
+
+export function sealDingtalkSecret(plaintext: string): string {
+    const key = deriveKey();
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(Buffer.from(SECRET_AAD, 'utf8'));
+    const input = Buffer.from(plaintext, 'utf8');
+    try {
+        return Buffer.concat([Buffer.from([1]), nonce, cipher.update(input), cipher.final(), cipher.getAuthTag()]).toString('base64');
+    } finally {
+        key.fill(0);
+        input.fill(0);
+    }
+}
+
+function openSecret(sealed: string): string | null {
+    try {
+        const raw = Buffer.from(sealed, 'base64');
+        if (raw.length < 30 || raw[0] !== 1) return null;
+        const key = deriveKey();
+        try {
+            const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(1, 13));
+            decipher.setAAD(Buffer.from(SECRET_AAD, 'utf8'));
+            decipher.setAuthTag(raw.subarray(-16));
+            return Buffer.concat([decipher.update(raw.subarray(13, -16)), decipher.final()]).toString('utf8');
+        } finally {
+            key.fill(0);
+        }
+    } catch {
+        return null;
+    }
+}
+
+let cache: Stored | null = null;
+
+function readStored(): Stored {
+    if (cache) return cache;
+    const filePath = storePath();
+    if (!existsSync(filePath)) return (cache = { ...EMPTY });
+    try {
+        const parsed = StoredSchema.safeParse(JSON.parse(readFileSync(filePath, 'utf8')));
+        // A corrupt file fails closed: the feature stays off until an admin saves again.
+        cache = parsed.success ? parsed.data : { ...EMPTY };
+    } catch {
+        cache = { ...EMPTY };
+    }
+    return cache;
+}
+
+function writeStored(next: Stored): void {
+    const filePath = storePath();
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, filePath);
+        cache = next;
+    } finally {
+        if (existsSync(tmp)) {
+            try { unlinkSync(tmp); } catch { /* best effort */ }
+        }
+    }
+}
+
+function envValue(name: string, re: RegExp): string | null {
+    const value = process.env[name]?.trim();
+    return value && re.test(value) ? value : null;
+}
+
+function envSyncMinutes(): number | null {
+    const raw = Number(process.env.DINGTALK_SYNC_INTERVAL_MINUTES);
+    return Number.isInteger(raw) && raw >= MIN_SYNC_MINUTES && raw <= MAX_SYNC_MINUTES ? raw : null;
+}
+
+function resolveCredentialSources(stored: Stored) {
+    const appKey = stored.appKey ?? envValue('DINGTALK_APP_KEY', APP_KEY_RE);
+    const corpId = stored.corpId ?? envValue('DINGTALK_CORP_ID', CORP_ID_RE);
+    const secretSource: 'stored' | 'env' | null = stored.appSecretSealed ? 'stored'
+        : envValue('DINGTALK_APP_SECRET', APP_SECRET_RE) ? 'env' : null;
+    return {
+        appKey,
+        appKeySource: stored.appKey ? 'stored' as const : appKey ? 'env' as const : null,
+        corpId,
+        corpIdSource: stored.corpId ? 'stored' as const : corpId ? 'env' as const : null,
+        secretSource,
+    };
+}
+
+function syncMinutes(stored: Stored): { value: number; source: 'stored' | 'env' | 'default' } {
+    if (stored.syncIntervalMinutes) return { value: stored.syncIntervalMinutes, source: 'stored' };
+    const env = envSyncMinutes();
+    return env ? { value: env, source: 'env' } : { value: DEFAULT_SYNC_MINUTES, source: 'default' };
+}
+
+/** Cheap check used on hot paths; never decrypts. */
+export function isDingtalkActive(): boolean {
+    if (!multiAccountEnabled()) return false;
+    const stored = readStored();
+    if (!stored.enabled) return false;
+    const sources = resolveCredentialSources(stored);
+    return Boolean(sources.appKey && sources.corpId && sources.secretSource);
+}
+
+/** Server-only: includes the plaintext secret for the outbound client. */
+export function resolveDingtalkRuntime(): DingtalkRuntime {
+    const stored = readStored();
+    const sources = resolveCredentialSources(stored);
+    const secret = stored.appSecretSealed
+        ? openSecret(stored.appSecretSealed)
+        : envValue('DINGTALK_APP_SECRET', APP_SECRET_RE);
+    const credentials = sources.appKey && sources.corpId && secret
+        ? { appKey: sources.appKey, appSecret: secret, corpId: sources.corpId }
+        : null;
+    return {
+        active: multiAccountEnabled() && stored.enabled && credentials !== null,
+        enabled: stored.enabled,
+        allowPasswordLogin: stored.allowPasswordLogin,
+        credentials,
+        syncIntervalMinutes: syncMinutes(stored).value,
+    };
+}
+
+export function dingtalkConfigView(): DingtalkConfigView {
+    const stored = readStored();
+    const sources = resolveCredentialSources(stored);
+    const interval = syncMinutes(stored);
+    return {
+        enabled: stored.enabled,
+        active: isDingtalkActive(),
+        allowPasswordLogin: stored.allowPasswordLogin,
+        appKey: sources.appKey,
+        appKeySource: sources.appKeySource,
+        corpId: sources.corpId,
+        corpIdSource: sources.corpIdSource,
+        appSecret: {
+            configured: sources.secretSource !== null,
+            source: sources.secretSource,
+            updatedAt: sources.secretSource === 'stored' ? stored.secretUpdatedAt : null,
+        },
+        syncIntervalMinutes: interval.value,
+        syncIntervalSource: interval.source,
+        multiAccountEnabled: multiAccountEnabled(),
+        updatedAt: stored.updatedAt,
+    };
+}
+
+/**
+ * Applies an admin patch. Enabling requires a complete credential set (stored or preset).
+ * Returns a secret-free summary of what changed for the audit log.
+ */
+export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string, now = Date.now()): { view: DingtalkConfigView; changes: Record<string, unknown> } {
+    const before = readStored();
+    const next: Stored = { ...before };
+    const changes: Record<string, unknown> = {};
+    if (patch.enabled !== undefined && patch.enabled !== before.enabled) { next.enabled = patch.enabled; changes.enabled = patch.enabled; }
+    if (patch.allowPasswordLogin !== undefined && patch.allowPasswordLogin !== before.allowPasswordLogin) {
+        next.allowPasswordLogin = patch.allowPasswordLogin; changes.allowPasswordLogin = patch.allowPasswordLogin;
+    }
+    if (patch.appKey !== undefined && patch.appKey !== before.appKey) { next.appKey = patch.appKey; changes.appKey = patch.appKey; }
+    if (patch.corpId !== undefined && patch.corpId !== before.corpId) { next.corpId = patch.corpId; changes.corpId = patch.corpId; }
+    if (patch.syncIntervalMinutes !== undefined && patch.syncIntervalMinutes !== before.syncIntervalMinutes) {
+        next.syncIntervalMinutes = patch.syncIntervalMinutes; changes.syncIntervalMinutes = patch.syncIntervalMinutes;
+    }
+    if (patch.appSecret !== undefined) {
+        next.appSecretSealed = sealDingtalkSecret(patch.appSecret);
+        next.secretUpdatedAt = now;
+        changes.appSecret = 'replaced';
+    } else if (patch.clearAppSecret) {
+        if (before.appSecretSealed) changes.appSecret = 'cleared';
+        next.appSecretSealed = null;
+        next.secretUpdatedAt = null;
+    }
+    if (next.enabled) {
+        const sources = resolveCredentialSources(next);
+        if (!sources.appKey || !sources.corpId || !sources.secretSource) throw new DingtalkConfigError('incomplete_config');
+        if (next.appSecretSealed && openSecret(next.appSecretSealed) === null) throw new DingtalkConfigError('incomplete_config');
+    }
+    if (Object.keys(changes).length > 0) {
+        next.updatedAt = now;
+        next.updatedBy = actorId;
+        writeStored(next);
+    }
+    return { view: dingtalkConfigView(), changes };
+}
+
+/** Tests only. */
+export function resetDingtalkConfigCacheForTest(): void {
+    cache = null;
+}

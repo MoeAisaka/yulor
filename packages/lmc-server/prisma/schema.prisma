@@ -32,6 +32,7 @@ model Account {
   lmcPasswordHash String?     @db.Text
   lmcSecret       String?     @db.Text
   lmcLogins       LmcLogin[]
+  dingtalkBinding LmcDingtalkBinding?
   seq             Int         @default(0)
   feedSeq         BigInt      @default(0)
   createdAt       DateTime    @default(now())
@@ -643,5 +644,36 @@ model LmcLogin {
   expiresAt DateTime
 
   @@index([accountId])
+  @@index([expiresAt])
+}
+
+// DingTalk sign-in (off by default). One binding per account and per DingTalk
+// identity; `offboardedAt` marks an account the membership check suspended.
+model LmcDingtalkBinding {
+  accountId     String    @id
+  account       Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  corpId        String    @db.VarChar(64)
+  unionId       String    @unique @db.VarChar(128)
+  userId        String    @db.VarChar(128)
+  boundById     String
+  createdAt     DateTime  @default(now())
+  lastCheckedAt DateTime?
+  offboardedAt  DateTime?
+
+  @@unique([corpId, userId])
+}
+
+// One-time OAuth state, bound to the starting browser by a nonce cookie.
+model LmcDingtalkLoginState {
+  stateHash  String    @id @db.Char(64)
+  nonceHash  String    @db.Char(64)
+  purpose    String    @db.VarChar(16)
+  accountId  String?
+  loginHash  String?   @db.Char(64)
+  returnPath String    @db.VarChar(512)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
   @@index([expiresAt])
 }

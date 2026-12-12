@@ -1,0 +1,114 @@
+import { db } from '@/storage/db';
+import type { Prisma } from '@/generated/client';
+import { lmcAuth } from '../../auth';
+import { accessTransaction } from '../transaction';
+import type { AccountRole } from '../policy';
+import type { DingtalkRepo, DingtalkStateRow } from './service';
+
+const accountSelect = { id: true, role: true, enabled: true } as const;
+
+function uniqueTarget(error: unknown): string | null {
+    const e = error as { code?: string; meta?: { target?: unknown } } | null;
+    if (e?.code !== 'P2002') return null;
+    const target = e.meta?.target;
+    return Array.isArray(target) ? target.join(',') : typeof target === 'string' ? target : '';
+}
+
+/** Prisma implementation; account disable mirrors accountsService.update (same tables, same transaction lock). */
+export const prismaDingtalkRepo: DingtalkRepo = {
+    async getAccount(id) {
+        const row = await db.account.findUnique({ where: { id }, select: accountSelect });
+        return row ? { id: row.id, role: row.role as AccountRole, enabled: row.enabled } : null;
+    },
+    findBindingByAccount: (accountId) => db.lmcDingtalkBinding.findUnique({ where: { accountId } }),
+    findBindingByUnionId: (unionId) => db.lmcDingtalkBinding.findUnique({ where: { unionId } }),
+    async listBindings() {
+        const rows = await db.lmcDingtalkBinding.findMany({ include: { account: { select: accountSelect } }, orderBy: { createdAt: 'asc' }, take: 5000 });
+        return rows.map((row) => ({ ...row, account: { id: row.account.id, role: row.account.role as AccountRole, enabled: row.account.enabled } }));
+    },
+    async createBinding(row) {
+        try {
+            await db.lmcDingtalkBinding.create({ data: row });
+            return 'ok';
+        } catch (error) {
+            const target = uniqueTarget(error);
+            if (target === null) throw error;
+            return /unionId|userId/i.test(target) ? 'identity_taken' : 'account_taken';
+        }
+    },
+    async deleteBinding(accountId) {
+        return (await db.lmcDingtalkBinding.deleteMany({ where: { accountId } })).count > 0;
+    },
+    async touchChecked(accountIds, at) {
+        if (accountIds.length) await db.lmcDingtalkBinding.updateMany({ where: { accountId: { in: accountIds } }, data: { lastCheckedAt: at } });
+    },
+    async createState(row) {
+        await db.lmcDingtalkLoginState.create({ data: row });
+    },
+    async consumeState(stateHash, nonceHash, now) {
+        const claimed = await db.lmcDingtalkLoginState.updateMany({
+            where: { stateHash, nonceHash, consumedAt: null, expiresAt: { gt: now } },
+            data: { consumedAt: now },
+        });
+        if (claimed.count !== 1) return null;
+        const row = await db.lmcDingtalkLoginState.findUnique({ where: { stateHash } });
+        if (!row || (row.purpose !== 'login' && row.purpose !== 'bind')) return null;
+        return { ...row, purpose: row.purpose } as DingtalkStateRow;
+    },
+    async purgeStates(before) {
+        await db.lmcDingtalkLoginState.deleteMany({ where: { expiresAt: { lt: before } } });
+    },
+    async isWebLoginValid(loginHash, accountId, now) {
+        const login = await db.lmcLogin.findUnique({ where: { hash: loginHash }, select: { accountId: true, kind: true, expiresAt: true, account: { select: { enabled: true } } } });
+        return Boolean(login && login.kind === 'web' && login.accountId === accountId && login.expiresAt > now && login.account.enabled);
+    },
+    issueWebLogin: (accountId) => lmcAuth.createToken(accountId, undefined, 'web'),
+    async suspendForOffboarding(accountId, detail) {
+        return accessTransaction(async (tx) => {
+            const account = await tx.account.findUnique({ where: { id: accountId }, select: accountSelect });
+            // Admins and unbound accounts are never touched by the membership link.
+            if (!account?.enabled || account.role === 'admin') return false;
+            const binding = await tx.lmcDingtalkBinding.findUnique({ where: { accountId } });
+            if (!binding) return false;
+            const at = new Date();
+            await tx.account.update({ where: { id: accountId }, data: { enabled: false, accessVersion: { increment: 1 } } });
+            await tx.lmcLogin.deleteMany({ where: { accountId } });
+            await tx.terminalAuthRequest.updateMany({ where: { responseAccountId: accountId, consumedAt: null }, data: { consumedAt: at, response: null } });
+            await tx.lmcDingtalkBinding.update({ where: { accountId }, data: { offboardedAt: at } });
+            await tx.lmcAccessAudit.create({
+                data: {
+                    actorId: 'system',
+                    targetId: accountId,
+                    kind: 'account',
+                    action: 'dingtalk.offboarding.suspend',
+                    before: { enabled: true },
+                    after: { enabled: false, trigger: detail.trigger, userId: binding.userId },
+                },
+            });
+            return true;
+        });
+    },
+    async restoreOffboarded(actorId, accountId) {
+        return accessTransaction(async (tx) => {
+            const binding = await tx.lmcDingtalkBinding.findUnique({ where: { accountId }, include: { account: { select: accountSelect } } });
+            if (!binding?.offboardedAt || binding.account.enabled) return false;
+            await tx.account.update({ where: { id: accountId }, data: { enabled: true, accessVersion: { increment: 1 } } });
+            await tx.lmcDingtalkBinding.update({ where: { accountId }, data: { offboardedAt: null } });
+            await tx.lmcAccessAudit.create({
+                data: { actorId, targetId: accountId, kind: 'account', action: 'dingtalk.offboarding.restore', before: { enabled: false }, after: { enabled: true } },
+            });
+            return true;
+        });
+    },
+    async audit(entry) {
+        await db.lmcAccessAudit.create({
+            data: {
+                actorId: entry.actorId,
+                targetId: entry.targetId,
+                kind: 'account',
+                action: entry.action,
+                ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}),
+            },
+        });
+    },
+};
