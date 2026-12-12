@@ -77,6 +77,7 @@ type V3SessionMessage = {
 type V3GetSessionMessagesResponse = {
     messages: V3SessionMessage[];
     hasMore: boolean;
+    direction?: 'forward' | 'backward';
 };
 
 type V3PostSessionMessagesResponse = {
@@ -309,6 +310,7 @@ export class ApiSessionClient extends EventEmitter {
     private runtimeWrite: Promise<void> | undefined;
     private ignoreArchiveSignal = false;
     private skipInitialMessages = false;
+    private readonly selfSentUserLocalIds = new Set<string>();
     private claudeSessionProtocolState: ClaudeSessionProtocolState = {
         currentTurnId: null,
         uuidToProviderSubagent: new Map<string, string>(),
@@ -815,6 +817,9 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private routeIncomingMessage(message: unknown, localId?: string | null) {
+        if (localId) {
+            this.selfSentUserLocalIds.delete(localId);
+        }
         const userResult = UserMessageSchema.safeParse(message);
         if (userResult.success) {
             // Older agent mail stored its identity only on the transport row.
@@ -865,21 +870,28 @@ export class ApiSessionClient extends EventEmitter {
         }
 
         let afterSeq = this.lastReceivedSeq;
+        let useBackwardTailProbe = skipRouting && this.selfSentUserLocalIds.size === 0;
         while (true) {
             const response = await axios.get<V3GetSessionMessagesResponse>(
                 `${configuration.serverUrl}/v3/sessions/${encodeURIComponent(this.sessionId)}/messages`,
                 {
-                    params: {
-                        after_seq: afterSeq,
-                        limit: 100
-                    },
+                    params: useBackwardTailProbe
+                        ? { before_seq: 2_147_483_647, limit: 1 }
+                        : { after_seq: afterSeq, limit: 100 },
                     headers: this.authHeaders(),
                     timeout: 60000
                 }
             );
+            const wasBackwardTailProbe = useBackwardTailProbe;
+            useBackwardTailProbe = false;
 
             if (this.incomingPaused) return;
             const messages = Array.isArray(response.data.messages) ? response.data.messages : [];
+            if (wasBackwardTailProbe && response.data.direction === 'backward') {
+                const latestSeq = messages.reduce((acc, m) => (typeof m.seq === 'number' && m.seq > acc ? m.seq : acc), afterSeq);
+                this.lastReceivedSeq = Math.max(this.lastReceivedSeq, latestSeq);
+                break;
+            }
             let maxSeq = afterSeq;
 
             for (const message of messages) {
@@ -891,7 +903,8 @@ export class ApiSessionClient extends EventEmitter {
                 // Claim each sequence before routing to prevent duplicate execution.
                 if (message.seq <= this.lastReceivedSeq) continue;
                 this.lastReceivedSeq = message.seq;
-                if (skipRouting) continue;
+                const isSelfSentUser = Boolean(message.localId && this.selfSentUserLocalIds.has(message.localId));
+                if (skipRouting && !isSelfSentUser) continue;
 
                 if (message.content?.t !== 'encrypted') {
                     continue;
@@ -1107,6 +1120,11 @@ export class ApiSessionClient extends EventEmitter {
         // briefing is for the engine and a paragraph of it in the user's own
         // voice is not what happened.
         const localId = delivery?.localId ?? randomUUID();
+        if (this.selfSentUserLocalIds.size >= 64) {
+            const oldest = this.selfSentUserLocalIds.values().next().value;
+            if (oldest !== undefined) this.selfSentUserLocalIds.delete(oldest);
+        }
+        this.selfSentUserLocalIds.add(localId);
         // Mail and handoffs use the same durable identity in storage, the
         // engine queue and release receipts. The app must wait for a release
         // before showing queued mail in the transcript, just like typed input.

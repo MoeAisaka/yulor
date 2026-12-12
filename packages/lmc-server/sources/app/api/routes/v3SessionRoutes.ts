@@ -121,7 +121,8 @@ export function v3SessionRoutes(app: Fastify) {
         if (session.shared && !(await readableSession(userId, sessionId, request.authKind))) return reply.code(404).send({ error: 'Session not found' });
         return reply.send({
             messages: page.map(toResponseMessage),
-            hasMore
+            hasMore,
+            direction: isBackward ? 'backward' : 'forward',
         });
     });
 

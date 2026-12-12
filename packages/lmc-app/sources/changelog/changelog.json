@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.1 — 设备管理新增自定义流量出口绑定、可选代理/Clash 直切与看板联动（Agent 1.2.249）",
+  "latestTitle": "Yulor 2.3.2 — 修复长历史会话跨机迁移时交接摘要被跳过并卡死在排队条（Agent 1.2.250）",
   "entries": [
+    {
+      "title": "Yulor 2.3.2 — 修复长历史会话跨机迁移时交接摘要被跳过并卡死在排队条（Agent 1.2.250）",
+      "summary": "2026-12-12 · 根治数万条消息的长历史会话手动迁移到其他设备时，因目标机逐页重扫全量历史超过 15 秒导致 `[handoff from ...]` 交接摘要被当成旧历史静默吞掉、前端排队条永久转圈且新机缺失上下文的问题（Server + Agent `1.2.250`）。",
+      "markdown": "- **O(1) 瞬跳最新消息游标（`v3SessionRoutes.ts` + `apiSession.ts`，Agent `1.2.250`）**：\n  - 服务端 `GET /v3/sessions/:id/messages` 响应补充 `direction: 'backward' | 'forward'`；\n  - Agent 在迁移/重连跳过旧历史阶段改为单次请求 `before_seq=2147483647&limit=1` 直接定位最新 `seq`（数万条历史会话由数百次串行 HTTP 请求缩短为 1 次 ~10ms 请求），彻底消除 15 秒等待超时与大流量空耗。\n- **自发交接消息防吞兜底（`apiSession.ts` + `apiSessionReconnect.test.ts`）**：\n  - `sendUserTextMessage` 记录本进程发出的 `localId`，即使在旧版服务端回退分页期间也绝不把自己的 `[handoff from ...]` 交接消息当作旧历史跳过，确保新机立即吸收交接上下文并释放排队条。"
+    },
     {
       "title": "Yulor 2.3.1 — 设备管理新增自定义流量出口绑定、可选代理/Clash 直切与看板联动（Agent 1.2.249）",
       "summary": "2026-12-12 · 在「设置 → 设备管理」新增自定义流量出口管理与按设备手动绑定能力（Agent `1.2.249`）：支持「仅标记归属」「代理地址下发」「Clash / Mihomo 策略组直切」三种模式，并在设备列表徽标、仪表盘「设备状态」卡片与「AI 流量」按出口分组汇总中全链路联动。",

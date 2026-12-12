@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.1 — Custom Traffic Egress Binding in Device Management with Optional Proxy/Clash Switching & Dashboard Integration (Agent 1.2.249)",
+  "latestTitle": "Yulor 2.3.2 — Fix Hung Handoff Queue & Swallowed Context When Migrating Long-History Sessions (Agent 1.2.250)",
   "entries": [
+    {
+      "title": "Yulor 2.3.2 — Fix Hung Handoff Queue & Swallowed Context When Migrating Long-History Sessions (Agent 1.2.250)",
+      "summary": "2026-12-12 · Fixed manual cross-machine migration on long-history sessions (tens of thousands of messages) where sequential full-history skip paging timed out after 15s, causing `[handoff from ...]` briefings to be swallowed as old history and leaving a permanently spinning prompt in the queue strip (Server + Agent `1.2.250`).",
+      "markdown": "- **O(1) Tail-Cursor Jump on Reconnect & Migration (`v3SessionRoutes.ts`, `apiSession.ts`, Agent `1.2.250`)**:\n  - Added `direction: 'backward' | 'forward'` to `GET /v3/sessions/:id/messages`.\n  - `ApiSessionClient.fetchMessages()` now uses a single `before_seq=2147483647&limit=1` tail probe during `skipInitialMessages`, jumping straight to the session's latest `seq` in ~10ms instead of crawling hundreds of 100-message pages.\n- **Self-Sent Handoff Protection (`apiSession.ts`, `apiSessionReconnect.test.ts`)**:\n  - Tracked `localId`s posted via `sendUserTextMessage` so a process never swallows its own `[handoff from ...]` briefing even when falling back to forward paging on older servers."
+    },
     {
       "title": "Yulor 2.3.1 — Custom Traffic Egress Binding in Device Management with Optional Proxy/Clash Switching & Dashboard Integration (Agent 1.2.249)",
       "summary": "2026-12-12 · Added custom traffic egress management and per-device manual binding in Settings -> Devices (Agent `1.2.249`), supporting label-only attribution, managed CLI proxy push, and local/LAN Clash/Mihomo policy group switching — integrated across Device Management badges, Device Health cards, and egress-grouped AI Traffic summaries.",

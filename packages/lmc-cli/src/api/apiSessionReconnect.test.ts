@@ -239,5 +239,73 @@ describe('ApiSessionClient reconnect history safety', () => {
         mockAxiosGet.mockReset();
     });
 
+    it('jumps straight to tail seq in O(1) via backward probe on long migrated sessions', async () => {
+        const client = new ApiSessionClient('fake-token', session);
+        (client as any).recoverSharedCommands = false;
+        const handler = vi.fn();
+        client.onUserMessage(handler);
+        mockAxiosGet.mockResolvedValueOnce({
+            data: {
+                direction: 'backward',
+                hasMore: true,
+                messages: [{
+                    id: 'tail-72191',
+                    seq: 72191,
+                    localId: 'old-tail',
+                    content: { t: 'encrypted', c: encryptContent(session, { role: 'user', content: { type: 'text', text: 'old history' } }) },
+                }],
+            },
+        });
+        client.skipExistingMessages();
+        await (client as any).fetchMessages();
+        expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+        expect(mockAxiosGet.mock.calls[0]?.[1]?.params).toEqual({ before_seq: 2_147_483_647, limit: 1 });
+        expect((client as any).lastReceivedSeq).toBe(72191);
+        expect((client as any).skipInitialMessages).toBe(false);
+        expect(handler).not.toHaveBeenCalled();
+        await client.close();
+        mockAxiosGet.mockReset();
+    });
 
+    it('never swallows a self-sent handoff message even during fallback skip sweep', async () => {
+        const client = new ApiSessionClient('fake-token', session);
+        (client as any).recoverSharedCommands = false;
+        const handler = vi.fn();
+        client.onUserMessage(handler);
+        const handoffLocalId = 'handoff-self-local-id';
+        (client as any).selfSentUserLocalIds.add(handoffLocalId);
+        const handoffMsg = {
+            role: 'user',
+            localKey: handoffLocalId,
+            content: { type: 'text', text: '[handoff from Source]\n\nGoal: continue' },
+            meta: { displayText: '[handoff from Source]', queueKey: handoffLocalId },
+        };
+        mockAxiosGet.mockResolvedValueOnce({
+            data: {
+                hasMore: false,
+                messages: [
+                    {
+                        id: 'old-1',
+                        seq: 1,
+                        localId: 'old-1',
+                        content: { t: 'encrypted', c: encryptContent(session, { role: 'user', content: { type: 'text', text: 'already handled' } }) },
+                    },
+                    {
+                        id: 'handoff-2',
+                        seq: 2,
+                        localId: handoffLocalId,
+                        content: { t: 'encrypted', c: encryptContent(session, handoffMsg) },
+                    },
+                ],
+            },
+        });
+        client.skipExistingMessages();
+        await (client as any).fetchMessages();
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(handler.mock.calls[0]?.[0]?.content?.text).toContain('[handoff from Source]');
+        expect((client as any).lastReceivedSeq).toBe(2);
+        expect((client as any).skipInitialMessages).toBe(false);
+        await client.close();
+        mockAxiosGet.mockReset();
+    });
 });
