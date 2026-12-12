@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.7 — Say so when a native Claude startup prompt (such as trusting a folder) holds queued messages (Agent 1.2.255)",
+  "latestTitle": "Yulor 2.3.8 — Recovered queued messages are delivered once the runner is ready (Agent 1.2.256)",
   "entries": [
+    {
+      "title": "Yulor 2.3.8 — Recovered queued messages are delivered once the runner is ready (Agent 1.2.256)",
+      "summary": "2026-12-12 · Fixes a problem in the queued-message recovery added in 2.3.6, found in live testing (Agent `1.2.256`). Messages recovered when a runner takes over a session were delivered as soon as the connection was up, before the engine was ready, so a Codex session wrote them off as \"could not be queued, please retry\" instead of running them. Recovered messages are now held until the runner can take its first input (the same point at which it accepts a handoff briefing) and then delivered in their original order.",
+      "markdown": "- **Recovered messages wait for the runner (`apiSession.ts` + `handoffPort.ts`, Agent `1.2.256`)**:\n  - `ApiSessionClient` holds recovered messages and exposes `releaseRecoveredPrompts()`. `consumePendingHandoff`, which all three engines call during startup, waits for the history scan to finish and then releases them, ahead of any briefing for this takeover.\n  - If the runner is ready before the scan completes, the scan's result is delivered directly; releasing twice never delivers twice.\n  - Verified live: a queued user message was posted while a Codex session ran a long task, the runner process was killed, and after resume the message was recovered and run."
+    },
     {
       "title": "Yulor 2.3.7 — Say so when a native Claude startup prompt (such as trusting a folder) holds queued messages (Agent 1.2.255)",
       "summary": "2026-12-12 · Covers the case where native Claude mode stalls before a session even starts (Agent `1.2.255`). The first time Claude enters a directory it asks whether to trust the folder. Such startup prompts appear before the session begins and are answered with the arrow keys rather than a number, so they were not recognised: a session or worker created in a new directory or worktree queued its messages silently. The session now explains why, lists the choices and points to the native terminal view. Answering is still left to the person.",

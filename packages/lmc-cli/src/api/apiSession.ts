@@ -313,6 +313,9 @@ export class ApiSessionClient extends EventEmitter {
     private skipInitialMessages = false;
     private orphanRecoveryDone = false;
     private orphanRecoveryAttempts = 0;
+    /** Recovered prompts wait here until the runner says it can take input. */
+    private recoveredPrompts: HistoryRow[] = [];
+    private recoveredPromptsReleased = false;
     private readonly selfSentUserLocalIds = new Set<string>();
     private claudeSessionProtocolState: ClaudeSessionProtocolState = {
         currentTurnId: null,
@@ -925,8 +928,24 @@ export class ApiSessionClient extends EventEmitter {
         }
         if (plan.prompts === 0) return;
         logger.debug('[API] Re-queueing prompts no previous runner released', { sessionId: this.sessionId, prompts: plan.prompts });
-        for (const row of plan.deliver) this.routeIncomingMessage(row.body, row.localId);
+        this.recoveredPrompts = plan.deliver;
         this.sendSessionEvent({ type: 'message', message: `已找回 ${plan.prompts} 条上一个运行端没来得及执行的消息，按原顺序继续执行。` });
+        if (this.recoveredPromptsReleased) this.releaseRecoveredPrompts();
+    }
+
+    /**
+     * Hand recovered prompts to the runner. They are found moments after the
+     * socket connects, long before an engine exists to take them: a runner's
+     * message handler may reach for a backend that is not built yet, fail,
+     * and write the prompt off as undeliverable. So they are held until the
+     * runner calls this, at the same point it accepts a takeover briefing.
+     * Safe to call early: whatever the scan finds later goes straight through.
+     */
+    releaseRecoveredPrompts(): void {
+        this.recoveredPromptsReleased = true;
+        const rows = this.recoveredPrompts;
+        this.recoveredPrompts = [];
+        for (const row of rows) this.routeIncomingMessage(row.body, row.localId);
     }
 
     private async fetchMessages() {

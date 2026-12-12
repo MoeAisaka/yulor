@@ -77,6 +77,20 @@ describe('consumePendingHandoff', () => {
         expect(server.pendingHandoff).toBeUndefined();
     });
 
+    it('releases prompts recovered from a previous runner, after the history sweep and whether or not a briefing is pending', async () => {
+        const order: string[] = [];
+        const client = {
+            updateMetadata: vi.fn(async (update: (m: any) => any) => { update({}); }),
+            getMetadata: () => ({}),
+            waitForInitialMessageSkip: vi.fn(async () => { order.push('sweep finished'); }),
+            releaseRecoveredPrompts: vi.fn(() => { order.push('released'); }),
+        } as any;
+        const { consumePendingHandoff } = await import('./handoffPort');
+        expect(await consumePendingHandoff(client)).toBeNull();
+        expect(order).toEqual(['sweep finished', 'released']);
+        expect(client.releaseRecoveredPrompts).toHaveBeenCalledTimes(1);
+    });
+
     it('is a plain read when nothing is pending, and writes nothing', async () => {
         let writes = 0;
         const client = { updateMetadata: vi.fn(async (update: (m: any) => any) => { const before = { flavor: 'codex' }; const after = update(before); if (after !== before) writes += 1; }), getMetadata: () => ({}) } as any;

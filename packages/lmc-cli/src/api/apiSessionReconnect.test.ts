@@ -343,6 +343,11 @@ describe('ApiSessionClient reconnect history safety', () => {
             await (client as any).fetchMessages();
             expect(mockAxiosGet).toHaveBeenCalledTimes(2);
             expect(mockAxiosGet.mock.calls[1]?.[1]?.params).toEqual({ before_seq: 51, limit: 100 });
+            // Found, announced, and held: no engine exists yet to take it.
+            expect(handler).not.toHaveBeenCalled();
+            client.releaseRecoveredPrompts();
+            expect(handler).toHaveBeenCalledTimes(1);
+            client.releaseRecoveredPrompts();
             expect(handler).toHaveBeenCalledTimes(1);
             expect(handler.mock.calls[0]?.[0]).toMatchObject({ localKey: 'orphan', content: { text: 'run the migration next' }, meta: { queueKey: 'orphan' } });
             expect(events.mock.calls.map(call => call[0])).toEqual([{ type: 'message', message: expect.stringContaining('已找回 1 条') }]);
@@ -379,6 +384,9 @@ describe('ApiSessionClient reconnect history safety', () => {
                 .mockResolvedValueOnce(tailProbe(9)).mockResolvedValueOnce({ data: { direction: 'backward', hasMore: false, messages: [stored(8, orphan, { localId: 'orphan' })] } });
             await expect((client as any).fetchMessages()).rejects.toThrow('history page timeout');
             expect((client as any).skipInitialMessages).toBe(true);
+            expect(handler).not.toHaveBeenCalled();
+            // The runner was ready before the retried read finished: what it finds goes straight through.
+            client.releaseRecoveredPrompts();
             expect(handler).not.toHaveBeenCalled();
             await (client as any).fetchMessages();
             expect(handler).toHaveBeenCalledTimes(1);

@@ -170,6 +170,12 @@ function readAndConsumeAdoptHandoffFile(): { briefing: string; source: 'engine' 
 }
 
 export async function consumePendingHandoff(client: ApiSessionClient): Promise<{ briefing: string; source: 'engine' | 'compiled'; from: string; fromFlavor?: 'claude' | 'codex' | 'agy' } | null> {
+    // Every runner calls this once, when it can take its first prompt. That
+    // is also the first moment prompts recovered from a previous runner may
+    // be delivered — after the history sweep that finds them, and ahead of
+    // any briefing posted below, so the older work keeps its place.
+    await client.waitForInitialMessageSkip?.();
+    client.releaseRecoveredPrompts?.();
     const adopted = readAndConsumeAdoptHandoffFile();
     let pending: Metadata['pendingHandoff'] | undefined;
     await client.updateMetadata((metadata) => {
@@ -182,7 +188,5 @@ export async function consumePendingHandoff(client: ApiSessionClient): Promise<{
             ? { briefing: pending.briefing, source: pending.source, from: pending.from, fromFlavor: pending.fromFlavor }
             : null
     );
-    if (!result) return null;
-    await client.waitForInitialMessageSkip?.();
     return result;
 }
