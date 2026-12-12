@@ -7,7 +7,7 @@ import { Text } from '@/components/StyledText';
 import { MessageCopyButton } from '@/components/MessageCopyButton';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import type { QueueMode, QueuedPrompt, SteerState } from '@/sync/turnQueue';
+import { orphanWithdrawableAt, type QueueMode, type QueuedPrompt, type SteerState } from '@/sync/turnQueue';
 import { lmcColors } from './lmcColors';
 
 /**
@@ -26,7 +26,10 @@ export interface QueueStripProps {
     steerState: SteerState;
     onSteer: (key: string) => void;
     onPromote: (key: string) => void;
-    onWithdraw: (key: string) => void;
+    /** `orphan`: the prompt is in no runner's queue; only a receipt can retire it. */
+    onWithdraw: (key: string, orphan?: boolean) => void;
+    /** The session's runner can retire a prompt that an earlier runner left behind. */
+    orphanWithdraw?: boolean;
     onHoldEdit?: (key: string) => Promise<boolean>;
     onSaveEdit?: (key: string, text: string) => Promise<boolean>;
     onCancelEdit?: (key: string) => Promise<void>;
@@ -120,13 +123,31 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
         }
     }, [props.onSaveEdit, draftText, busyKey]);
 
-    const handleWithdraw = React.useCallback((key: string) => {
+    const handleWithdraw = React.useCallback((key: string, orphan?: boolean) => {
         if (editingKeyRef.current === key) {
             setEditingKey(null);
             setDraftText('');
         }
-        props.onWithdraw(key);
+        props.onWithdraw(key, orphan);
     }, [props.onWithdraw]);
+
+    // A prompt still waiting for its runner after the grace period was left
+    // behind by a runner that is gone. Wake once, when the first one crosses
+    // that line, so its withdraw button stops being a dead control.
+    const [now, setNow] = React.useState(() => Date.now());
+    const nextOrphanAt = React.useMemo(() => {
+        let next: number | null = null;
+        for (const item of props.items) {
+            const at = orphanWithdrawableAt(item, props.orphanWithdraw === true);
+            if (at !== null && at > now && (next === null || at < next)) next = at;
+        }
+        return next;
+    }, [props.items, props.orphanWithdraw, now]);
+    React.useEffect(() => {
+        if (nextOrphanAt === null) return;
+        const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextOrphanAt - Date.now()) + 50);
+        return () => clearTimeout(timer);
+    }, [nextOrphanAt]);
 
     if (props.items.length === 0) return null;
     const toggleMode = () => props.onModeChange(props.mode === 'batch' ? 'sequential' : 'batch');
@@ -206,6 +227,8 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     );
                 }
 
+                const orphanAt = orphanWithdrawableAt(item, props.orphanWithdraw === true);
+                const orphan = orphanAt !== null && orphanAt <= now;
                 return (
                     <View key={item.key} style={styles.row}>
                         {item.awaitingAgent || isBusy
@@ -269,10 +292,10 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                         <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.queue.withdraw')}
-                            disabled={item.awaitingAgent}
-                            onPress={() => handleWithdraw(item.key)}
+                            disabled={item.awaitingAgent && !orphan}
+                            onPress={() => handleWithdraw(item.key, orphan)}
                             hitSlop={4}
-                            style={(p) => [styles.withdraw, { opacity: item.awaitingAgent ? 0.38 : p.pressed ? 0.6 : 1 }]}
+                            style={(p) => [styles.withdraw, { opacity: item.awaitingAgent && !orphan ? 0.38 : p.pressed ? 0.6 : 1 }]}
                         >
                             <Ionicons name="close" size={15} color={colors.tertiary} />
                         </Pressable>

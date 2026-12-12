@@ -2119,6 +2119,7 @@ export const zhHK: TranslationStructure = {
             steerUnresponsive: "引擎進程沒有回應。輸入已在終端機緩衝中，恢復後會自行提交；不會重發，也不會恢復進隊列。請查看會話內診斷，若有系統彈出視窗，到那台 Mac 的螢幕上處理。",
             promoteTooLate: "這條已經在處理了",
             withdrawTooLate: "已經交給 Agent 了，撤不回。",
+            withdrawNeedsRunner: '工作階段目前沒有在執行。恢復工作階段後，這則訊息會自動處理。',
             edit: '編輯',
             editingPaused: '編輯中 · 已暫停自動發送',
             saveRequeue: '儲存並重新排隊',

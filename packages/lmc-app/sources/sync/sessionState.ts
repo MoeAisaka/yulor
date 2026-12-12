@@ -1,5 +1,6 @@
 import { selectPendingCommunications } from './agentCommunications';
 import type { AgentState, Metadata } from './storageTypes';
+import { isMigrationInFlight } from './migrationInFlight';
 
 /** Native goal continuation and reconnects can outlive an ephemeral thinking event. */
 export function isSessionTurnRunning(session: { thinking: boolean; agentState?: AgentState | null }): boolean {
@@ -8,13 +9,15 @@ export function isSessionTurnRunning(session: { thinking: boolean; agentState?: 
 
 /** Plain sends must use the same busy state as the status ring. Explicit actions win. */
 export function resolveSessionSendIntent(
-    session: { thinking: boolean; agentState?: AgentState | null; metadata?: Metadata | null },
+    session: { id?: string; thinking: boolean; agentState?: AgentState | null; metadata?: Metadata | null },
     source: string,
     intent?: 'queue' | 'steer' | 'interrupt',
 ): 'queue' | 'steer' | 'interrupt' | undefined {
+    // While a session is moving between machines no runner is listening. A
+    // queued prompt is the one kind the next runner is sure to pick up.
     return intent ?? ((source === 'chat' || source === 'option')
         && session.metadata?.sessionCapabilities?.turnQueue
-        && isSessionTurnRunning(session) ? 'queue' : undefined);
+        && (isSessionTurnRunning(session) || isMigrationInFlight(session.id)) ? 'queue' : undefined);
 }
 
 export type SessionState =

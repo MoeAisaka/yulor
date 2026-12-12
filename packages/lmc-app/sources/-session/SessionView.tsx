@@ -71,7 +71,7 @@ import { ENGINE_NAMES } from '@/sync/engineModelCatalog';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort, sessionCancelCommunication, sessionGoalAction, sessionSetAgentModes, spawnSideChat, sessionKill, sessionArchive } from '@/sync/ops';
-import { isQueueEditUnsupportedError, queueSteerState, sessionDequeue, sessionEditQueued, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsQueueEdit, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
+import { isQueueEditUnsupportedError, queueSteerState, sessionDequeue, sessionEditQueued, sessionSupportsOrphanWithdraw, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsQueueEdit, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
 import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSideChatSessions } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { getSessionForkSource } from '@/utils/sessionFork';
@@ -1815,10 +1815,14 @@ export function SessionViewLoaded({
     const handleSend = React.useCallback(() => {
         sendComposer(resolveSessionSendIntent(session, 'chat'));
     }, [sendComposer, session]);
-    const handleQueueWithdraw = React.useCallback((key: string) => {
-        sessionDequeue(sessionId, key).then((removed) => {
+    const handleQueueWithdraw = React.useCallback((key: string, orphan?: boolean) => {
+        sessionDequeue(sessionId, key, orphan ? { orphan: true } : undefined).then((removed) => {
             if (!removed) Modal.alert(t('lmc.queue.withdrawTooLate'));
-        }).catch((error) => { console.error('dequeue failed:', error); });
+        }).catch((error) => {
+            console.error('dequeue failed:', error);
+            // Nothing is running to answer. The next runner settles the prompt itself.
+            if (orphan) Modal.alert(t('lmc.queue.withdrawNeedsRunner'));
+        });
     }, [sessionId]);
     const handleQueuePromote = React.useCallback((key: string) => {
         sessionPromoteQueued(sessionId, key).then((result) => {
@@ -1888,6 +1892,7 @@ export function SessionViewLoaded({
                 onSteer: handleQueueSteer,
                 onPromote: handleQueuePromote,
                 onWithdraw: handleQueueWithdraw,
+                orphanWithdraw: sessionSupportsOrphanWithdraw(session.metadata),
                 onHoldEdit: handleQueueHoldEdit,
                 onSaveEdit: handleQueueSaveEdit,
                 onCancelEdit: handleQueueCancelEdit,

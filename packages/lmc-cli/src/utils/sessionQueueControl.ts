@@ -2,7 +2,7 @@ import { logger } from '@/ui/logger';
 import type { AgentState, Metadata } from '@/api/types';
 import { parseEnvelope } from '@/modules/orchestration/envelope';
 import type { MessageQueue2, QueueItem, QueueSnapshotItem, TakenItem } from './MessageQueue2';
-import { isQueueMode, readQueueKey, readQueueMode } from './queueControlRequest';
+import { isQueueMode, readOrphanFlag, readQueueKey, readQueueMode } from './queueControlRequest';
 
 /**
  * The slice of ApiSessionClient the queue needs: publishing what is waiting,
@@ -18,6 +18,20 @@ export type QueueSessionClient = {
     };
 };
 
+/** Keys this process handed to its engine, so a late withdrawal cannot hide a prompt that ran. */
+const RELEASED_KEYS_KEPT = 512;
+const releasedKeys = new WeakMap<object, Set<string>>();
+
+function rememberReleased(queue: object, keys: string[]): void {
+    let seen = releasedKeys.get(queue);
+    if (!seen) releasedKeys.set(queue, seen = new Set());
+    for (const key of keys) {
+        seen.delete(key);
+        seen.add(key);
+    }
+    while (seen.size > RELEASED_KEYS_KEPT) seen.delete(seen.values().next().value!);
+}
+
 /**
  * Mirror the queue into agentState so the app can show the strip. Called
  * once per engine process, right after the queue is created: it also adopts
@@ -32,7 +46,7 @@ export function attachQueuePublisher<T>(queue: MessageQueue2<T>, client: QueueSe
     };
     queue.setOnChange(publish);
     queue.setLifecycleHandlers(
-        keys => client.sendSessionEvent({ type: 'queue-released', keys }),
+        keys => { client.sendSessionEvent({ type: 'queue-released', keys }); rememberReleased(queue, keys); },
         keys => keys.forEach(key => client.sendSessionEvent({ type: 'queue-withdrawn', key })),
     );
     publish(queue.snapshot());
@@ -83,7 +97,15 @@ export function registerQueueControlHandlers<T>(
     client.rpcHandlerManager.registerHandler('dequeue', async (request: unknown) => {
         const key = readQueueKey(request);
         if (!key) throw new Error('dequeue needs { key }');
-        if (!queue.snapshot().some(item => item.key === key)) return { removed: false };
+        if (!queue.snapshot().some(item => item.key === key)) {
+            // A prompt a previous runner left behind is in no queue, so there
+            // is nothing to remove and, until now, no way to take it back: it
+            // sat in the strip for good. The receipt alone retires it. Never
+            // for a key this process ran — that prompt is in the transcript.
+            if (!readOrphanFlag(request) || releasedKeys.get(queue)?.has(key)) return { removed: false };
+            client.sendSessionEvent({ type: 'queue-withdrawn', key });
+            return { removed: true, orphan: true };
+        }
         // Enqueue the durable receipt before publishing removal. No await here:
         // the consumer cannot take this key between the check and the removal.
         client.sendSessionEvent({ type: 'queue-withdrawn', key });

@@ -40,6 +40,14 @@ export function readQueueKey(request: unknown): string | null {
     return typeof key === 'string' && key.length > 0 ? key : null;
 }
 
+/**
+ * `dequeue { key, orphan: true }`: the app is asking about a prompt it has seen
+ * no receipt for and that no queue lists, left behind by a runner that is gone.
+ */
+export function readOrphanFlag(request: unknown): boolean {
+    return Boolean(request && typeof request === 'object' && (request as Record<string, unknown>).orphan === true);
+}
+
 export function isQueueMode(value: unknown): value is QueueMode {
     return value === 'batch' || value === 'sequential';
 }

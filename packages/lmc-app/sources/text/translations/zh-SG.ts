@@ -2119,6 +2119,7 @@ export const zhSG: TranslationStructure = {
             steerUnresponsive: "引擎进程没有响应。输入已在终端机缓冲中，恢复后会自行提交；不会重发，也不会恢复进队列。请查看会话内诊断，若有系统弹窗，到那台 Mac 的屏幕上处理。",
             promoteTooLate: "这条已经在处理了",
             withdrawTooLate: "已经交给 Agent 了，撤不回。",
+            withdrawNeedsRunner: '会话当前没有在运行。恢复会话后，这条消息会自动处理。',
             edit: '编辑',
             editingPaused: '编辑中 · 已暂停自动发送',
             saveRequeue: '保存并重新排队',

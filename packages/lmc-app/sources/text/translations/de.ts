@@ -2119,6 +2119,7 @@ export const de: TranslationStructure = {
             steerUnresponsive: "Der Engine-Prozess reagiert nicht. Die Eingabe ist im Terminal gepuffert und wird nach der Wiederherstellung gesendet. Sie wird nicht erneut gesendet oder in die Warteschlange zurückgelegt; prüfen Sie die Sitzungsdiagnose auf Systemdialoge auf diesem Mac.",
             promoteTooLate: "Diese Nachricht wird bereits bearbeitet",
             withdrawTooLate: "Bereits an den Agent übergeben; kann nicht mehr zurückgezogen werden.",
+            withdrawNeedsRunner: 'Diese Sitzung läuft gerade nicht. Nach dem Fortsetzen wird diese Nachricht automatisch verarbeitet.',
             edit: 'Bearbeiten',
             editingPaused: 'Bearbeitung · Auto-Senden pausiert',
             saveRequeue: 'Speichern & einreihen',

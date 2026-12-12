@@ -1,11 +1,14 @@
 import { apiSocket } from './apiSocket';
 import { compileHandoff, formatHandoffBriefing } from './engineHandoff';
 import { isSwitchableEngine, mapPermissionMode, type SwitchableEngine } from './engineSwitch';
+import { clearMigrationInFlight, markMigrationInFlight } from './migrationInFlight';
 import { isRigMetadata } from './rig';
 import { storage } from './storage';
 import type { Machine, Session } from './storageTypes';
 import { sync } from './sync';
+import { MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION } from './turnQueue';
 import { isMachineOnline } from '@/utils/machineUtils';
+import { isVersionSupported } from '@/utils/versionUtils';
 
 function resolveMachineLabel(machine: Machine | null | undefined, fallback: string): string {
     return machine?.metadata?.displayName?.trim() || machine?.metadata?.host?.trim() || fallback;
@@ -150,122 +153,154 @@ export async function migrateSessionToMachine(params: {
     const fromLabel = `${sourceHost} · ${ENGINE_LABELS[sourceFlavor]}`;
     const compiledBriefing = formatHandoffBriefing(compileHandoff(messages), fromLabel, 'compiled');
 
-    // Step 1: Best-effort read-only probe of source Git state (never blocks offline migration).
-    params.onStage?.('probing');
-    let probe: MigrationSourceProbeResult | null = null;
-    if (sourceOnline && sourceMachineId && sourcePath) {
-        probe = await withTimeout(
-            apiSocket.machineRPC<MigrationSourceProbeResult, { path: string }>(
-                sourceMachineId,
-                'probe-migration-source',
-                { path: sourcePath },
-            ),
-            3_500,
-        );
-    }
+    // From the release below until the target reads live messages, no runner
+    // is listening. Sends made meanwhile are marked as queued so the target
+    // finds them by their missing receipt — which only a runner that looks
+    // for them can do.
+    const targetRecoversQueue = isVersionSupported(
+        targetMachine.metadata?.happyCliVersion, MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION);
+    if (targetRecoversQueue) markMigrationInFlight(params.sessionId);
+    let adopted = false;
+    try {
+        // Step 1: Best-effort read-only probe of source Git state (never blocks offline migration).
+        params.onStage?.('probing');
+        let probe: MigrationSourceProbeResult | null = null;
+        if (sourceOnline && sourceMachineId && sourcePath) {
+            probe = await withTimeout(
+                apiSocket.machineRPC<MigrationSourceProbeResult, { path: string }>(
+                    sourceMachineId,
+                    'probe-migration-source',
+                    { path: sourcePath },
+                ),
+                3_500,
+            );
+        }
 
-    // Step 2: If source machine is online and session is active, release it cleanly without archiving.
-    if (sourceOnline && sourceMachineId && session.active) {
-        params.onStage?.('releasing');
-        await withTimeout(
-            apiSocket.machineRPC<{ ok?: boolean }, { sessionId: string }>(
-                sourceMachineId,
-                'release-session',
-                { sessionId: params.sessionId },
-            ),
-            5_000,
-        );
-    }
+        // Step 2: If source machine is online and session is active, release it cleanly without archiving.
+        if (sourceOnline && sourceMachineId && session.active) {
+            params.onStage?.('releasing');
+            await withTimeout(
+                apiSocket.machineRPC<{ ok?: boolean }, { sessionId: string }>(
+                    sourceMachineId,
+                    'release-session',
+                    { sessionId: params.sessionId },
+                ),
+                5_000,
+            );
+        }
 
-    // Step 2.5: For same-engine online migrations, export encrypted native session context
-    // (.db / .jsonl) so the target machine resumes with 100% lossless context.
-    const keepSameEngine = targetFlavor === sourceFlavor;
-    const nativeSessionId = keepSameEngine
-        ? (sourceFlavor === 'agy'
-            ? session.metadata?.agyConversationId
-            : sourceFlavor === 'codex'
-                ? session.metadata?.codexThreadId
-                : session.metadata?.claudeSessionId)
-        : undefined;
-    let nativeBundle: Record<string, unknown> | undefined;
-    if (sourceOnline && sourceMachineId && keepSameEngine && nativeSessionId) {
-        params.onStage?.('transferring');
-        const exported = await withTimeout(
-            apiSocket.machineRPC<{ ok?: boolean; descriptor?: Record<string, unknown>; reason?: string }, Record<string, unknown>>(
-                sourceMachineId,
-                'export-migration-session',
-                {
-                    flavor: sourceFlavor,
-                    nativeSessionId,
-                    sourcePath,
-                },
-            ),
-            90_000,
+        // Step 2.5: For same-engine online migrations, export encrypted native session context
+        // (.db / .jsonl) so the target machine resumes with 100% lossless context.
+        const keepSameEngine = targetFlavor === sourceFlavor;
+        const nativeSessionId = keepSameEngine
+            ? (sourceFlavor === 'agy'
+                ? session.metadata?.agyConversationId
+                : sourceFlavor === 'codex'
+                    ? session.metadata?.codexThreadId
+                    : session.metadata?.claudeSessionId)
+            : undefined;
+        let nativeBundle: Record<string, unknown> | undefined;
+        if (sourceOnline && sourceMachineId && keepSameEngine && nativeSessionId) {
+            params.onStage?.('transferring');
+            const exported = await withTimeout(
+                apiSocket.machineRPC<{ ok?: boolean; descriptor?: Record<string, unknown>; reason?: string }, Record<string, unknown>>(
+                    sourceMachineId,
+                    'export-migration-session',
+                    {
+                        flavor: sourceFlavor,
+                        nativeSessionId,
+                        sourcePath,
+                    },
+                ),
+                90_000,
+            );
+            if (exported?.ok === true && exported.descriptor) {
+                nativeBundle = exported.descriptor;
+            }
+        }
+
+        // Step 3: Adopt session in-place on target machine (auto-resolves & syncs workspace).
+        params.onStage?.('adopting');
+        const mappedPermission = mapPermissionMode(
+            sourceFlavor,
+            targetFlavor,
+            session.permissionMode ?? session.metadata?.permissionMode,
         );
-        if (exported?.ok === true && exported.descriptor) {
-            nativeBundle = exported.descriptor;
+        const originEntry = session.metadata?.machineOrigins?.[params.targetMachineId];
+        const migratedFromMatch = session.metadata?.migratedFrom?.machineId === params.targetMachineId
+            ? session.metadata.migratedFrom.path
+            : undefined;
+        const preferredOriginPath = [originEntry?.path, migratedFromMatch].find(
+            (p) => typeof p === 'string' && p.trim().length > 0 && !/[\\/]migrated-workspaces[\\/]/i.test(p),
+        );
+        const reply = await apiSocket.machineRPC<
+            { ok?: boolean; error?: string; resolvedPath?: string; syncStrategy?: string; syncNote?: string; nativeResumed?: boolean },
+            Record<string, unknown>
+        >(
+            params.targetMachineId,
+            'adopt-session',
+            {
+                sessionId: params.sessionId,
+                encryptionKey: reconnectKey.encryptionKey,
+                encryptionVariant: reconnectKey.encryptionVariant,
+                seq: session.seq ?? 0,
+                metadataVersion: session.metadataVersion ?? -1,
+                agentStateVersion: session.agentStateVersion ?? -1,
+                flavor: targetFlavor,
+                fromFlavor: sourceFlavor,
+                fromLabel,
+                ...(keepSameEngine && session.metadata?.modelMode ? { model: session.metadata.modelMode } : {}),
+                ...(keepSameEngine && session.metadata?.effortLevel ? { effort: session.metadata.effortLevel } : {}),
+                ...(mappedPermission ? { permissionMode: mappedPermission } : {}),
+                sourceMachineId,
+                sourceHost,
+                sourcePath,
+                ...(preferredOriginPath ? { preferredOriginPath } : {}),
+                ...(nativeBundle ? { nativeBundle } : {}),
+                ...(probe?.gitRemote ? { sourceGitRemote: probe.gitRemote } : {}),
+                ...(probe?.gitBranch ? { sourceGitBranch: probe.gitBranch } : {}),
+                ...(probe?.headSha ? { sourceHeadSha: probe.headSha } : {}),
+                ...(probe?.dirtyFiles?.length ? { sourceDirtyFiles: probe.dirtyFiles } : {}),
+                handoffBriefing: compiledBriefing,
+            },
+        );
+
+        if (!reply || reply.ok !== true) {
+            throw new Error(reply?.error || '目标设备接管会话失败');
+        }
+
+        void sync.refreshSessions();
+        adopted = true;
+        return {
+            ok: true,
+            sessionId: params.sessionId,
+            targetMachineId: params.targetMachineId,
+            targetMachineName: targetName,
+            resolvedPath: reply.resolvedPath ?? '',
+            syncStrategy: reply.syncStrategy,
+            syncNote: reply.syncNote,
+            nativeResumed: reply.nativeResumed === true,
+        };
+    } finally {
+        if (targetRecoversQueue) {
+            if (adopted) void settleMigrationInFlight(params.sessionId, params.targetMachineId);
+            else clearMigrationInFlight(params.sessionId);
         }
     }
+}
 
-    // Step 3: Adopt session in-place on target machine (auto-resolves & syncs workspace).
-    params.onStage?.('adopting');
-    const mappedPermission = mapPermissionMode(
-        sourceFlavor,
-        targetFlavor,
-        session.permissionMode ?? session.metadata?.permissionMode,
-    );
-    const originEntry = session.metadata?.machineOrigins?.[params.targetMachineId];
-    const migratedFromMatch = session.metadata?.migratedFrom?.machineId === params.targetMachineId
-        ? session.metadata.migratedFrom.path
-        : undefined;
-    const preferredOriginPath = [originEntry?.path, migratedFromMatch].find(
-        (p) => typeof p === 'string' && p.trim().length > 0 && !/[\\/]migrated-workspaces[\\/]/i.test(p),
-    );
-    const reply = await apiSocket.machineRPC<
-        { ok?: boolean; error?: string; resolvedPath?: string; syncStrategy?: string; syncNote?: string; nativeResumed?: boolean },
-        Record<string, unknown>
-    >(
-        params.targetMachineId,
-        'adopt-session',
-        {
-            sessionId: params.sessionId,
-            encryptionKey: reconnectKey.encryptionKey,
-            encryptionVariant: reconnectKey.encryptionVariant,
-            seq: session.seq ?? 0,
-            metadataVersion: session.metadataVersion ?? -1,
-            agentStateVersion: session.agentStateVersion ?? -1,
-            flavor: targetFlavor,
-            fromFlavor: sourceFlavor,
-            fromLabel,
-            ...(keepSameEngine && session.metadata?.modelMode ? { model: session.metadata.modelMode } : {}),
-            ...(keepSameEngine && session.metadata?.effortLevel ? { effort: session.metadata.effortLevel } : {}),
-            ...(mappedPermission ? { permissionMode: mappedPermission } : {}),
-            sourceMachineId,
-            sourceHost,
-            sourcePath,
-            ...(preferredOriginPath ? { preferredOriginPath } : {}),
-            ...(nativeBundle ? { nativeBundle } : {}),
-            ...(probe?.gitRemote ? { sourceGitRemote: probe.gitRemote } : {}),
-            ...(probe?.gitBranch ? { sourceGitBranch: probe.gitBranch } : {}),
-            ...(probe?.headSha ? { sourceHeadSha: probe.headSha } : {}),
-            ...(probe?.dirtyFiles?.length ? { sourceDirtyFiles: probe.dirtyFiles } : {}),
-            handoffBriefing: compiledBriefing,
-        },
-    );
-
-    if (!reply || reply.ok !== true) {
-        throw new Error(reply?.error || '目标设备接管会话失败');
+/**
+ * The target process has been started, not yet heard from. Keep marking sends
+ * until it shows as running there, then a moment more for its first read of
+ * the history, so nothing can land unmarked in between.
+ */
+async function settleMigrationInFlight(sessionId: string, targetMachineId: string): Promise<void> {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+        const session = storage.getState().sessions[sessionId];
+        if (session?.active && session.metadata?.machineId === targetMachineId) break;
+        await new Promise((resolve) => setTimeout(resolve, 500));
     }
-
-    void sync.refreshSessions();
-    return {
-        ok: true,
-        sessionId: params.sessionId,
-        targetMachineId: params.targetMachineId,
-        targetMachineName: targetName,
-        resolvedPath: reply.resolvedPath ?? '',
-        syncStrategy: reply.syncStrategy,
-        syncNote: reply.syncNote,
-        nativeResumed: reply.nativeResumed === true,
-    };
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    clearMigrationInFlight(sessionId);
 }

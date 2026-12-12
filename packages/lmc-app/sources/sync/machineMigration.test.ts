@@ -15,6 +15,7 @@ vi.mock('./sync', () => ({
 }));
 
 import { canMigrateSession, getMigrationTargetMachines, migrateSessionToMachine } from './machineMigration';
+import { clearMigrationInFlight, isMigrationInFlight } from './migrationInFlight';
 
 const makeMachine = (id: string, name: string, active: boolean, sessionMigration = true): any => ({
     id,
@@ -120,5 +121,58 @@ describe('machineMigration guards and target discovery', () => {
         expect(mockMachineRPC.mock.calls[0][1]).toBe('adopt-session');
         expect(mockMachineRPC.mock.calls[0][2].flavor).toBe('agy');
         expect(res.targetMachineName).toBe('Workstation');
+    });
+});
+
+describe('sends made while a session is between machines', () => {
+    const arrange = (targetVersion?: string) => {
+        mockMachineRPC.mockReset();
+        mockGetSessionReconnectKey.mockReset().mockReturnValue({ encryptionKey: 'a2V5', encryptionVariant: 'dataKey' });
+        mockState.sessions = { 'sess-1': makeSession() };
+        const target = makeMachine('m-book', 'MacBook', true, true);
+        if (targetVersion) target.metadata.happyCliVersion = targetVersion;
+        mockState.machines = { 'm-mini': makeMachine('m-mini', 'MacMini', true, true), 'm-book': target };
+        mockState.sessionMessages = { 'sess-1': { messages: [] } };
+        clearMigrationInFlight('sess-1');
+    };
+
+    it('are marked as queued from release until the target is live, then no longer', async () => {
+        vi.useFakeTimers();
+        try {
+            arrange('1.2.254');
+            const seen: Record<string, boolean> = {};
+            mockMachineRPC.mockImplementation(async (_machineId: string, method: string) => {
+                seen[method] = isMigrationInFlight('sess-1');
+                return method === 'adopt-session' ? { ok: true, resolvedPath: '/Users/me/App' } : { ok: true };
+            });
+            await migrateSessionToMachine({ sessionId: 'sess-1', targetMachineId: 'm-book' });
+            expect(seen['release-session']).toBe(true);
+            expect(seen['adopt-session']).toBe(true);
+            // Adopted, not yet heard from: still marked.
+            expect(isMigrationInFlight('sess-1')).toBe(true);
+            mockState.sessions['sess-1'] = makeSession({ active: true, metadata: { machineId: 'm-book' } });
+            await vi.advanceTimersByTimeAsync(500 + 4_000 + 10);
+            expect(isMigrationInFlight('sess-1')).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('are left alone when the handover fails or the target cannot recover them', async () => {
+        arrange('1.2.254');
+        mockMachineRPC.mockImplementation(async (_machineId: string, method: string) => (
+            method === 'adopt-session' ? { ok: false, error: 'no room' } : { ok: true }
+        ));
+        await expect(migrateSessionToMachine({ sessionId: 'sess-1', targetMachineId: 'm-book' })).rejects.toThrow('no room');
+        expect(isMigrationInFlight('sess-1')).toBe(false);
+
+        arrange('1.2.253');
+        const seen: boolean[] = [];
+        mockMachineRPC.mockImplementation(async (_machineId: string, method: string) => {
+            seen.push(isMigrationInFlight('sess-1'));
+            return method === 'adopt-session' ? { ok: true, resolvedPath: '/Users/me/App' } : { ok: true };
+        });
+        await migrateSessionToMachine({ sessionId: 'sess-1', targetMachineId: 'm-book' });
+        expect(seen.every(marked => marked === false)).toBe(true);
     });
 });

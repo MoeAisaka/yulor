@@ -76,6 +76,25 @@ describe('applyQueueModeRequest', () => {
 });
 
 describe('registerQueueControlHandlers', () => {
+    it('retires a prompt a previous runner left behind, but never one this process ran', async () => {
+        const queue = new MessageQueue2<string>(m => m);
+        const f = fakeClient();
+        attachQueuePublisher(queue, f.client, 'batch');
+        registerQueueControlHandlers(f.client, queue, { isBusy: () => false, interrupt: async () => {} });
+        // Without the explicit flag an unknown key keeps the old answer.
+        expect(await f.handlers.get('dequeue')!({ key: 'left-behind' })).toEqual({ removed: false });
+        expect(f.client.sendSessionEvent).not.toHaveBeenCalled();
+        expect(await f.handlers.get('dequeue')!({ key: 'left-behind', orphan: true })).toEqual({ removed: true, orphan: true });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledExactlyOnceWith({ type: 'queue-withdrawn', key: 'left-behind' });
+        queue.push('ran here', 'm', undefined, { key: 'ran' });
+        await queue.waitForMessagesAndGetAsString();
+        expect(await f.handlers.get('dequeue')!({ key: 'ran', orphan: true })).toEqual({ removed: false });
+        expect(f.client.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'queue-withdrawn', key: 'ran' });
+        // A prompt still waiting in this queue is withdrawn the ordinary way.
+        queue.push('waiting', 'm', undefined, { key: 'waiting' });
+        expect(await f.handlers.get('dequeue')!({ key: 'waiting', orphan: true })).toEqual({ removed: true });
+    });
+
     it('dequeue reports whether anything was withdrawn', async () => {
         const queue = new MessageQueue2<string>(m => m);
         const f = fakeClient();

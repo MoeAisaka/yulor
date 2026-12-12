@@ -2119,6 +2119,7 @@ export const fr: TranslationStructure = {
             steerUnresponsive: "Le processus moteur ne répond pas. La saisie est en mémoire tampon dans le terminal et sera envoyée dès la reprise. Elle ne sera ni renvoyée ni replacée en file ; vérifiez le diagnostic de session pour d’éventuelles boîtes système sur ce Mac.",
             promoteTooLate: "Ce message est déjà en cours de traitement",
             withdrawTooLate: "Déjà transmis à l’agent ; retrait impossible.",
+            withdrawNeedsRunner: "Cette session n’est pas en cours d’exécution. Reprenez-la et ce message sera traité automatiquement.",
             edit: 'Modifier',
             editingPaused: 'Édition · envoi auto en pause',
             saveRequeue: 'Enregistrer et remettre en file',

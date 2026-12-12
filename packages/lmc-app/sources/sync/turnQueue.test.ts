@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('./apiSocket', () => ({ apiSocket: { sessionRPC: vi.fn() } }));
 
 import { apiSocket } from './apiSocket';
-import { queueSteerState, sessionDequeue, sessionSetQueueMode, sessionSteerQueued, sessionSupportsQueueEdit, sessionSupportsTurnQueue, steerFailureKey } from './turnQueue';
+import { MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION, ORPHAN_WITHDRAW_GRACE_MS, orphanWithdrawableAt, queueSteerState, sessionDequeue, sessionSupportsOrphanWithdraw, sessionSetQueueMode, sessionSteerQueued, sessionSupportsQueueEdit, sessionSupportsTurnQueue, steerFailureKey } from './turnQueue';
 
 describe('queueSteerState', () => {
     it('preserves legacy Codex support while keeping older Claude runners disabled', () => {
@@ -73,5 +73,27 @@ describe('queue RPCs', () => {
         expect(apiSocket.sessionRPC).toHaveBeenCalledWith('s', 'configure-session', { queueMode: 'sequential' });
         (apiSocket.sessionRPC as any).mockResolvedValueOnce({ status: 'queued' });
         await expect(sessionSetQueueMode('s', 'batch')).rejects.toThrow();
+    });
+});
+
+describe('withdrawing a prompt a previous runner left behind', () => {
+    it('asks the runner by name only for an orphan', async () => {
+        vi.mocked(apiSocket.sessionRPC).mockReset().mockResolvedValue({ removed: true } as any);
+        expect(await sessionDequeue('s', 'k')).toBe(true);
+        expect(apiSocket.sessionRPC).toHaveBeenLastCalledWith('s', 'dequeue', { key: 'k' });
+        expect(await sessionDequeue('s', 'k', { orphan: true })).toBe(true);
+        expect(apiSocket.sessionRPC).toHaveBeenLastCalledWith('s', 'dequeue', { key: 'k', orphan: true });
+    });
+    it('needs a runner that answers for unknown keys', () => {
+        expect(sessionSupportsOrphanWithdraw({ version: MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION } as any)).toBe(true);
+        expect(sessionSupportsOrphanWithdraw({ version: '1.2.253' } as any)).toBe(false);
+        expect(sessionSupportsOrphanWithdraw({} as any)).toBe(false);
+        expect(sessionSupportsOrphanWithdraw(null)).toBe(false);
+    });
+    it('opens the withdraw control only after the grace period, and only for a waiting prompt', () => {
+        const waiting = { key: 'k', preview: 'p', createdAt: 1_000, awaitingAgent: true };
+        expect(orphanWithdrawableAt(waiting, true)).toBe(1_000 + ORPHAN_WITHDRAW_GRACE_MS);
+        expect(orphanWithdrawableAt(waiting, false)).toBeNull();
+        expect(orphanWithdrawableAt({ ...waiting, awaitingAgent: false }, true)).toBeNull();
     });
 });

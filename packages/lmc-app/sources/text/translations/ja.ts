@@ -2119,6 +2119,7 @@ export const ja: TranslationStructure = {
             steerUnresponsive: "エンジンプロセスが応答していません。入力はターミナルのバッファに保持され、復帰後に自動送信されます。再送やキューへの戻しは行われません。セッション診断を確認し、システムダイアログが出ていれば対象の Mac 画面で対応してください。",
             promoteTooLate: "このメッセージはすでに処理中です",
             withdrawTooLate: "すでにエージェントへ渡されたため取り消せません。",
+            withdrawNeedsRunner: 'このセッションは現在実行されていません。再開すると、このメッセージは自動的に処理されます。',
             edit: '編集',
             editingPaused: '編集中・自動送信を一時停止中',
             saveRequeue: '保存して再キュー',

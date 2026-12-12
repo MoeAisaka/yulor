@@ -54,10 +54,32 @@ export function steerFailureKey(reason: string | undefined): 'lmc.queue.steerUna
     return 'lmc.queue.steerNotNow';
 }
 
-/** Withdraw a waiting prompt. False when the engine already took it. */
-export async function sessionDequeue(sessionId: string, key: string): Promise<boolean> {
-    const result = await apiSocket.sessionRPC<{ removed: boolean }, { key: string }>(sessionId, 'dequeue', { key });
+/**
+ * Withdraw a waiting prompt. False when the engine already took it.
+ *
+ * `orphan` is for a prompt no runner lists: one left behind by a runner that
+ * is gone. There is no queue to remove it from, so the current runner retires
+ * it with a receipt alone.
+ */
+export async function sessionDequeue(sessionId: string, key: string, options?: { orphan?: boolean }): Promise<boolean> {
+    const result = await apiSocket.sessionRPC<{ removed: boolean }, { key: string; orphan?: boolean }>(
+        sessionId, 'dequeue', options?.orphan ? { key, orphan: true } : { key });
     return result.removed === true;
+}
+
+export const MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION = '1.2.254';
+/** A prompt normally waits a moment for its runner. Past this, a person may take it back. */
+export const ORPHAN_WITHDRAW_GRACE_MS = 20_000;
+
+/** Older runners answer an unknown key with `removed: false`, which reads as "already running". */
+export function sessionSupportsOrphanWithdraw(metadata?: Metadata | null): boolean {
+    const ver = typeof metadata?.version === 'string' ? metadata.version.trim() : '';
+    return isVersionSupported(ver, MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION);
+}
+
+/** When this waiting prompt may be withdrawn by receipt, or null if never. */
+export function orphanWithdrawableAt(item: QueuedPrompt, supported: boolean): number | null {
+    return item.awaitingAgent && supported ? item.createdAt + ORPHAN_WITHDRAW_GRACE_MS : null;
 }
 
 /**

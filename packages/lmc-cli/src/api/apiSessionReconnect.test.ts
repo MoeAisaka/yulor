@@ -308,4 +308,96 @@ describe('ApiSessionClient reconnect history safety', () => {
         await client.close();
         mockAxiosGet.mockReset();
     });
+
+    describe('prompts a previous runner was still holding', () => {
+        const NOW = 1_800_000_000_000;
+        const stored = (seq: number, body: unknown, opts: { localId?: string; ageMs?: number } = {}) => ({
+            id: 'm-' + seq, seq, localId: opts.localId ?? null, createdAt: NOW - (opts.ageMs ?? 60_000), updatedAt: NOW,
+            content: { t: 'encrypted', c: encryptContent(session, body) },
+        });
+        const tailProbe = (seq: number) => ({ data: { direction: 'backward', hasMore: true, messages: [stored(seq, { role: 'agent', content: { type: 'acp', data: {} } })] } });
+        const event = (data: unknown) => ({ role: 'agent', content: { id: 'e', type: 'event', data } });
+        const takeover = () => {
+            (session.metadata as any).sessionCapabilities = { turnQueue: true, turnQueueLifecycle: true };
+            const client = new ApiSessionClient('fake-token', session);
+            (client as any).recoverSharedCommands = false;
+            const handler = vi.fn();
+            client.onUserMessage(handler);
+            const events = vi.spyOn(client, 'sendSessionEvent').mockImplementation(() => undefined as any);
+            client.skipExistingMessages();
+            return { client, handler, events };
+        };
+
+        beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(NOW); });
+
+        it('hands back a queued prompt nobody released when a runner takes a session over', async () => {
+            const { client, handler, events } = takeover();
+            const orphan = { role: 'user', localKey: 'orphan', content: { type: 'text', text: 'run the migration next' }, meta: { sentFrom: 'web', intent: 'queue', queueKey: 'orphan' } };
+            mockAxiosGet.mockResolvedValueOnce(tailProbe(50)).mockResolvedValueOnce({ data: { direction: 'backward', hasMore: true, messages: [
+                stored(50, { role: 'agent', content: { type: 'acp', data: {} } }),
+                stored(49, orphan, { localId: 'orphan' }),
+                stored(48, event({ type: 'queue-released', keys: ['typed'] })),
+                stored(47, { role: 'user', localKey: 'typed', content: { type: 'text', text: 'start' }, meta: { sentFrom: 'web' } }, { localId: 'typed' }),
+                stored(46, { role: 'user', localKey: 'older', content: { type: 'text', text: 'drained long ago' }, meta: { sentFrom: 'web', queueKey: 'older' } }, { localId: 'older' }),
+            ] } });
+            await (client as any).fetchMessages();
+            expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+            expect(mockAxiosGet.mock.calls[1]?.[1]?.params).toEqual({ before_seq: 51, limit: 100 });
+            expect(handler).toHaveBeenCalledTimes(1);
+            expect(handler.mock.calls[0]?.[0]).toMatchObject({ localKey: 'orphan', content: { text: 'run the migration next' }, meta: { queueKey: 'orphan' } });
+            expect(events.mock.calls.map(call => call[0])).toEqual([{ type: 'message', message: expect.stringContaining('已找回 1 条') }]);
+            expect((client as any).lastReceivedSeq).toBe(50);
+            expect((client as any).skipInitialMessages).toBe(false);
+            // A second catch-up must not deliver it again.
+            mockAxiosGet.mockResolvedValue({ data: { messages: [], hasMore: false } });
+            await (client as any).fetchMessages();
+            expect(handler).toHaveBeenCalledTimes(1);
+            await client.close();
+        });
+
+        it('retires a stale takeover briefing with a withdrawal receipt instead of running it', async () => {
+            const { client, handler, events } = takeover();
+            const briefing = { role: 'user', localKey: 'briefing', content: { type: 'text', text: '[handoff from work2 · Antigravity]\n\nGoal: …' }, meta: { displayText: '[handoff from work2 · Antigravity]', queueKey: 'briefing' } };
+            mockAxiosGet.mockResolvedValueOnce(tailProbe(72273)).mockResolvedValueOnce({ data: { direction: 'backward', hasMore: true, messages: [
+                stored(72273, { role: 'agent', content: { type: 'acp', data: {} } }, { ageMs: 9 * 3_600_000 }),
+                stored(72272, briefing, { localId: 'briefing', ageMs: 10 * 3_600_000 }),
+                stored(72270, event({ type: 'ready' }), { ageMs: 10 * 3_600_000 }),
+                stored(72195, event({ type: 'queue-released', keys: ['typed'] }), { ageMs: 10 * 3_600_000 }),
+                stored(72194, { role: 'user', localKey: 'typed', content: { type: 'text', text: 'status?' }, meta: { sentFrom: 'web' } }, { localId: 'typed', ageMs: 10 * 3_600_000 }),
+            ] } });
+            await (client as any).fetchMessages();
+            expect(handler).not.toHaveBeenCalled();
+            expect(events.mock.calls.map(call => call[0])).toEqual([{ type: 'queue-withdrawn', key: 'briefing' }]);
+            expect((client as any).skipInitialMessages).toBe(false);
+            await client.close();
+        });
+
+        it('keeps the skip guard up and retries when the history read fails', async () => {
+            const { client, handler } = takeover();
+            const orphan = { role: 'user', localKey: 'orphan', content: { type: 'text', text: 'still waiting' }, meta: { sentFrom: 'web', queueKey: 'orphan' } };
+            mockAxiosGet.mockResolvedValueOnce(tailProbe(9)).mockRejectedValueOnce(new Error('history page timeout'))
+                .mockResolvedValueOnce(tailProbe(9)).mockResolvedValueOnce({ data: { direction: 'backward', hasMore: false, messages: [stored(8, orphan, { localId: 'orphan' })] } });
+            await expect((client as any).fetchMessages()).rejects.toThrow('history page timeout');
+            expect((client as any).skipInitialMessages).toBe(true);
+            expect(handler).not.toHaveBeenCalled();
+            await (client as any).fetchMessages();
+            expect(handler).toHaveBeenCalledTimes(1);
+            expect((client as any).skipInitialMessages).toBe(false);
+            await client.close();
+        });
+
+        it('stops retrying a broken history read rather than staying deaf', async () => {
+            const { client, handler } = takeover();
+            mockAxiosGet.mockImplementation(async (_url: string, config: any) => {
+                if (config?.params?.limit === 1) return tailProbe(9);
+                throw new Error('history page timeout');
+            });
+            await expect((client as any).fetchMessages()).rejects.toThrow('history page timeout');
+            await expect((client as any).fetchMessages()).rejects.toThrow('history page timeout');
+            await (client as any).fetchMessages();
+            expect(handler).not.toHaveBeenCalled();
+            expect((client as any).skipInitialMessages).toBe(false);
+            await client.close();
+        });
+    });
 });

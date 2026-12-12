@@ -2119,6 +2119,7 @@ export const es: TranslationStructure = {
             steerUnresponsive: "El proceso del motor no responde. La entrada queda almacenada en el terminal y se enviará al reanudarse. No se reenviará ni volverá a la cola; revisa el diagnóstico de la sesión por si hay avisos del sistema en ese Mac.",
             promoteTooLate: "Ya se está trabajando en ese mensaje",
             withdrawTooLate: "Ya se entregó al agente; no se puede retirar.",
+            withdrawNeedsRunner: 'Esta sesión no se está ejecutando ahora. Al reanudarla, este mensaje se resuelve automáticamente.',
             edit: 'Editar',
             editingPaused: 'Editando · envío automático en pausa',
             saveRequeue: 'Guardar y volver a encolar',

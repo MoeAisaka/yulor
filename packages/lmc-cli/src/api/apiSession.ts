@@ -1,4 +1,5 @@
 import { reconnectSocketIfIdle } from './reconnectSocket';
+import { OrphanedQueueScan, ORPHAN_RECOVERY_MAX_PAGES, type HistoryRow } from './orphanedQueueRecovery';
 import { writeAttachmentParts } from '@/modules/common/attachmentParts';
 import { FileAssetInbox, publishFileAsset, type FileAssetPort, type OwnerFileKey } from '@/modules/common/fileAssets';
 import { FilePublications } from '@/modules/common/filePublications';
@@ -310,6 +311,8 @@ export class ApiSessionClient extends EventEmitter {
     private runtimeWrite: Promise<void> | undefined;
     private ignoreArchiveSignal = false;
     private skipInitialMessages = false;
+    private orphanRecoveryDone = false;
+    private orphanRecoveryAttempts = 0;
     private readonly selfSentUserLocalIds = new Set<string>();
     private claudeSessionProtocolState: ClaudeSessionProtocolState = {
         currentTurnId: null,
@@ -862,6 +865,70 @@ export class ApiSessionClient extends EventEmitter {
         this.emit('message', message);
     }
 
+    /**
+     * A runner taking over an existing session skips what is already there.
+     * A prompt its predecessor was still holding has no release receipt, so
+     * it is found by that absence and routed again, once, in its old order.
+     * A stale takeover briefing is retired with a receipt instead of run.
+     * See orphanedQueueRecovery.ts for what counts and why.
+     */
+    private async recoverOrphanedQueuedPrompts(): Promise<void> {
+        // Receipts are the only evidence used here. A runner that does not
+        // write them proves nothing by their absence.
+        if (!this.metadata?.sessionCapabilities?.turnQueueLifecycle || getSharedRuntime()) {
+            this.orphanRecoveryDone = true;
+            return;
+        }
+        const tail = this.lastReceivedSeq;
+        if (tail <= 0) {
+            this.orphanRecoveryDone = true;
+            return;
+        }
+        this.orphanRecoveryAttempts += 1;
+        const scan = new OrphanedQueueScan(Date.now());
+        let before = tail + 1;
+        for (let page = 0; page < ORPHAN_RECOVERY_MAX_PAGES && !scan.done && before > 1; page++) {
+            const response = await axios.get<V3GetSessionMessagesResponse>(
+                `${configuration.serverUrl}/v3/sessions/${encodeURIComponent(this.sessionId)}/messages`,
+                { params: { before_seq: before, limit: 100 }, headers: this.authHeaders(), timeout: 60000 },
+            );
+            if (this.incomingPaused || this.closed) return;
+            const messages = Array.isArray(response.data.messages) ? response.data.messages : [];
+            const rows: HistoryRow[] = [];
+            let oldest = before;
+            for (const message of messages) {
+                if (typeof message.seq !== 'number' || message.seq > tail || message.seq >= before) continue;
+                if (message.seq < oldest) oldest = message.seq;
+                if (message.content?.t !== 'encrypted') continue;
+                try {
+                    rows.push({
+                        seq: message.seq,
+                        localId: message.localId,
+                        createdAt: typeof message.createdAt === 'number' ? message.createdAt : undefined,
+                        body: decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(message.content.c)),
+                    });
+                } catch {
+                    // An unreadable row is neither a prompt nor a receipt.
+                }
+            }
+            scan.add(rows);
+            if (oldest >= before || !response.data.hasMore) break;
+            before = oldest;
+        }
+        const plan = scan.plan();
+        this.orphanRecoveryDone = true;
+        for (const key of plan.withdraw) this.sendSessionEvent({ type: 'queue-withdrawn', key });
+        if (plan.overflow) {
+            logger.debug('[API] Too many unreleased prompts in history; none were re-queued', { sessionId: this.sessionId });
+            this.sendSessionEvent({ type: 'message', message: '发现过多未执行的历史排队消息，为避免重复执行，没有自动恢复；需要的话请重新发送。' });
+            return;
+        }
+        if (plan.prompts === 0) return;
+        logger.debug('[API] Re-queueing prompts no previous runner released', { sessionId: this.sessionId, prompts: plan.prompts });
+        for (const row of plan.deliver) this.routeIncomingMessage(row.body, row.localId);
+        this.sendSessionEvent({ type: 'message', message: `已找回 ${plan.prompts} 条上一个运行端没来得及执行的消息，按原顺序继续执行。` });
+    }
+
     private async fetchMessages() {
         // On reconnect, skip processing existing messages — just advance the cursor
         const skipRouting = this.skipInitialMessages;
@@ -936,6 +1003,22 @@ export class ApiSessionClient extends EventEmitter {
             if (!hasMore) {
                 break;
             }
+        }
+        // Before live routing starts, hand back the prompts a previous runner
+        // was still holding. The skip guard stays up meanwhile, so nothing
+        // newer can overtake them; a failed read is retried with the guard held.
+        if (skipRouting && !this.orphanRecoveryDone) {
+            try {
+                await this.recoverOrphanedQueuedPrompts();
+            } catch (error) {
+                if (this.orphanRecoveryAttempts < 3) throw error;
+                this.orphanRecoveryDone = true;
+                logger.debug('[API] Giving up on queued prompt recovery; continuing with live messages', {
+                    sessionId: this.sessionId,
+                    errorMessage: error instanceof Error ? error.message : String(error),
+                });
+            }
+            if (this.incomingPaused) return;
         }
         // Keep the skip guard across failed requests and retries. Clearing it
         // before the first request made the remaining history executable after
