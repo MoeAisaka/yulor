@@ -17,7 +17,7 @@ import {
     type MigrationStage,
 } from '@/sync/machineMigration';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
-import { t } from '@/text';
+import { isChineseLanguage, t } from '@/text';
 import { UtilityDialog } from './UtilityDialog';
 import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
@@ -114,9 +114,11 @@ export function MigrateMachineDialog({ sessionId, onClose }: { sessionId: string
         ? t('sessionInfo.migrateStageProbing')
         : stage === 'releasing'
             ? t('sessionInfo.migrateStageReleasing')
-            : stage === 'adopting'
-                ? t('sessionInfo.migrateStageAdopting')
-                : null;
+            : stage === 'transferring'
+                ? (isChineseLanguage() ? '正在无损加密传输原生会话上下文…' : 'Transferring encrypted native session context…')
+                : stage === 'adopting'
+                    ? t('sessionInfo.migrateStageAdopting')
+                    : null;
 
     const handleSelectMachine = async (targetMachineId: string) => {
         if (busyMachineId) return;

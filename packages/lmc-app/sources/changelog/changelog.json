@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.2 — 修复长历史会话跨机迁移时交接摘要被跳过并卡死在排队条（Agent 1.2.250）",
+  "latestTitle": "Yulor 2.3.3 — 同引擎跨机无损迁移原生会话上下文与返回原机自动还原初始目录（Agent 1.2.251）",
   "entries": [
+    {
+      "title": "Yulor 2.3.3 — 同引擎跨机无损迁移原生会话上下文与返回原机自动还原初始目录（Agent 1.2.251）",
+      "summary": "2026-12-12 · 升级跨设备会话迁移为「同引擎原生上下文无损续接」并新增各机初始工作目录记忆（Server + Web + Agent `1.2.251`）：同引擎在线迁移（Antigravity / Claude Code / Codex）时，自动流式压缩并通过随机 AES-256-GCM 密钥经服务端阅后即焚通道传输原生会话库（`.db` / `.jsonl`），目标机直接 `--resume` 无损续跑；来回迁回原机时自动还原最初的工作目录，不再嵌套生成 `migrated-workspaces` 空目录。",
+      "markdown": "- **同引擎原生会话库端到端加密流式无损迁移（`migrationBundleRoutes.ts` + `nativeSessionTransfer.ts` + `run.ts`，Agent `1.2.251`）**：\n  - 服务端新增临时中转流接口 `/v1/lmc/migration-bundles`（最高 256 MiB 密文流落盘、账号严格隔离、单次下载即焚 + 10 分钟自动过期、服务端全程零明文）；\n  - 源机释放会话后自动执行 `export-migration-session`（Antigravity 支持 SQLite 安全 `VACUUM INTO` 快照 + gzip，Claude Code / Codex 打包 `.jsonl`），全程流式 O(1) 内存占用；目标机 `adopt-session` 下载解密校验后直接以 `--resume <nativeId>` 无损续跑，跨引擎或源机离线时无缝回退至文本摘要交接。\n- **返回原机自动还原初始工作目录（`adoptWorkspace.ts` + `sessionRuntimeMetadata.ts` + `machineMigration.ts`）**：\n  - 在会话元数据中持久化 `machineOrigins` 记录每台宿主机的真实工作目录，来回迁移回原机时优先命中 Tier 0 直接恢复最初目录，并修复往返降级时目录后缀重复嵌套的问题。"
+    },
     {
       "title": "Yulor 2.3.2 — 修复长历史会话跨机迁移时交接摘要被跳过并卡死在排队条（Agent 1.2.250）",
       "summary": "2026-12-12 · 根治数万条消息的长历史会话手动迁移到其他设备时，因目标机逐页重扫全量历史超过 15 秒导致 `[handoff from ...]` 交接摘要被当成旧历史静默吞掉、前端排队条永久转圈且新机缺失上下文的问题（Server + Agent `1.2.250`）。",

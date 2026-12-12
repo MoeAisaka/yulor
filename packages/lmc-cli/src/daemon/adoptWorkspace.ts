@@ -25,6 +25,7 @@ export interface MigrationSourceProbe {
 }
 
 export type WorkspaceSyncStrategy =
+    | 'origin'
     | 'exact'
     | 'git-remote'
     | 'basename'
@@ -223,6 +224,8 @@ function collectCandidateDirectories(
 export interface ResolveAdoptedWorkspaceOptions {
     sessionId: string;
     sourcePath: string;
+    /** Previously recorded real workspace path on this target machine (restored when migrating back). */
+    preferredOriginPath?: string;
     sourceGitRemote?: string;
     sourceGitBranch?: string;
     knownSessionPaths?: readonly string[];
@@ -277,6 +280,12 @@ export async function resolveAdoptedWorkspace(
         };
     };
 
+    // Tier 0: Returning to a machine where this session previously had a real workspace directory.
+    const preferredOriginPath = opts.preferredOriginPath?.trim() || '';
+    if (preferredOriginPath && isDirectory(preferredOriginPath)) {
+        return inspectAndFetch(resolve(preferredOriginPath), 'origin', '已自动恢复原机初始工作目录');
+    }
+
     // Tier 1: Exact path exists on target machine.
     if (sourcePath && isDirectory(sourcePath)) {
         return inspectAndFetch(resolve(sourcePath), 'exact', '匹配到同路径目录');
@@ -327,9 +336,11 @@ export async function resolveAdoptedWorkspace(
         }
     }
 
-    // Tier 5: Guaranteed clean managed workspace directory.
+    // Tier 5: Guaranteed clean managed workspace directory (never double-append sessionId suffix on round-trip).
+    const sidSuffix = opts.sessionId.slice(-6);
+    const cleanedBase = sourceBase.endsWith(`-${sidSuffix}`) ? sourceBase.slice(0, -(sidSuffix.length + 1)) : sourceBase;
     const slug = safeWorkspaceSlug(
-        !GENERIC_DIR_NAMES.has(lowerBase) && sourceBase ? `${sourceBase}-${opts.sessionId.slice(-6)}` : opts.sessionId,
+        !GENERIC_DIR_NAMES.has(cleanedBase.toLowerCase()) && cleanedBase ? `${cleanedBase}-${sidSuffix}` : opts.sessionId,
     );
     const fallbackDir = join(managedRoot, slug);
     mkdirSync(fallbackDir, { recursive: true, mode: 0o700 });

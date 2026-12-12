@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.2 — Fix Hung Handoff Queue & Swallowed Context When Migrating Long-History Sessions (Agent 1.2.250)",
+  "latestTitle": "Yulor 2.3.3 — Lossless Same-Engine Native Session Migration & Automatic Origin Workspace Restoration (Agent 1.2.251)",
   "entries": [
+    {
+      "title": "Yulor 2.3.3 — Lossless Same-Engine Native Session Migration & Automatic Origin Workspace Restoration (Agent 1.2.251)",
+      "summary": "2026-12-12 · Upgraded cross-machine session migration to preserve 100% lossless native engine context for same-engine transfers (Antigravity / Claude Code / Codex) and automatically restore original host directories on round-trip migrations (Server + Web + Agent `1.2.251`).",
+      "markdown": "- **Lossless E2E-Encrypted Native Session Streaming (`migrationBundleRoutes.ts`, `nativeSessionTransfer.ts`, `run.ts`, Agent `1.2.251`)**:\n  - Added ephemeral `/v1/lmc/migration-bundles` staging routes (streaming up to 256 MiB ciphertext to temp disk with strict same-account isolation, one-time-read deletion, and 10-minute TTL — zero plaintext on server).\n  - Source daemon streams gzip + AES-256-GCM encrypted native session files (Antigravity SQLite with safe `VACUUM INTO` snapshot, Claude Code `.jsonl`, Codex rollout `.jsonl`) in O(1) memory; target daemon verifies SHA-256 & auth tag, remaps project paths, and launches directly with `--resume <nativeId>` (falling back seamlessly to compiled handoff when cross-engine or offline).\n- **Automatic Origin Workspace Restoration on Round-Trip Migration (`adoptWorkspace.ts`, `sessionRuntimeMetadata.ts`, `machineMigration.ts`)**:\n  - Persists `machineOrigins` per host in session metadata so migrating back to a previous machine automatically restores its original working directory (Tier 0) instead of creating nested `migrated-workspaces` folders."
+    },
     {
       "title": "Yulor 2.3.2 — Fix Hung Handoff Queue & Swallowed Context When Migrating Long-History Sessions (Agent 1.2.250)",
       "summary": "2026-12-12 · Fixed manual cross-machine migration on long-history sessions (tens of thousands of messages) where sequential full-history skip paging timed out after 15s, causing `[handoff from ...]` briefings to be swallowed as old history and leaving a permanently spinning prompt in the queue strip (Server + Agent `1.2.250`).",

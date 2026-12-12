@@ -260,6 +260,11 @@ export const MetadataSchema = z.object({
         path: z.string().optional(),
         at: z.number(),
     }).optional(),
+    machineOrigins: z.record(z.string(), z.object({
+        path: z.string(),
+        host: z.string().optional(),
+        at: z.number(),
+    })).optional(),
     /** Agent-to-agent mail; on unless this is explicitly false. */
     agentMail: z.boolean().optional(),
     tools: z.array(z.string()).optional(),

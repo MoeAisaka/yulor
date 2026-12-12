@@ -563,6 +563,8 @@ export type Metadata = {
   migrationEpoch?: number,
   /** Provenance of the most recent cross-machine adoption. */
   migratedFrom?: { machineId?: string, host?: string, path?: string, at: number },
+  /** Per-machine original workspace directory history so migrating back restores the original path. */
+  machineOrigins?: Record<string, { path: string, host?: string, at: number }>,
   /** Live bidirectional interactive HTML panel managed by present_interactive_panel. */
   interactivePanel?: {
     id: string,

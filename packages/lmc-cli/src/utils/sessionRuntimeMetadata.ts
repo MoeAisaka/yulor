@@ -20,7 +20,38 @@ export function refreshSessionRuntimeMetadata(metadata: Metadata, launch: Metada
         (launch.machineId && metadata.machineId && launch.machineId !== metadata.machineId)
         || process.env.HAPPY_MIGRATION_TARGET === '1',
     );
-    const resetNativeThread = switched || migrated;
+    const nativeResumed = migrated && !switched && process.env.HAPPY_MIGRATION_NATIVE_RESUMED === '1';
+    const resetNativeThread = switched || (migrated && !nativeResumed);
+
+    const isManagedMigratedPath = (p?: string): boolean =>
+        typeof p === 'string' && /[\\/]migrated-workspaces[\\/]/i.test(p);
+
+    const nextMachineOrigins = (() => {
+        if (!migrated) return undefined;
+        const existing = metadata.machineOrigins ? { ...metadata.machineOrigins } : {};
+        if (metadata.machineId && metadata.path) {
+            const prevForSource = existing[metadata.machineId];
+            // Never overwrite a real origin directory with a synthetic migrated-workspaces path.
+            if (!prevForSource || !isManagedMigratedPath(metadata.path)) {
+                existing[metadata.machineId] = {
+                    path: metadata.path,
+                    ...(metadata.host ? { host: metadata.host } : {}),
+                    at: Date.now(),
+                };
+            }
+        }
+        if (launch.machineId && launch.path && !isManagedMigratedPath(launch.path)) {
+            existing[launch.machineId] = {
+                path: launch.path,
+                ...(launch.host ? { host: launch.host } : {}),
+                at: Date.now(),
+            };
+        }
+        // Keep at most 8 most recent machines to keep session metadata compact.
+        const entries = Object.entries(existing).sort((a, b) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0)).slice(0, 8);
+        return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+    })();
+
     return {
         ...metadata,
         hostPid: launch.hostPid,
@@ -45,8 +76,9 @@ export function refreshSessionRuntimeMetadata(metadata: Metadata, launch: Metada
                 ...(metadata.path ? { path: metadata.path } : {}),
                 at: Date.now(),
             },
+            ...(nextMachineOrigins ? { machineOrigins: nextMachineOrigins } : {}),
         } : {}),
-        // Clear old local thread IDs whenever switching engines OR migrating to another machine.
+        // Clear old local thread IDs whenever switching engines OR migrating without native resume.
         ...(resetNativeThread ? {
             claudeSessionId: undefined,
             codexThreadId: undefined,

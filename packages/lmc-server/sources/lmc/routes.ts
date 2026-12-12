@@ -23,6 +23,7 @@ import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from 
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
 import { registerHostNetworkRoutes } from './hostNetworkRoutes';
 import { registerTrafficEgressRoutes } from './access/trafficEgressRoutes';
+import { registerMigrationBundleRoutes } from './access/migrationBundleRoutes';
 import { registerBotTriggerRoutes } from './botTriggerRoutes';
 import {
     pickTargetMachineFromMatches,
@@ -271,6 +272,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 // Best-effort audit record; never fail traffic egress operations.
             }
         },
+    });
+    registerMigrationBundleRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: loadHostAccount,
     });
     registerBotTriggerRoutes(app, {
         origin,

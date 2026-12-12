@@ -74,6 +74,12 @@ import {
   probeSourceWorkspace,
   resolveAdoptedWorkspace,
 } from './adoptWorkspace';
+import {
+  exportNativeSessionBundle,
+  importNativeSessionBundle,
+  isSafeNativeSessionId,
+  type NativeMigrationBundleDescriptor,
+} from './nativeSessionTransfer';
 import { findAgyBin } from '@/agy/constants';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
@@ -1562,6 +1568,23 @@ export async function startDaemon(): Promise<void> {
       if (!sourcePath) return { exists: false, isGitRepo: false };
       return probeSourceWorkspace(sourcePath);
     });
+    apiMachine.registerDeviceHandler('export-migration-session', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
+      const flavor = req.flavor === 'claude' || req.flavor === 'codex' || req.flavor === 'agy' ? req.flavor : null;
+      const nativeSessionId = typeof req.nativeSessionId === 'string' ? req.nativeSessionId.trim() : '';
+      const sourcePath = typeof req.sourcePath === 'string' ? req.sourcePath.trim() : undefined;
+      if (!flavor || !isSafeNativeSessionId(nativeSessionId)) {
+        return { ok: false, reason: 'invalid_export_params' };
+      }
+      return exportNativeSessionBundle({
+        flavor,
+        nativeSessionId,
+        sourceWorkspaceDir: sourcePath,
+        serverUrl: configuration.serverUrl,
+        authToken: credentials.token,
+        lmcHomeDir: configuration.lmcHomeDir,
+      });
+    });
     apiMachine.registerDeviceHandler('release-session', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
       const sessionId = typeof req.sessionId === 'string' ? req.sessionId.trim() : '';
@@ -1636,9 +1659,11 @@ export async function startDaemon(): Promise<void> {
           if (item.happySessionMetadataFromLocalWebhook?.path) knownPaths.add(item.happySessionMetadataFromLocalWebhook.path);
         }
 
+        const preferredOriginPath = typeof req.preferredOriginPath === 'string' ? req.preferredOriginPath.trim() : undefined;
         const resolved = await resolveAdoptedWorkspace({
           sessionId,
           sourcePath,
+          preferredOriginPath,
           sourceGitRemote,
           sourceGitBranch,
           knownSessionPaths: [...knownPaths],
@@ -1647,30 +1672,65 @@ export async function startDaemon(): Promise<void> {
           allowGitClone: true,
         });
 
-        const briefing = buildMigrationHandoffBriefing({
-          baseBriefing,
-          sourceHost,
-          sourcePath,
-          targetHost: os.hostname(),
-          resolved,
-          sourceGitBranch,
-          sourceHeadSha,
-          sourceDirtyFiles,
-        });
+        // Attempt lossless same-engine native session import when source provided an encrypted bundle.
+        let resumedNativeId: string | undefined;
+        let nativeTransferNote: string | undefined;
+        const rawBundle = req.nativeBundle;
+        if (rawBundle && typeof rawBundle === 'object' && !Array.isArray(rawBundle)) {
+          const b = rawBundle as Partial<NativeMigrationBundleDescriptor>;
+          if (
+            b.flavor === flavor
+            && isSafeNativeSessionId(b.nativeSessionId)
+            && typeof b.bundleId === 'string'
+            && typeof b.bundleKeyBase64 === 'string'
+            && typeof b.bundleIvBase64 === 'string'
+            && typeof b.bundleAuthTagBase64 === 'string'
+            && typeof b.bundleSha256 === 'string'
+          ) {
+            const imported = await importNativeSessionBundle({
+              descriptor: b as NativeMigrationBundleDescriptor,
+              targetWorkspaceDir: resolved.path,
+              serverUrl: configuration.serverUrl,
+              authToken: credentials.token,
+              lmcHomeDir: configuration.lmcHomeDir,
+            });
+            if (imported.ok && imported.nativeSessionId) {
+              resumedNativeId = imported.nativeSessionId;
+              nativeTransferNote = '已无损恢复原生会话上下文';
+            } else {
+              logger.debug(`[ADOPT] Native session import failed (${imported.reason ?? 'unknown'}), falling back to compiled handoff`);
+            }
+          }
+        }
 
-        const tmpDir = join(configuration.lmcHomeDir, 'tmp');
-        mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-        const handoffFile = join(tmpDir, `adopt-handoff-${randomUUID()}.json`);
-        writeFileSync(
-          handoffFile,
-          JSON.stringify({
-            from: fromLabel,
-            fromFlavor,
-            source: 'compiled',
-            briefing,
-          }),
-          { mode: 0o600 },
-        );
+        const nativeResumed = Boolean(resumedNativeId);
+        let handoffFile: string | undefined;
+        if (!nativeResumed) {
+          const briefing = buildMigrationHandoffBriefing({
+            baseBriefing,
+            sourceHost,
+            sourcePath,
+            targetHost: os.hostname(),
+            resolved,
+            sourceGitBranch,
+            sourceHeadSha,
+            sourceDirtyFiles,
+          });
+
+          const tmpDir = join(configuration.lmcHomeDir, 'tmp');
+          mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+          handoffFile = join(tmpDir, `adopt-handoff-${randomUUID()}.json`);
+          writeFileSync(
+            handoffFile,
+            JSON.stringify({
+              from: fromLabel,
+              fromFlavor,
+              source: 'compiled',
+              briefing,
+            }),
+            { mode: 0o600 },
+          );
+        }
 
         const syntheticMetadata = {
           path: resolved.path,
@@ -1680,10 +1740,13 @@ export async function startDaemon(): Promise<void> {
           happyLibDir: projectPath(),
           happyToolsDir: join(projectPath(), 'tools', 'unpacked'),
           flavor,
+          ...(nativeResumed && flavor === 'agy' ? { agyConversationId: resumedNativeId } : {}),
+          ...(nativeResumed && flavor === 'claude' ? { claudeSessionId: resumedNativeId } : {}),
+          ...(nativeResumed && flavor === 'codex' ? { codexThreadId: resumedNativeId } : {}),
         } as Metadata;
         const launch = buildResumeLaunch(
           { id: sessionId, active: true, metadata: syntheticMetadata },
-          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: true },
+          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: !nativeResumed },
         );
 
         const model = typeof req.model === 'string' && req.model.trim() ? req.model.trim() : undefined;
@@ -1704,9 +1767,9 @@ export async function startDaemon(): Promise<void> {
           args: launch.args,
           cwd: resolved.path,
           env: buildSessionChildEnvironment(ambientEnvironment, {
-            HAPPY_REFRESH_ENGINE_SWITCH: '1',
+            ...(nativeResumed ? { HAPPY_MIGRATION_NATIVE_RESUMED: '1' } : { HAPPY_REFRESH_ENGINE_SWITCH: '1' }),
             HAPPY_MIGRATION_TARGET: '1',
-            HAPPY_ADOPT_HANDOFF_FILE: handoffFile,
+            ...(handoffFile ? { HAPPY_ADOPT_HANDOFF_FILE: handoffFile } : {}),
             HAPPY_RECONNECT_SESSION_ID: sessionId,
             HAPPY_RECONNECT_ENCRYPTION_KEY: encryptionKey,
             HAPPY_RECONNECT_ENCRYPTION_VARIANT: encryptionVariant,
@@ -1717,7 +1780,9 @@ export async function startDaemon(): Promise<void> {
         });
 
         if (spawnResult.type !== 'success') {
-          try { await fs.unlink(handoffFile); } catch {}
+          if (handoffFile) {
+            try { await fs.unlink(handoffFile); } catch {}
+          }
           return {
             ok: false,
             error: spawnResult.type === 'error' ? spawnResult.errorMessage : '目标设备目录不可用',
@@ -1729,7 +1794,8 @@ export async function startDaemon(): Promise<void> {
           sessionId,
           resolvedPath: resolved.path,
           syncStrategy: resolved.strategy,
-          syncNote: resolved.note,
+          syncNote: nativeTransferNote ? `${resolved.note} · ${nativeTransferNote}` : resolved.note,
+          nativeResumed,
         };
       } catch (error) {
         return {

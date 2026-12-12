@@ -35,9 +35,10 @@ export interface MigrateSessionResult {
     resolvedPath: string;
     syncStrategy?: string;
     syncNote?: string;
+    nativeResumed?: boolean;
 }
 
-export type MigrationStage = 'probing' | 'releasing' | 'adopting';
+export type MigrationStage = 'probing' | 'releasing' | 'transferring' | 'adopting';
 
 export interface MigrationTargetCandidate {
     machine: Machine;
@@ -176,6 +177,36 @@ export async function migrateSessionToMachine(params: {
         );
     }
 
+    // Step 2.5: For same-engine online migrations, export encrypted native session context
+    // (.db / .jsonl) so the target machine resumes with 100% lossless context.
+    const keepSameEngine = targetFlavor === sourceFlavor;
+    const nativeSessionId = keepSameEngine
+        ? (sourceFlavor === 'agy'
+            ? session.metadata?.agyConversationId
+            : sourceFlavor === 'codex'
+                ? session.metadata?.codexThreadId
+                : session.metadata?.claudeSessionId)
+        : undefined;
+    let nativeBundle: Record<string, unknown> | undefined;
+    if (sourceOnline && sourceMachineId && keepSameEngine && nativeSessionId) {
+        params.onStage?.('transferring');
+        const exported = await withTimeout(
+            apiSocket.machineRPC<{ ok?: boolean; descriptor?: Record<string, unknown>; reason?: string }, Record<string, unknown>>(
+                sourceMachineId,
+                'export-migration-session',
+                {
+                    flavor: sourceFlavor,
+                    nativeSessionId,
+                    sourcePath,
+                },
+            ),
+            90_000,
+        );
+        if (exported?.ok === true && exported.descriptor) {
+            nativeBundle = exported.descriptor;
+        }
+    }
+
     // Step 3: Adopt session in-place on target machine (auto-resolves & syncs workspace).
     params.onStage?.('adopting');
     const mappedPermission = mapPermissionMode(
@@ -183,9 +214,15 @@ export async function migrateSessionToMachine(params: {
         targetFlavor,
         session.permissionMode ?? session.metadata?.permissionMode,
     );
-    const keepSameEngine = targetFlavor === sourceFlavor;
+    const originEntry = session.metadata?.machineOrigins?.[params.targetMachineId];
+    const migratedFromMatch = session.metadata?.migratedFrom?.machineId === params.targetMachineId
+        ? session.metadata.migratedFrom.path
+        : undefined;
+    const preferredOriginPath = [originEntry?.path, migratedFromMatch].find(
+        (p) => typeof p === 'string' && p.trim().length > 0 && !/[\\/]migrated-workspaces[\\/]/i.test(p),
+    );
     const reply = await apiSocket.machineRPC<
-        { ok?: boolean; error?: string; resolvedPath?: string; syncStrategy?: string; syncNote?: string },
+        { ok?: boolean; error?: string; resolvedPath?: string; syncStrategy?: string; syncNote?: string; nativeResumed?: boolean },
         Record<string, unknown>
     >(
         params.targetMachineId,
@@ -206,6 +243,8 @@ export async function migrateSessionToMachine(params: {
             sourceMachineId,
             sourceHost,
             sourcePath,
+            ...(preferredOriginPath ? { preferredOriginPath } : {}),
+            ...(nativeBundle ? { nativeBundle } : {}),
             ...(probe?.gitRemote ? { sourceGitRemote: probe.gitRemote } : {}),
             ...(probe?.gitBranch ? { sourceGitBranch: probe.gitBranch } : {}),
             ...(probe?.headSha ? { sourceHeadSha: probe.headSha } : {}),
@@ -227,5 +266,6 @@ export async function migrateSessionToMachine(params: {
         resolvedPath: reply.resolvedPath ?? '',
         syncStrategy: reply.syncStrategy,
         syncNote: reply.syncNote,
+        nativeResumed: reply.nativeResumed === true,
     };
 }
