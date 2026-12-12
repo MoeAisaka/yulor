@@ -11,6 +11,30 @@ export function nativeComposerReady(lines: string[], cursor: { x: number; y: num
     return !lines.slice(Math.max(0, cursor.y - 5), cursor.y).some(line => /esc to interrupt|ctrl[+-]c to interrupt/i.test(line));
 }
 
+/** A numbered choice Claude shows in place of the composer (setting migrations,
+ * release prompts). Nothing LMC queues can be delivered until a person answers. */
+export type NativeBlockingMenu = { title: string[]; options: string[] };
+const NATIVE_MENU_FOOTER = /^Select with numbers \[[1-9]-[1-9]\]\.|^Enter to confirm · Esc to cancel$/;
+const NATIVE_MENU_OPTION = /^(?:[❯›>]\s*)?[1-9]\.\s+\S/;
+const NATIVE_MENU_LINE_LIMIT = 160;
+
+/** Only a live menu counts: its footer must be the last visible line, so an
+ * answered menu left in scrollback above a fresh composer is never reported. */
+export function nativeBlockingMenu(lines: string[]): NativeBlockingMenu | null {
+    const visible = lines.map(line => line.trim());
+    let footer = visible.length - 1;
+    while (footer >= 0 && !visible[footer]) footer--;
+    if (footer < 0 || !NATIVE_MENU_FOOTER.test(visible[footer])) return null;
+    let first = footer;
+    while (first > 0 && NATIVE_MENU_OPTION.test(visible[first - 1])) first--;
+    const options = visible.slice(first, footer);
+    if (options.length < 2) return null;
+    const title: string[] = [];
+    for (let i = first - 1; i >= 0 && title.length < 4 && visible[i]; i--) title.unshift(visible[i]);
+    const clamp = (line: string) => line.length > NATIVE_MENU_LINE_LIMIT ? `${line.slice(0, NATIVE_MENU_LINE_LIMIT - 1)}…` : line;
+    return { title: title.map(clamp), options: options.map(line => clamp(line.replace(/^[❯›>]\s*/, ''))) };
+}
+
 /** Claude records a multi-line bracketed paste wrapped in a pasted_content tag
  * with a random id. Compare transcript text with what was written without it. */
 export function unwrapNativePaste(text: string): string {

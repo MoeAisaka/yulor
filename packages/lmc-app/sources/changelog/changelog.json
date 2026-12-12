@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.4 — Antigravity 回合内上游重试异常实时透出与隔离浏览器后台流量抑制（Agent 1.2.252）",
+  "latestTitle": "Yulor 2.3.5 — 原生 Claude 选项框阻塞排队消息时显式提示（Agent 1.2.253）",
   "entries": [
+    {
+      "title": "Yulor 2.3.5 — 原生 Claude 选项框阻塞排队消息时显式提示（Agent 1.2.253）",
+      "summary": "2026-12-12 · 修复原生 Claude 模式下排队消息无提示卡住的问题（Agent `1.2.253`）：Claude Code 升级后可能先弹出一次性数字选项框（如自动压缩阈值改为 400k 的确认），此时输入框不可用，交接说明与后续消息会一直留在队列。现在检测到选项框挡住投递时，会在会话里说明原因并列出选项，提示打开原生终端视图选择；选择完成后排队消息照常发送。",
+      "markdown": "- **原生 Claude 选项框阻塞提示（`claude/native/launcher.ts` + `terminalRelay.ts`，Agent `1.2.253`）**：\n  - 新增 `nativeBlockingMenu`，仅当「Select with numbers」或「Enter to confirm · Esc to cancel」位于屏幕最后一行时识别为活动选项框，已回答的历史菜单与忙碌输出不会误报；标题与选项逐行限长。\n  - 投递泵在空闲但输入框不可用、且队列非空时，发出一次去重提示，列出选项框标题与选项；不代替用户做选择，不改动投递与确认逻辑。\n  - 补充回归测试：以真实的自动压缩阈值选项框画面锁定根因，并验证选择后排队消息正常投递。"
+    },
     {
       "title": "Yulor 2.3.4 — Antigravity 回合内上游重试异常实时透出与隔离浏览器后台流量抑制（Agent 1.2.252）",
       "summary": "2026-12-12 · 针对弱网或长上下文大请求体场景优化 Antigravity 交互体验与设备流量开销（Agent `1.2.252`）：回合内实时监测原生 `transcript.jsonl` 新增的 `ERROR_MESSAGE` 并即时向前端推送上游重试原因（如 5 分钟流超时、连接重置/EOF、限流等），不再让用户干等后只看到误导性的「远程 SSH 挂起」提示；同时为隔离无头 Chrome 默认禁用组件更新、SafeBrowsing 自动更新与 OptimizationGuide 后台模型下载，避免无意义消耗代理/移动带宽并挤占 AI 接口链路。",

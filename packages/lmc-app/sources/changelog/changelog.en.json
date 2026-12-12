@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.4 — Live Mid-Turn Antigravity Upstream Retry Notices & Isolated Chrome Background Bandwidth Suppression (Agent 1.2.252)",
+  "latestTitle": "Yulor 2.3.5 — Explicit Notice When a Native Claude Choice Menu Blocks Queued Messages (Agent 1.2.253)",
   "entries": [
+    {
+      "title": "Yulor 2.3.5 — Explicit Notice When a Native Claude Choice Menu Blocks Queued Messages (Agent 1.2.253)",
+      "summary": "2026-12-12 · Fixed queued messages silently stalling in native Claude mode (Agent `1.2.253`): after an upgrade, Claude Code may open a one-time numbered choice (such as confirming the new 400k autocompact threshold) before its composer, which held handoff briefings and later messages in the queue. When such a menu blocks delivery, the session now explains why, lists the options, and asks you to choose in the native terminal view; queued messages are delivered as usual once you choose.",
+      "markdown": "- **Native Claude choice menu blocking notice (`claude/native/launcher.ts` + `terminalRelay.ts`, Agent `1.2.253`)**:\n  - Added `nativeBlockingMenu`, which recognizes a live menu only when a \"Select with numbers\" or \"Enter to confirm · Esc to cancel\" footer is the last visible line, so answered menus in scrollback and busy output are never reported; title and option lines are length-bounded.\n  - When the delivery pump is idle, the composer is unavailable, and messages are queued, it sends one deduplicated notice listing the menu title and options. It never chooses on the user's behalf and does not change delivery or receipt handling.\n  - Added regression tests using the real autocompact menu screen to lock the root cause and verify queued messages are delivered after the choice."
+    },
     {
       "title": "Yulor 2.3.4 — Live Mid-Turn Antigravity Upstream Retry Notices & Isolated Chrome Background Bandwidth Suppression (Agent 1.2.252)",
       "summary": "2026-12-12 · Improved Antigravity UX under congested/narrow uplinks and large-context turns while eliminating wasted background browser bandwidth (Agent `1.2.252`): surfaces native `transcript.jsonl` `ERROR_MESSAGE` retries in real time during interactive turns instead of showing a misleading SSH-hang warning, and disables Chrome background ML model, SafeBrowsing DB, and component downloads on managed isolated headless browsers.",

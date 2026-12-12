@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { NativeTerminalRelay, encodeNativeInput, nativeComposerHasDraft, nativeComposerReady, sanitizeNativeText, unwrapNativePaste } from './terminalRelay';
+import { NativeTerminalRelay, encodeNativeInput, nativeBlockingMenu, nativeComposerHasDraft, nativeComposerReady, sanitizeNativeText, unwrapNativePaste } from './terminalRelay';
 function setup() {
     let now = 100;
     const write = vi.fn();
@@ -8,6 +8,34 @@ function setup() {
     const request = { clientId: 'client_001', epoch: relay.epoch, revision: 0, requestId: 'request_001', input: { type: 'choice' as const, choice: 2 } };
     return { relay, request, write, tick: () => { now += 16000; } };
 }
+const AUTOCOMPACT_MENU = ['Claude Code v2.1.337', 'Fable 5.1 with medium effort · Claude Ultra', '',
+    'Permission Required: Autocompact now defaults to 400k tokens',
+    'Auto will now compact near 400k tokens instead of 1M. Quality should stay the same for most tasks at',
+    'lower usage and cost, especially on long sessions. You can change your model\'s compaction threshold',
+    'at any time with /autocompact.', '1. Apply (all models)', '2. Apply (Fable 5.1 only)', '3. Keep 1M',
+    'Select with numbers [1-3]. Then Enter to submit or Escape to cancel:', '', ''];
+describe('native blocking menus', () => {
+    it('reports the one-time autocompact choice that held a handoff in the queue', () => {
+        expect(nativeComposerReady(AUTOCOMPACT_MENU, { x: 69, y: 10 })).toBe(false);
+        expect(nativeBlockingMenu(AUTOCOMPACT_MENU)).toEqual({
+            title: AUTOCOMPACT_MENU.slice(3, 7),
+            options: ['1. Apply (all models)', '2. Apply (Fable 5.1 only)', '3. Keep 1M'],
+        });
+    });
+    it('reads an arrow-style menu and strips its pointer', () => {
+        expect(nativeBlockingMenu(['Choose a theme', '❯ 1. Dark', '  2. Light', 'Enter to confirm · Esc to cancel'])?.options).toEqual(['1. Dark', '2. Light']);
+    });
+    it('ignores an answered menu left above a live composer, busy output and single lines', () => {
+        expect(nativeBlockingMenu([...AUTOCOMPACT_MENU.slice(0, 11), 'Worked for 3s', '$'])).toBeNull();
+        expect(nativeBlockingMenu(['Frolicking… · esc to interrupt', '$'])).toBeNull();
+        expect(nativeBlockingMenu(['1. Only one', 'Select with numbers [1-1]. Then Enter to submit or Escape to cancel:'])).toBeNull();
+        expect(nativeBlockingMenu([])).toBeNull();
+    });
+    it('bounds long menu lines', () => {
+        const menu = nativeBlockingMenu(['x'.repeat(400), '1. a', '2. b', 'Enter to confirm · Esc to cancel'])!;
+        expect(menu.title[0]).toHaveLength(160);
+    });
+});
 describe('native terminal ownership and input', () => {
     it('does not mistake input revisions for an engine response', () => {
         const { relay, request } = setup();

@@ -214,6 +214,29 @@ describe('native LMC lifecycle', () => {
         f.hook('UserPromptSubmit');
         expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released').flatMap(c => c[0].keys)).toEqual(['large', 'image', 'tail']);
     });
+    it('says why queued work waits behind a native numbered choice, once, and delivers after it is answered', async () => {
+        const f = await setup(); f.hook('SessionStart');
+        f.setLines(['Permission Required: Autocompact now defaults to 400k tokens', 'Auto will now compact near 400k tokens.',
+            '1. Apply (all models)', '2. Apply (Fable 5.1 only)', '3. Keep 1M', 'Select with numbers [1-3]. Then Enter to submit or Escape to cancel:']);
+        f.screen(false);
+        f.queue.push('handoff briefing', mode, undefined, { key: 'handoff' });
+        await vi.advanceTimersByTimeAsync(600);
+        f.screen(false); await vi.advanceTimersByTimeAsync(600);
+        const notices = f.client.sendSessionEvent.mock.calls.map(c => c[0].message).filter((m?: string) => m?.includes('选项框'));
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toContain('3. Keep 1M');
+        expect(notices[0]).toContain('Permission Required: Autocompact now defaults to 400k tokens');
+        expect(f.write).not.toHaveBeenCalled();
+        expect(f.queue.snapshot().map(item => item.key)).toEqual(['handoff']);
+        f.setLines(undefined); f.screen(true); await vi.advanceTimersByTimeAsync(600);
+        expect(f.write.mock.calls[0][0]).toBe('\x1b[200~handoff briefing\x1b[201~');
+    });
+    it('does not report a native menu when nothing is queued behind it', async () => {
+        const f = await setup(); f.hook('SessionStart');
+        f.setLines(['Choose a theme', '1. Dark', '2. Light', 'Enter to confirm · Esc to cancel']); f.screen(false);
+        await vi.advanceTimersByTimeAsync(600);
+        expect(f.client.sendSessionEvent.mock.calls.some(c => c[0].message?.includes('选项框'))).toBe(false);
+    });
     it('drops an empty message instead of blocking, and recovers once an undeliverable one is withdrawn', async () => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true);
         f.queue.push('', mode, undefined, { key: 'empty' });
