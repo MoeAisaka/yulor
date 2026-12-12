@@ -108,13 +108,22 @@ export const lmcAuth = {
         });
     },
     async login(username: string, password: string) {
-        if (typeof username !== 'string' || typeof password !== 'string' || username.length > 64 || password.length > 256) return null;
+        const result = await this.loginWithGate(username, password);
+        return result.ok ? { token: result.token, secret: result.secret } : null;
+    },
+    /**
+     * Password login with an optional policy gate evaluated only after the password
+     * verified, so the gate never reveals anything to callers without the password.
+     */
+    async loginWithGate(username: string, password: string, gate?: (account: { id: string; role: string }) => Promise<boolean>): Promise<{ ok: true; token: string; secret: string } | { ok: false; reason: 'invalid' | 'blocked' }> {
+        if (typeof username !== 'string' || typeof password !== 'string' || username.length > 64 || password.length > 256) return { ok: false, reason: 'invalid' };
         const account = await db.account.findUnique({ where: { username } });
         const [salt, digest] = (account?.lmcPasswordHash || '00000000000000000000000000000000:'+'00'.repeat(32)).split(':');
         const actual = await derive(password, salt), expected = Buffer.from(digest, 'hex');
-        if (expected.length !== actual.length || !timingSafeEqual(actual, expected) || !account?.lmcSecret || !account.enabled) return null;
+        if (expected.length !== actual.length || !timingSafeEqual(actual, expected) || !account?.lmcSecret || !account.enabled) return { ok: false, reason: 'invalid' };
+        if (gate && !(await gate({ id: account.id, role: account.role }))) return { ok: false, reason: 'blocked' };
         const token = await this.createToken(account.id, undefined, 'web');
-        return { token, secret: open(account.lmcSecret, account.id) };
+        return { ok: true, token, secret: open(account.lmcSecret, account.id) };
     },
     async createToken(userId: string, extras?: Prisma.InputJsonValue, kind: 'web' | 'device' = 'device') {
         const token = randomBytes(32).toString('base64url');

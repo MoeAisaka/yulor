@@ -85,6 +85,7 @@ import { SESSION_ROW_MENU_STYLE, useSessionRowMenu } from '@/hooks/useSessionRow
 import { SessionActionsPopover } from '@/components/SessionActionsPopover';
 import { SessionStatusRing } from './SessionStatusRing';
 import { AccountSettingsRow } from './AccountSettingsRow';
+import { DingtalkLinkPrompt } from './dingtalk/DingtalkLinkPrompt';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { t } from '@/text';
@@ -1233,6 +1234,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'drawer-account-settings' } } : {})}
                     style={[styles.footer, searchPlacement === 'bottom' && { paddingTop: 3 }]}
                 >
+                    <DingtalkLinkPrompt inset={4} />
                     <AccountSettingsRow onNavigate={onNavigate} menuPanelRef={accountMenuPanelRef} />
                 </View>
             )}

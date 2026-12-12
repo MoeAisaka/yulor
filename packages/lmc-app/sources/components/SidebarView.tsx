@@ -20,6 +20,7 @@ import { VoiceAssistantStatusBar } from './VoiceAssistantStatusBar';
 import { useRealtimeStatus } from '@/sync/storage';
 import { DeviceEngineSessionList, SessionSearchRow } from './lmc/DeviceEngineSessionList';
 import { AccountSettingsRow } from './lmc/AccountSettingsRow';
+import { DingtalkLinkPrompt } from './lmc/dingtalk/DingtalkLinkPrompt';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
 import { useSidebarMetrics } from './lmc/sidebarMetrics';
 
@@ -218,6 +219,7 @@ export const SidebarView = React.memo(() => {
                 <DeviceEngineSessionList hideSearch hideAccount query={query} />
             </View>
 
+            <DingtalkLinkPrompt inset={0} />
             <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcTourAnchor: 'account-settings'}} : {})} ref={accountCardRef} style={[styles.card, styles.accountCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}>
                 <AccountSettingsRow menuCardRef={accountCardRef} />
             </View>

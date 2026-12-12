@@ -48,7 +48,7 @@ export type LmcAccount = {
     accessVersion: number;
     effectivePolicy?: EffectiveMemberPolicy;
 };
-export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device' } };
+export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
 export type OnboardingPreset = {
     machines: OnboardingMachineGrantPreset[];

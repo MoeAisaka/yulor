@@ -1,0 +1,390 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { AccessError, type AccountRole } from '../policy';
+import { buildAuthorizeUrl, type DingtalkClient, type DingtalkCredentials } from './client';
+import type { DingtalkRuntime } from './config';
+
+export const STATE_TTL_MS = 10 * 60_000;
+export const CALLBACK_PATH = '/v1/lmc/dingtalk/callback';
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const AUTH_CODE_RE = /^[\x21-\x7e]{1,512}$/;
+export const DINGTALK_USER_ID_RE = /^[A-Za-z0-9_.@-]{1,128}$/;
+
+export type DingtalkAccount = { id: string; role: AccountRole; enabled: boolean };
+export type DingtalkBinding = {
+    accountId: string;
+    corpId: string;
+    unionId: string;
+    userId: string;
+    boundById: string;
+    createdAt: Date;
+    lastCheckedAt: Date | null;
+    offboardedAt: Date | null;
+};
+export type DingtalkStateRow = {
+    stateHash: string;
+    nonceHash: string;
+    purpose: 'login' | 'bind';
+    accountId: string | null;
+    loginHash: string | null;
+    returnPath: string;
+    expiresAt: Date;
+};
+export type AuditEntry = { actorId: string; targetId: string; action: string; after?: Record<string, unknown> };
+
+/** Persistence boundary. Production: Prisma (repo.ts). Tests: in-memory fake. */
+export interface DingtalkRepo {
+    getAccount(id: string): Promise<DingtalkAccount | null>;
+    findBindingByAccount(accountId: string): Promise<DingtalkBinding | null>;
+    findBindingByUnionId(unionId: string): Promise<DingtalkBinding | null>;
+    listBindings(): Promise<Array<DingtalkBinding & { account: DingtalkAccount }>>;
+    /** Must map unique-key violations, never throw them raw. */
+    createBinding(row: Omit<DingtalkBinding, 'createdAt' | 'lastCheckedAt' | 'offboardedAt'>): Promise<'ok' | 'account_taken' | 'identity_taken'>;
+    deleteBinding(accountId: string): Promise<boolean>;
+    touchChecked(accountIds: string[], at: Date): Promise<void>;
+    createState(row: DingtalkStateRow): Promise<void>;
+    /** Atomic single use: succeeds once, only for the matching nonce and before expiry. */
+    consumeState(stateHash: string, nonceHash: string, now: Date): Promise<DingtalkStateRow | null>;
+    purgeStates(before: Date): Promise<void>;
+    isWebLoginValid(loginHash: string, accountId: string, now: Date): Promise<boolean>;
+    /** Same login record the password flow issues (kind 'web', 30 days). */
+    issueWebLogin(accountId: string): Promise<string>;
+    /** Disable + revoke every login + mark binding + audit, atomically. False when nothing changed. */
+    suspendForOffboarding(accountId: string, detail: { trigger: 'sync' | 'login' }): Promise<boolean>;
+    restoreOffboarded(actorId: string, accountId: string): Promise<boolean>;
+    audit(entry: AuditEntry): Promise<void>;
+}
+
+export type CallbackResult =
+    | { kind: 'login'; accountId: string; token: string; returnPath: string }
+    | { kind: 'bound'; returnPath: string }
+    | { kind: 'error'; code: CallbackErrorCode; returnPath: string };
+export type CallbackErrorCode =
+    | 'not_enabled' | 'state_invalid' | 'cancelled' | 'upstream_error' | 'corp_mismatch' | 'not_bound'
+    | 'account_unavailable' | 'status_unknown' | 'not_member' | 'identity_taken' | 'already_bound' | 'session_expired';
+
+export type SyncReport = { skipped?: true; running?: true; checked: number; active: number; gone: number; unknown: number; suspended: number; aborted: boolean };
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const safeEqualHex = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/** Same-origin relative path only; anything else falls back to the app root. */
+export function sanitizeReturnPath(raw: unknown): string {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > 512) return '/';
+    if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/v1/')) return '/';
+    if (/[\\\s\u0000-\u001f\u007f]/.test(raw)) return '/';
+    try {
+        const parsed = new URL(raw, 'http://placeholder.invalid');
+        if (parsed.origin !== 'http://placeholder.invalid') return '/';
+        parsed.searchParams.delete('dingtalk');
+        return parsed.pathname + parsed.search + parsed.hash;
+    } catch {
+        return '/';
+    }
+}
+
+/** Abort a sync run that would suspend suspiciously many people at once. */
+export function massOffboardingThreshold(checked: number): number {
+    return Math.max(3, Math.floor(checked * 0.2));
+}
+
+export function createDingtalkService(deps: {
+    repo: DingtalkRepo;
+    runtime: () => DingtalkRuntime;
+    clientFor: (credentials: DingtalkCredentials) => DingtalkClient;
+    origin: string;
+    now?: () => number;
+    onSuspended?: (accountId: string) => void;
+    log?: (message: string) => void;
+}) {
+    const now = deps.now ?? Date.now;
+    const log = deps.log ?? (() => {});
+    let syncRunning = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let timerMinutes = 0;
+
+    function requireActive(): { runtime: DingtalkRuntime; credentials: DingtalkCredentials; client: DingtalkClient } {
+        const runtime = deps.runtime();
+        if (!runtime.active || !runtime.credentials) throw new AccessError(404, 'not_enabled', '钉钉登录尚未启用');
+        return { runtime, credentials: runtime.credentials, client: deps.clientFor(runtime.credentials) };
+    }
+
+    async function requireAdmin(actorId: string): Promise<DingtalkAccount> {
+        const actor = await deps.repo.getAccount(actorId);
+        if (!actor?.enabled) throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
+        if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+        return actor;
+    }
+
+    async function requireUser(accountId: string): Promise<DingtalkAccount> {
+        const account = await deps.repo.getAccount(accountId);
+        if (!account?.enabled) throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
+        return account;
+    }
+
+    /** Members bound to DingTalk lose password sign-in while the admin switch is off; admins never do. */
+    async function passwordLoginAllowed(account: { id: string; role: AccountRole }): Promise<boolean> {
+        const runtime = deps.runtime();
+        if (!runtime.active || runtime.allowPasswordLogin) return true;
+        if (account.role === 'admin') return true;
+        return (await deps.repo.findBindingByAccount(account.id)) === null;
+    }
+
+    async function startAuthorization(input: { purpose: 'login' } | { purpose: 'bind'; accountId: string; bearerToken: string }, rawReturnPath: unknown) {
+        const { credentials } = requireActive();
+        let accountId: string | null = null;
+        let loginHash: string | null = null;
+        if (input.purpose === 'bind') {
+            await requireUser(input.accountId);
+            if (await deps.repo.findBindingByAccount(input.accountId)) throw new AccessError(409, 'already_bound', '当前账号已绑定钉钉');
+            accountId = input.accountId;
+            loginHash = sha256(input.bearerToken);
+        }
+        const state = randomBytes(32).toString('base64url');
+        const nonce = randomBytes(32).toString('base64url');
+        const at = now();
+        await deps.repo.purgeStates(new Date(at - 60 * 60_000)).catch(() => {});
+        await deps.repo.createState({
+            stateHash: sha256(state),
+            nonceHash: sha256(nonce),
+            purpose: input.purpose,
+            accountId,
+            loginHash,
+            returnPath: sanitizeReturnPath(rawReturnPath),
+            expiresAt: new Date(at + STATE_TTL_MS),
+        });
+        return {
+            authorizeUrl: buildAuthorizeUrl({ appKey: credentials.appKey, corpId: credentials.corpId, redirectUri: deps.origin + CALLBACK_PATH, state }),
+            nonce,
+        };
+    }
+
+    async function handleCallback(input: { state: unknown; authCode: unknown; error: unknown; nonce: string | null }): Promise<CallbackResult> {
+        const fail = (code: CallbackErrorCode, returnPath = '/'): CallbackResult => ({ kind: 'error', code, returnPath });
+        let active;
+        try {
+            active = requireActive();
+        } catch {
+            return fail('not_enabled');
+        }
+        const { credentials, client } = active;
+        if (typeof input.state !== 'string' || !TOKEN_RE.test(input.state) || !input.nonce || !TOKEN_RE.test(input.nonce)) return fail('state_invalid');
+        const row = await deps.repo.consumeState(sha256(input.state), sha256(input.nonce), new Date(now()));
+        if (!row || !safeEqualHex(row.nonceHash, sha256(input.nonce)) || row.expiresAt.getTime() <= now()) return fail('state_invalid');
+        const returnPath = row.returnPath;
+        if (input.error !== undefined && input.error !== null && input.error !== '') return fail('cancelled', returnPath);
+        if (typeof input.authCode !== 'string' || !AUTH_CODE_RE.test(input.authCode)) return fail('state_invalid', returnPath);
+
+        let identity;
+        try {
+            identity = await client.identify(input.authCode);
+        } catch {
+            return fail('upstream_error', returnPath);
+        }
+        if (!identity.corpId || identity.corpId !== credentials.corpId) return fail('corp_mismatch', returnPath);
+
+        if (row.purpose === 'login') {
+            const binding = await deps.repo.findBindingByUnionId(identity.unionId);
+            if (!binding || binding.corpId !== credentials.corpId) return fail('not_bound', returnPath);
+            const account = await deps.repo.getAccount(binding.accountId);
+            if (!account?.enabled) return fail('account_unavailable', returnPath);
+            if (account.role !== 'admin') {
+                const status = await client.memberStatus(binding.userId, binding.unionId);
+                if (status.kind === 'gone') {
+                    if (await deps.repo.suspendForOffboarding(account.id, { trigger: 'login' })) deps.onSuspended?.(account.id);
+                    return fail('account_unavailable', returnPath);
+                }
+                if (status.kind !== 'active') return fail('status_unknown', returnPath);
+                await deps.repo.touchChecked([account.id], new Date(now()));
+            }
+            const token = await deps.repo.issueWebLogin(account.id);
+            await deps.repo.audit({ actorId: account.id, targetId: account.id, action: 'dingtalk.login' });
+            return { kind: 'login', accountId: account.id, token, returnPath };
+        }
+
+        // Self-service binding: the starting web login must still be alive.
+        if (!row.accountId || !row.loginHash || !(await deps.repo.isWebLoginValid(row.loginHash, row.accountId, new Date(now())))) {
+            return fail('session_expired', returnPath);
+        }
+        const account = await deps.repo.getAccount(row.accountId);
+        if (!account?.enabled) return fail('session_expired', returnPath);
+        if (await deps.repo.findBindingByAccount(account.id)) return fail('already_bound', returnPath);
+        const taken = await deps.repo.findBindingByUnionId(identity.unionId);
+        if (taken) return fail('identity_taken', returnPath);
+        const lookup = await client.userIdByUnionId(identity.unionId);
+        if (lookup.kind === 'not_found') return fail('not_member', returnPath);
+        if (lookup.kind !== 'found') return fail('status_unknown', returnPath);
+        const status = await client.memberStatus(lookup.userId, identity.unionId);
+        if (status.kind === 'gone') return fail('not_member', returnPath);
+        if (status.kind !== 'active') return fail('status_unknown', returnPath);
+        const created = await deps.repo.createBinding({
+            accountId: account.id, corpId: credentials.corpId, unionId: identity.unionId, userId: lookup.userId, boundById: account.id,
+        });
+        if (created === 'account_taken') return fail('already_bound', returnPath);
+        if (created === 'identity_taken') return fail('identity_taken', returnPath);
+        await deps.repo.audit({ actorId: account.id, targetId: account.id, action: 'dingtalk.bind.self', after: { userId: lookup.userId } });
+        return { kind: 'bound', returnPath };
+    }
+
+    async function me(accountId: string) {
+        const { runtime } = requireActive();
+        const account = await requireUser(accountId);
+        const binding = await deps.repo.findBindingByAccount(account.id);
+        const isAdmin = account.role === 'admin';
+        return {
+            enabled: true as const,
+            bound: binding !== null,
+            boundAt: binding ? binding.createdAt.toISOString() : null,
+            allowPasswordLogin: runtime.allowPasswordLogin,
+            passwordLoginBlocked: binding !== null && !runtime.allowPasswordLogin && !isAdmin,
+            canSelfUnbind: binding !== null && (runtime.allowPasswordLogin || isAdmin),
+        };
+    }
+
+    async function unbindSelf(accountId: string) {
+        const { runtime } = requireActive();
+        const account = await requireUser(accountId);
+        if (!runtime.allowPasswordLogin && account.role !== 'admin') {
+            throw new AccessError(403, 'unbind_requires_admin', '当前仅允许钉钉登录，解绑请联系管理员');
+        }
+        if (!(await deps.repo.deleteBinding(account.id))) throw new AccessError(404, 'not_bound', '当前账号未绑定钉钉');
+        await deps.repo.audit({ actorId: account.id, targetId: account.id, action: 'dingtalk.unbind.self' });
+        return { bound: false };
+    }
+
+    async function adminList(actorId: string) {
+        requireActive();
+        await requireAdmin(actorId);
+        const rows = await deps.repo.listBindings();
+        return rows.map((row) => ({
+            accountId: row.accountId,
+            userId: row.userId,
+            boundAt: row.createdAt.toISOString(),
+            boundById: row.boundById,
+            lastCheckedAt: row.lastCheckedAt ? row.lastCheckedAt.toISOString() : null,
+            offboarded: row.offboardedAt !== null && !row.account.enabled,
+            offboardedAt: row.offboardedAt ? row.offboardedAt.toISOString() : null,
+        }));
+    }
+
+    async function adminBind(actorId: string, accountId: string, userId: string) {
+        const { credentials, client } = requireActive();
+        await requireAdmin(actorId);
+        if (!DINGTALK_USER_ID_RE.test(userId)) throw new AccessError(400, 'invalid_input', '输入无效');
+        const target = await deps.repo.getAccount(accountId);
+        if (!target) throw new AccessError(404, 'not_found', '账号不存在');
+        if (await deps.repo.findBindingByAccount(accountId)) throw new AccessError(409, 'already_bound', '该账号已绑定钉钉');
+        const status = await client.memberStatus(userId);
+        if (status.kind === 'gone') throw new AccessError(404, 'not_member', '企业通讯录中找不到该成员');
+        if (status.kind !== 'active' || !status.unionId) throw new AccessError(503, 'status_unknown', '暂时无法确认该成员信息，请稍后重试');
+        if (await deps.repo.findBindingByUnionId(status.unionId)) throw new AccessError(409, 'identity_taken', '该钉钉身份已绑定其他账号');
+        const created = await deps.repo.createBinding({ accountId, corpId: credentials.corpId, unionId: status.unionId, userId, boundById: actorId });
+        if (created === 'account_taken') throw new AccessError(409, 'already_bound', '该账号已绑定钉钉');
+        if (created === 'identity_taken') throw new AccessError(409, 'identity_taken', '该钉钉身份已绑定其他账号');
+        await deps.repo.audit({ actorId, targetId: accountId, action: 'dingtalk.bind.admin', after: { userId } });
+        return { accountId, bound: true };
+    }
+
+    async function adminUnbind(actorId: string, accountId: string) {
+        requireActive();
+        await requireAdmin(actorId);
+        if (!(await deps.repo.deleteBinding(accountId))) throw new AccessError(404, 'not_bound', '该账号未绑定钉钉');
+        await deps.repo.audit({ actorId, targetId: accountId, action: 'dingtalk.unbind.admin' });
+        return { accountId, bound: false };
+    }
+
+    async function adminRestore(actorId: string, accountId: string) {
+        requireActive();
+        await requireAdmin(actorId);
+        if (!(await deps.repo.restoreOffboarded(actorId, accountId))) throw new AccessError(409, 'not_offboarded', '该账号不是因离职停用');
+        return { accountId, enabled: true };
+    }
+
+    async function runMembershipSync(): Promise<SyncReport> {
+        const empty = { checked: 0, active: 0, gone: 0, unknown: 0, suspended: 0, aborted: false };
+        const runtime = deps.runtime();
+        if (!runtime.active || !runtime.credentials) return { ...empty, skipped: true };
+        if (syncRunning) return { ...empty, running: true };
+        syncRunning = true;
+        try {
+            const client = deps.clientFor(runtime.credentials);
+            const corpId = runtime.credentials.corpId;
+            const candidates = (await deps.repo.listBindings())
+                .filter((row) => row.account.enabled && row.account.role !== 'admin' && row.corpId === corpId);
+            const activeIds: string[] = [];
+            const goneIds: string[] = [];
+            let unknown = 0;
+            for (const row of candidates) {
+                const status = await client.memberStatus(row.userId, row.unionId);
+                if (status.kind === 'active') activeIds.push(row.accountId);
+                else if (status.kind === 'gone') goneIds.push(row.accountId);
+                else unknown += 1;
+            }
+            if (activeIds.length) await deps.repo.touchChecked(activeIds, new Date(now()));
+            const report = { checked: candidates.length, active: activeIds.length, gone: goneIds.length, unknown, suspended: 0, aborted: false };
+            if (goneIds.length > massOffboardingThreshold(candidates.length)) {
+                report.aborted = true;
+                await deps.repo.audit({ actorId: 'system', targetId: 'dingtalk', action: 'dingtalk.sync.aborted', after: { checked: report.checked, gone: report.gone } });
+                log(`DingTalk membership sync aborted: ${report.gone}/${report.checked} reported gone`);
+                return report;
+            }
+            for (const id of goneIds) {
+                if (await deps.repo.suspendForOffboarding(id, { trigger: 'sync' })) {
+                    report.suspended += 1;
+                    deps.onSuspended?.(id);
+                }
+            }
+            log(`DingTalk membership sync: checked=${report.checked} active=${report.active} gone=${report.gone} unknown=${report.unknown} suspended=${report.suspended}`);
+            return report;
+        } finally {
+            syncRunning = false;
+        }
+    }
+
+    async function adminRunSync(actorId: string) {
+        requireActive();
+        await requireAdmin(actorId);
+        return runMembershipSync();
+    }
+
+    /** Starts, retunes or stops the periodic check. Inactive feature ⇒ no timer at all. */
+    function reconcileScheduler() {
+        const runtime = deps.runtime();
+        const minutes = runtime.active ? runtime.syncIntervalMinutes : 0;
+        if (minutes === timerMinutes) return;
+        if (timer) clearInterval(timer);
+        timer = null;
+        timerMinutes = minutes;
+        if (!minutes) return;
+        timer = setInterval(() => {
+            void runMembershipSync().catch(() => log('DingTalk membership sync failed'));
+        }, minutes * 60_000);
+        timer.unref?.();
+    }
+
+    function stopScheduler() {
+        if (timer) clearInterval(timer);
+        timer = null;
+        timerMinutes = 0;
+    }
+
+    return {
+        active: () => deps.runtime().active,
+        assertAdmin: requireAdmin,
+        passwordLoginAllowed,
+        startAuthorization,
+        handleCallback,
+        me,
+        unbindSelf,
+        adminList,
+        adminBind,
+        adminUnbind,
+        adminRestore,
+        adminRunSync,
+        runMembershipSync,
+        reconcileScheduler,
+        stopScheduler,
+        schedulerMinutes: () => timerMinutes,
+    };
+}
+
+export type DingtalkService = ReturnType<typeof createDingtalkService>;

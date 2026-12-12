@@ -64,6 +64,7 @@ import {
 } from './MemberPolicyFields';
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
+import { MemberDingtalkControls, useDingtalkBindings } from './dingtalk/MemberDingtalkControls';
 
 export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
@@ -102,6 +103,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [noteDraft, setNoteDraft] = React.useState('');
     const active = React.useRef(true);
     const working = React.useRef(false);
+    // DingTalk binding status per member; stays null (and unrequested) while the feature is off.
+    const [dingtalkOn, setDingtalkOn] = React.useState(false);
+    const dingtalk = useDingtalkBindings(dingtalkOn);
 
     const sortedMachines = React.useMemo(() => {
         return [...machines].sort((a, b) => {
@@ -143,6 +147,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         ]);
         if (active.current) {
             setMe(self.account);
+            setDingtalkOn(self.capabilities?.dingtalkLogin === true);
             setMembers(list.accounts);
             setInvites(invitations.invitations);
             if (defaults) {
@@ -827,6 +832,15 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             onPress={() => void update(member, { role: member.role, enabled: !member.enabled })}
                                         />
                                     </View>
+
+                                    {dingtalk.rows && (
+                                        <MemberDingtalkControls
+                                            accountId={member.id}
+                                            binding={dingtalk.rows[member.id] ?? null}
+                                            disabled={busy}
+                                            onChanged={async () => { await dingtalk.reload(); await load(); }}
+                                        />
+                                    )}
 
                                     {isEditingNote && (
                                         <View

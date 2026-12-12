@@ -3,14 +3,30 @@ import type { AuthCredentials } from './tokenStorage';
 import { t } from '@/text';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
-export async function lmcSetupStatus(): Promise<{ needsSetup: boolean; tokenRequired: boolean }> {
+export type LmcLoginMethods = {
+    /** DingTalk sign-in is switched on by an admin. */
+    dingtalk: boolean;
+    /** Password sign-in is open to everyone (false: admins and unlinked members only). */
+    passwordForAll: boolean;
+};
+export type LmcSetupStatus = { needsSetup: boolean; tokenRequired: boolean; loginMethods: LmcLoginMethods };
+const DEFAULT_LOGIN_METHODS: LmcLoginMethods = { dingtalk: false, passwordForAll: true };
+
+export async function lmcSetupStatus(): Promise<LmcSetupStatus> {
     try {
         const result = await fetch(`${getServerUrl()}/v1/lmc/setup/status`, { credentials: 'same-origin', cache: 'no-store' });
-        if (!result.ok) return { needsSetup: false, tokenRequired: false };
+        if (!result.ok) return { needsSetup: false, tokenRequired: false, loginMethods: DEFAULT_LOGIN_METHODS };
         const body = await result.json();
-        return { needsSetup: body?.needsSetup === true, tokenRequired: body?.tokenRequired === true };
+        const methods = body?.loginMethods;
+        return {
+            needsSetup: body?.needsSetup === true,
+            tokenRequired: body?.tokenRequired === true,
+            loginMethods: methods?.dingtalk === true
+                ? { dingtalk: true, passwordForAll: methods.password !== false }
+                : DEFAULT_LOGIN_METHODS,
+        };
     } catch {
-        return { needsSetup: false, tokenRequired: false };
+        return { needsSetup: false, tokenRequired: false, loginMethods: DEFAULT_LOGIN_METHODS };
     }
 }
 
@@ -29,7 +45,10 @@ export async function lmcCompleteSetup(username: string, password: string, setup
 export async function lmcLogin(username: string, password: string): Promise<AuthCredentials> {
     const result = await fetch(`${getServerUrl()}/v1/lmc/login`, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username,password}) });
     const body = await result.json();
-    if (!result.ok) throw new Error(translateLmcServerMessage(body.error, body.code) || t('lmc.login.retryLater'));
+    if (!result.ok) {
+        if (body.code === 'password_login_disabled') throw new Error(t('dingtalk.login.passwordLoginDisabled'));
+        throw new Error(translateLmcServerMessage(body.error, body.code) || t('lmc.login.retryLater'));
+    }
     return body;
 }
 export async function lmcRestore(): Promise<AuthCredentials | null> {

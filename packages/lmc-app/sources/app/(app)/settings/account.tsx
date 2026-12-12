@@ -18,6 +18,8 @@ import { accountMe, type AccountCapabilities } from '@/sync/apiAccounts';
 import { getServerUrl } from '@/sync/serverConfig';
 import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { t } from '@/text';
+import { DingtalkAccountGroup } from '@/components/lmc/dingtalk/DingtalkAccountGroup';
+import { DingtalkAdminPanel } from '@/components/lmc/dingtalk/DingtalkAdminPanel';
 
 type Device = { id: string; createdAt: string; expiresAt: string };
 export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigate?: () => void } = {}) {
@@ -63,6 +65,7 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
             role={membership?.account.role}
             serverUrl={getServerUrl()}
         />
+        <DingtalkAccountGroup enabled={membership?.capabilities.dingtalkLogin === true} />
         {membership && (
             <ItemGroup title={t('lmc.account.sharingSection')}>
                 <Item
@@ -77,6 +80,17 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
                         subtitle={t('lmc.account.membersSubtitle')}
                         icon={<SettingsRowIcon name="people-outline" tone="accent" />}
                         onPress={() => (settingsNav ? settingsNav.openMembers() : openMembers())}
+                    />
+                )}
+                {membership.account.role === 'admin' && (
+                    <Item
+                        title={t('dingtalk.admin.entry')}
+                        subtitle={membership.capabilities.dingtalkLogin ? t('dingtalk.admin.entryOn') : t('dingtalk.admin.entryOff')}
+                        icon={<SettingsRowIcon name="chatbubbles-outline" tone={membership.capabilities.dingtalkLogin ? 'success' : 'neutral'} />}
+                        onPress={() => (settingsNav
+                            ? settingsNav.pushSubpage({ key: 'dingtalk-admin', title: t('dingtalk.admin.title'), render: () => <DingtalkAdminPanel /> })
+                            // Standalone dialog only outside embedded settings; loaded on demand.
+                            : void import('@/components/lmc/dingtalk/openDingtalkAdmin').then((m) => m.openDingtalkAdmin()))}
                     />
                 )}
             </ItemGroup>
