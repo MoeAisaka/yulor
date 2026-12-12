@@ -77,7 +77,8 @@ const expired=(date:Date)=>date.getTime()<Date.now()-10*60_000;
 export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const origin=new URL(process.env.LMC_PUBLIC_ORIGIN||'http://127.0.0.1:4193').origin;
     const accessDeps = { enabled: multiAccountEnabled, origin, verifyToken: (token: string) => lmcAuth.verifyToken(token) };
-    registerAccountRoutes(app, { ...accessDeps, accounts: accountsService });
+    // Evaluated per request; `dingtalk` is created further down in this function.
+    registerAccountRoutes(app, { ...accessDeps, accounts: accountsService, extraCapabilities: (): Record<string, true> => (dingtalk.active() ? { dingtalkLogin: true } : {}) });
     registerResourceRoutes(app, { ...accessDeps, resources: resourcesService });
     registerCommandRoutes(app, accessDeps);
     registerDeviceRunRoutes(app, accessDeps);

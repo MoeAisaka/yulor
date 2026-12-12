@@ -99,7 +99,12 @@ describe.skipIf(!enabled)('DingTalk sign-in against a real database', () => {
         const status = await inject({ method: 'GET', url: '/v1/lmc/setup/status' });
         expect(status.body).toBe('{"needsSetup":false,"tokenRequired":false}');
         expect((await passwordLogin('bound')).statusCode).toBe(200);
-        expect((await inject({ method: 'GET', url: '/v1/lmc/dingtalk/me', headers: { authorization: 'Bearer ' + await webToken('bound') } })).statusCode).toBe(404);
+        const token = await webToken('bound');
+        expect((await inject({ method: 'GET', url: '/v1/lmc/dingtalk/me', headers: { authorization: 'Bearer ' + token } })).statusCode).toBe(404);
+        const me = await inject({ method: 'GET', url: '/v1/lmc/accounts/me', headers: { authorization: 'Bearer ' + token } });
+        expect(me.statusCode).toBe(200);
+        expect(me.body).not.toContain('dingtalk');
+        expect(Object.keys(me.json().capabilities)).toEqual(['version', 'fileSharing', 'sessionSharing', 'sharedExecution', 'deviceSharing', 'modelIdentity']);
     });
 
     it('admin switches it on; secret is sealed and never echoed', async () => {
@@ -113,6 +118,7 @@ describe.skipIf(!enabled)('DingTalk sign-in against a real database', () => {
         expect(res.json().config).toMatchObject({ active: true, appSecret: { configured: true, source: 'stored' } });
         expect(readFileSync(join(dataDir, 'lmc-dingtalk.json'), 'utf8')).not.toContain(TEST_SECRETS.appSecret);
         expect((await inject({ method: 'GET', url: '/v1/lmc/setup/status' })).json()).toEqual({ needsSetup: false, tokenRequired: false, loginMethods: { dingtalk: true, password: true } });
+        expect((await inject({ method: 'GET', url: '/v1/lmc/accounts/me', headers: { authorization: 'Bearer ' + token } })).json().capabilities.dingtalkLogin).toBe(true);
         const audit = await db.lmcAccessAudit.findFirst({ where: { action: 'dingtalk.config.update', actorId: users.admin.id } });
         expect(JSON.stringify(audit?.after)).not.toContain(TEST_SECRETS.appSecret);
     });

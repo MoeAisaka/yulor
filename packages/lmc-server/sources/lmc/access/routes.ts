@@ -6,7 +6,9 @@ import { MemberAdminNotePatchSchema, MemberGovernancePolicyPatchSchema } from '.
 import { AccessError } from './policy';
 
 type Dependencies = { enabled: () => boolean; origin: string; accounts: typeof accountsService;
-    verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null> };
+    verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null>;
+    /** Optional feature flags; an empty object keeps the response byte-identical. */
+    extraCapabilities?: () => Record<string, true> };
 const idParams = z.object({ id: z.string().min(1).max(191) }).strict();
 const role = z.enum(['admin', 'co_admin', 'member']);
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -44,7 +46,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             if (!verified || verified.kind !== 'web') throw new AccessError(401, 'web_required', '请使用 LMC 网页账号登录');
             return verified.userId;
         };
-        scope.get('/v1/lmc/accounts/me', async req => ({ account: await deps.accounts.me(await user(req)), capabilities: { version: 3, fileSharing: true, sessionSharing: true, sharedExecution: true, deviceSharing: true, modelIdentity: 'device' } }));
+        scope.get('/v1/lmc/accounts/me', async req => ({ account: await deps.accounts.me(await user(req)), capabilities: { version: 3, fileSharing: true, sessionSharing: true, sharedExecution: true, deviceSharing: true, modelIdentity: 'device', ...(deps.extraCapabilities?.() ?? {}) } }));
         scope.get('/v1/lmc/accounts', async req => ({ accounts: await deps.accounts.list(await user(req)) }));
         scope.get('/v1/lmc/accounts/directory', async req => ({ accounts: await deps.accounts.directory(await user(req)) }));
         scope.patch('/v1/lmc/accounts/:id', { bodyLimit: 2048 }, async req => {
