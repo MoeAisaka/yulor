@@ -61,21 +61,29 @@ const now=Date.now();
 const w=(id,left,days=4)=>({id,remaining:left,resetsAt:id==='five_hour'?now+4.3*3600000:now+days*86400000,durationMins:id==='five_hour'?300:10080,pending:false});
 // Antigravity reports its weekly window first; the card must not.
 const agy=(pool,label,egress,host,g,c)=>({engine:'agy',poolId:pool,accountLabel:label,egressLabel:egress,machineId:pool,machineIds:[pool],machineNames:[host],status:'ready',plan:null,capturedAt:now-60000,refreshFailed:false,stale:false,windows:[],resetCredits:null,groups:[{id:'gemini',windows:[w('seven_day',g,6),w('five_hour',100)]},{id:'claude_gpt',windows:[w('seven_day',c,6),w('five_hour',100)]}]});
-// Sessions generating at once: Claude well within the default suggestion (2/5), one Antigravity
-// account at its own limit (3/3), Codex over its limit (6/4). Home #3 comes from an agent that does
-// not count sessions and must show nothing new.
 const all=[
- {engine:'claude',plan:'max',poolId:'claude-main',accountLabel:'Main #1',egressLabel:'UK-1',machineId:'m1',machineIds:['m1'],machineNames:['Studio'],capturedAt:now-60000,refreshFailed:false,stale:false,windows:[w('five_hour',98),w('seven_day',100),w('fable_week',99)],resetCredits:null,concurrency:{busy:2,live:3}},
- {...agy('agy-work','Work #2','UK-2','build-server-ubuntu',95.5,100),concurrency:{busy:3,live:4},concurrencyLimit:3},
+ {engine:'claude',plan:'max',poolId:'claude-main',accountLabel:'Main #1',egressLabel:'UK-1',machineId:'m1',machineIds:['m1'],machineNames:['Studio'],capturedAt:now-60000,refreshFailed:false,stale:false,windows:[w('five_hour',98),w('seven_day',100),w('fable_week',99)],resetCredits:null},
+ {...agy('agy-work','Work #2','UK-2','build-server-ubuntu',95.5,100),concurrencyLimit:3},
  agy('agy-home','Home #3','UK-1','Studio',12,0.4),
- {engine:'codex',plan:'pro',poolId:'codex-main',accountLabel:'Main #1',machineId:'m1',machineIds:['m1'],machineNames:['Studio'],capturedAt:now-120000,refreshFailed:false,stale:false,windows:[w('five_hour',64),w('seven_day',72)],usageCredits:{balance:53480.07,capturedAt:now,unlimited:false,stale:false},resetCredits:null,concurrency:{busy:6,live:6},concurrencyLimit:4},
+ {engine:'codex',plan:'pro',poolId:'codex-main',accountLabel:'Main #1',machineId:'m1',machineIds:['m1'],machineNames:['Studio'],capturedAt:now-120000,refreshFailed:false,stale:false,windows:[w('five_hour',64),w('seven_day',72)],usageCredits:{balance:53480.07,capturedAt:now,unlimited:false,stale:false},resetCredits:null,concurrencyLimit:4},
  {engine:'claude',plan:'max',poolId:'claude-work',accountLabel:'Work #2',egressLabel:'UK-2',machineId:'m2',machineIds:['m2'],machineNames:['build-server-ubuntu'],capturedAt:now-60000,refreshFailed:false,stale:false,windows:[w('five_hour',41),w('seven_day',33),w('fable_week',20)],resetCredits:null},
  agy('agy-spare','Spare #4','UK-3','laptop',70,55),
 ];
 window.accountCount=Number(new URLSearchParams(location.search).get('accounts')||4);
-apiSocket.machineRPC=async(id,method)=>{if(id!=='quota-fixture'||method!=='account-quota')throw Error('Unexpected RPC '+method);return {snapshot:{providers:structuredClone(all.slice(0,window.accountCount))}};};
+// Sessions generating at once travel beside each machine's reading, attributed by its slot pool ids.
+// The quota machine counts 1 Claude, 6 Codex and 2 Antigravity (Work #2) sessions. A second machine has
+// no reading at all (its reply is an error) and no Claude provider, yet runs 1 more busy Claude session
+// on the same subscription and 1 on Work #2: Claude reads 2/5 only if that machine is counted, Work #2 3/3
+// against its own limit, Codex 6/4 over its limit. Home #3 has no counts and must show nothing new; the
+// second machine's Codex count names no pool and matches no card, so it is dropped.
+const counts={'quota-fixture':[{engine:'claude',poolId:'claude-main',busy:1,live:1},{engine:'codex',poolId:'codex-main',busy:6,live:6},{engine:'agy',poolId:'agy-work',busy:2,live:3}],
+ 'counts-fixture':[{engine:'claude',poolId:'claude-main',busy:1,live:2},{engine:'codex',busy:3,live:3},{engine:'agy',poolId:'agy-work',busy:1,live:1}]};
+apiSocket.machineRPC=async(id,method)=>{
+ if(method!=='account-quota'||!counts[id])throw Error('Unexpected RPC '+method);
+ return id==='quota-fixture'?{snapshot:{providers:structuredClone(all.slice(0,window.accountCount))},machineConcurrency:counts[id]}:{error:'unavailable',machineConcurrency:counts[id]};
+};
 const name=new URLSearchParams(location.search).get('name')||'Aisaka Demo';
-storage.setState({isDataReady:true,profile:{id:'demo',firstName:name.split(' ')[0],lastName:name.split(' ').slice(1).join(' ')},machines:{'quota-fixture':{id:'quota-fixture',active:true,createdAt:1,metadata:{host:'Demo',accountQuota:true,happyCliVersion:'1.2.256'}}}});
+storage.setState({isDataReady:true,profile:{id:'demo',firstName:name.split(' ')[0],lastName:name.split(' ').slice(1).join(' ')},machines:{'quota-fixture':{id:'quota-fixture',active:true,createdAt:1,metadata:{host:'Demo',accountQuota:true,happyCliVersion:'1.2.256'}},'counts-fixture':{id:'counts-fixture',active:true,createdAt:2,metadata:{host:'Runner',accountQuota:true,happyCliVersion:'1.2.256'}}}});
 window.setTheme=theme=>{UnistylesRuntime.setAdaptiveThemes(false);UnistylesRuntime.setTheme(theme);document.body.style.background=theme==='dark'?'#141414':'#efeff2'};
 function App(){const [size,setSize]=React.useState({w:innerWidth,h:innerHeight});React.useEffect(()=>{const f=()=>setSize({w:innerWidth,h:innerHeight});addEventListener('resize',f);return()=>removeEventListener('resize',f)},[]);
 return h(SafeAreaProvider,{initialMetrics:{frame:{x:0,y:0,width:size.w,height:size.h},insets:{top:0,bottom:0,left:0,right:0}}},h(AuthProvider,{initialCredentials:null},h('div',{style:{width:size.w,height:size.h}},size.w>=768?h('div',{style:{display:'flex',height:size.h,width:360}},h(SidebarView,{})):h(GestureHandlerRootView,{style:{flex:1}},h(FloatingSessionDrawer,{})),h(AccountMenuLayer,{}))));}
@@ -185,12 +193,19 @@ const server=http.createServer((req,res)=>{
      assert.ok(fit.right<=fit.card&&!fit.clippedSummary&&!fit.nameClipped&&fit.overlapping.length===0,`${id} fits its line at ${width}px: ${JSON.stringify(fit)}`);
     }
     assert.match(await page.getByTestId('quota-agy-agy-home-summary').innerText(),/12%[\s\S]*<1%/,'a nearly empty pool is not rounded to 0%');
-    // Concurrency joins a folded line only above 80 % of the limit, so the line stays short.
-    // There is no room for both, so the figure takes the quota figures' place on that line.
-    assert.match(await page.getByTestId('quota-codex-summary').innerText(),/^\S+\s+6\/4$/,'over the limit, the folded line names concurrency');
-    assert.match(await page.getByTestId('quota-agy-agy-work-summary').innerText(),/^\S+\s+3\/3$/,'at the limit as well');
-    assert.equal(await page.getByTestId('quota-claude-summary-concurrency').count(),0,'within 80 % of the limit the line does not grow');
-    assert.equal(await page.getByTestId('quota-codex-summary-concurrency').evaluate(n=>getComputedStyle([...n.querySelectorAll('*')].find(e=>e.textContent==='6/4')).color),toneRgb.low,'over the limit reads red');
+    // Above 80 % of the limit a folded line keeps its figures and gains a mark in front of them, in the
+    // meter's tone and without text; the reading itself is in the line's label.
+    const mark=async(id)=>page.getByTestId(id).evaluate(n=>{const summary=n.closest('[data-testid$=-summary]');const r=n.getBoundingClientRect();
+     return {text:n.innerText.replace(/[\uE000-\uF8FF\s]/g,''),colors:[...n.querySelectorAll('*')].map(e=>getComputedStyle(e).color),w:Math.round(r.width),h:Math.round(r.height),
+      beforeFigures:[...summary.querySelectorAll('div[dir=auto]')].filter(t=>/\d%/.test(t.innerText)).every(t=>t.getBoundingClientRect().left>=r.right-0.5),label:summary.getAttribute('aria-label')}});
+    const codexMark=await mark('quota-codex-summary-concurrency');
+    assert.ok(codexMark.colors.includes(toneRgb.low)&&codexMark.text===''&&codexMark.w<=14&&codexMark.h<=16&&codexMark.beforeFigures,'over the limit: a small red mark before the figures: '+JSON.stringify(codexMark));
+    assert.match(codexMark.label,/6 \/ 4/,'the reading is in the label');
+    assert.match(await page.getByTestId('quota-codex-summary').innerText(),/64%[\s\S]*72%/,'the figures stay');
+    const workMark=await mark('quota-agy-agy-work-summary-concurrency');
+    assert.ok(workMark.colors.includes(toneRgb.warn)&&workMark.beforeFigures,'at the limit: an amber mark: '+JSON.stringify(workMark));
+    assert.match(await page.getByTestId('quota-agy-agy-work-summary').innerText(),/96%[\s\S]*100%/);
+    assert.equal(await page.getByTestId('quota-claude-summary-concurrency').count(),0,'within 80 % of the limit the line has no mark');
     await page.waitForTimeout(450); // the popover's entrance
     await page.screenshot({path:path.join(out,`menu-folded-${tag}.png`)});
 
@@ -204,7 +219,9 @@ const server=http.createServer((req,res)=>{
     assert.deepEqual(claude.map(c=>c.label),[labels.five,labels.weekly]);
     // One more meter under the windows, in the same anatomy, as wide as both columns.
     assert.ok(concurrencyMeter&&concurrencyMeter.y>claude[0].y&&concurrencyMeter.x===claude[0].x&&concurrencyMeter.w>=claude[0].w+claude[1].w,'the concurrency meter sits under the windows: '+JSON.stringify(claudeAll));
+    // 2 busy: one on the quota machine and one on the machine without a reading or a Claude provider.
     assert.equal(await page.getByTestId('quota-claude-concurrency-value').innerText(),'2 / 5');
+    assert.doesNotMatch(await page.getByTestId('quota-claude').innerText(),/Runner/,'counting a machine does not add it to the card as a quota source');
     assert.equal(await page.getByTestId('quota-claude-concurrency-bar').evaluate(n=>getComputedStyle(n).backgroundColor),toneRgb.good,'within 80 % of the limit reads green');
     assert.match(await page.getByTestId('quota-claude-concurrency').innerText(),/3/,'the meter says how many sessions are live');
     assert.ok(claude[0].x<claude[1].x&&claude[0].y===claude[1].y&&Math.abs(claude[0].w-claude[1].w)<=1,'Claude windows sit side by side: '+JSON.stringify(claude));
@@ -221,9 +238,10 @@ const server=http.createServer((req,res)=>{
     assert.equal(await page.getByTestId('quota-claude').getByTestId('quota-weekly-balance').count(),1);
     assert.equal(await page.getByTestId('quota-agy-agy-work').getByTestId('quota-weekly-balance').count(),2);
     const open=await page.evaluate(()=>({claude:Math.round(document.querySelector('[data-testid=quota-claude]').getBoundingClientRect().height),agy:Math.round(document.querySelector('[data-testid=quota-agy-agy-work]').getBoundingClientRect().height),overflowX:document.documentElement.scrollWidth>innerWidth,
-     clipped:[...document.querySelectorAll('[data-testid=account-quota-cards] div[dir=auto]')].filter(t=>t.scrollWidth>t.clientWidth+0.5).map(t=>t.innerText)}));
-    // On a 360px phone a folded line may shorten its account label to keep the figures whole; nothing else gives way.
-    if(width<400)open.clipped=open.clipped.filter(text=>!/^(Main|Work|Home|Spare) #\d$/.test(text));
+     clipped:[...document.querySelectorAll('[data-testid=account-quota-cards] div[dir=auto]')].filter(t=>t.scrollWidth>t.clientWidth+0.5).map(t=>({text:t.innerText,marked:!!t.closest('[data-testid$=-toggle]')?.querySelector('[data-testid$=-summary-concurrency]')}))}));
+    // On a 360px phone a folded line may shorten its account label to keep the figures whole, and so may a
+    // line carrying the concurrency mark at any width; nothing else gives way.
+    open.clipped=open.clipped.filter(c=>!((width<400||c.marked)&&/^(Main|Work|Home|Spare) #\d$/.test(c.text))).map(c=>c.text);
     await page.getByTestId('account-menu-scroll').evaluate(n=>n.scrollTo(0,0));
     await page.screenshot({path:path.join(out,`menu-open-${tag}.png`)});
     // Narrow phones wrap the notes under each bar onto more lines.
@@ -259,8 +277,9 @@ const server=http.createServer((req,res)=>{
      const scroll=page.getByTestId('account-menu-scroll');
      const state=()=>scroll.evaluate(n=>({top:Math.round(n.scrollTop),room:Math.round(n.scrollHeight-n.clientHeight)}));
      // A touch drag ends in a fling. Wait for it to stop before placing the list for the next drag.
-     const settle=async()=>{let last=-1;for(let i=0;i<40;i++){const now=(await state()).top;if(now===last)return;last=now;await page.waitForTimeout(120);}};
-     const place=async(to)=>{await settle();const dbg=await scroll.evaluate((n,to)=>{const a=n.scrollTop;n.scrollTop=to==='end'?n.scrollHeight:0;return [a,n.scrollTop,getComputedStyle(n).scrollBehavior,n.scrollHeight,n.clientHeight]},to);await page.waitForTimeout(200);const st=await state();if(process.env.LMC_SMOKE_DEBUG)console.log('place',to,JSON.stringify(dbg),JSON.stringify(st));return st;};
+     // Under load the fling can start late, after two equal reads: wait for three, and place again if it still moved.
+     const settle=async()=>{let last=-1,still=0;for(let i=0;i<60&&still<2;i++){const now=(await state()).top;still=now===last?still+1:0;last=now;await page.waitForTimeout(120);}};
+     const place=async(to)=>{let st,dbg;for(let attempt=0;attempt<3;attempt++){await settle();dbg=await scroll.evaluate((n,to)=>{const a=n.scrollTop;n.scrollTop=to==='end'?n.scrollHeight:0;return [a,n.scrollTop,getComputedStyle(n).scrollBehavior,n.scrollHeight,n.clientHeight]},to);await page.waitForTimeout(200);st=await state();if(to==='end'?st.top>=st.room-1:st.top===0)break;}if(process.env.LMC_SMOKE_DEBUG)console.log('place',to,JSON.stringify(dbg),JSON.stringify(st));return st;};
      // Open the other two cards as well so the list is longer than the menu.
      await page.getByTestId('quota-agy-agy-home-toggle').click();
      await page.getByTestId('quota-codex-toggle').click();
