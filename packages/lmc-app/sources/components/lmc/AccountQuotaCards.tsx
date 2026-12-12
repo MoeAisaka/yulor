@@ -469,13 +469,11 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         ? <View testID={`${cardTestID}-summary`} style={styles.summary}
                             accessibilityLabel={[figures.length ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : timeLabel, concurrencyFigureLabel].filter(Boolean).join(' · ')}>
                             {showStatus && timestamp && <Ionicons name="alert-circle-outline" size={11} color={warn} />}
-                            {/* A folded line has no room for both (an Antigravity line is full at the account menu's
-                                widest): above 80 % of the limit, concurrency takes the quota figures' place. */}
-                            {concurrencyFigure
-                                ? <Text testID={`${cardTestID}-summary-concurrency`} numberOfLines={1} style={styles.summaryLabel}>
-                                    {t('localFeatures.quotaConcurrencyShort')} <Text style={[styles.summaryFigure, { color: quotaToneColor(concurrencyFigure.tone, theme.dark) }]}>{concurrencyFigure.busy}/{concurrencyFigure.limit}</Text>
-                                </Text>
-                                : figures.length
+                            {/* Above 80 % of the limit, a mark in the meter's tone; the reading is in the line's label. */}
+                            {concurrencyFigure && <View testID={`${cardTestID}-summary-concurrency`}>
+                                <Ionicons name="pulse-outline" size={11} color={quotaToneColor(concurrencyFigure.tone, theme.dark)} />
+                            </View>}
+                            {figures.length
                                 ? figures.map(figure => <Text key={figure.id} numberOfLines={1} style={styles.summaryLabel}>
                                     {summaryLabel(figure.id)} <Text style={[styles.summaryFigure, { color: figure.remaining === null ? theme.colors.textSecondary : quotaTone(figure.remaining) === 'good' ? theme.colors.text : quotaToneColor(quotaTone(figure.remaining), theme.dark) }]}>{summaryPercent(figure.remaining)}</Text>
                                 </Text>)

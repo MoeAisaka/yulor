@@ -154,8 +154,8 @@ export function quotaConcurrency(provider: AccountQuotaProvider): QuotaConcurren
     return { busy: reading.busy, live: reading.live, limit, defaultLimit: own === undefined, tone };
 }
 
-/** The folded line names concurrency only once it is above 80 % of the limit, and then in place of
- * the quota figures: the line has no room for both. */
+/** The folded line marks concurrency only once it is above 80 % of the limit: a small icon in
+ * front of its figures, the reading itself in the line's accessibility label. */
 export function quotaConcurrencySummary(provider: AccountQuotaProvider): QuotaConcurrencyReading | null {
     const reading = quotaConcurrency(provider);
     return reading && reading.tone !== 'good' ? reading : null;

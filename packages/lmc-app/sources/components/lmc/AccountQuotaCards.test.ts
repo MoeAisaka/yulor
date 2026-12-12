@@ -436,14 +436,20 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         expect(concurrencyBar.props.accessibilityValue).toMatchObject({ min: 0, max: 4, now: 5 });
         await act(async () => tree.unmount());
 
-        // Folded: above 80 % of the limit the figure takes the quota figures' place; below, the line is unchanged.
+        // Folded: the figures stay; above 80 % of the limit a mark in the meter's tone goes in front, with no text.
         await act(async () => { tree = render({ collapsible: true }); });
-        expect(text(tree.root.findByProps({ testID: 'quota-codex-summary-concurrency' }))).toBe('localFeatures.quotaConcurrencyShort 5/4');
-        expect(text(tree.root.findByProps({ testID: 'quota-codex-summary' }))).toBe('localFeatures.quotaConcurrencyShort 5/4');
-        expect(tree.root.findByProps({ testID: 'quota-codex-summary' }).props.accessibilityLabel).toContain('本周剩余 0.0%');
-        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('localFeatures.quotaFiveHourShort 88%localFeatures.quotaWeeklyShort 75%');
+        const codexSummary = tree.root.findByProps({ testID: 'quota-codex-summary' });
+        expect(text(codexSummary)).toBe('localFeatures.quotaFiveHourShort 0%localFeatures.quotaWeeklyShort 0%');
+        const mark = tree.root.findByProps({ testID: 'quota-codex-summary-concurrency' });
+        expect(text(mark)).toBe('');
+        expect(mark.findByType('Ionicons').props).toMatchObject({ size: 11, color: '#F07378' });
+        const order = codexSummary.children.filter((node: any) => typeof node !== 'string').map((node: any) => node.props.testID ?? node.type);
+        // After the stale alert (this reading failed to refresh), before the figures.
+        expect(order).toEqual(['Ionicons', 'quota-codex-summary-concurrency', 'Text', 'Text']);
+        // The exact reading is in the line's label.
+        expect(codexSummary.props.accessibilityLabel).toBe('5 小时剩余 0.0% · 本周剩余 0.0% · localFeatures.quotaConcurrency 5 / 4');
         expect(tree.root.findAllByProps({ testID: 'quota-claude-summary-concurrency' })).toHaveLength(0);
-        expect(tree.root.findByProps({ testID: 'quota-codex-summary' }).props.accessibilityLabel).toContain('localFeatures.quotaConcurrency 5 / 4');
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('localFeatures.quotaFiveHourShort 88%localFeatures.quotaWeeklyShort 75%');
         await act(async () => tree.unmount());
 
         // An old agent: nothing new anywhere.
