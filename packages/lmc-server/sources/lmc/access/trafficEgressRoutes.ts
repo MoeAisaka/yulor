@@ -252,7 +252,21 @@ async function applyEgressToHost(
 }
 
 export function registerTrafficEgressRoutes(app: FastifyInstance, deps: TrafficEgressRoutesDeps): void {
-    const requireAuth = async (
+    void app.register(async (scope) => {
+        scope.setErrorHandler((err, _req, reply) => {
+            if (err instanceof AccessError) {
+                return reply.code(err.status).send({ error: err.message, code: err.code });
+            }
+            if (err instanceof z.ZodError) {
+                return reply.code(400).send({
+                    error: err.issues[0]?.message || '参数无效',
+                    code: 'invalid_request',
+                });
+            }
+            throw err;
+        });
+
+        const requireAuth = async (
         req: { headers: Record<string, unknown> },
         allowedKinds: readonly string[],
     ): Promise<{ actor: { userId: string; kind: string }; account: TrafficEgressActorAccount }> => {
@@ -284,7 +298,7 @@ export function registerTrafficEgressRoutes(app: FastifyInstance, deps: TrafficE
         }
     };
 
-    app.get('/v1/lmc/traffic-egresses', async (req) => {
+    scope.get('/v1/lmc/traffic-egresses', async (req) => {
         const { actor, account } = await requireAuth(req, ['web', 'device', 'session']);
         const isAdmin = account.role === 'admin';
         const accessibleIds = await deps.listAccessibleMachineIds(actor.userId);
@@ -311,7 +325,7 @@ export function registerTrafficEgressRoutes(app: FastifyInstance, deps: TrafficE
         };
     });
 
-    app.post('/v1/lmc/traffic-egresses', { bodyLimit: 16 * 1024 }, async (req, reply) => {
+    scope.post('/v1/lmc/traffic-egresses', { bodyLimit: 16 * 1024 }, async (req, reply) => {
         assertOrigin(req);
         const { actor } = await requireAdmin(req);
         const parsed = egressProfileBodySchema.safeParse(req.body ?? {});
@@ -346,7 +360,7 @@ export function registerTrafficEgressRoutes(app: FastifyInstance, deps: TrafficE
         return reply.code(201).send({ egress: sanitizeTrafficEgressForAdmin(created) });
     });
 
-    app.put('/v1/lmc/traffic-egresses/:id', { bodyLimit: 16 * 1024 }, async (req) => {
+    scope.put('/v1/lmc/traffic-egresses/:id', { bodyLimit: 16 * 1024 }, async (req) => {
         assertOrigin(req);
         const { actor } = await requireAdmin(req);
         const { id } = idParamSchema.parse(req.params);
@@ -382,7 +396,7 @@ export function registerTrafficEgressRoutes(app: FastifyInstance, deps: TrafficE
         return { egress: sanitizeTrafficEgressForAdmin(updated) };
     });
 
-    app.delete('/v1/lmc/traffic-egresses/:id', async (req) => {
+    scope.delete('/v1/lmc/traffic-egresses/:id', async (req) => {
         assertOrigin(req);
         const { actor } = await requireAdmin(req);
         const { id } = idParamSchema.parse(req.params);
@@ -397,7 +411,7 @@ export function registerTrafficEgressRoutes(app: FastifyInstance, deps: TrafficE
         return { deleted: true, id, unboundMachineIds: result.unboundMachineIds };
     });
 
-    app.put('/v1/lmc/machines/:id/traffic-egress', { bodyLimit: 4 * 1024 }, async (req) => {
+    scope.put('/v1/lmc/machines/:id/traffic-egress', { bodyLimit: 4 * 1024 }, async (req) => {
         assertOrigin(req);
         const { actor, account } = await requireAuth(req, ['web', 'device']);
         const { id: machineId } = idParamSchema.parse(req.params);
@@ -469,5 +483,6 @@ export function registerTrafficEgressRoutes(app: FastifyInstance, deps: TrafficE
                 : sanitizeTrafficEgressForViewer(targetProfile),
             applyResult,
         };
+    });
     });
 }

@@ -24,12 +24,8 @@ describe('trafficEgressRoutes', () => {
 
     function createApp(overrides: Partial<TrafficEgressRoutesDeps> = {}) {
         const app = Fastify();
-        app.setErrorHandler((err, _req, reply) => {
-            if (err instanceof AccessError) {
-                return reply.code(err.status).send({ error: err.message, code: err.code });
-            }
-            return reply.code(500).send({ error: err instanceof Error ? err.message : 'Internal error' });
-        });
+        // Deliberately do NOT attach a root errorHandler here so the test verifies
+        // registerTrafficEgressRoutes maps AccessError/ZodError cleanly inside its own plugin scope.
 
         const rpcSpy = vi.fn().mockResolvedValue({ ok: true, detail: 'Applied OK' });
         const auditSpy = vi.fn().mockResolvedValue(undefined);
