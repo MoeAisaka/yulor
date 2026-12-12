@@ -9,6 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { orphanWithdrawableAt, type QueueMode, type QueuedPrompt, type SteerState } from '@/sync/turnQueue';
 import { lmcColors } from './lmcColors';
+import { parseQueuePreview, type QueuePreviewKind } from './queuePreview';
 
 /**
  * The prompts waiting for the engine, above the composer. Figma D16.
@@ -35,6 +36,13 @@ export interface QueueStripProps {
     onCancelEdit?: (key: string) => Promise<void>;
     onModeChange: (mode: QueueMode) => void;
 }
+
+const QUEUE_KIND_LABEL = {
+    workerReport: 'lmc.queue.kindWorkerReport',
+    hubTask: 'lmc.queue.kindHubTask',
+    agentMail: 'lmc.queue.kindAgentMail',
+    handoff: 'lmc.queue.kindHandoff',
+} as const satisfies Record<QueuePreviewKind, string>;
 
 export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps) {
     const { theme } = useUnistyles();
@@ -227,6 +235,10 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     );
                 }
 
+                // Mail between sessions is named by what it is and who sent it,
+                // not by the routing header written for the engine.
+                const mail = parseQueuePreview(item.preview);
+                const mailLabel = mail ? [t(QUEUE_KIND_LABEL[mail.kind]), mail.from].filter(Boolean).join(' · ') : null;
                 const orphanAt = orphanWithdrawableAt(item, props.orphanWithdraw === true);
                 const orphan = orphanAt !== null && orphanAt <= now;
                 return (
@@ -235,8 +247,8 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                             ? <ActivityIndicator size={14} color={colors.placeholder} />
                             : isHeld
                                 ? <Ionicons name="pause-circle" size={15} color={theme.dark ? '#FBBF24' : '#B45309'} />
-                                : <Ionicons name="time-outline" size={14} color={colors.placeholder} />}
-                        <Text numberOfLines={1} style={styles.preview}>{item.preview}</Text>
+                                : <Ionicons name={mail ? 'mail-unread-outline' : 'time-outline'} size={14} color={colors.placeholder} />}
+                        <Text numberOfLines={1} style={styles.preview}>{mailLabel ?? item.preview}</Text>
                         {isHeld && (
                             <Pressable
                                 accessibilityRole="button"

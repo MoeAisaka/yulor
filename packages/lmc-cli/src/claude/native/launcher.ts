@@ -19,12 +19,13 @@ import { mapToClaudeMode } from '../utils/permissionMode';
 import { claudeChromeChoice } from '@/runtime/computerUse';
 import { systemPrompt } from '../utils/systemPrompt';
 import { resolveClaudeBaseSystemPrompt, shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
-import { registerQueueControlHandlers } from '@/utils/sessionQueueControl';
+import { isQueuedWorkerReport, registerQueueControlHandlers, type QueueControls } from '@/utils/sessionQueueControl';
 import { saveAttachmentsToInbox, formatInboxNote } from '@/modules/common/attachmentInbox';
 import { NativeBackgroundTasks } from './backgroundTasks';
 import { NativeExitGuard, nativeExitConfirmation, type NativeExitChoice } from './exitGuard';
 export { nativeExitConfirmation, NATIVE_EXIT_REFUSED } from './exitGuard';
 import { hashObject } from '@/utils/deterministicJson';
+import { logger } from '@/ui/logger';
 import { startNativeInteractiveProcess } from './interactiveProcess';
 import { encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
@@ -103,6 +104,9 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     let turnSerial = 0;
     let turnIsHub = isHub(session.client.getMetadata());
     let guidance: NativeGuidance | undefined;
+    let queueControls: QueueControls | undefined;
+    /** Worker reports already offered to a running turn; each gets one automatic try. */
+    const offeredReports = new Set<string>();
     const echoes: string[] = [];
     const usageByMessage = new Map<string, { inputTokens: number; outputTokens: number }>();
     let commands = session.client.getMetadata()?.slashCommands ?? [];
@@ -324,6 +328,21 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         // One message the terminal cannot take must not hold everything behind
         // it for the life of the process: once it is withdrawn, deliver again.
         if (deliveryBlocked && session.queue.queue[0]?.key !== blockedKey) { deliveryBlocked = false; blockedKey = null; }
+        // A worker's report is news for the hub, not a new job. Left to wait
+        // for the turn to end it can sit in the queue for an hour while the hub
+        // works on something else. Hand it to the running turn the way the
+        // Steer button would: same checks, same receipt. One try per report;
+        // a refusal leaves it queued for the turn boundary as before.
+        if (process && !stopped && phase === 'busy' && canSteer && !guidance && queueControls) {
+            const report = session.queue.queue.find(item => !item.editing && !offeredReports.has(item.key) && isQueuedWorkerReport(item));
+            if (report) {
+                offeredReports.add(report.key);
+                if (offeredReports.size > 256) offeredReports.delete(offeredReports.values().next().value!);
+                void queueControls.steer(report.key).then(result => {
+                    if (!result.steered) logger.debug(`[native] Worker report stays queued until the turn ends (${result.reason ?? 'refused'})`);
+                }).catch(() => {});
+            }
+        }
         // Claude asks some things before a session exists at all: whether to
         // trust a folder it has not seen, whether to accept a permission mode.
         // No hook fires until a person answers, so the phase never leaves
@@ -577,7 +596,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             schedule();
         });
         session.interruptTurn = interrupt;
-        registerQueueControlHandlers(session.client, session.queue, { isBusy: () => phase !== 'idle', interrupt, wake: schedule,
+        queueControls = registerQueueControlHandlers(session.client, session.queue, { isBusy: () => phase !== 'idle', interrupt, wake: schedule,
             steer: async item => {
                 if (!canSteer) return { steered: false, reason: 'unsupported' };
                 if (guidance) return { steered: false, reason: 'refused' };

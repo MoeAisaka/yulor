@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { MessageQueue2 } from './MessageQueue2';
-import { applyQueueModeRequest, attachQueuePublisher, bindQueuedReportConsumer, registerQueueControlHandlers, type QueueSessionClient } from './sessionQueueControl';
+import { applyQueueModeRequest, attachQueuePublisher, bindQueuedReportConsumer, isQueuedWorkerReport, registerQueueControlHandlers, type QueueSessionClient } from './sessionQueueControl';
 
 function fakeClient() {
     let state: any = { queue: [{ key: 'ghost', preview: 'from a dead process', createdAt: 1 }] };
@@ -257,6 +257,29 @@ describe('steer handler', () => {
         expect(await f.handlers.get('queue-release')!({ key: 'k3' })).toEqual({ released: true });
         const thirdBatch = await waiting3;
         expect(thirdBatch?.message).toBe('third keep');
+    });
+});
+
+describe('queue controls a runner can call itself', () => {
+    it('steers by key with the same receipt and refusals as the RPC', async () => {
+        const queue = new MessageQueue2<string>(m => m);
+        const f = fakeClient();
+        attachQueuePublisher(queue, f.client, 'batch');
+        const steer = vi.fn(async () => ({ steered: true }));
+        const controls = registerQueueControlHandlers(f.client, queue, { isBusy: () => true, interrupt: async () => {}, steer });
+        queue.push('report text', 'm', undefined, { key: 'r1' });
+        expect(await controls.steer('r1')).toEqual({ steered: true });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['r1'] });
+        expect(await controls.steer('r1')).toEqual({ steered: false, reason: 'gone' });
+        expect(await f.handlers.get('steer')!({ key: 'r1' })).toEqual({ steered: false, reason: 'gone' });
+    });
+    it('tells a worker report from ordinary prompts and from hub mail', () => {
+        const queue = new MessageQueue2<string>(m => m);
+        const report = ['[from your worker · MacMini · Codex · 【部署】Demo]', 'This is your worker session (W1) reporting.', '', '[report t1 · attempt 1 · done]', 'dispatch  d1', 'summary   ok'].join('\n');
+        queue.push(report, 'm', undefined, { key: 'agent-mail-1' });
+        queue.push('[from your worker · just a chat line, no report envelope]', 'm', undefined, { key: 'agent-mail-2' });
+        queue.push('please review the report', 'm', undefined, { key: 'typed' });
+        expect(queue.queue.map(item => isQueuedWorkerReport(item))).toEqual([true, false, false]);
     });
 });
 

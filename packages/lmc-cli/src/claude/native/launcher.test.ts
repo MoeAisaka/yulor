@@ -135,6 +135,38 @@ describe('native LMC lifecycle', () => {
         expect(f.client.closeClaudeSessionTurn).not.toHaveBeenCalled();
         expect(f.write).toHaveBeenCalledTimes(2);
     });
+    it('hands a worker report to the running turn at once, leaving ordinary prompts queued', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
+        const wrap = (text: string) => `\n\n<pasted_content id="a7f4">\n${text}\n</pasted_content id="a7f4">\n`;
+        const report = ['[from your worker · MacMini · Codex · 【部署】Demo]', 'This is your worker session (W1) reporting.', '',
+            '[report deploy-1 · attempt 1 · done]', 'dispatch  d1', 'summary   all checks passed'].join('\n');
+        f.queue.push('a follow-up typed while the hub is busy', mode, undefined, { key: 'typed' });
+        f.queue.push(report, mode, undefined, { key: 'agent-mail-report' });
+        await vi.advanceTimersByTimeAsync(600);
+        // Written into the native queue like a manual Steer, without interrupting the turn.
+        expect(f.write.mock.calls[0][0]).toContain('[from your worker');
+        expect(f.queue.snapshot().map(item => item.key)).toEqual(['typed']);
+        fixture.scanner.onQueuedMessage({ text: wrap(report), timestamp: Date.now() });
+        await vi.advanceTimersByTimeAsync(400);
+        expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released')).toEqual([[{ type: 'queue-released', keys: ['agent-mail-report'] }]]);
+        expect(f.client.closeClaudeSessionTurn).not.toHaveBeenCalled();
+        // The person's own queued prompt was not steered for them.
+        expect(f.queue.snapshot().map(item => item.key)).toEqual(['typed']);
+    });
+    it('offers a worker report to a running turn once only, and never while the hub is idle', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
+        const report = ['[from your worker · MacMini · Codex · 【部署】Demo]', 'This is your worker session (W1) reporting.', '',
+            '[report deploy-2 · attempt 1 · blocked]', 'dispatch  d2', 'summary   needs a decision'].join('\n');
+        f.setInput('$ a draft the person is typing');   // steering is refused while a manual draft is open
+        f.queue.push(report, mode, undefined, { key: 'agent-mail-held' });
+        await vi.advanceTimersByTimeAsync(800);
+        expect(f.write).not.toHaveBeenCalled();
+        expect(f.queue.snapshot().map(item => item.key)).toEqual(['agent-mail-held']);
+        f.queue.push('unrelated prompt', mode, undefined, { key: 'later' });
+        await vi.advanceTimersByTimeAsync(800);
+        expect(f.write).not.toHaveBeenCalled();
+        expect(f.queue.snapshot().map(item => item.key)).toEqual(['agent-mail-held', 'later']);
+    });
     it('recognises a multi-line message Claude recorded inside its paste tag, for chat and for guidance', async () => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true);
         const wrap = (text: string) => `\n\n<pasted_content id="a7f4">\n${text}\n</pasted_content id="a7f4">\n`;

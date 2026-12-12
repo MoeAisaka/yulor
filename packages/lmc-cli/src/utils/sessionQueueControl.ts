@@ -93,7 +93,7 @@ export function registerQueueControlHandlers<T>(
          */
         steer?: (item: TakenItem<T>) => Promise<{ steered: boolean; reason?: string; restore?: boolean }>;
     },
-): void {
+): QueueControls {
     client.rpcHandlerManager.registerHandler('dequeue', async (request: unknown) => {
         const key = readQueueKey(request);
         if (!key) throw new Error('dequeue needs { key }');
@@ -159,9 +159,7 @@ export function registerQueueControlHandlers<T>(
     // without stopping it. Every refusal names itself, because the app shows
     // the reason rather than a generic failure — and an engine that cannot
     // steer at all must not look like one that merely declined this time.
-    client.rpcHandlerManager.registerHandler('steer', async (request: unknown) => {
-        const key = readQueueKey(request);
-        if (!key) throw new Error('steer needs { key }');
+    const steerQueued = async (key: string): Promise<{ steered: boolean; reason?: string }> => {
         if (!opts.steer) return { steered: false, reason: 'unsupported' };
         if (!opts.isBusy()) return { steered: false, reason: 'idle' };
         if (queue.snapshot().some(item => item.key === key && item.editing)) return { steered: false, reason: 'editing' };
@@ -180,7 +178,24 @@ export function registerQueueControlHandlers<T>(
         if (!outcome.steered && outcome.restore !== false) queue.restore(taken);
         else client.sendSessionEvent({ type: 'queue-released', keys: [key] });
         return { steered: outcome.steered, ...(outcome.reason ? { reason: outcome.reason } : {}) };
+    };
+    client.rpcHandlerManager.registerHandler('steer', async (request: unknown) => {
+        const key = readQueueKey(request);
+        if (!key) throw new Error('steer needs { key }');
+        return steerQueued(key);
     });
+    return { steer: steerQueued };
+}
+
+/** What a runner may do to its own queue without going through the RPC. */
+export type QueueControls = {
+    /** Hand one waiting prompt to the running turn; the same checks, receipts and refusals as the Steer button. */
+    steer(key: string): Promise<{ steered: boolean; reason?: string }>;
+};
+
+/** A worker's report waiting in a hub's queue: something to read, not a new job. */
+export function isQueuedWorkerReport<T>(item: QueueItem<T>): boolean {
+    return parseQueuedWorkerReport(item) !== null;
 }
 
 function parseQueuedWorkerReport<T>(item: QueueItem<T>) {
