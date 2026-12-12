@@ -5,6 +5,8 @@ export const CliAccountSlotSchema = z.object({
     poolId: z.string().regex(/^[a-zA-Z0-9._-]{1,48}$/).optional(),
     label: z.string().min(1).max(40).optional(),
     egress: z.string().min(1).max(40).optional(),
+    /** Owner-chosen recommended number of sessions generating at once on this subscription. */
+    concurrencyLimit: z.number().int().min(1).max(99).optional(),
 });
 export const CliAccountsMetadataSchema = z.object({
     claude: CliAccountSlotSchema.optional(),
@@ -22,6 +24,12 @@ export const AccountQuotaWindowSchema = z.object({
     durationMins: z.number().finite().positive().nullable(),
     pending: z.boolean(),
 });
+/** Sessions of one engine on the reporting machine(s): `live` runners, `busy` mid-turn. */
+export const AccountQuotaConcurrencySchema = z.object({
+    busy: z.number().int().min(0).max(9999),
+    live: z.number().int().min(0).max(9999),
+});
+export type AccountQuotaConcurrency = z.infer<typeof AccountQuotaConcurrencySchema>;
 export const AccountQuotaProviderSchema = z.object({
     engine: z.enum(['codex', 'claude', 'agy']),
     /** Optional logical subscription pool shared by devices signed into the same CLI account. */
@@ -57,6 +65,10 @@ export const AccountQuotaProviderSchema = z.object({
         stale: z.boolean(),
     }).nullable().optional(),
     resetCredits: z.object({ count: z.number().int().min(0), expiresAt: z.number().finite().positive().nullable() }).nullable(),
+    /** Live and mid-turn sessions of this engine; absent from agents that do not count them. */
+    concurrency: AccountQuotaConcurrencySchema.optional(),
+    /** Owner-chosen recommended concurrency for this subscription (not a provider limit). */
+    concurrencyLimit: z.number().int().min(1).max(99).optional(),
 });
 export const AccountQuotaSnapshotSchema = z.object({
     providers: z.array(AccountQuotaProviderSchema).max(24),
@@ -105,7 +117,23 @@ export function mergeMachineQuotaSnapshots(entries: readonly MachineQuotaSourceE
         winner: AccountQuotaProvider;
         machineIds: string[];
         machineNames: string[];
+        /** Concurrency per reporting machine, so a machine is counted once per pool. */
+        concurrency: Map<string, AccountQuotaConcurrency>;
+        concurrencyLimit?: number;
     }>();
+    const addConcurrency = (
+        group: { concurrency: Map<string, AccountQuotaConcurrency>; concurrencyLimit?: number },
+        provider: AccountQuotaProvider,
+        machineId: string,
+    ) => {
+        if (provider.concurrency && !group.concurrency.has(machineId)) {
+            group.concurrency.set(machineId, provider.concurrency);
+        }
+        const limit = provider.concurrencyLimit;
+        if (limit !== undefined && limit > 0 && (group.concurrencyLimit === undefined || limit < group.concurrencyLimit)) {
+            group.concurrencyLimit = limit;
+        }
+    };
 
     for (const entry of entries) {
         const name = entry.machineName?.trim() || undefined;
@@ -123,9 +151,12 @@ export function mergeMachineQuotaSnapshots(entries: readonly MachineQuotaSourceE
                 const machineNames = rawProvider.machineNames?.length
                     ? [...rawProvider.machineNames]
                     : (name ? [name] : []);
-                groups.set(key, { winner: candidate, machineIds, machineNames });
+                const group = { winner: candidate, machineIds, machineNames, concurrency: new Map<string, AccountQuotaConcurrency>() };
+                addConcurrency(group, rawProvider, entry.machineId);
+                groups.set(key, group);
                 continue;
             }
+            addConcurrency(existing, rawProvider, entry.machineId);
             for (const id of rawProvider.machineIds?.length ? rawProvider.machineIds : [entry.machineId]) {
                 if (id && !existing.machineIds.includes(id)) existing.machineIds.push(id);
             }
@@ -151,11 +182,18 @@ export function mergeMachineQuotaSnapshots(entries: readonly MachineQuotaSourceE
     }
 
     const providers = [...groups.values()]
-        .map(({ winner, machineIds, machineNames }): AccountQuotaProvider => ({
-            ...winner,
-            machineIds: machineIds.slice(0, 16),
-            ...(machineNames.length > 0 ? { machineNames: machineNames.slice(0, 16) } : {}),
-        }))
+        .map(({ winner, machineIds, machineNames, concurrency, concurrencyLimit }): AccountQuotaProvider => {
+            const { concurrency: _ownConcurrency, concurrencyLimit: _ownLimit, ...rest } = winner;
+            let busy = 0, live = 0;
+            for (const reading of concurrency.values()) { busy += reading.busy; live += reading.live; }
+            return {
+                ...rest,
+                machineIds: machineIds.slice(0, 16),
+                ...(machineNames.length > 0 ? { machineNames: machineNames.slice(0, 16) } : {}),
+                ...(concurrency.size > 0 ? { concurrency: { busy: Math.min(busy, 9999), live: Math.min(live, 9999) } } : {}),
+                ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}),
+            };
+        })
         .sort((a, b) => {
             const rankDiff = ENGINE_SORT_RANK[a.engine] - ENGINE_SORT_RANK[b.engine];
             if (rankDiff !== 0) return rankDiff;

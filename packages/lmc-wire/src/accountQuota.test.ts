@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     AccountQuotaSnapshotSchema,
+    CliAccountSlotSchema,
     fableWeeklyShare,
     mergeMachineQuotaSnapshots,
     quotaDailyPace,
@@ -129,5 +130,52 @@ describe('multi-machine quota pool merging', () => {
         ]);
         expect(merged.providers).toHaveLength(2);
         expect(merged.providers.map((p) => p.machineId)).toEqual(['m-1', 'm-2']);
+    });
+});
+
+describe('pool concurrency', () => {
+    const base = (overrides: Partial<AccountQuotaProvider>): AccountQuotaProvider => ({
+        engine: 'claude', plan: null, capturedAt: start, refreshFailed: false, stale: false,
+        windows: [], resetCredits: null, ...overrides,
+    });
+
+    it('sums busy and live across the machines of one pool and takes the smallest positive limit', () => {
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-1', snapshot: { providers: [base({ poolId: 'max', concurrency: { busy: 2, live: 3 }, concurrencyLimit: 6 })] } },
+            { machineId: 'm-2', snapshot: { providers: [base({ poolId: 'max', concurrency: { busy: 1, live: 4 }, concurrencyLimit: 4, capturedAt: start + 1 })] } },
+            { machineId: 'm-3', snapshot: { providers: [base({ poolId: 'max' })] } },
+        ]);
+        expect(merged.providers).toHaveLength(1);
+        expect(merged.providers[0].concurrency).toEqual({ busy: 3, live: 7 });
+        expect(merged.providers[0].concurrencyLimit).toBe(4);
+    });
+
+    it('counts a machine once per pool even when it is listed twice', () => {
+        const provider = base({ poolId: 'max', concurrency: { busy: 2, live: 2 } });
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-1', snapshot: { providers: [provider] } },
+            { machineId: 'm-1', snapshot: { providers: [provider] } },
+        ]);
+        expect(merged.providers[0].concurrency).toEqual({ busy: 2, live: 2 });
+    });
+
+    it('keeps separate pools separate and adds nothing for old agents', () => {
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-1', snapshot: { providers: [base({ concurrency: { busy: 1, live: 1 } })] } },
+            { machineId: 'm-2', snapshot: { providers: [base({})] } },
+        ]);
+        expect(merged.providers.map((p) => p.concurrency)).toEqual([{ busy: 1, live: 1 }, undefined]);
+        expect(merged.providers.every((p) => !('concurrencyLimit' in p))).toBe(true);
+    });
+
+    it('parses old snapshots unchanged and rejects out-of-range values', () => {
+        const old = { providers: [base({})] };
+        expect(AccountQuotaSnapshotSchema.parse(old)).toEqual(old);
+        expect(AccountQuotaSnapshotSchema.safeParse({ providers: [base({ concurrencyLimit: 0 })] }).success).toBe(false);
+        expect(AccountQuotaSnapshotSchema.safeParse({ providers: [base({ concurrencyLimit: 100 })] }).success).toBe(false);
+        expect(AccountQuotaSnapshotSchema.safeParse({ providers: [base({ concurrency: { busy: -1, live: 0 } })] }).success).toBe(false);
+        expect(AccountQuotaSnapshotSchema.safeParse({ providers: [base({ concurrency: { busy: 1.5, live: 2 } })] }).success).toBe(false);
+        expect(CliAccountSlotSchema.safeParse({ concurrencyLimit: 5 }).success).toBe(true);
+        expect(CliAccountSlotSchema.safeParse({ concurrencyLimit: 100 }).success).toBe(false);
     });
 });
