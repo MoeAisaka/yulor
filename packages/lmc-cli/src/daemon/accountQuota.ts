@@ -12,6 +12,7 @@ import {
     type AccountQuotaProvider,
     type AccountQuotaSnapshot,
     type AccountQuotaWindow,
+    type AccountQuotaMachineConcurrency,
     type CliAccountsMetadata,
     type CliAccountSlot,
 } from 'lmc-wire';
@@ -328,30 +329,28 @@ export function createDashboardQuotaReader(
 }
 export const readDashboardQuota = createDashboardQuotaReader();
 
-/** Puts this machine's live per-engine session counts on each provider of a reply. Counts are
- * read at reply time and never cached with the quota reading. A reply without a snapshot (no
- * quota reading on this machine) stays as it is: no provider is invented to carry the count. */
-export function attachConcurrency<R extends { snapshot?: AccountQuotaSnapshot }>(reply: R, concurrency: EngineConcurrency | undefined): R {
-    if (!reply.snapshot || !concurrency) return reply;
-    return {
-        ...reply,
-        snapshot: {
-            ...reply.snapshot,
-            providers: reply.snapshot.providers.map(p => ({ ...p, concurrency: { ...concurrency[p.engine] } })),
-        },
-    };
+/**
+ * This machine's sessions per engine as sent on every account-quota reply, beside the quota
+ * reading and never inside it, so a machine with no reading for an engine (or none at all) still
+ * counts toward the subscription its slot names. Each count carries the machine's slot pool id for
+ * that engine when it has one; the app joins counts to pools by (engine, poolId).
+ */
+export function machineConcurrencyCounts(counts: EngineConcurrency, slots: CliAccountsMetadata | undefined): AccountQuotaMachineConcurrency[] {
+    return (['claude', 'codex', 'agy'] as const).map(engine => {
+        const poolId = slots?.[engine]?.poolId;
+        return { engine, ...(poolId ? { poolId } : {}), busy: counts[engine].busy, live: counts[engine].live };
+    });
 }
 
-export function createAccountQuotaHandler(read = readDashboardQuota, readConcurrency?: () => EngineConcurrency) {
-    type Reply = { snapshot?: AccountQuotaSnapshot; error?: 'unavailable' };
+export function createAccountQuotaHandler(read = readDashboardQuota, readConcurrency?: () => AccountQuotaMachineConcurrency[]) {
+    type Reply = { snapshot?: AccountQuotaSnapshot; error?: 'unavailable'; machineConcurrency?: AccountQuotaMachineConcurrency[] };
     let pending: Promise<Reply> | null = null;
     let last: Reply | null = null;
     let at = 0;
+    // Counted at reply time, on a reading and on a failure alike, and never cached with the reading.
     const fresh = (reply: Reply): Reply => {
-        if (!readConcurrency || !reply.snapshot) return reply;
-        let concurrency: EngineConcurrency | undefined;
-        try { concurrency = readConcurrency(); } catch { concurrency = undefined; }
-        return attachConcurrency(reply, concurrency);
+        if (!readConcurrency) return reply;
+        try { return { ...reply, machineConcurrency: readConcurrency() }; } catch { return reply; }
     };
     return (options?: { force?: boolean }): Promise<Reply> => {
         const force = options?.force === true;

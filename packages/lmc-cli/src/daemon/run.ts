@@ -96,7 +96,7 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
-import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, readCliAccountSlots } from './accountQuota';
+import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
 import { createEngineConcurrencyTracker, engineFromFlavor, type EngineConcurrency } from './engineConcurrency';
 import { createDeviceMetricsHandler } from './deviceMetrics';
 import { saveAndOpenLocalFile } from './localFileOpen';
@@ -1569,7 +1569,7 @@ export async function startDaemon(): Promise<void> {
       concurrencyWriteChain = task;
       return task;
     });
-    apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler(undefined, getEngineConcurrency));
+    apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler(undefined, () => machineConcurrencyCounts(getEngineConcurrency(), readCliAccountSlots())));
     apiMachine.registerDeviceHandler('set-quota-slot', createSetQuotaSlotHandler(() => notifyCapabilitiesChanged()));
     apiMachine.registerDeviceHandler('device-metrics', createDeviceMetricsHandler());
     apiMachine.registerDeviceHandler('open-local-file', async (params: unknown) => {

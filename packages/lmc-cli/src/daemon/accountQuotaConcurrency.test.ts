@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 const home = vi.hoisted(() => ({ dir: '' }));
 vi.mock('@/configuration', () => ({ configuration: { get lmcHomeDir() { return home.dir; } } }));
-import { AccountQuotaSnapshotSchema, type AccountQuotaProvider, type AccountQuotaSnapshot } from 'lmc-wire';
-import { applyQuotaConfiguration, attachConcurrency, createAccountQuotaHandler, createSetQuotaSlotHandler, readCliAccountSlots } from './accountQuota';
+import { AccountQuotaMachineConcurrencyListSchema, type AccountQuotaProvider, type AccountQuotaSnapshot } from 'lmc-wire';
+import { applyQuotaConfiguration, createAccountQuotaHandler, createSetQuotaSlotHandler, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
 import type { EngineConcurrency } from './engineConcurrency';
 
 home.dir = mkdtempSync(join(tmpdir(), 'lmc-quota-concurrency-'));
@@ -19,41 +19,45 @@ const counts = (claudeBusy: number): EngineConcurrency => ({
     claude: { busy: claudeBusy, live: 3 }, codex: { busy: 0, live: 1 }, agy: { busy: 0, live: 0 },
 });
 
-describe('concurrency on the account-quota reply', () => {
-    it('reads the counts fresh on every reply while the quota reading stays cached for 15 s', async () => {
+describe('per-machine counts on the account-quota reply', () => {
+    it('lists every engine with the slot pool id it has, and nothing else from the slot', () => {
+        expect(machineConcurrencyCounts(counts(1), { claude: { poolId: 'max', label: 'Max', concurrencyLimit: 4 }, agy: { label: 'no pool' } })).toEqual([
+            { engine: 'claude', poolId: 'max', busy: 1, live: 3 },
+            { engine: 'codex', busy: 0, live: 1 },
+            { engine: 'agy', busy: 0, live: 0 },
+        ]);
+        expect(machineConcurrencyCounts(counts(0), undefined).map(c => c.engine)).toEqual(['claude', 'codex', 'agy']);
+    });
+
+    it('reads the counts fresh on every reply while the quota reading stays cached and unaltered', async () => {
         const read = vi.fn(async (): Promise<AccountQuotaSnapshot> => ({ providers: [provider('claude'), provider('codex')] }));
         let busy = 1;
-        const handler = createAccountQuotaHandler(read, () => counts(busy));
+        const handler = createAccountQuotaHandler(read, () => machineConcurrencyCounts(counts(busy), undefined));
         const first = await handler();
-        expect(first.snapshot?.providers.map(p => p.concurrency)).toEqual([{ busy: 1, live: 3 }, { busy: 0, live: 1 }]);
+        expect(first.machineConcurrency?.[0]).toEqual({ engine: 'claude', busy: 1, live: 3 });
         busy = 2;
         const second = await handler();
         expect(read).toHaveBeenCalledTimes(1);
-        expect(second.snapshot?.providers[0].concurrency).toEqual({ busy: 2, live: 3 });
-        // The cached reading itself is not altered by attaching counts.
-        expect(first.snapshot?.providers[0].concurrency).toEqual({ busy: 1, live: 3 });
-        expect(AccountQuotaSnapshotSchema.safeParse(second.snapshot).success).toBe(true);
+        expect(second.machineConcurrency?.[0].busy).toBe(2);
+        expect(second.snapshot).toEqual({ providers: [provider('claude'), provider('codex')] });
+        expect(AccountQuotaMachineConcurrencyListSchema.safeParse(second.machineConcurrency).success).toBe(true);
     });
 
-    it('keeps the quota reading unchanged apart from the added counts, including unavailable providers', () => {
-        const snapshot: AccountQuotaSnapshot = { providers: [provider('agy', { status: 'unavailable', capturedAt: null, refreshFailed: true, stale: true })] };
-        const reply = attachConcurrency({ snapshot }, counts(0));
-        const { concurrency, ...rest } = reply.snapshot!.providers[0];
-        expect(rest).toEqual(snapshot.providers[0]);
-        expect(concurrency).toEqual({ busy: 0, live: 0 });
-    });
-
-    it('does not invent providers when the machine has no quota reading', async () => {
-        const handler = createAccountQuotaHandler(async () => { throw new Error('no source'); }, () => counts(4));
-        expect(await handler()).toEqual({ error: 'unavailable' });
+    it('still sends the counts when the machine has no quota reading, without inventing one', async () => {
+        const handler = createAccountQuotaHandler(async () => { throw new Error('no source'); },
+            () => machineConcurrencyCounts(counts(4), { claude: { poolId: 'max' } }));
+        const reply = await handler();
+        expect(reply.snapshot).toBeUndefined();
+        expect(reply.error).toBe('unavailable');
+        expect(reply.machineConcurrency?.[0]).toEqual({ engine: 'claude', poolId: 'max', busy: 4, live: 3 });
     });
 
     it('still answers when the counts cannot be read, and without a counter behaves as before', async () => {
         const read = async (): Promise<AccountQuotaSnapshot> => ({ providers: [provider('claude')] });
         const broken = createAccountQuotaHandler(read, () => { throw new Error('boom'); });
-        expect((await broken()).snapshot?.providers[0]).not.toHaveProperty('concurrency');
+        expect(await broken()).toEqual({ snapshot: { providers: [provider('claude')] } });
         const legacy = createAccountQuotaHandler(read);
-        expect((await legacy()).snapshot?.providers[0]).not.toHaveProperty('concurrency');
+        expect(await legacy()).toEqual({ snapshot: { providers: [provider('claude')] } });
     });
 });
 
