@@ -19,6 +19,8 @@ describe('migrationBundleRoutes', () => {
 
     function createApp(maxBytes = 1024 * 1024) {
         const app = Fastify();
+        // Mirror real production root Fastify app which already registers an octet-stream parser.
+        app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
         registerMigrationBundleRoutes(app, {
             origin: 'https://yulor.example.com',
             bundleDir,

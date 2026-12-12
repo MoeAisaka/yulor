@@ -113,6 +113,9 @@ export function registerMigrationBundleRoutes(app: FastifyInstance, deps: Migrat
         });
 
         // Stream raw octet-stream directly to disk without buffering in memory.
+        if (scope.hasContentTypeParser('application/octet-stream')) {
+            scope.removeContentTypeParser('application/octet-stream');
+        }
         scope.addContentTypeParser('application/octet-stream', (_req, payload, done) => {
             done(null, payload);
         });
@@ -162,9 +165,16 @@ export function registerMigrationBundleRoutes(app: FastifyInstance, deps: Migrat
                 const fail = (err: Error) => {
                     if (settled) return;
                     settled = true;
-                    ws.destroy();
-                    safeUnlink(filePath);
-                    reject(err);
+                    const finish = () => {
+                        safeUnlink(filePath);
+                        reject(err);
+                    };
+                    if (ws.closed) {
+                        finish();
+                    } else {
+                        ws.once('close', finish);
+                        ws.destroy();
+                    }
                 };
                 stream.on('data', (chunk: Buffer) => {
                     size += chunk.length;
