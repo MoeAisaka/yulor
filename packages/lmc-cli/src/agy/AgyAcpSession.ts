@@ -66,6 +66,7 @@ export const DEFAULT_MID_TURN_FLUSH_MS = 300;
 const MAX_FAST_MID_TURN_FLUSH_POLLS = 10;
 const SLOW_MID_TURN_FLUSH_MS = 1_000;
 export const DEFAULT_AUTONOMOUS_POLL_MS = 1_000;
+export const DEFAULT_MID_TURN_ERROR_POLL_MS = 5_000;
 const AUTONOMOUS_TRANSCRIPT_TAIL_WINDOW_BYTES = 65_536;
 const AUTONOMOUS_TRANSCRIPT_READ_CHUNK_BYTES = 65_536;
 const AUTONOMOUS_ERROR_IDLE_TIMEOUT_MS = 45_000;
@@ -356,6 +357,11 @@ interface ActiveTurnState {
   outputStepBaselineIdx: number;
   outputGenBaselineIdx: number;
   cancelGraceTimer: ReturnType<typeof setTimeout> | null;
+  errorWatchTimer: ReturnType<typeof setInterval> | null;
+  errorWatchPath: string | null;
+  errorWatchOffset: number;
+  errorWatchSkipPartialFirstLine: boolean;
+  lastReportedErrorStepIdx: number;
   emittedToolCalls: Set<string>;
   completedToolCalls: Set<string>;
   toolNames: Map<string, string>;
@@ -408,6 +414,7 @@ export interface AgyAcpSessionOptions {
   getConversationId: () => string | null;
   setConversationId: (id: string) => void;
   midTurnFlushMs?: number;
+  midTurnErrorPollMs?: number;
   autonomousPollMs?: number;
   cancelGraceMs?: number;
   closeSigtermMs?: number;
@@ -742,6 +749,7 @@ export class AgyAcpSession {
   private readonly getConversationId: () => string | null;
   private readonly setConversationId: (id: string) => void;
   private readonly midTurnFlushMs: number;
+  private readonly midTurnErrorPollMs: number;
   private readonly autonomousPollMs: number;
   private readonly cancelGraceMs: number;
   private readonly closeSigtermMs: number;
@@ -811,6 +819,7 @@ export class AgyAcpSession {
     this.getConversationId = opts.getConversationId;
     this.setConversationId = opts.setConversationId;
     this.midTurnFlushMs = opts.midTurnFlushMs ?? DEFAULT_MID_TURN_FLUSH_MS;
+    this.midTurnErrorPollMs = opts.midTurnErrorPollMs ?? DEFAULT_MID_TURN_ERROR_POLL_MS;
     this.autonomousPollMs = opts.autonomousPollMs ?? DEFAULT_AUTONOMOUS_POLL_MS;
     this.cancelGraceMs = opts.cancelGraceMs ?? DEFAULT_ACP_CANCEL_GRACE_MS;
     this.closeSigtermMs = opts.closeSigtermMs ?? DEFAULT_CLOSE_SIGTERM_MS;
@@ -1008,6 +1017,11 @@ export class AgyAcpSession {
       outputStepBaselineIdx: -1,
       outputGenBaselineIdx: -1,
       cancelGraceTimer: null,
+      errorWatchTimer: null,
+      errorWatchPath: null,
+      errorWatchOffset: 0,
+      errorWatchSkipPartialFirstLine: false,
+      lastReportedErrorStepIdx: -1,
       emittedToolCalls: new Set<string>(),
       completedToolCalls: new Set<string>(),
       toolNames: new Map<string, string>(),
@@ -1140,6 +1154,7 @@ export class AgyAcpSession {
       setupProc.lastPromptTurn = turn;
       turn.inPromptPhase = true;
       turn.enteredPromptPhase = true;
+      this.armMidTurnErrorWatcher(sessionId, turn);
       const forcePromptSettlePromise = new Promise<never>((_, reject) => {
         turn.forceSettlePrompt = (err: Error) => reject(err);
       });
@@ -3283,6 +3298,133 @@ export class AgyAcpSession {
     }
   }
 
+  private armMidTurnErrorWatcher(sessionId: string, turn: ActiveTurnState): void {
+    if (this.midTurnErrorPollMs <= 0 || this.disposed || !VALID_CONVERSATION_ID.test(sessionId)) {
+      return;
+    }
+    const homeDir = this.agyHomeDir ?? resolveDefaultAgyHomeDir();
+    const compactPath = join(homeDir, 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+    turn.errorWatchPath = compactPath;
+    turn.lastReportedErrorStepIdx =
+      turn.prePromptSnap?.readOk && typeof turn.prePromptSnap.maxStepIdx === 'number'
+        ? turn.prePromptSnap.maxStepIdx
+        : -1;
+    turn.errorWatchSkipPartialFirstLine = false;
+    try {
+      const st = statSync(compactPath);
+      turn.errorWatchOffset = st.isFile() ? st.size : 0;
+    } catch {
+      turn.errorWatchOffset = 0;
+    }
+    const timer = setInterval(() => {
+      this.pollMidTurnErrorTranscript(turn);
+    }, this.midTurnErrorPollMs);
+    timer.unref?.();
+    turn.errorWatchTimer = timer;
+  }
+
+  private pollMidTurnErrorTranscript(turn: ActiveTurnState): void {
+    if (!turn.inPromptPhase || turn.cancelled || this.disposed || this.activeTurn !== turn) {
+      return;
+    }
+    const filePath = turn.errorWatchPath;
+    if (!filePath) return;
+
+    let size = 0;
+    try {
+      const st = statSync(filePath);
+      if (!st.isFile()) return;
+      size = st.size;
+    } catch {
+      return;
+    }
+    if (size === turn.errorWatchOffset) return;
+
+    let fd: number | null = null;
+    try {
+      fd = openSync(filePath, 'r');
+      const totalSize = fstatSync(fd).size;
+      if (totalSize < turn.errorWatchOffset) {
+        turn.errorWatchOffset = 0;
+        turn.errorWatchSkipPartialFirstLine = false;
+      }
+      while (turn.errorWatchOffset < totalSize) {
+        const toRead = Math.min(
+          totalSize - turn.errorWatchOffset,
+          Math.max(AUTONOMOUS_TRANSCRIPT_READ_CHUNK_BYTES, 256 * 1024),
+        );
+        const buf = Buffer.allocUnsafe(toRead);
+        const bytesRead = readSync(fd, buf, 0, toRead, turn.errorWatchOffset);
+        if (bytesRead <= 0) break;
+        const slice = buf.subarray(0, bytesRead);
+        const lastNl = slice.lastIndexOf(0x0a);
+        if (lastNl < 0) {
+          if (bytesRead >= MAX_ACP_LINE_BYTES) {
+            turn.errorWatchOffset += bytesRead;
+            turn.errorWatchSkipPartialFirstLine = true;
+          }
+          break;
+        }
+        const completeBytes = slice.subarray(0, lastNl + 1);
+        turn.errorWatchOffset += lastNl + 1;
+        const rawLines = completeBytes.toString('utf8').split('\n');
+        rawLines.pop();
+        let startIdx = 0;
+        if (turn.errorWatchSkipPartialFirstLine && rawLines.length > 0) {
+          turn.errorWatchSkipPartialFirstLine = false;
+          startIdx = 1;
+        }
+        for (let i = startIdx; i < rawLines.length; i++) {
+          const line = rawLines[i].trim();
+          if (!line || !line.startsWith('{')) continue;
+          // Fast substring pre-filter avoids JSON.parse on normal planner/tool steps.
+          if (!line.includes('"ERROR_MESSAGE"')) continue;
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (!isPlainObject(parsed)) continue;
+          if (parsed.source !== 'SYSTEM' || parsed.type !== 'ERROR_MESSAGE') continue;
+          const stepIndex = parsed.step_index;
+          if (
+            typeof stepIndex !== 'number' ||
+            !Number.isSafeInteger(stepIndex) ||
+            stepIndex <= turn.lastReportedErrorStepIdx
+          ) {
+            continue;
+          }
+          turn.lastReportedErrorStepIdx = stepIndex;
+          const errRaw =
+            (typeof parsed.error === 'string' && parsed.error.trim()) ||
+            (typeof parsed.content === 'string' && parsed.content.trim()) ||
+            '';
+          if (!errRaw) continue;
+          this.emit({
+            type: 'event',
+            name: 'upstream-retry-error',
+            payload: {
+              stepIndex,
+              error: errRaw.slice(0, 400),
+            },
+          });
+        }
+        if (lastNl + 1 < bytesRead) {
+          break;
+        }
+      }
+    } catch {
+      // Transient filesystem errors are retried on the next poll.
+    } finally {
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+
   private clearTurnTimers(turn: ActiveTurnState): void {
     if (turn.midTurnFlushTimer !== null) {
       clearTimeout(turn.midTurnFlushTimer);
@@ -3291,6 +3433,10 @@ export class AgyAcpSession {
     if (turn.cancelGraceTimer !== null) {
       clearTimeout(turn.cancelGraceTimer);
       turn.cancelGraceTimer = null;
+    }
+    if (turn.errorWatchTimer !== null) {
+      clearInterval(turn.errorWatchTimer);
+      turn.errorWatchTimer = null;
     }
   }
 

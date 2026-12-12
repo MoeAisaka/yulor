@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+    buildIsolatedChromeLaunchArgs,
     ensureIsolatedBrowser,
     reapIdleIsolatedBrowsers,
     setIsolatedBrowserHandoffActive,
@@ -140,5 +141,27 @@ describe('sharedBrowserManager idle reaper', () => {
         } finally {
             await new Promise<void>((resolveClose) => fakeChrome.close(() => resolveClose()));
         }
+    });
+
+    it('suppresses Chrome background model/SafeBrowsing/component downloads and merges --disable-features', () => {
+        const args = buildIsolatedChromeLaunchArgs({
+            profileDir: '/tmp/profile',
+            port: 20099,
+            extraArgs: [
+                '--lang=en-US',
+                '--disable-features=Translate,OptimizationHints',
+            ],
+        });
+        expect(args).toContain('--disable-component-update');
+        expect(args).toContain('--safebrowsing-disable-auto-update');
+        expect(args).toContain('--lang=en-US');
+        const featureFlags = args.filter((a) => a.startsWith('--disable-features='));
+        expect(featureFlags).toHaveLength(1);
+        const features = featureFlags[0].slice('--disable-features='.length).split(',');
+        expect(features).toContain('OptimizationHints');
+        expect(features).toContain('OptimizationGuideModelDownloading');
+        expect(features).toContain('SafeBrowsingEnhancedProtection');
+        expect(features).toContain('Translate');
+        expect(new Set(features).size).toBe(features.length);
     });
 });

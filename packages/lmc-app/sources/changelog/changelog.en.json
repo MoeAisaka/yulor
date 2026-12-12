@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.3 — Lossless Same-Engine Native Session Migration & Automatic Origin Workspace Restoration (Agent 1.2.251)",
+  "latestTitle": "Yulor 2.3.4 — Live Mid-Turn Antigravity Upstream Retry Notices & Isolated Chrome Background Bandwidth Suppression (Agent 1.2.252)",
   "entries": [
+    {
+      "title": "Yulor 2.3.4 — Live Mid-Turn Antigravity Upstream Retry Notices & Isolated Chrome Background Bandwidth Suppression (Agent 1.2.252)",
+      "summary": "2026-12-12 · Improved Antigravity UX under congested/narrow uplinks and large-context turns while eliminating wasted background browser bandwidth (Agent `1.2.252`): surfaces native `transcript.jsonl` `ERROR_MESSAGE` retries in real time during interactive turns instead of showing a misleading SSH-hang warning, and disables Chrome background ML model, SafeBrowsing DB, and component downloads on managed isolated headless browsers.",
+      "markdown": "- **Live Mid-Turn Antigravity Upstream Retry Visibility (`AgyAcpSession.ts`, `AgyBackend.ts`, `runAgy.ts`, Agent `1.2.252`)**:\n  - Added a low-overhead `statSync`-gated watcher on native `transcript.jsonl` during active ACP turns that emits dedicated `upstream-retry-error` events as soon as `SYSTEM / ERROR_MESSAGE` entries are appended (without polluting assistant output bubbles or retry-safety classification).\n  - Formatted concise retry notices (stream idle timeout, EOF/connection reset, 503/429 rate limits, and attempt counters) and updated the 5-minute silence warning to reflect active upstream retries rather than assuming a hung SSH command.\n- **Isolated Headless Chrome Background Download Suppression (`sharedBrowserManager.ts`)**:\n  - Added `buildIsolatedChromeLaunchArgs` to pass `--disable-component-update`, `--safebrowsing-disable-auto-update`, and disabled OptimizationGuide/SafeBrowsing feature flags (safely merging any extra `--disable-features` flags), preventing managed headless Chrome instances from consuming hundreds of megabytes of proxy/cellular bandwidth."
+    },
     {
       "title": "Yulor 2.3.3 — Lossless Same-Engine Native Session Migration & Automatic Origin Workspace Restoration (Agent 1.2.251)",
       "summary": "2026-12-12 · Upgraded cross-machine session migration to preserve 100% lossless native engine context for same-engine transfers (Antigravity / Claude Code / Codex) and automatically restore original host directories on round-trip migrations (Server + Web + Agent `1.2.251`).",

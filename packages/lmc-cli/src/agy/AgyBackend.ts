@@ -118,6 +118,8 @@ export interface AgyBackendOptions {
   maxBackgroundWakeupRetries?: number;
   /** Idle check interval (ms) for flushing mid-turn ACP text once SQLite confirms the planner step reached DONE. Defaults to 300ms. */
   midTurnFlushMs?: number;
+  /** Poll interval (ms) for surfacing mid-turn upstream retry ERROR_MESSAGE entries written to transcript.jsonl. Defaults to 5000ms. */
+  midTurnErrorPollMs?: number;
   /** Idle poll interval (ms) for streaming Antigravity autonomous reactive wakeups between prompts. Defaults to 1000ms. */
   autonomousPollMs?: number;
   /** Safety grace window (ms) after `session/cancel` before force-recycling a wedged ACP server. */
@@ -331,6 +333,7 @@ export class AgyBackend implements AgentBackend {
               }
             },
             midTurnFlushMs: opts.midTurnFlushMs,
+            midTurnErrorPollMs: opts.midTurnErrorPollMs,
             autonomousPollMs: opts.autonomousPollMs,
             cancelGraceMs: opts.acpCancelGraceMs,
             closeSigtermMs: opts.acpCloseSigtermMs,

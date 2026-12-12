@@ -488,6 +488,65 @@ function readDevToolsActivePort(profileDir: string): number | null {
     }
 }
 
+const ISOLATED_CHROME_DISABLED_FEATURES = [
+    'OptimizationHints',
+    'OptimizationGuideModelDownloading',
+    'OptimizationHintsFetching',
+    'OptimizationTargetPrediction',
+    'SafeBrowsingEnhancedProtection',
+    'MediaRouter',
+] as const;
+
+/**
+ * Build Chrome CLI launch flags for isolated headless browser instances, suppressing
+ * heavy background downloads (OptimizationGuide ML models, SafeBrowsing DB, component
+ * updates) that otherwise burn mobile/proxy bandwidth and starve LLM API traffic.
+ */
+export function buildIsolatedChromeLaunchArgs(opts: {
+    profileDir: string;
+    port: number;
+    extraArgs?: readonly string[];
+}): string[] {
+    const disabledFeatures: string[] = [...ISOLATED_CHROME_DISABLED_FEATURES];
+    const passthroughExtraArgs: string[] = [];
+
+    for (const rawArg of opts.extraArgs ?? []) {
+        if (rawArg.startsWith('--disable-features=')) {
+            const parts = rawArg
+                .slice('--disable-features='.length)
+                .split(',')
+                .map((item) => item.trim())
+                .filter(Boolean);
+            for (const part of parts) {
+                if (!disabledFeatures.includes(part)) {
+                    disabledFeatures.push(part);
+                }
+            }
+            continue;
+        }
+        passthroughExtraArgs.push(rawArg);
+    }
+
+    return [
+        `--user-data-dir=${opts.profileDir}`,
+        '--remote-debugging-address=127.0.0.1',
+        `--remote-debugging-port=${opts.port}`,
+        '--headless=new',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--window-size=1280,900',
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--disable-dev-shm-usage',
+        '--disable-file-system',
+        '--disable-component-update',
+        '--safebrowsing-disable-auto-update',
+        `--disable-features=${disabledFeatures.join(',')}`,
+        ...passthroughExtraArgs,
+        'about:blank',
+    ];
+}
+
 async function launchIsolatedBrowser(
     accountId: string,
     opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string } = {},
@@ -575,21 +634,11 @@ async function launchIsolatedBrowser(
     const port = await allocatePreferredOrFreeLocalPort(preferredPort);
     const hostBrowserAntiRisk = resolveHostNetworkBrowserOptions(resolvedLmcHome);
     applyChromeProfileAntiRiskPreferences(profileDir, hostBrowserAntiRisk.blockGeolocation);
-    const args = [
-        `--user-data-dir=${profileDir}`,
-        '--remote-debugging-address=127.0.0.1',
-        `--remote-debugging-port=${port}`,
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--window-size=1280,900',
-        '--disable-background-timer-throttling',
-        '--disable-renderer-backgrounding',
-        '--disable-dev-shm-usage',
-        '--disable-file-system',
-        ...hostBrowserAntiRisk.extraArgs,
-        'about:blank',
-    ];
+    const args = buildIsolatedChromeLaunchArgs({
+        profileDir,
+        port,
+        extraArgs: hostBrowserAntiRisk.extraArgs,
+    });
 
     const child = spawn(executable, args, {
         detached: true,

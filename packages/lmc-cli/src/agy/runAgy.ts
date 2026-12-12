@@ -92,6 +92,30 @@ export interface RunAgyOptions {
   resume?: string;
 }
 
+/**
+ * Format a mid-turn upstream retry error written to Antigravity's transcript.jsonl
+ * into a concise user-facing status notice so users are not left staring at a generic
+ * "no output for 5 minutes (possible SSH hang)" banner while agy retries silently.
+ */
+export function formatAgyUpstreamRetryNotice(rawError: string): string {
+  const normalized = rawError.replace(/\s+/g, ' ').trim();
+  const attemptMatch = normalized.match(/\battempt\s+(\d+)\b/i);
+  const attemptLabel = attemptMatch ? `（第 ${attemptMatch[1]} 次重试）` : '';
+
+  let summary: string;
+  if (/stream idle timeout/i.test(normalized)) {
+    summary = '上游流响应超时（5 分钟无返回，常见于出口上行较慢或单次上下文/图片体积较大）';
+  } else if (/use of closed network connection|broken pipe|\bEOF\b|ECONNRESET|connection reset/i.test(normalized)) {
+    summary = '上游网络连接中断（EOF / 连接重置）';
+  } else if (/\b503\b|\b429\b|UNAVAILABLE|overloaded|RESOURCE_EXHAUSTED/i.test(normalized)) {
+    summary = '上游模型服务繁忙或限流';
+  } else {
+    summary = normalized.slice(0, 200);
+  }
+
+  return `Antigravity 上游请求异常${attemptLabel}：${summary}。程序正在自动重试；如持续无响应，可点底部红色停止按钮中断，或新开会话减少上下文体积。`;
+}
+
 export class AgyRunnerShutdownPersistenceError extends Error {
   readonly causeError: unknown;
   readonly retryShutdown: () => Promise<{ refreshHandoff: boolean }>;
@@ -361,6 +385,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   let turnActive = false;
   let lastTurnActivityAt = 0;
   let stallNoticeEmittedForTurn = false;
+  let lastUpstreamRetrySummary: string | null = null;
   let turnStallTimer: NodeJS.Timeout | null = null;
   let idleAcpHibernateTimer: NodeJS.Timeout | null = null;
   const rawTurnStallNoticeMs = Number(process.env.LMC_TURN_STALL_NOTICE_MS ?? 5 * 60 * 1000);
@@ -682,10 +707,29 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (reconciled) sendEnvelopes([reconciled]);
       return;
     }
+    if (msg.type === 'event' && msg.name === 'upstream-retry-error') {
+      const payload =
+        msg.payload && typeof msg.payload === 'object'
+          ? (msg.payload as Record<string, unknown>)
+          : null;
+      const rawError = typeof payload?.error === 'string' ? payload.error.trim() : '';
+      if (rawError) {
+        const notice = formatAgyUpstreamRetryNotice(rawError);
+        lastUpstreamRetrySummary = rawError.replace(/\s+/g, ' ').slice(0, 160);
+        if (turnActive) {
+          lastTurnActivityAt = Date.now();
+          stallNoticeEmittedForTurn = false;
+        }
+        log(`Upstream retry error: ${lastUpstreamRetrySummary}`);
+        session.sendSessionEvent({ type: 'message', message: notice });
+      }
+      return;
+    }
     if (turnActive && msg.type !== 'status') {
       lastTurnActivityAt = Date.now();
     }
     if (msg.type === 'model-output' && msg.textDelta) {
+      lastUpstreamRetrySummary = null;
       lastTurnAssistantText = (lastTurnAssistantText + msg.textDelta).slice(-8000);
       messageBuffer.addMessage(msg.textDelta, 'assistant');
     } else if (msg.type === 'status') {
@@ -906,9 +950,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       messageQueue.push(prompt, mode, undefined, { key: message.localKey });
       if (turnActive && lastTurnActivityAt > 0 && Date.now() - lastTurnActivityAt >= turnStallNoticeMs) {
         const silentMin = Math.max(1, Math.round((Date.now() - lastTurnActivityAt) / 60_000));
+        const reasonHint = lastUpstreamRetrySummary
+          ? `上游接口近期异常重试中：${lastUpstreamRetrySummary}`
+          : '可能有后台命令、网络波动或远程 SSH 挂起';
         session.sendSessionEvent({
           type: 'message',
-          message: `当前回合已连续约 ${silentMin} 分钟无新输出（可能有后台命令或远程 SSH 挂起），新消息已排队；如需立即打断，请点击消息旁的「插入」或底部红色停止按钮。`,
+          message: `当前回合已连续约 ${silentMin} 分钟无新输出（${reasonHint}），新消息已排队；如需立即打断，请点击消息旁的「插入」或底部红色停止按钮。`,
         });
       } else if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
         session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
@@ -996,6 +1043,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       turnActive = true;
       lastTurnActivityAt = Date.now();
       stallNoticeEmittedForTurn = false;
+      lastUpstreamRetrySummary = null;
       clearTurnStallTimer();
       turnStallTimer = setInterval(() => {
         if (!turnActive || stallNoticeEmittedForTurn || lastTurnActivityAt <= 0) return;
@@ -1003,9 +1051,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (silentMs >= turnStallNoticeMs) {
           stallNoticeEmittedForTurn = true;
           const silentMin = Math.round(silentMs / 60_000);
+          const reasonHint = lastUpstreamRetrySummary
+            ? `上游接口近期异常重试中：${lastUpstreamRetrySummary}`
+            : '可能有后台命令、网络波动或远程 SSH 挂起';
           session.sendSessionEvent({
             type: 'message',
-            message: `当前回合已连续 ${silentMin} 分钟无新输出（可能有后台命令或远程 SSH 挂起）；如确认卡住，可点击红色停止按钮或发送消息后点「插入」立即中断。`,
+            message: `当前回合已连续 ${silentMin} 分钟无新输出（${reasonHint}）；如确认卡住，可点击红色停止按钮或发送消息后点「插入」立即中断。`,
           });
         }
       }, 60_000);

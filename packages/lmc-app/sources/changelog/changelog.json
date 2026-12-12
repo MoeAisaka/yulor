@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.3 — 同引擎跨机无损迁移原生会话上下文与返回原机自动还原初始目录（Agent 1.2.251）",
+  "latestTitle": "Yulor 2.3.4 — Antigravity 回合内上游重试异常实时透出与隔离浏览器后台流量抑制（Agent 1.2.252）",
   "entries": [
+    {
+      "title": "Yulor 2.3.4 — Antigravity 回合内上游重试异常实时透出与隔离浏览器后台流量抑制（Agent 1.2.252）",
+      "summary": "2026-12-12 · 针对弱网或长上下文大请求体场景优化 Antigravity 交互体验与设备流量开销（Agent `1.2.252`）：回合内实时监测原生 `transcript.jsonl` 新增的 `ERROR_MESSAGE` 并即时向前端推送上游重试原因（如 5 分钟流超时、连接重置/EOF、限流等），不再让用户干等后只看到误导性的「远程 SSH 挂起」提示；同时为隔离无头 Chrome 默认禁用组件更新、SafeBrowsing 自动更新与 OptimizationGuide 后台模型下载，避免无意义消耗代理/移动带宽并挤占 AI 接口链路。",
+      "markdown": "- **Antigravity 回合内上游重试异常实时透出（`AgyAcpSession.ts` + `AgyBackend.ts` + `runAgy.ts`，Agent `1.2.252`）**：\n  - 在普通交互回合执行期间，以 O(1) `statSync` 低开销增量监听原生 `transcript.jsonl` 新增的 `SYSTEM / ERROR_MESSAGE` 记录，并通过独立 `upstream-retry-error` 事件即时向前端推送清晰中文重试原因与重试次数（零污染正文输出气泡、不干扰既有重试安全边界）；\n  - 同步优化 5 分钟静默提醒文案，若近期已发生上游重试异常则准确展示原因，不再误报为「远程 SSH 挂起」。\n- **隔离无头 Chrome 后台大流量下载抑制（`sharedBrowserManager.ts`）**：\n  - 新增 `buildIsolatedChromeLaunchArgs`，为托管无头浏览器默认注入 `--disable-component-update`、`--safebrowsing-disable-auto-update` 及 OptimizationGuide/SafeBrowsing 禁用特性开关（并自动合并去重附加 `--disable-features` 参数），根治后台自动拉取数百 MB 模型与安全库拖垮窄带出口的问题。"
+    },
     {
       "title": "Yulor 2.3.3 — 同引擎跨机无损迁移原生会话上下文与返回原机自动还原初始目录（Agent 1.2.251）",
       "summary": "2026-12-12 · 升级跨设备会话迁移为「同引擎原生上下文无损续接」并新增各机初始工作目录记忆（Server + Web + Agent `1.2.251`）：同引擎在线迁移（Antigravity / Claude Code / Codex）时，自动流式压缩并通过随机 AES-256-GCM 密钥经服务端阅后即焚通道传输原生会话库（`.db` / `.jsonl`），目标机直接 `--resume` 无损续跑；来回迁回原机时自动还原最初的工作目录，不再嵌套生成 `migrated-workspaces` 空目录。",
