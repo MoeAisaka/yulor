@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,8 +41,8 @@ describe.skipIf(!enabled)('DingTalk sign-in against a real database', () => {
         users[key] = { id, username, password };
         return users[key];
     }
-    const inject = async (opts: Parameters<FastifyInstance['inject']>[0]) => {
-        const res = await app.inject(opts as never);
+    const inject = async (opts: InjectOptions) => {
+        const res = await app.inject(opts);
         bodies.push(res.body + JSON.stringify(res.headers));
         return res;
     };

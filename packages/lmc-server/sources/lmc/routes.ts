@@ -671,12 +671,16 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         if(!parsed.success)return reply.code(400).send({error:'请输入账号和密码'});
         const normalizedUser=parsed.data.username.trim().toLowerCase();
         if(!checkRateBucket(accountAttempts,normalizedUser,20,15*60_000))return reply.code(429).send({error:'该账号登录尝试次数过多，请稍后重试'});
-        // Only while DingTalk sign-in is active does a gate exist; otherwise the original path runs unchanged.
-        const gate=dingtalk.active()?(account:{id:string;role:string})=>dingtalk.passwordLoginAllowed({id:account.id,role:account.role as 'admin'|'co_admin'|'member'}):undefined;
-        const outcome=await lmcAuth.loginWithGate(parsed.data.username,parsed.data.password,gate);
-        if(!outcome.ok&&outcome.reason==='blocked')return reply.code(403).send({error:'该账号已绑定钉钉，请使用钉钉登录',code:'password_login_disabled'});
-        if(!outcome.ok)return reply.code(401).send({error:'账号或密码错误'});
-        const result={token:outcome.token,secret:outcome.secret};
+        // While DingTalk sign-in is off the original password path runs unchanged.
+        let result:{token:string;secret:string}|null;
+        if(!dingtalk.active()){
+            result=await lmcAuth.login(parsed.data.username,parsed.data.password);
+        }else{
+            const outcome=await lmcAuth.loginWithGate(parsed.data.username,parsed.data.password,account=>dingtalk.passwordLoginAllowed({id:account.id,role:account.role as 'admin'|'co_admin'|'member'}));
+            if(!outcome.ok&&outcome.reason==='blocked')return reply.code(403).send({error:'该账号已绑定钉钉，请使用钉钉登录',code:'password_login_disabled'});
+            result=outcome.ok?{token:outcome.token,secret:outcome.secret}:null;
+        }
+        if(!result)return reply.code(401).send({error:'账号或密码错误'});
         attempts.delete(req.ip);accountAttempts.delete(normalizedUser);reply.header('Set-Cookie',cookie(result.token,30*86400));return result;
     });
     app.get('/v1/lmc/session',async(req,reply)=>{
