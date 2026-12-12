@@ -17,16 +17,15 @@ type Mode = 'ok' | 'timeout' | 'http5xx' | 'http429' | 'ratelimit' | 'missing' |
 export function createDingtalkSimulator(corpId: string) {
     const members = new Map<string, { unionId: string }>();
     const codes = new Map<string, { unionId: string; corpId: string | null }>();
-    const sim = {
-        corpId,
-        members,
-        codes,
+    const lastIdentity = new Map<string, string>();
+    const sim: { memberMode: Mode; oauthMode: Mode; calls: string[] } = {
         /** Failure injected into membership/lookup calls (topapi). */
-        memberMode: 'ok' as Mode,
+        memberMode: 'ok',
         /** Failure injected into the OAuth token exchange. */
-        oauthMode: 'ok' as Mode,
-        calls: [] as string[],
-        fetch: (async (url, init) => {
+        oauthMode: 'ok',
+        calls: [],
+    };
+    const fetchImpl: FetchLike = async (url, init) => {
             const u = new URL(url);
             sim.calls.push(`${init?.method ?? 'GET'} ${u.host}${u.pathname}`);
             const body = init?.body ? JSON.parse(init.body) as Record<string, string> : {};
@@ -57,7 +56,7 @@ export function createDingtalkSimulator(corpId: string) {
             if (u.pathname === '/v1.0/contact/users/me') {
                 const token = init?.headers?.['x-acs-dingtalk-access-token'] ?? '';
                 if (!token.startsWith(TEST_SECRETS.userTokenPrefix)) return json(401, { code: 'Unauthorized' });
-                const unionId = sim.lastIdentity.get(token.slice(TEST_SECRETS.userTokenPrefix.length));
+                const unionId = lastIdentity.get(token.slice(TEST_SECRETS.userTokenPrefix.length));
                 return unionId ? json(200, { nick: 'Test User', unionId, openId: 'open-' + unionId }) : json(404, { code: 'invalidParameter.user.notFound' });
             }
             if (u.searchParams.get('access_token') !== TEST_SECRETS.appToken) return json(200, { errcode: 40014, errmsg: 'invalid token' });
@@ -73,17 +72,21 @@ export function createDingtalkSimulator(corpId: string) {
                 return json(200, { errcode: 0, errmsg: 'ok', result: { userid: body.userid, unionid: sim.memberMode === 'bad_unionid' ? 'someone-else' : m.unionId, active: true } });
             }
             return json(404, {});
-        }) as FetchLike,
-        lastIdentity: new Map<string, string>(),
+    };
+    return Object.assign(sim, {
+        corpId,
+        members,
+        codes,
+        lastIdentity,
+        fetch: fetchImpl,
         /** Simulates the user finishing DingTalk consent: returns the authCode the callback would carry. */
         issueCode(unionId: string, corp: string | null = corpId) {
             const code = 'code-' + randomBytes(6).toString('hex');
             codes.set(code, { unionId, corpId: corp });
-            sim.lastIdentity.set(code, unionId);
+            lastIdentity.set(code, unionId);
             return code;
         },
-    };
-    return sim;
+    });
 }
 
 export function createMemoryRepo() {
