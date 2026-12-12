@@ -18,6 +18,7 @@ import { useIsTablet } from '@/utils/responsive';
 import { openSessionDrawer } from '@/components/lmc/sessionDrawerStore';
 import { useOrchestrationSpawnRelay } from '@/sync/orchestrationSpawnRelay';
 import { useScheduledRoutinesRuntime } from '@/sync/scheduledRoutinesRuntime';
+import { DingtalkResultHandler } from '@/components/lmc/dingtalk/DingtalkResultHandler';
 
 export const unstable_settings = {
     initialRouteName: 'index',
@@ -55,6 +56,7 @@ export default function RootLayout() {
             }}
         >
             <MobileGlassBackdrop enabled={!isDesktop} />
+            {auth.isAuthenticated && <DingtalkResultHandler />}
         <Stack
             screenLayout={({ children }) => auth.isAuthenticated && !currentInvitation() ? <>{children}</> : <LmcLogin />}
             initialRouteName='index'

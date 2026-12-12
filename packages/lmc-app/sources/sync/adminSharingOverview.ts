@@ -19,6 +19,8 @@ export interface AdminSharingOverviewState {
     isAdmin: boolean;
     isCoAdmin: boolean;
     effectivePolicy: EffectiveMemberPolicy | null;
+    /** True only while an admin has DingTalk sign-in switched on. */
+    dingtalkLogin: boolean;
     hasOtherAccounts: boolean;
     memberNameById: Record<string, string>;
     memberAvatarById: Record<string, string>;
@@ -33,6 +35,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     isAdmin: false,
     isCoAdmin: false,
     effectivePolicy: null,
+    dingtalkLogin: false,
     hasOtherAccounts: false,
     memberNameById: {},
     memberAvatarById: {},
@@ -130,6 +133,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             isAdmin: me.role === 'admin',
             isCoAdmin: me.role === 'co_admin',
             effectivePolicy: me.effectivePolicy ?? null,
+            dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
             hasOtherAccounts,
             memberNameById,
             memberAvatarById,
@@ -259,6 +263,7 @@ export function useCurrentLmcAccount() {
         canManageMarketplace,
         canViewTeamUsage,
         effectivePolicy: overview.effectivePolicy,
+        dingtalkLogin: overview.dingtalkLogin,
         showQuota,
     };
 }

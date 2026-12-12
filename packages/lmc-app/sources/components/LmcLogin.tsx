@@ -7,7 +7,8 @@ import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
-import { lmcCompleteSetup, lmcLogin, lmcSetupStatus } from '@/auth/lmcAuth';
+import { lmcCompleteSetup, lmcLogin, lmcSetupStatus, type LmcSetupStatus } from '@/auth/lmcAuth';
+import { consumeDingtalkResult, dingtalkMessage, startDingtalkLogin } from '@/sync/apiDingtalk';
 import {
     ensureLanguageLoaded,
     getCurrentLanguage,
@@ -119,7 +120,9 @@ export function LmcLogin() {
     const [confirmPassword, setConfirmPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
     const [setupToken, setSetupToken] = useState(initialParams.token);
-    const [setupMode, setSetupMode] = useState<{ needsSetup: boolean; tokenRequired: boolean }>({ needsSetup: false, tokenRequired: false });
+    const [setupMode, setSetupMode] = useState<LmcSetupStatus>({ needsSetup: false, tokenRequired: false, loginMethods: { dingtalk: false, passwordForAll: true } });
+    const [passwordOpen, setPasswordOpen] = useState(false);
+    const [dingtalkBusy, setDingtalkBusy] = useState(false);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [invitation, setInvitation] = useState(currentInvitation);
@@ -155,10 +158,31 @@ export function LmcLogin() {
 
     const isFirstRunSetup = !invitation && setupMode.needsSetup;
     const isRegistration = Boolean(invitation || isFirstRunSetup);
+    // DingTalk is the primary action whenever an admin has it on; passwords become secondary.
+    const dingtalkMode = !isRegistration && setupMode.loginMethods.dingtalk;
+    const showPasswordForm = !dingtalkMode || passwordOpen;
     const trimmedUsername = username.trim();
     const usernameValid = USERNAME_PATTERN.test(trimmedUsername);
     const strength = useMemo(() => evaluatePasswordStrength(password), [password]);
     const passwordsMatch = password.length > 0 && password === confirmPassword;
+
+    useEffect(() => {
+        // The DingTalk callback lands back here with ?dingtalk=<result> when sign-in failed.
+        const code = consumeDingtalkResult();
+        if (code && code !== 'signed_in' && code !== 'bound') setError(dingtalkMessage(code));
+    }, []);
+
+    const signInWithDingtalk = async () => {
+        if (dingtalkBusy) return;
+        setError('');
+        setDingtalkBusy(true);
+        try {
+            await startDingtalkLogin(); // leaves the page on success
+        } catch (e) {
+            setError(e instanceof Error ? e.message : t('dingtalk.login.startFailed'));
+            setDingtalkBusy(false);
+        }
+    };
 
     const handleSuggestPassword = () => {
         const next = generateSuggestedPassword(16);
@@ -378,7 +402,45 @@ export function LmcLogin() {
             <Text style={{ fontSize: 15, marginTop: 10, marginBottom: 16, color: theme.colors.textSecondary }}>
                 {isFirstRunSetup ? t('lmc.login.setupSubtitle') : t('lmc.empty.loginSubtitle')}
             </Text>
-            <TextInput
+            {dingtalkMode && (
+                <View testID="dingtalk-login-block">
+                    <Pressable
+                        testID="dingtalk-login-button"
+                        interaction="control"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('dingtalk.login.signIn')}
+                        disabled={dingtalkBusy}
+                        onPress={() => void signInWithDingtalk()}
+                        style={{ borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: dingtalkBusy ? 0.6 : 1 }}
+                    >
+                        {dingtalkBusy
+                            ? <ActivityIndicator color={theme.colors.surface} />
+                            : <Text style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{t('dingtalk.login.signIn')}</Text>}
+                    </Pressable>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 18 }}>
+                        <View style={{ flex: 1, height: 1, backgroundColor: theme.colors.divider }} />
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>{t('dingtalk.login.or')}</Text>
+                        <View style={{ flex: 1, height: 1, backgroundColor: theme.colors.divider }} />
+                    </View>
+                    <Pressable
+                        testID="dingtalk-login-password-toggle"
+                        interaction="control"
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: passwordOpen }}
+                        onPress={() => { setPasswordOpen((v) => !v); setError(''); }}
+                        style={{ marginTop: 10, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                    >
+                        <YulorIcon name={passwordOpen ? 'arrow-up' : 'key'} size={14} color={theme.colors.textLink} />
+                        <Text style={{ color: theme.colors.textLink, fontSize: 14, fontWeight: '600', textAlign: 'center' }}>
+                            {passwordOpen ? t('dingtalk.login.hidePassword') : t('dingtalk.login.usePassword')}
+                        </Text>
+                    </Pressable>
+                    {passwordOpen && !setupMode.loginMethods.passwordForAll && (
+                        <Text style={{ fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 4 }}>{t('dingtalk.login.passwordLimitedHint')}</Text>
+                    )}
+                </View>
+            )}
+            {showPasswordForm && <TextInput
                 accessibilityLabel={t('lmc.login.username')}
                 placeholder={t('lmc.login.username')}
                 placeholderTextColor={theme.colors.textSecondary}
@@ -387,8 +449,8 @@ export function LmcLogin() {
                 value={username}
                 onChangeText={(v) => { setUsername(v); if (error) setError(''); }}
                 style={input}
-            />
-            <View style={passwordRowStyle}>
+            />}
+            {showPasswordForm && <View style={passwordRowStyle}>
                 <TextInput
                     accessibilityLabel={t('lmc.login.password')}
                     placeholder={t('lmc.login.password')}
@@ -409,7 +471,7 @@ export function LmcLogin() {
                 >
                     <YulorIcon name={showPassword ? 'eye-off' : 'eye'} size={18} color={theme.colors.textSecondary} />
                 </Pressable>
-            </View>
+            </View>}
             {isRegistration && (
                 <View style={passwordRowStyle}>
                     <TextInput
@@ -518,16 +580,21 @@ export function LmcLogin() {
                     </Text>
                 </View>
             )}
-            <Pressable
+            {showPasswordForm && <Pressable
                 interaction="control"
                 accessibilityRole="button"
                 accessibilityLabel={isFirstRunSetup ? t('lmc.login.createAdmin') : (invitation ? t('lmc.sharing.createAccountAndJoin') : t('lmc.login.signIn'))}
                 disabled={submitDisabled}
                 onPress={submit}
-                style={{ marginTop: 20, borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', opacity: submitDisabled ? 0.5 : 1 }}
+                // Under DingTalk the password button is the secondary (outlined) action.
+                style={dingtalkMode
+                    ? { marginTop: 20, borderRadius: 24, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: 'transparent', padding: 14, alignItems: 'center', opacity: submitDisabled ? 0.5 : 1 }
+                    : { marginTop: 20, borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', opacity: submitDisabled ? 0.5 : 1 }}
             >
-                {busy ? <ActivityIndicator color={theme.colors.surface} /> : <Text style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{isFirstRunSetup ? t('lmc.login.createAdmin') : (invitation ? t('lmc.sharing.createAccountAndJoin') : t('lmc.login.signIn'))}</Text>}
-            </Pressable>
+                {busy
+                    ? <ActivityIndicator color={dingtalkMode ? theme.colors.text : theme.colors.surface} />
+                    : <Text style={{ color: dingtalkMode ? theme.colors.text : theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{isFirstRunSetup ? t('lmc.login.createAdmin') : (invitation ? t('lmc.sharing.createAccountAndJoin') : t('lmc.login.signIn'))}</Text>}
+            </Pressable>}
             <Text style={{ marginTop: 18, color: theme.colors.textSecondary, lineHeight: 21 }}>{t('lmc.empty.loginFooter')}</Text>
         </View>
     </ScrollView>;
