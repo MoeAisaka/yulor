@@ -11,6 +11,7 @@ import { storage, useAllMachines, useAllSessions } from './storage';
 import { overlaySessionUsage } from './accountQuotaOverlay';
 import { apiSocket } from './apiSocket';
 import { createAccountQuotaCache, type AccountQuotaCacheStorage } from './accountQuotaCache';
+import { createMachineCountsStore } from './machineConcurrencyCounts';
 
 const QUOTA_SESSION_PREFIX = 'yulor.accountQuota.v1:';
 const QUOTA_SESSION_TTL_MS = 15 * 60 * 1000;
@@ -62,9 +63,11 @@ const webQuotaSessionStorage: AccountQuotaCacheStorage | undefined = Platform.OS
 // Keyed per encrypted source device; distinct pools stay separate and are never summed.
 // On web, hydrated from short-lived sessionStorage so page reloads render quota rings on Frame 1
 // without flashing the fallback subtitle while live machine RPC refreshes in the background.
+// Sessions per engine travel beside the reading; a machine without a reading still counts.
+const machineCounts = createMachineCountsStore();
 const cache = createAccountQuotaCache(async (id, force) => {
-    const reply = await apiSocket.machineRPC<{ snapshot?: unknown }, { force?: boolean }>(id, 'account-quota', force ? { force: true } : {});
-    return AccountQuotaSnapshotSchema.parse(reply?.snapshot);
+    const reply = await apiSocket.machineRPC<{ snapshot?: unknown; machineConcurrency?: unknown }, { force?: boolean }>(id, 'account-quota', force ? { force: true } : {});
+    return machineCounts.accept(id, reply);
 }, Date.now, webQuotaSessionStorage);
 
 const TEAM_QUOTA_REFRESH_MS = 30_000;
@@ -248,7 +251,8 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
                 snapshot: snap,
             });
         }
-        return entries.length > 0 ? mergeMachineQuotaSnapshots(entries) : null;
+        // Counts come from every polled machine, including those whose reading failed.
+        return entries.length > 0 ? mergeMachineQuotaSnapshots(entries, machineCounts.sources(sources.map(m => m.id))) : null;
     }, [sources, byMachine, useTeamFallback, state, sourceKey]);
 
     const fresh = React.useMemo(() => (enabled ? overlaySessionUsage(merged, sessions) : null), [enabled, merged, sessions]);
