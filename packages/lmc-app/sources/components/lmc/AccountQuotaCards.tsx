@@ -35,7 +35,8 @@ import {
 import { useSettingMutable } from '@/sync/storage';
 import { lmcColors } from './lmcColors';
 
-const styles = StyleSheet.create(theme => ({
+/** Shared with the operator quota cards (ExternalQuotaPanel) so both tabs are drawn from one set of rules. */
+export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     section: { gap: 10, paddingVertical: 4 },
     heading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
     headingLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 },
@@ -83,6 +84,7 @@ const styles = StyleSheet.create(theme => ({
     dot: { width: 5, height: 5, borderRadius: 3 },
     refresh: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
 }));
+const styles = accountQuotaCardStyles;
 const n = (v: number) => String(Math.round(v * 10) / 10);
 const date = (value: number, now: number) => new Date(value).toLocaleString(getDateLocale(), {
     ...(new Date(value).toDateString() === new Date(now).toDateString() ? {} : { month: 'numeric' as const, day: 'numeric' as const }),

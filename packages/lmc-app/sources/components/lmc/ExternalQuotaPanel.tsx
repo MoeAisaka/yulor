@@ -5,9 +5,12 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import { Text } from '@/components/StyledText';
-import { AccountQuotaCards } from './AccountQuotaCards';
+import { AccountQuotaCards, accountQuotaCardStyles } from './AccountQuotaCards';
+import { lmcColors } from './lmcColors';
 import { SegmentedTabs, StableTabPanels } from './SegmentedTabs';
-import { getCurrentLanguage } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
+import { quotaCardsCollapsedByDefault, quotaToneColor } from '@/sync/quotaDisplay';
+import { externalCardSummary, externalMetricTone } from '@/sync/externalQuotaDisplay';
 import {
     useExternalQuotaTabs,
     type ExternalQuotaWidgetPayload,
@@ -41,35 +44,56 @@ function refreshAccessibilityLabel(title: string): string {
     return getCurrentLanguage().startsWith('zh') ? `刷新${title}` : `Refresh ${title}`;
 }
 
+/** Which operator cards a person opened or closed, kept while the page lives (as for the AI cards). */
+const rememberedCollapse = new Map<string, boolean>();
+
+/**
+ * Operator quota cards (data plans, balances) in the same anatomy as the AI
+ * quota cards: one header line, then compact meters. In the account menu they
+ * fold to a one-line summary, by default once there are three.
+ */
 export function ExternalQuotaCardsView({
     title,
     data,
     failed = false,
+    collapsible = false,
 }: {
     title: string;
     data: ExternalQuotaWidgetPayload | null;
     failed?: boolean;
+    collapsible?: boolean;
 }) {
     const { theme } = useUnistyles();
+    const s = accountQuotaCardStyles;
     const [width, setWidth] = React.useState(320);
     const [selectedCardId, setSelectedCardId] = React.useState<string>('all');
+    const [collapseOverrides, setCollapseOverrides] = React.useState<Record<string, boolean>>(() => Object.fromEntries(rememberedCollapse));
     const zh = getCurrentLanguage().startsWith('zh');
-    const muted = { fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary };
     const cards = data?.cards ?? [];
-    const effectiveSelected = selectedCardId !== 'all' && cards.some((c) => c.id === selectedCardId) ? selectedCardId : 'all';
+    // A folding list is already short; the filter chips stay where cards are always open.
+    const showFilter = !collapsible && cards.length >= 2;
+    const effectiveSelected = showFilter && selectedCardId !== 'all' && cards.some((c) => c.id === selectedCardId) ? selectedCardId : 'all';
     const visibleCards = effectiveSelected === 'all' ? cards : cards.filter((c) => c.id === effectiveSelected);
     const cols = width >= 900 && visibleCards.length >= 3 ? 3 : width >= 550 && visibleCards.length >= 2 ? 2 : 1;
-    const cardWidth = cols === 3 ? (width - 24) / 3 : cols === 2 ? (width - 12) / 2 : '100%';
+    const cardWidth = cols === 3 ? (width - 20) / 3 : cols === 2 ? (width - 10) / 2 : '100%';
+    const collapsedByDefault = quotaCardsCollapsedByDefault(cards.length);
+    const collapseKey = (id: string) => `${title}\u0000${id}`;
+    const isCollapsed = (id: string) => collapsible && (collapseOverrides[collapseKey(id)] ?? collapsedByDefault);
+    const toggleCollapsed = (id: string) => {
+        const next = !isCollapsed(id);
+        rememberedCollapse.set(collapseKey(id), next);
+        setCollapseOverrides((prev) => ({ ...prev, [collapseKey(id)]: next }));
+    };
 
     return (
-        <View style={{ gap: 10 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+        <View style={{ gap: 8 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
             {!data && (
-                <Text style={muted}>
+                <Text style={s.note}>
                     {failed ? failedText(title) : loadingText(title)}
                 </Text>
             )}
-            {cards.length >= 2 && (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }} testID="external-quota-card-filter">
+            {showFilter && (
+                <View style={s.manageBar} testID="external-quota-card-filter">
                     {[{ id: 'all', title: zh ? `全部 (${cards.length})` : `All (${cards.length})` }, ...cards].map((item) => {
                         const active = effectiveSelected === item.id;
                         return (
@@ -78,18 +102,13 @@ export function ExternalQuotaCardsView({
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: active }}
                                 onPress={() => setSelectedCardId(item.id)}
-                                style={({ pressed }) => [{
-                                    paddingHorizontal: 9,
-                                    paddingVertical: 4,
-                                    borderRadius: 999,
-                                    borderWidth: 1,
-                                    borderColor: active ? '#538EE8' : theme.colors.divider,
-                                    backgroundColor: active
-                                        ? (theme.dark ? 'rgba(83,142,232,0.18)' : 'rgba(83,142,232,0.10)')
-                                        : theme.colors.surface,
-                                }, pressed && { opacity: 0.72 }]}
+                                style={({ pressed }) => [
+                                    s.manageChip,
+                                    active ? { backgroundColor: lmcColors(theme).brandSoft, borderColor: lmcColors(theme).brandInk } : s.manageChipActive,
+                                    pressed && { opacity: 0.75 },
+                                ]}
                             >
-                                <Text style={{ fontSize: 11, fontWeight: active ? '600' : '500', color: active ? '#538EE8' : theme.colors.text }}>
+                                <Text style={[s.manageChipText, { fontSize: 11 }, active && { color: lmcColors(theme).brandInk }]}>
                                     {item.title}
                                 </Text>
                             </Pressable>
@@ -97,96 +116,119 @@ export function ExternalQuotaCardsView({
                     })}
                 </View>
             )}
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' }}>
-                {visibleCards.map((card) => (
-                    <DashboardCard
-                        key={card.id}
-                        style={{
-                            width: cardWidth,
-                            flexGrow: cols > 1 ? 1 : 0,
-                            padding: 14,
-                            borderRadius: 16,
-                            borderWidth: 1,
-                            borderColor: theme.colors.divider,
-                            backgroundColor: theme.colors.surface,
-                            gap: 14,
-                        }}
-                    >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                            <Ionicons
-                                name={(card.icon as React.ComponentProps<typeof Ionicons>['name']) || 'stats-chart-outline'}
-                                size={16}
-                                color={theme.colors.textSecondary}
-                            />
-                            <Text style={{ flex: 1, fontSize: 14, fontWeight: '600', color: theme.colors.text }}>
-                                {card.title}
-                            </Text>
-                            {(failed || card.stale) && (
-                                <Text style={muted}>{card.staleLabel || staleBadgeText()}</Text>
-                            )}
-                        </View>
-                        {!card.metrics.length && !!card.emptyText && (
-                            <Text style={muted}>{card.emptyText}</Text>
-                        )}
-                        {card.metrics.map((metric, idx) => {
-                            const percent = metric.percent !== null
-                                ? Math.max(0, Math.min(100, metric.percent))
-                                : null;
-                            const barColor = (failed || card.stale || metric.tone === 'muted')
-                                ? theme.colors.textSecondary
-                                : metric.tone === 'warning'
-                                    ? '#C58B43'
-                                    : '#538EE8';
-                            return (
-                                <View
-                                    key={metric.id}
-                                    testID="external-quota-metric"
-                                    style={{
-                                        gap: 7,
-                                        ...(idx ? { borderTopWidth: 1, borderColor: theme.colors.divider, paddingTop: 12 } : {}),
-                                    }}
-                                >
-                                    <Text style={{ fontSize: 12, color: theme.colors.text }}>{metric.label}</Text>
-                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: 5 }}>
-                                        <Text
-                                            style={{
-                                                fontSize: 24,
-                                                lineHeight: 29,
-                                                fontWeight: '600',
-                                                fontVariant: ['tabular-nums'],
-                                                color: theme.colors.text,
-                                            }}
-                                        >
-                                            {metric.remainingText}
-                                        </Text>
-                                        {!!metric.totalText && <Text style={muted}>{metric.totalText}</Text>}
-                                    </View>
+            <View style={{ flexDirection: cols === 1 ? 'column' : 'row', flexWrap: 'wrap', gap: cols === 1 ? 8 : 10, alignItems: 'flex-start' }}>
+                {visibleCards.map((card) => {
+                    const stale = failed || card.stale;
+                    const collapsed = isCollapsed(card.id);
+                    const summary = collapsed ? externalCardSummary(card, failed) : [];
+                    const staleLabel = stale ? <Text numberOfLines={1} style={s.note}>{card.staleLabel || staleBadgeText()}</Text> : null;
+                    const header = (
+                        <View style={s.header}>
+                            <View style={s.headerMain}>
+                                <Ionicons
+                                    name={(card.icon as React.ComponentProps<typeof Ionicons>['name']) || 'stats-chart-outline'}
+                                    size={16}
+                                    color={theme.colors.textSecondary}
+                                />
+                                {/* Titles are the operator's words and can be long; the figures beside them are not cut. */}
+                                <Text numberOfLines={1} style={[s.name, { flexShrink: 1 }]}>{card.title}</Text>
+                            </View>
+                            <View style={s.headerSide}>
+                                {collapsed ? (
                                     <View
-                                        accessibilityRole="progressbar"
-                                        accessibilityLabel={metric.label}
-                                        accessibilityValue={percent === null ? { text: '—' } : { min: 0, max: 100, now: percent }}
-                                        style={{ height: 5, borderRadius: 3, backgroundColor: theme.colors.divider }}
+                                        testID={`external-quota-summary-${card.id}`}
+                                        style={s.summary}
+                                        accessibilityLabel={summary.length
+                                            ? summary.map((figure) => `${figure.label} ${figure.text}`).join(' · ')
+                                            : (card.emptyText || card.staleLabel || staleBadgeText())}
                                     >
-                                        {percent !== null && (
-                                            <View style={{ height: 5, borderRadius: 3, width: `${percent}%`, backgroundColor: barColor }} />
-                                        )}
+                                        {summary.length
+                                            ? summary.map((figure) => (
+                                                <Text
+                                                    key={figure.id}
+                                                    numberOfLines={1}
+                                                    style={[s.summaryFigure, {
+                                                        color: figure.tone === 'good' ? theme.colors.text
+                                                            : figure.tone === 'unknown' ? theme.colors.textSecondary
+                                                                : quotaToneColor(figure.tone, theme.dark),
+                                                    }]}
+                                                >
+                                                    {figure.text}
+                                                </Text>
+                                            ))
+                                            : staleLabel ?? <Text style={s.note}>—</Text>}
                                     </View>
-                                    {(metric.metaLeft || metric.metaRight) && (
-                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                                            <Text style={muted}>{metric.metaLeft ?? ''}</Text>
-                                            <Text style={muted}>{metric.metaRight ?? ''}</Text>
-                                        </View>
+                                ) : staleLabel}
+                                {collapsible && <Ionicons name={collapsed ? 'chevron-down' : 'chevron-up'} size={14} color={theme.colors.textSecondary} />}
+                            </View>
+                        </View>
+                    );
+                    return (
+                        <DashboardCard
+                            key={card.id}
+                            testID={`external-quota-card-${card.id}`}
+                            style={[s.card, { width: cardWidth, flexGrow: cols > 1 ? 1 : 0 }]}
+                        >
+                            {collapsible ? (
+                                <Pressable
+                                    testID={`external-quota-toggle-${card.id}`}
+                                    accessibilityRole="button"
+                                    accessibilityState={{ expanded: !collapsed }}
+                                    aria-expanded={!collapsed}
+                                    accessibilityLabel={t(collapsed ? 'localFeatures.quotaExpandCard' : 'localFeatures.quotaCollapseCard', { name: card.title })}
+                                    onPress={() => toggleCollapsed(card.id)}
+                                    hitSlop={8}
+                                >
+                                    {header}
+                                </Pressable>
+                            ) : header}
+                            {!collapsed && (
+                                <View style={s.body}>
+                                    {!card.metrics.length && !!card.emptyText && (
+                                        <Text style={s.note}>{card.emptyText}</Text>
+                                    )}
+                                    {card.metrics.map((metric) => {
+                                        const percent = metric.percent !== null
+                                            ? Math.max(0, Math.min(100, metric.percent))
+                                            : null;
+                                        return (
+                                            <View key={metric.id} testID="external-quota-metric" style={{ gap: 4 }}>
+                                                <View style={s.windowHead}>
+                                                    <Text numberOfLines={1} style={[s.label, { flexShrink: 1 }]}>{metric.label}</Text>
+                                                    <Text numberOfLines={1} style={{ flexShrink: 0 }}>
+                                                        <Text style={[s.value, { fontVariant: ['tabular-nums'] }]}>{metric.remainingText}</Text>
+                                                        {!!metric.totalText && <Text style={s.note}> {metric.totalText}</Text>}
+                                                    </Text>
+                                                </View>
+                                                <View
+                                                    accessibilityRole="progressbar"
+                                                    accessibilityLabel={metric.label}
+                                                    accessibilityValue={percent === null ? { text: '—' } : { min: 0, max: 100, now: percent }}
+                                                    style={s.track}
+                                                >
+                                                    {percent !== null && (
+                                                        <View style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${percent}%`, backgroundColor: quotaToneColor(externalMetricTone(metric, stale), theme.dark) }} />
+                                                    )}
+                                                </View>
+                                                {(metric.metaLeft || metric.metaRight) && (
+                                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', columnGap: 8, flexWrap: 'wrap' }}>
+                                                        <Text style={s.note}>{metric.metaLeft ?? ''}</Text>
+                                                        <Text style={s.note}>{metric.metaRight ?? ''}</Text>
+                                                    </View>
+                                                )}
+                                            </View>
+                                        );
+                                    })}
+                                    {!!card.footerText && (
+                                        <Text style={[s.note, { fontSize: 10, lineHeight: 14 }]}>{card.footerText}</Text>
                                     )}
                                 </View>
-                            );
-                        })}
-                        {!!card.footerText && (
-                            <Text style={[muted, { fontSize: 10 }]}>{card.footerText}</Text>
-                        )}
-                    </DashboardCard>
-                ))}
+                            )}
+                        </DashboardCard>
+                    );
+                })}
             </View>
-            {!!data?.footnote && <Text style={muted}>{data.footnote}</Text>}
+            {!!data?.footnote && <Text style={s.note}>{data.footnote}</Text>}
         </View>
     );
 }
@@ -242,7 +284,7 @@ export function ExternalQuotaPanel(props: React.ComponentProps<typeof AccountQuo
                                 )}
                             </Pressable>
                         </View>
-                        <ExternalQuotaCardsView title={title} data={st.data} failed={st.failed} />
+                        <ExternalQuotaCardsView title={title} data={st.data} failed={st.failed} collapsible={props.collapsible} />
                     </View>
                 ),
             };

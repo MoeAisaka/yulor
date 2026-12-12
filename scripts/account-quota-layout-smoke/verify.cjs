@@ -48,6 +48,15 @@ function override(name,value) {
 }
 const owner={loaded:true,accountId:null,username:null,role:null,isAdmin:false,isCoAdmin:false,canManageDevices:true,canManageMarketplace:true,canViewTeamUsage:false,showQuota:true,effectivePolicy:null,hasOtherAccounts:false};
 override('useCurrentLmcAccount',()=>owner);
+// ?traffic=N adds an operator tab with N data-plan cards, as a centre with configured external quota would.
+const trafficCount=Number(new URLSearchParams(location.search).get('traffic')||0);
+if(trafficCount){
+ const plan=(i,left,total,warn)=>({id:'sim-'+i,title:'UK SIM '+i+' · Mobile data plan',icon:'cellular-outline',stale:false,footerText:null,metrics:[
+  {id:'data',label:'Data',remainingText:String(left),totalText:'GB left / '+total+' GB',percent:left/total*100,tone:warn?'warning':'normal',metaLeft:'Renews 01/05',metaRight:'UK + EU'},
+  {id:'roam',label:'Roaming',remainingText:String(Math.round(left/4*10)/10),totalText:'GB left / 12 GB',percent:left/4/12*100,tone:'normal',metaLeft:null,metaRight:null}]});
+ const trafficState={tabs:[{id:'traffic',label:'Data plans'}],tabStates:{traffic:{data:{title:'Data plans',footnote:null,updatedAt:Date.now(),stale:false,cards:[plan(1,40,60,false),plan(2,6.5,60,true),plan(3,120,120,false),plan(4,18,30,false)].slice(0,trafficCount)},loading:false,failed:false,forbidden:false}},refreshTab:async()=>{}};
+ override('useExternalQuotaTabs',()=>trafficState);
+}
 const now=Date.now();
 const w=(id,left,days=4)=>({id,remaining:left,resetsAt:id==='five_hour'?now+4.3*3600000:now+days*86400000,durationMins:id==='five_hour'?300:10080,pending:false});
 // Antigravity reports its weekly window first; the card must not.
@@ -281,6 +290,49 @@ const server=http.createServer((req,res)=>{
     await two.waitForTimeout(450);
     await two.screenshot({path:path.join(out,`menu-two-${tag}.png`)});
     await small.close();
+
+    // 6. The operator tab (data plans) is drawn by the same rules: folded lines when there are several,
+    //    the figures whole, and an opened card with one compact meter per metric.
+    const plans=await browser.newContext({viewport:{width,height},deviceScaleFactor:2,locale:language==='zh-Hans'?'zh-CN':'en-US'});
+    await plans.addInitScript(language=>localStorage.setItem(['lmc-signed-out','settings'].join(String.fromCharCode(92)),JSON.stringify({settings:{preferredLanguage:language},version:1})),language);
+    await plans.route('**/*',route=>route.request().url().startsWith(origin)||route.request().url().startsWith('data:')?route.continue():route.abort());
+    const tp=await plans.newPage();tp.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
+    await tp.goto(origin+'/?traffic=4&accounts=2&lang='+language+'&name='+encodeURIComponent('Aisaka Moe Demo'));
+    await tp.evaluate(theme=>setTheme(theme),theme);
+    const tpRow=tp.getByRole('button',{name:labels.account,exact:true});
+    await tpRow.waitFor({timeout:15000});
+    await tpRow.click();
+    await tp.getByRole('tab',{name:'Data plans',exact:true}).click();
+    await tp.getByTestId('external-quota-summary-sim-1').waitFor();
+    const planFold=await tp.evaluate(()=>{
+     const cards=[...document.querySelectorAll('[data-testid^=external-quota-card-]')];
+     return {heights:cards.map(n=>Math.round(n.getBoundingClientRect().height)),bars:document.querySelectorAll('[data-testid=quota-tab-panels] [role=progressbar]').length,
+      summaries:cards.map(n=>n.querySelector('[data-testid^=external-quota-summary-]').innerText.replace(/\s+/g,' ').trim()),
+      clipped:cards.flatMap(n=>[...n.querySelectorAll('[data-testid^=external-quota-summary-] div[dir=auto]')].filter(t=>t.scrollWidth>t.clientWidth+0.5).map(t=>t.innerText)),
+      filter:document.querySelectorAll('[data-testid=external-quota-card-filter]').length,overflowX:document.documentElement.scrollWidth>innerWidth};
+    });
+    assert.equal(planFold.heights.length,4);
+    assert.ok(new Set(planFold.heights).size===1&&planFold.heights[0]<=46,'folded plan cards are one line each: '+JSON.stringify(planFold));
+    assert.deepEqual(planFold.summaries,['40 GB 10 GB','6.5 GB 1.6 GB','120 GB 30 GB','18 GB 4.5 GB']);
+    assert.deepEqual(planFold.clipped,[],'folded figures are whole at '+width+'px');
+    assert.equal(planFold.filter,0);assert.equal(planFold.overflowX,false);
+    await tp.waitForTimeout(450);
+    await tp.screenshot({path:path.join(out,`plans-folded-${tag}.png`)});
+    await tp.getByTestId('external-quota-toggle-sim-2').click();
+    const openPlan=tp.getByTestId('external-quota-card-sim-2');
+    await openPlan.getByRole('progressbar').first().waitFor();
+    assert.equal(await openPlan.getByTestId('external-quota-metric').count(),2);
+    assert.equal(await tp.getByTestId('external-quota-card-sim-1').getByRole('progressbar').count(),0,'the others stay folded');
+    const planOpen=await openPlan.evaluate(n=>({height:Math.round(n.getBoundingClientRect().height),
+     clipped:[...n.querySelectorAll('div[dir=auto]')].filter(t=>t.scrollWidth>t.clientWidth+0.5).map(t=>t.innerText),
+     bars:[...n.querySelectorAll('[role=progressbar]')].map(b=>Math.round(b.getBoundingClientRect().width)),card:Math.round(n.getBoundingClientRect().width)}));
+    assert.ok(planOpen.height<=175,'an opened plan card stays compact: '+JSON.stringify(planOpen));
+    // The plan's long title may be shortened to keep its line; the figures and meters may not.
+    assert.deepEqual(planOpen.clipped.filter(text=>!text.startsWith('UK SIM')),[],'nothing but the title gives way: '+JSON.stringify(planOpen));
+    assert.ok(planOpen.bars.every(w=>w===planOpen.bars[0]&&w>=planOpen.card-30),'meters run the width of the card: '+JSON.stringify(planOpen));
+    assert.equal(await tp.getByTestId('external-quota-toggle-sim-2').getAttribute('aria-expanded'),'true');
+    await tp.screenshot({path:path.join(out,`plans-open-${tag}.png`)});
+    await plans.close();
    }
   }
   assert.deepEqual(errors,[]);
