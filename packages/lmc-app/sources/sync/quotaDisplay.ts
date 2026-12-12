@@ -121,6 +121,60 @@ export function quotaSummaryFigures(provider: AccountQuotaProvider, now: number)
 }
 
 /**
+ * Recommended sessions generating at once per subscription when the owner has
+ * not set a limit for the account. A starting point chosen for this app, not a
+ * provider rule: the card labels it as a default suggestion.
+ */
+export const DEFAULT_QUOTA_CONCURRENCY_LIMITS: Readonly<Record<AccountQuotaProvider['engine'], number>> = {
+    claude: 5,
+    codex: 5,
+    agy: 3,
+};
+
+/** Above this share of the limit the meter turns amber and the folded line shows it. */
+const CONCURRENCY_WARN_SHARE = 0.8;
+
+export type QuotaConcurrencyReading = {
+    busy: number;
+    live: number;
+    limit: number;
+    /** True when the limit is DEFAULT_QUOTA_CONCURRENCY_LIMITS, not one the owner set. */
+    defaultLimit: boolean;
+    /** Green up to 80 % of the limit, amber above that up to the limit, red over it. */
+    tone: Exclude<QuotaTone, 'unknown'>;
+};
+
+/** The account's concurrency against its limit; null when the agent does not report it. */
+export function quotaConcurrency(provider: AccountQuotaProvider): QuotaConcurrencyReading | null {
+    const reading = provider.concurrency;
+    if (!reading) return null;
+    const own = provider.concurrencyLimit;
+    const limit = own !== undefined && own > 0 ? own : DEFAULT_QUOTA_CONCURRENCY_LIMITS[provider.engine];
+    const tone = reading.busy > limit ? 'low' : reading.busy > limit * CONCURRENCY_WARN_SHARE ? 'warn' : 'good';
+    return { busy: reading.busy, live: reading.live, limit, defaultLimit: own === undefined, tone };
+}
+
+/** The folded line names concurrency only once it is above 80 % of the limit. */
+export function quotaConcurrencySummary(provider: AccountQuotaProvider): QuotaConcurrencyReading | null {
+    const reading = quotaConcurrency(provider);
+    return reading && reading.tone !== 'good' ? reading : null;
+}
+
+/** An account generating more sessions at once than its limit. */
+export function quotaConcurrencyOverLimit(provider: AccountQuotaProvider): boolean {
+    return quotaConcurrency(provider)?.tone === 'low';
+}
+
+/** The slot editor's limit field: empty clears it, otherwise a whole number from 1 to 99. */
+export function parseConcurrencyLimitInput(text: string): { ok: true; limit: number | null } | { ok: false } {
+    const trimmed = text.trim();
+    if (trimmed === '') return { ok: true, limit: null };
+    if (!/^\d{1,2}$/.test(trimmed)) return { ok: false };
+    const limit = Number(trimmed);
+    return limit >= 1 && limit <= 99 ? { ok: true, limit } : { ok: false };
+}
+
+/**
  * Three accounts already fill a phone's account menu. From there on a card
  * opens on demand and the menu stays a list that can be read at a glance.
  */

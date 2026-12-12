@@ -15,6 +15,7 @@ vi.mock('react-native', () => ({
     View: 'View',
     ActivityIndicator: 'ActivityIndicator',
     Pressable: 'Pressable',
+    TextInput: 'TextInput',
     Platform: { OS: 'web' },
 }));
 vi.mock('react-native-svg', () => ({
@@ -56,6 +57,8 @@ vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: 'ProviderIcon' }));
 vi.mock('@/components/usage/DashboardCard', () => ({ DashboardCard: 'DashboardCard' }));
 vi.mock('./lmcColors', () => ({ lmcColors: () => ({ brand: '#2B62CF', brandInk: '#70A7FF', placeholder: '#666' }) }));
+const machineRPC = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+vi.mock('@/sync/apiSocket', () => ({ apiSocket: { machineRPC } }));
 vi.mock('@/sync/storage', () => ({
     useSettingMutable: () => [storageState.hiddenQuotaProviders, storageState.setHiddenQuotaProviders],
 }));
@@ -395,6 +398,93 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         expect(ringsTree.root.findAllByType('Text')).toHaveLength(0);
         expect(ringsTree.root.findAllByType('Svg')).toHaveLength(1);
         await act(async () => ringsTree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('shows concurrency against the recommended limit only for agents that report it', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        storageState.hiddenQuotaProviders = [];
+        machineRPC.mockClear();
+        const [codex, claude] = snapshot.providers;
+        const agy: AccountQuotaSnapshot['providers'][number] = {
+            engine: 'agy', machineId: 'm-agy', machineIds: ['m-agy'], status: 'unavailable', plan: null,
+            capturedAt: null, refreshFailed: true, stale: true, windows: [], resetCredits: null,
+        };
+        const counted: AccountQuotaSnapshot = { refreshing: false, providers: [
+            { ...codex, machineId: 'm-codex', machineIds: ['m-codex'], concurrency: { busy: 5, live: 6 }, concurrencyLimit: 4 },
+            { ...claude, machineId: 'm-claude', machineIds: ['m-claude'], concurrency: { busy: 2, live: 3 } },
+            agy,
+        ] };
+        const text = (node: any): string => node.children.map((child: any) => typeof child === 'string' ? child : text(child)).join('');
+        const render = (props: Record<string, unknown>) => create(React.createElement(AccountQuotaCards, {
+            snapshot: counted, loading: false, failed: false, available: true, now, onRefresh: vi.fn(), ...props,
+        } as any));
+        let tree: any;
+
+        // Open cards: one more meter under the windows, in the window's anatomy.
+        await act(async () => { tree = render({}); });
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-concurrency-value' }))).toBe('2 / 5');
+        expect(tree.root.findByProps({ testID: 'quota-claude-concurrency-bar' }).props.style).toMatchObject({ width: '40%', backgroundColor: '#3DBE8B' });
+        const claudeNotes = text(tree.root.findByProps({ testID: 'quota-claude-concurrency' }));
+        expect(claudeNotes).toContain('localFeatures.quotaConcurrencyLive');
+        expect(claudeNotes).toContain('localFeatures.quotaConcurrencyDefaultLimit');
+        expect(text(tree.root.findByProps({ testID: 'quota-codex-concurrency-value' }))).toBe('5 / 4');
+        expect(tree.root.findByProps({ testID: 'quota-codex-concurrency-bar' }).props.style).toMatchObject({ width: '100%', backgroundColor: '#F07378' });
+        expect(text(tree.root.findByProps({ testID: 'quota-codex-concurrency' }))).toContain('localFeatures.quotaConcurrencyOver');
+        expect(tree.root.findAllByProps({ testID: 'quota-agy-concurrency' })).toHaveLength(0);
+        const concurrencyBar = tree.root.findByProps({ testID: 'quota-codex-concurrency' }).findByProps({ accessibilityRole: 'progressbar' });
+        expect(concurrencyBar.props.accessibilityValue).toMatchObject({ min: 0, max: 4, now: 5 });
+        await act(async () => tree.unmount());
+
+        // Folded: the figure joins the line only above 80 % of the limit.
+        await act(async () => { tree = render({ collapsible: true }); });
+        expect(text(tree.root.findByProps({ testID: 'quota-codex-summary-concurrency' }))).toBe('localFeatures.quotaConcurrencyShort 5/4');
+        expect(tree.root.findAllByProps({ testID: 'quota-claude-summary-concurrency' })).toHaveLength(0);
+        expect(tree.root.findByProps({ testID: 'quota-codex-summary' }).props.accessibilityLabel).toContain('localFeatures.quotaConcurrency 5 / 4');
+        await act(async () => tree.unmount());
+
+        // An old agent: nothing new anywhere.
+        await act(async () => {
+            tree = create(React.createElement(AccountQuotaCards, { snapshot, loading: false, failed: false, available: true, now, onRefresh: vi.fn() } as any));
+        });
+        expect(tree.root.findAll((node: any) => typeof node.props?.testID === 'string' && node.props.testID.includes('concurrency'))).toHaveLength(0);
+        await act(async () => tree.unmount());
+
+        // Manage mode: the slot editor gains the limit, saved through set-quota-slot.
+        await act(async () => { tree = render({}); });
+        await act(async () => tree.root.findByProps({ testID: 'quota-manage-toggle' }).props.onPress());
+        const editButtons = tree.root.findAllByProps({ accessibilityLabel: '编辑账号池标签' }).filter((node: any) => node.type === 'Pressable');
+        expect(editButtons).toHaveLength(3);
+        const save = () => tree.root.findAll((node: any) => node.type === 'Pressable' && typeof node.props.onPress === 'function' && text(node) === '保存')[0].props.onPress();
+        // Antigravity's agent did not report concurrency: no limit field.
+        await act(async () => editButtons[2].props.onPress());
+        expect(tree.root.findAllByProps({ testID: 'quota-agy-limit-input' })).toHaveLength(0);
+        await act(async () => editButtons[0].props.onPress());
+        const limitInput = () => tree.root.findByProps({ testID: 'quota-codex-limit-input' });
+        expect(limitInput().props.value).toBe('4');
+        await act(async () => limitInput().props.onChangeText('150'));
+        await act(async () => { await save(); });
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(tree.root.findAllByProps({ testID: 'quota-codex-limit-invalid' })).toHaveLength(1);
+        await act(async () => limitInput().props.onChangeText('7'));
+        expect(tree.root.findAllByProps({ testID: 'quota-codex-limit-invalid' })).toHaveLength(0);
+        await act(async () => { await save(); });
+        expect(machineRPC).toHaveBeenCalledWith('m-codex', 'set-quota-slot', expect.objectContaining({ engine: 'codex', concurrencyLimit: 7 }));
+        // Clearing the field returns the account to the default suggestion.
+        await act(async () => editButtons[1].props.onPress());
+        expect(tree.root.findByProps({ testID: 'quota-claude-limit-input' }).props.value).toBe('');
+        await act(async () => { await save(); });
+        expect(machineRPC).toHaveBeenLastCalledWith('m-claude', 'set-quota-slot', expect.objectContaining({ engine: 'claude', concurrencyLimit: null }));
+        await act(async () => tree.unmount());
+
+        // The avatar row's dot also says an account is over its limit.
+        await act(async () => { tree = create(React.createElement(QuotaRings, { snapshot: counted, now, availableWidth: 400 })); });
+        expect(tree.root.findAllByProps({ testID: 'avatar-quota-low-codex' })).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'avatar-quota-low-claude' })).toHaveLength(0);
+        expect(tree.root.findAll((node: any) => typeof node.props?.accessibilityLabel === 'string' && node.props.accessibilityLabel.endsWith('localFeatures.quotaConcurrencyOver')).length).toBeGreaterThan(0);
+        await act(async () => tree.update(React.createElement(QuotaRings, { snapshot, now, availableWidth: 400 })));
+        expect(tree.root.findAllByProps({ testID: 'avatar-quota-low-codex' })).toHaveLength(0);
+        await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });
 });

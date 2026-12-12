@@ -15,7 +15,10 @@ import {
     filterVisibleQuotaProviders,
     formatQuotaPercent,
     isQuotaProviderHidden,
+    parseConcurrencyLimitInput,
     quotaCardsCollapsedByDefault,
+    quotaConcurrency,
+    quotaConcurrencySummary,
     quotaMeterGroups,
     quotaProviderDisplayName,
     quotaProviderHideKey,
@@ -28,9 +31,11 @@ import {
     toggleHiddenQuotaProvider,
     usageCreditLabel,
     weeklyResetLabel,
+    type QuotaConcurrencyReading,
     type QuotaMeterSlot,
     type QuotaProviderEngine,
     type QuotaSummaryFigure,
+    DEFAULT_QUOTA_CONCURRENCY_LIMITS,
 } from '@/sync/quotaDisplay';
 import { useSettingMutable } from '@/sync/storage';
 import { lmcColors } from './lmcColors';
@@ -112,6 +117,8 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
     const [editLabel, setEditLabel] = React.useState('');
     const [editEgress, setEditEgress] = React.useState('');
     const [editPoolId, setEditPoolId] = React.useState('');
+    const [editLimit, setEditLimit] = React.useState('');
+    const [editLimitInvalid, setEditLimitInvalid] = React.useState(false);
     const [savingSlot, setSavingSlot] = React.useState(false);
     const [collapseOverrides, setCollapseOverrides] = React.useState<Record<string, boolean>>(() => Object.fromEntries(rememberedCollapse));
     const startEditSlot = (cardKey: string, p: AccountQuotaSnapshot['providers'][number]) => {
@@ -119,10 +126,18 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         setEditLabel(p.accountLabel ?? '');
         setEditEgress(p.egressLabel ?? '');
         setEditPoolId(p.poolId ?? '');
+        setEditLimit(p.concurrencyLimit !== undefined ? String(p.concurrencyLimit) : '');
+        setEditLimitInvalid(false);
     };
     const saveEditSlot = async (p: AccountQuotaSnapshot['providers'][number]) => {
         const targetIds = p.machineIds?.length ? p.machineIds : (p.machineId ? [p.machineId] : []);
         if (!targetIds.length || savingSlot) return;
+        // Only agents that count concurrency are sent a limit; null clears it.
+        const limit = p.concurrency ? parseConcurrencyLimitInput(editLimit) : null;
+        if (limit && !limit.ok) {
+            setEditLimitInvalid(true);
+            return;
+        }
         setSavingSlot(true);
         try {
             const { apiSocket } = await import('@/sync/apiSocket');
@@ -131,6 +146,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                 label: editLabel.trim(),
                 egress: editEgress.trim(),
                 poolId: editPoolId.trim(),
+                ...(limit?.ok ? { concurrencyLimit: limit.limit } : {}),
             })));
             setEditingCardKey(null);
             onRefresh();
@@ -213,6 +229,32 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                 {balance != null && <Text testID="quota-weekly-balance" style={[styles.note, balance < 0 && { color: warn }]}>
                     {t(balance < 0 ? 'localFeatures.quotaOverLabel' : 'localFeatures.quotaTodayLabel')} {t('localFeatures.quotaPoints', { points: n(Math.abs(balance)) })}
                 </Text>}
+            </View>
+        </View>;
+    };
+    // Sessions generating at once, drawn like a window: label and "busy / limit",
+    // the bar in the tone of how close to the limit, then how many are live and
+    // whether the limit is the owner's or the app's default suggestion.
+    const renderConcurrency = (reading: QuotaConcurrencyReading, testID: string) => {
+        const label = t('localFeatures.quotaConcurrency');
+        const value = `${reading.busy} / ${reading.limit}`;
+        const limitNote = t(reading.defaultLimit ? 'localFeatures.quotaConcurrencyDefaultLimit' : 'localFeatures.quotaConcurrencyLimit', { count: reading.limit });
+        return <View testID={testID} style={styles.columns}>
+            <View style={styles.window}>
+                <View style={styles.windowHead}>
+                    <Text numberOfLines={1} style={[styles.label, { flexShrink: 1 }]}>{label}</Text>
+                    <Text testID={`${testID}-value`} style={styles.value}>{value}</Text>
+                </View>
+                <View accessibilityRole="progressbar" accessibilityLabel={label}
+                    accessibilityValue={{ min: 0, max: reading.limit, now: reading.busy, text: `${value} · ${limitNote}` }} style={styles.track}>
+                    <View testID={`${testID}-bar`} style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${Math.min(100, (reading.busy / reading.limit) * 100)}%`, backgroundColor: quotaToneColor(reading.tone, theme.dark) }} />
+                </View>
+                <View style={styles.windowNotes}>
+                    <Text style={styles.note}>{t('localFeatures.quotaConcurrencyLive', { count: reading.live })}</Text>
+                    <Text style={[styles.note, reading.tone === 'low' && { color: quotaToneColor('low', theme.dark) }]}>
+                        {reading.tone === 'low' ? `${t('localFeatures.quotaConcurrencyOver')} · ${limitNote}` : limitNote}
+                    </Text>
+                </View>
             </View>
         </View>;
     };
@@ -411,6 +453,9 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
             const canToggle = collapsible && !managing;
             const showMeters = engine !== 'agy' || p.status === 'ready' || retainedAgy;
             const figures = showMeters ? quotaSummaryFigures(p, now) : [];
+            const concurrency = quotaConcurrency(p);
+            const concurrencyFigure = quotaConcurrencySummary(p);
+            const concurrencyFigureLabel = concurrencyFigure ? `${t('localFeatures.quotaConcurrency')} ${concurrencyFigure.busy} / ${concurrencyFigure.limit}` : null;
             const hasMeta = Boolean(p.egressLabel || (showSlotMeta && machineTag) || engine === 'codex' || (managing && (p.machineIds?.length || p.machineId)));
             const header = <View style={styles.header}>
                 <View style={styles.headerMain}>
@@ -422,13 +467,16 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                 <View style={styles.headerSide}>
                     {collapsed
                         ? <View testID={`${cardTestID}-summary`} style={styles.summary}
-                            accessibilityLabel={figures.length ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : timeLabel}>
+                            accessibilityLabel={[figures.length ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : timeLabel, concurrencyFigureLabel].filter(Boolean).join(' · ')}>
                             {showStatus && timestamp && <Ionicons name="alert-circle-outline" size={11} color={warn} />}
                             {figures.length
                                 ? figures.map(figure => <Text key={figure.id} numberOfLines={1} style={styles.summaryLabel}>
                                     {summaryLabel(figure.id)} <Text style={[styles.summaryFigure, { color: figure.remaining === null ? theme.colors.textSecondary : quotaTone(figure.remaining) === 'good' ? theme.colors.text : quotaToneColor(quotaTone(figure.remaining), theme.dark) }]}>{summaryPercent(figure.remaining)}</Text>
                                 </Text>)
                                 : <Text numberOfLines={1} style={[styles.note, { maxWidth: 140 }]}>{p.status && p.status !== 'ready' ? t(`localFeatures.quotaStatus_${p.status}`) : '—'}</Text>}
+                            {concurrencyFigure && <Text testID={`${cardTestID}-summary-concurrency`} numberOfLines={1} style={styles.summaryLabel}>
+                                {t('localFeatures.quotaConcurrencyShort')} <Text style={[styles.summaryFigure, { color: quotaToneColor(concurrencyFigure.tone, theme.dark) }]}>{concurrencyFigure.busy}/{concurrencyFigure.limit}</Text>
+                            </Text>}
                         </View>
                         : <View style={styles.sampled} accessibilityLabel={`${showStatus && !timestamp?.checked && timestamp ? `${t('localFeatures.quotaStale')} · ` : ''}${timeLabel}`}>
                             <Ionicons name={showStatus && timestamp ? 'alert-circle-outline' : 'time-outline'} size={11} color={showStatus && timestamp ? warn : theme.colors.textSecondary} />
@@ -489,7 +537,20 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                                 autoCapitalize="none"
                                 style={{ flex: 1, minWidth: 110, fontSize: 12, color: theme.colors.text, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)' }}
                             />
+                            {p.concurrency && <TextInput
+                                testID={`${cardTestID}-limit-input`}
+                                value={editLimit}
+                                onChangeText={(text) => { setEditLimit(text); setEditLimitInvalid(false); }}
+                                placeholder={t('localFeatures.quotaConcurrencyLimitPlaceholder', { count: DEFAULT_QUOTA_CONCURRENCY_LIMITS[engine] })}
+                                accessibilityLabel={t('localFeatures.quotaConcurrencyLimitPlaceholder', { count: DEFAULT_QUOTA_CONCURRENCY_LIMITS[engine] })}
+                                placeholderTextColor={theme.colors.textSecondary}
+                                keyboardType="number-pad"
+                                inputMode="numeric"
+                                maxLength={2}
+                                style={{ flex: 1, minWidth: 110, fontSize: 12, color: theme.colors.text, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: editLimitInvalid ? quotaToneColor('low', theme.dark) : theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)' }}
+                            />}
                         </View>
+                        {editLimitInvalid && <Text testID={`${cardTestID}-limit-invalid`} style={[styles.note, { color: quotaToneColor('low', theme.dark) }]}>{t('localFeatures.quotaConcurrencyLimitInvalid')}</Text>}
                         <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
                             <Pressable onPress={() => setEditingCardKey(null)} style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7 }}>
                                 <Text style={styles.note}>{currentLang.startsWith('zh') ? '取消' : 'Cancel'}</Text>
@@ -519,6 +580,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                             </View>
                         </View>;
                     })}
+                    {concurrency && renderConcurrency(concurrency, `${cardTestID}-concurrency`)}
                 </View>
                 {(engine === 'claude' || p?.resetCredits) && <View style={styles.details}>
                 {engine === 'claude' && <View style={styles.detailRow} testID="quota-fable-legend">
