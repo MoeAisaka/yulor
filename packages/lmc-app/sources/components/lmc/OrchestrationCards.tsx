@@ -198,35 +198,8 @@ export function InlineWorkerRunCard({
         || Boolean(boardEntry && boardEntry.attempt > cardAttempt);
     const isWorking = !isArchived && !isSettledAttempt && (effectiveBoardState === 'dispatched' || Boolean(workerSession?.thinking));
 
-    // Two-act visual choreography:
-    //  1) While actively working -> composer-identical perimeter marquee strictly around the card border.
-    //  2) Wrapping up (`done`, awaiting review) & live transition into `accepted` (~3.3s soft fade-out) ->
-    //     ultra-subtle inner drifting multicolor aurora orb strictly beneath foreground text.
-    const prevBoardStateRef = React.useRef<string | undefined>(effectiveBoardState);
-    const [finishingOrbPhase, setFinishingOrbPhase] = React.useState<'off' | 'on' | 'fading'>('off');
-    React.useEffect(() => {
-        const prev = prevBoardStateRef.current;
-        const curr = effectiveBoardState;
-        prevBoardStateRef.current = curr;
-        if (curr === 'accepted' && (prev === 'dispatched' || prev === 'done')) {
-            setFinishingOrbPhase('on');
-            const fadeTimer = setTimeout(() => setFinishingOrbPhase('fading'), 2400);
-            const stopTimer = setTimeout(() => setFinishingOrbPhase('off'), 3300);
-            return () => {
-                clearTimeout(fadeTimer);
-                clearTimeout(stopTimer);
-            };
-        }
-        if (curr === 'dispatched') {
-            setFinishingOrbPhase('off');
-        }
-    }, [effectiveBoardState]);
-
-    const showFinishingOrb = !isWorking && (effectiveBoardState === 'done' || finishingOrbPhase !== 'off');
-    const finishingOrbOpacity = finishingOrbPhase === 'fading' && effectiveBoardState !== 'done'
-        ? 0
-        : (theme.dark ? 0.22 : 0.16);
-
+    // One visual state only: the composer-identical perimeter marquee while the
+    // worker is actually running. A finished card is simply still.
     // Hydrate worker messages when expanded (or while running so live summary stays fresh).
     React.useEffect(() => {
         if (!workerId) return;
@@ -374,7 +347,7 @@ export function InlineWorkerRunCard({
                 Platform.OS === 'web' && ({ isolation: 'isolate' } as any),
             ]}
         >
-            {/* Act 1 (working): Composer-identical hairline perimeter marquee (10px soft outer bloom + 1.25px crisp rim) strictly beneath opaque card */}
+            {/* Working: composer-identical hairline perimeter marquee (10px soft outer bloom + 1.25px crisp rim) strictly beneath opaque card */}
             {isWorking && Platform.OS === 'web' && (
                 <View
                     pointerEvents="none"
@@ -404,44 +377,15 @@ export function InlineWorkerRunCard({
                     {
                         backgroundColor: theme.colors.surface,
                         borderColor: cardBorderColor,
-                        opacity: isWorking || showFinishingOrb ? 1 : statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
+                        opacity: isWorking ? 1 : statusMeta.kind === 'archived' && !expanded ? 0.86 : isArchived && !expanded ? 0.94 : 1,
                     },
                     isWorking && Platform.OS === 'web' && ({
                         borderColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)',
                         backgroundClip: 'padding-box',
                         transform: 'translateZ(0)',
                     } as any),
-                    showFinishingOrb && Platform.OS === 'web' && ({
-                        isolation: 'isolate',
-                    } as any),
                 ]}
             >
-                {/* Act 2 (wrapping up / just finished): ultra-soft drifting multicolor orb strictly beneath foreground content */}
-                {showFinishingOrb && Platform.OS === 'web' && (
-                    <View
-                        pointerEvents="none"
-                        style={{
-                            position: 'absolute',
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                            left: 0,
-                            zIndex: 0,
-                            opacity: finishingOrbOpacity,
-                            overflow: 'clip' as any,
-                            borderRadius: 15,
-                            ...({ transition: 'opacity 900ms ease-out' } as any),
-                        }}
-                    >
-                        <View
-                            pointerEvents="none"
-                            {...({ dataSet: { lmcGlow: 'lite' } } as any)}
-                            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'clip' as any }}
-                        >
-                            <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
-                        </View>
-                    </View>
-                )}
 
                 <Pressable
                     accessibilityRole="button"
