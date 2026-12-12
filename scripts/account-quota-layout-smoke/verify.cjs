@@ -109,7 +109,7 @@ const server=http.createServer((req,res)=>{
   // Phone widths open the drawer, desktop the sidebar. 440 is the widest phone, 360 a narrow one.
   for(const [width,height] of [[440,956],[360,740],[1280,820]]){
    for(const theme of ['light','dark']){
-    const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:2,locale:language==='zh-Hans'?'zh-CN':'en-US'});
+    const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:2,hasTouch:width<768,locale:language==='zh-Hans'?'zh-CN':'en-US'});
     await context.addInitScript(language=>localStorage.setItem(['lmc-signed-out','settings'].join(String.fromCharCode(92)),JSON.stringify({settings:{preferredLanguage:language},version:1})),language);
     await context.route('**/*',route=>route.request().url().startsWith(origin)||route.request().url().startsWith('data:')?route.continue():route.abort());
     const page=await context.newPage();page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
@@ -197,6 +197,53 @@ const server=http.createServer((req,res)=>{
     // The other two stayed folded, and the sign-out row is still reachable.
     assert.equal(await page.getByTestId('quota-agy-agy-home').getByRole('progressbar').count(),0);
     await page.getByText(labels.signOut,{exact:true}).scrollIntoViewIfNeeded();
+
+    // 3b. Touch, on phones: a drag that starts on the menu or on the dimmed page behind it must not
+    //     reach the page (iOS Safari pans the whole document otherwise), and the list itself still
+    //     scrolls under the finger. Chrome cannot show the iOS pan; it can show which moves were cancelled.
+    if(width<768){
+     const client=await context.newCDPSession(page);
+     await page.evaluate(()=>{window.__moves=[];document.addEventListener('touchmove',e=>window.__moves.push(e.defaultPrevented),{passive:true})});
+     const drag=async(x,y1,y2)=>{
+      await page.evaluate(()=>{window.__moves=[]});
+      await client.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y:y1}]});
+      for(let i=1;i<=8;i++){await client.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y1+(y2-y1)*i/8}]});await page.waitForTimeout(16);}
+      await client.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      await page.waitForTimeout(120);
+      return page.evaluate(()=>window.__moves);
+     };
+     const scroll=page.getByTestId('account-menu-scroll');
+     const state=()=>scroll.evaluate(n=>({top:Math.round(n.scrollTop),room:Math.round(n.scrollHeight-n.clientHeight)}));
+     // A touch drag ends in a fling. Wait for it to stop before placing the list for the next drag.
+     const settle=async()=>{let last=-1;for(let i=0;i<40;i++){const now=(await state()).top;if(now===last)return;last=now;await page.waitForTimeout(120);}};
+     const place=async(to)=>{await settle();const dbg=await scroll.evaluate((n,to)=>{const a=n.scrollTop;n.scrollTop=to==='end'?n.scrollHeight:0;return [a,n.scrollTop,getComputedStyle(n).scrollBehavior,n.scrollHeight,n.clientHeight]},to);await page.waitForTimeout(200);const st=await state();if(process.env.LMC_SMOKE_DEBUG)console.log('place',to,JSON.stringify(dbg),JSON.stringify(st));return st;};
+     // Open the other two cards as well so the list is longer than the menu.
+     await page.getByTestId('quota-agy-agy-home-toggle').click();
+     await page.getByTestId('quota-codex-toggle').click();
+     const before=await place('top');
+     const box=await scroll.boundingBox();
+     assert.ok(before.room>40,'four open cards overflow the menu: '+JSON.stringify(before));
+     const x=box.x+box.width/2;
+     const up=await drag(x,box.y+box.height*0.75,box.y+box.height*0.25);
+     const scrolled=await state();
+     assert.ok(scrolled.top>before.top,'the list scrolls under the finger: '+JSON.stringify({before,scrolled,up}));
+     assert.ok(up.length===0||up[0]===false,'a move that scrolls the list is not cancelled: '+JSON.stringify(up));
+     assert.equal((await place('top')).top,0);
+     const pull=await drag(x,box.y+box.height*0.25,box.y+box.height*0.75);
+     assert.ok(pull.length>0&&pull.every(Boolean),'pulling down at the top of the list is cancelled instead of dragging the page: '+JSON.stringify(pull));
+     const atEnd=await place('end');
+     assert.ok(atEnd.top>=atEnd.room-1,'the list is at its end: '+JSON.stringify(atEnd));
+     const push=await drag(x,box.y+box.height*0.75,box.y+box.height*0.25);
+     const chain=await page.evaluate(([x,y])=>{const out=[];for(let n=document.elementFromPoint(x,y);n;n=n.parentElement){const o=getComputedStyle(n).overflowY;if(o==='auto'||o==='scroll')out.push({id:n.dataset.testid||n.tagName,o,top:n.scrollTop,room:n.scrollHeight-n.clientHeight});}return out},[x,box.y+box.height*0.75]);
+     assert.ok(push.length>0&&push.every(Boolean),'pushing up at the end of the list is cancelled as well: '+JSON.stringify({push,chain,state:await state()}));
+     await place('top');
+     await page.getByTestId('quota-agy-agy-home-toggle').click();
+     await page.getByTestId('quota-codex-toggle').click();
+     // The dimmed page beside the menu: nothing there scrolls, so every move is cancelled.
+     const outside=await drag(width-5,height*0.3,height*0.5);
+     assert.ok(outside.length>0&&outside.every(Boolean),'a drag on the dimmed page is cancelled: '+JSON.stringify(outside));
+     assert.deepEqual(await page.evaluate(()=>[scrollY,document.documentElement.scrollTop,document.body.scrollTop]),[0,0,0],'the page itself has not moved');
+    }
 
     // 4. Closing and reopening keeps what was opened; folding again restores the line.
     await page.evaluate(()=>closeQuotaMenu());

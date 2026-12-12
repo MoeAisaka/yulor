@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.3.9 — One quota card layout that folds, and worker reports that do not wait (Agent 1.2.257)",
+  "latestTitle": "Yulor 2.3.10 — Dragging with the account menu open no longer moves the page",
   "entries": [
+    {
+      "title": "Yulor 2.3.10 — Dragging with the account menu open no longer moves the page",
+      "summary": "2026-12-12 · On iPhone Safari, dragging on the open account menu or on the dimmed page behind it moved the whole page a few points with the finger. A drag inside the menu layer now only scrolls a list in the menu that still has room; every other drag is cancelled and the page stays put. Web only; the Agent remains `1.2.257`.",
+      "markdown": "- **Drags on the menu layer stop at the layer (`webOverlayTouchLock.ts` + `AccountMenu.tsx`)**:\n  - iOS Safari pans and rubber-bands the whole document when a drag is not consumed by a scroller, even when the document cannot scroll and `overscroll-behavior: none` is set. The browser only honours a cancelled `touchmove`.\n  - The account menu's full-screen layer now watches drags inside itself. A move is cancelled when the finger is on something that does not scroll, when the list's content fits, or when the list has already reached the end in that direction. While the list has room the move is left alone and it scrolls as before.\n  - Pinch gestures, scrolls the browser already owns and drags inside text fields are not touched. The change is limited to the account menu layer; the page and every other scroller behave as before.\n- **How it is checked**: `scripts/account-quota-layout-smoke` now performs touch drags at phone widths and verifies that a drag on the dimmed page is cancelled, that pulling down at the top and pushing up at the end of the list are cancelled, and that the list still scrolls from the middle. Desktop touch emulation cannot reproduce the iOS page pan, so the result on an iPhone is the final word."
+    },
     {
       "title": "Yulor 2.3.9 — One quota card layout that folds, and worker reports that do not wait (Agent 1.2.257)",
       "summary": "2026-12-12 · Account quota cards now share one layout across engines, and in the account menu they fold to a one-line summary by default once three accounts are visible. The avatar row keeps one ring per engine and gives the name its room first. A native Claude hub that receives a worker report mid-turn now takes it into the running turn (Agent `1.2.257`), and the queue strip names mail by kind and sender. The worker card loses its wrap-up animation.",

@@ -21,6 +21,7 @@ import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
 import { MemberResourceCard } from './MemberResourceCard';
 import { popoverMotionDataSet, usePopoverPresence, type PopoverPhase } from './PopoverPresence';
+import { attachOverlayTouchLock } from '@/utils/webOverlayTouchLock';
 
 export interface AccountMenuAnchor {
     x: number;
@@ -253,6 +254,15 @@ export function AccountMenuLayer() {
         return () => document.removeEventListener('keydown', onKeyDown);
     }, [anchor, close]);
 
+    // A drag on the menu or the dimmed page behind it must not move that page (iOS Safari).
+    const webLayerRef = React.useRef<View>(null);
+    const webLayerMounted = Platform.OS === 'web' && webPresence.mounted;
+    React.useEffect(() => {
+        const layer = webLayerRef.current as unknown as HTMLElement | null;
+        if (!webLayerMounted || !layer || typeof layer.addEventListener !== 'function') return;
+        return attachOverlayTouchLock(layer);
+    }, [webLayerMounted]);
+
     const nativeFlush = Boolean((anchor ?? nativeShown)?.panelTop !== undefined);
     const nativeCardStyle = useAnimatedStyle(() => ({
         opacity: progress.value,
@@ -269,6 +279,7 @@ export function AccountMenuLayer() {
         if (!webPresence.mounted || !activeAnchor) return null;
         return (
             <View
+                ref={webLayerRef}
                 pointerEvents={webPresence.phase === 'closing' ? 'none' : 'auto'}
                 style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 3000 }}
             >
