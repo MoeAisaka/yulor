@@ -250,7 +250,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     <View testID={`${testID}-bar`} style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${Math.min(100, (reading.busy / reading.limit) * 100)}%`, backgroundColor: quotaToneColor(reading.tone, theme.dark) }} />
                 </View>
                 <View style={styles.windowNotes}>
-                    <Text style={styles.note}>{t('localFeatures.quotaConcurrencyLive', { count: reading.live })}</Text>
+                    <Text style={styles.note}>{t('localFeatures.quotaConcurrencyLive', { count: reading.live })} ·</Text>
                     <Text style={[styles.note, reading.tone === 'low' && { color: quotaToneColor('low', theme.dark) }]}>
                         {reading.tone === 'low' ? `${t('localFeatures.quotaConcurrencyOver')} · ${limitNote}` : limitNote}
                     </Text>
@@ -469,14 +469,17 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         ? <View testID={`${cardTestID}-summary`} style={styles.summary}
                             accessibilityLabel={[figures.length ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : timeLabel, concurrencyFigureLabel].filter(Boolean).join(' · ')}>
                             {showStatus && timestamp && <Ionicons name="alert-circle-outline" size={11} color={warn} />}
-                            {figures.length
+                            {/* A folded line has no room for both (an Antigravity line is full at the account menu's
+                                widest): above 80 % of the limit, concurrency takes the quota figures' place. */}
+                            {concurrencyFigure
+                                ? <Text testID={`${cardTestID}-summary-concurrency`} numberOfLines={1} style={styles.summaryLabel}>
+                                    {t('localFeatures.quotaConcurrencyShort')} <Text style={[styles.summaryFigure, { color: quotaToneColor(concurrencyFigure.tone, theme.dark) }]}>{concurrencyFigure.busy}/{concurrencyFigure.limit}</Text>
+                                </Text>
+                                : figures.length
                                 ? figures.map(figure => <Text key={figure.id} numberOfLines={1} style={styles.summaryLabel}>
                                     {summaryLabel(figure.id)} <Text style={[styles.summaryFigure, { color: figure.remaining === null ? theme.colors.textSecondary : quotaTone(figure.remaining) === 'good' ? theme.colors.text : quotaToneColor(quotaTone(figure.remaining), theme.dark) }]}>{summaryPercent(figure.remaining)}</Text>
                                 </Text>)
                                 : <Text numberOfLines={1} style={[styles.note, { maxWidth: 140 }]}>{p.status && p.status !== 'ready' ? t(`localFeatures.quotaStatus_${p.status}`) : '—'}</Text>}
-                            {concurrencyFigure && <Text testID={`${cardTestID}-summary-concurrency`} numberOfLines={1} style={styles.summaryLabel}>
-                                {t('localFeatures.quotaConcurrencyShort')} <Text style={[styles.summaryFigure, { color: quotaToneColor(concurrencyFigure.tone, theme.dark) }]}>{concurrencyFigure.busy}/{concurrencyFigure.limit}</Text>
-                            </Text>}
                         </View>
                         : <View style={styles.sampled} accessibilityLabel={`${showStatus && !timestamp?.checked && timestamp ? `${t('localFeatures.quotaStale')} · ` : ''}${timeLabel}`}>
                             <Ionicons name={showStatus && timestamp ? 'alert-circle-outline' : 'time-outline'} size={11} color={showStatus && timestamp ? warn : theme.colors.textSecondary} />

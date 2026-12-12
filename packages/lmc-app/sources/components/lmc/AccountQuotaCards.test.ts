@@ -436,9 +436,12 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         expect(concurrencyBar.props.accessibilityValue).toMatchObject({ min: 0, max: 4, now: 5 });
         await act(async () => tree.unmount());
 
-        // Folded: the figure joins the line only above 80 % of the limit.
+        // Folded: above 80 % of the limit the figure takes the quota figures' place; below, the line is unchanged.
         await act(async () => { tree = render({ collapsible: true }); });
         expect(text(tree.root.findByProps({ testID: 'quota-codex-summary-concurrency' }))).toBe('localFeatures.quotaConcurrencyShort 5/4');
+        expect(text(tree.root.findByProps({ testID: 'quota-codex-summary' }))).toBe('localFeatures.quotaConcurrencyShort 5/4');
+        expect(tree.root.findByProps({ testID: 'quota-codex-summary' }).props.accessibilityLabel).toContain('本周剩余 0.0%');
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('localFeatures.quotaFiveHourShort 88%localFeatures.quotaWeeklyShort 75%');
         expect(tree.root.findAllByProps({ testID: 'quota-claude-summary-concurrency' })).toHaveLength(0);
         expect(tree.root.findByProps({ testID: 'quota-codex-summary' }).props.accessibilityLabel).toContain('localFeatures.quotaConcurrency 5 / 4');
         await act(async () => tree.unmount());
