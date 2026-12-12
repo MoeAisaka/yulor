@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { NativeTerminalRelay, encodeNativeInput, nativeBlockingMenu, nativeComposerHasDraft, nativeComposerReady, sanitizeNativeText, unwrapNativePaste } from './terminalRelay';
+import { NativeTerminalRelay, encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, nativeComposerReady, sanitizeNativeText, unwrapNativePaste } from './terminalRelay';
 function setup() {
     let now = 100;
     const write = vi.fn();
@@ -14,6 +14,13 @@ const AUTOCOMPACT_MENU = ['Claude Code v2.1.337', 'Fable 5.1 with medium effort 
     'lower usage and cost, especially on long sessions. You can change your model\'s compaction threshold',
     'at any time with /autocompact.', '1. Apply (all models)', '2. Apply (Fable 5.1 only)', '3. Keep 1M',
     'Select with numbers [1-3]. Then Enter to submit or Escape to cancel:', '', ''];
+// Claude Code 2.1.337 opening a folder it has never been told to trust,
+// captured from a 100-column terminal before any session exists.
+const TRUST_MENU = ['', '─'.repeat(100), ' Accessing workspace:', '', ' /Users/someone/projects/new-worktree', '',
+    ' Quick safety check: Is this a project you created or one you trust? (Like your own code, a',
+    ' well-known open source project, or work from your team). If not, take a moment to review what\'s in',
+    ' this folder first.', '', ' Claude Code\'ll be able to read, edit, and execute files here.', '', ' Security guide', '',
+    ' ❯ No, exit', '   Yes, I trust this folder', '', ' Enter to confirm · Esc to cancel'];
 describe('native blocking menus', () => {
     it('reports the one-time autocompact choice that held a handoff in the queue', () => {
         expect(nativeComposerReady(AUTOCOMPACT_MENU, { x: 69, y: 10 })).toBe(false);
@@ -30,6 +37,26 @@ describe('native blocking menus', () => {
         expect(nativeBlockingMenu(['Frolicking… · esc to interrupt', '$'])).toBeNull();
         expect(nativeBlockingMenu(['1. Only one', 'Select with numbers [1-1]. Then Enter to submit or Escape to cancel:'])).toBeNull();
         expect(nativeBlockingMenu([])).toBeNull();
+    });
+    it('reports the folder trust question, an arrow-key menu shown before a session starts', () => {
+        expect(nativeComposerReady(TRUST_MENU, { x: 1, y: 14 })).toBe(false);
+        const menu = nativeBlockingMenu(TRUST_MENU)!;
+        expect(menu.options).toEqual(['No, exit', 'Yes, I trust this folder']);
+        expect(menu.arrows).toBe(true);
+        expect(menu.title[0]).toContain('Quick safety check');
+        expect(menu.title.at(-1)).toBe('Security guide');
+        expect(menu.title.join(' ')).not.toContain('Accessing workspace');
+        const notice = nativeBlockingMenuNotice(menu, true);
+        expect(notice).toContain('启动时');
+        expect(notice).toContain('方向键');
+        expect(notice).toContain('Yes, I trust this folder');
+        // A numbered menu keeps its own wording.
+        expect(nativeBlockingMenuNotice(nativeBlockingMenu(AUTOCOMPACT_MENU)!, false)).toContain('按对应数字后回车');
+    });
+    it('does not take ordinary output above a confirm hint for a menu', () => {
+        expect(nativeBlockingMenu(['Wrote 3 files', 'Review the summary below', '', 'Enter to confirm · Esc to cancel'])).toBeNull();
+        expect(nativeBlockingMenu(['❯ only one row', '', 'Enter to confirm · Esc to cancel'])).toBeNull();
+        expect(nativeBlockingMenu(['❯ first', '❯ second', 'Enter to confirm · Esc to cancel'])).toBeNull();
     });
     it('bounds long menu lines', () => {
         const menu = nativeBlockingMenu(['x'.repeat(400), '1. a', '2. b', 'Enter to confirm · Esc to cancel'])!;

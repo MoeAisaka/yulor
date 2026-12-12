@@ -231,6 +231,32 @@ describe('native LMC lifecycle', () => {
         f.setLines(undefined); f.screen(true); await vi.advanceTimersByTimeAsync(600);
         expect(f.write.mock.calls[0][0]).toBe('\x1b[200~handoff briefing\x1b[201~');
     });
+    it('says so when a startup question holds the queue before any session exists, and delivers once it is answered', async () => {
+        const f = await setup();
+        f.setLines([' Quick safety check: Is this a project you created or one you trust?', '', ' Security guide', '',
+            ' ❯ No, exit', '   Yes, I trust this folder', '', ' Enter to confirm · Esc to cancel']);
+        f.screen(false);
+        f.queue.push('first task', mode, undefined, { key: 'task' });
+        await vi.advanceTimersByTimeAsync(600);
+        f.screen(false); await vi.advanceTimersByTimeAsync(600);
+        const notices = f.client.sendSessionEvent.mock.calls.map(c => c[0].message).filter((m?: string) => m?.includes('启动时'));
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toContain('Yes, I trust this folder');
+        expect(notices[0]).toContain('方向键');
+        expect(f.write).not.toHaveBeenCalled();
+        expect(f.queue.snapshot().map(item => item.key)).toEqual(['task']);
+        // A person answers in the terminal; the session starts and the queue drains.
+        f.hook('SessionStart'); f.setLines(undefined); f.screen(true); await vi.advanceTimersByTimeAsync(600);
+        expect(f.write.mock.calls[0][0]).toBe('\x1b[200~first task\x1b[201~');
+    });
+    it('stays quiet during an ordinary startup with work already queued', async () => {
+        const f = await setup();
+        f.setLines(['Claude Code v2.1.337', 'Loading…']); f.screen(false);
+        f.queue.push('first task', mode, undefined, { key: 'task' });
+        await vi.advanceTimersByTimeAsync(600);
+        expect(f.client.sendSessionEvent.mock.calls.some(c => c[0].message?.includes('启动时'))).toBe(false);
+        expect(f.write).not.toHaveBeenCalled();
+    });
     it('does not report a native menu when nothing is queued behind it', async () => {
         const f = await setup(); f.hook('SessionStart');
         f.setLines(['Choose a theme', '1. Dark', '2. Light', 'Enter to confirm · Esc to cancel']); f.screen(false);

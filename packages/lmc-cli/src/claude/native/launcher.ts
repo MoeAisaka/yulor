@@ -26,7 +26,7 @@ import { NativeExitGuard, nativeExitConfirmation, type NativeExitChoice } from '
 export { nativeExitConfirmation, NATIVE_EXIT_REFUSED } from './exitGuard';
 import { hashObject } from '@/utils/deterministicJson';
 import { startNativeInteractiveProcess } from './interactiveProcess';
-import { encodeNativeInput, nativeBlockingMenu, nativeComposerHasDraft, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
+import { encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
 import { isHub } from '@/modules/orchestration/hubGuard';
 import { publishEngineDiagnostic, startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
@@ -324,6 +324,17 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         // One message the terminal cannot take must not hold everything behind
         // it for the life of the process: once it is withdrawn, deliver again.
         if (deliveryBlocked && session.queue.queue[0]?.key !== blockedKey) { deliveryBlocked = false; blockedKey = null; }
+        // Claude asks some things before a session exists at all: whether to
+        // trust a folder it has not seen, whether to accept a permission mode.
+        // No hook fires until a person answers, so the phase never leaves
+        // 'starting' and everything queued waits behind a prompt nobody was
+        // told about. Only a person may answer; say so once.
+        if (process && !stopped && phase === 'starting' && session.queue.size()) {
+            await process.settled();
+            const menu = phase === 'starting' ? nativeBlockingMenu(process.relay.snapshot().lines) : null;
+            if (menu) warn(nativeBlockingMenuNotice(menu, true));
+            return;
+        }
         if (!process || stopped || exitGuard.active || phase !== 'idle' || deliveryBlocked || pending.length || guidance) return;
         const queuedKeys = new Set(session.queue.queue.map(item => item.key));
         for (const key of attachmentNotes.keys()) if (!queuedKeys.has(key)) attachmentNotes.delete(key);
@@ -335,7 +346,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             // (for example a setting migration after an upgrade). Waiting is
             // right, since only a person may choose; waiting silently is not.
             const menu = session.queue.size() ? nativeBlockingMenu(ready.lines) : null;
-            if (menu) warn(['原生 Claude 正在等你在选项框里做选择，排队的消息会在选择后继续发送。请打开原生终端视图，按对应数字后回车：', '', ...menu.title, ...menu.options].join('\n'));
+            if (menu) warn(nativeBlockingMenuNotice(menu, false));
             return;
         }
         const head = session.queue.queue[0];
