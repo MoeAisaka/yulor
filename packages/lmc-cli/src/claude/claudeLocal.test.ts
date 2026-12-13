@@ -86,6 +86,17 @@ describe('claudeLocal --continue handling', () => {
         mockWrapCommand.mockResolvedValue('wrapped claude command');
     });
 
+    it('turns off the cross-account resume dialog unless the user chose a value', async () => {
+        mockClaudeFindLastSession.mockReturnValue(null);
+        vi.stubEnv('CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG', undefined as unknown as string);
+        await claudeLocal({ abort: new AbortController().signal, sessionId: null, path: '/tmp', onSessionFound, claudeArgs: [] });
+        expect(mockSpawn.mock.calls[0][2].env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG).toBe('1');
+        await claudeLocal({ abort: new AbortController().signal, sessionId: null, path: '/tmp', onSessionFound, claudeArgs: [],
+            claudeEnvVars: { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '0' } });
+        expect(mockSpawn.mock.calls[1][2].env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG).toBe('0');
+        vi.unstubAllEnvs();
+    });
+
     it('should convert --continue to --resume with last session ID', async () => {
         // Mock claudeFindLastSession to return a session ID
         mockClaudeFindLastSession.mockReturnValue('123e4567-e89b-12d3-a456-426614174000');

@@ -42,6 +42,33 @@ describe('claudeRemote', () => {
         expect((vi.mocked(query).mock.calls[0][0].options as any).chrome).toBe(expected);
     });
 
+    it('lets an unattended -p resume continue another account\'s session, keeping an explicit choice', async () => {
+        const run = async (claudeEnvVars?: Record<string, string>) => {
+            let delivered = false;
+            let seen: string | undefined;
+            vi.mocked(query).mockImplementation(() => {
+                seen = process.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG;
+                return { async *[Symbol.asyncIterator]() {} } as any;
+            });
+            await claudeRemote({
+                sessionId: null, path: process.cwd(), allowedTools: [], claudeArgs: [], claudeEnvVars,
+                hookSettingsPath: '/tmp/happy-test-settings.json',
+                nextMessage: async () => { if (delivered) return null; delivered = true; return { message: 'fixture only', mode }; },
+                onReady: vi.fn(), canCallTool: async () => ({ behavior: 'deny', message: 'fixture' }),
+                isAborted: () => false, onSessionFound: vi.fn(), onMessage: vi.fn(),
+            });
+            const options = vi.mocked(query).mock.calls.at(-1)![0].options as any;
+            // The flag would be an unknown option to Claude before 2.1.341.
+            expect(JSON.stringify(options)).not.toContain('allow-account-switch');
+            return seen;
+        };
+        vi.stubEnv('CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG', undefined as unknown as string);
+        expect(await run()).toBe('1');
+        vi.stubEnv('CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG', undefined as unknown as string);
+        expect(await run({ CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '0' })).toBe('0');
+        vi.unstubAllEnvs();
+    });
+
     it('prepares each consumed turn after discovering native commands and preserves input on failure', async () => {
         const delivered: string[] = [];
         let calls = 0;

@@ -28,7 +28,7 @@ vi.mock('@/modules/common/attachmentInbox', async importOriginal => ({
 }));
 import { formatInboxNote, saveAttachmentsToInbox } from '@/modules/common/attachmentInbox';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
-import { claudeNativeLauncher, supportsNativeSteering, nativeExitConfirmation } from './launcher';
+import { claudeNativeLauncher, supportsNativeSteering, nativeExitConfirmation, nativeHookModel, nativeModelSwitchNotice } from './launcher';
 import { startNativeInteractiveProcess } from './interactiveProcess';
 const mode: EnhancedMode = { model: 'sonnet', effort: 'low', permissionMode: 'default' };
 let finish: (result: { exitCode: number }) => void;
@@ -61,6 +61,46 @@ async function setup(fresh = false, mcpServers: Record<string, unknown> = { happ
     return { client, queue, session, write, hook, hookEvent, screen, rpc, relay, handlers, state: () => state,
         setLines: (lines?: string[]) => { screenLines = lines; }, setInput: (text: string) => { inputLine = text; } };
 }
+describe('native model switch notices', () => {
+    it('flags the Claude 2.1.345 safeguard downgrades and the configured fallback, not a chosen model', () => {
+        expect(nativeModelSwitchNotice({ model: 'claude-fable-5-2' }, { model: 'claude-fable-5-1' }, {})).toContain('claude-fable-5-1');
+        expect(nativeModelSwitchNotice({ model: 'claude-opus-5-5[1m]', contextWindowSize: 1000000 }, { model: 'claude-opus-5', contextWindowSize: 200000 }, {}))
+            .toContain('1,000,000 → 200,000');
+        expect(nativeModelSwitchNotice({ model: 'claude-opus-5-5' }, { model: 'claude-sonnet-5-5' }, { fallbackModel: 'claude-sonnet-5-5' })).toContain('claude-sonnet-5-5');
+        // Another family, an upgrade, the same version in another context size, or the configured model: the person's own choice.
+        expect(nativeModelSwitchNotice({ model: 'claude-opus-5-5' }, { model: 'claude-sonnet-5-5' }, {})).toBeUndefined();
+        expect(nativeModelSwitchNotice({ model: 'claude-fable-5-1' }, { model: 'claude-fable-5-2' }, {})).toBeUndefined();
+        expect(nativeModelSwitchNotice({ model: 'claude-opus-5-5' }, { model: 'claude-opus-5-5[1m]' }, {})).toBeUndefined();
+        expect(nativeModelSwitchNotice({ model: 'claude-fable-5-2' }, { model: 'claude-fable-5-1' }, { model: 'claude-fable-5-1' })).toBeUndefined();
+        expect(nativeModelSwitchNotice({ model: 'claude-sonnet-4-5-20250929' }, { model: 'claude-sonnet-4-20250514' }, {})).toBeDefined();
+        expect(nativeModelSwitchNotice({ model: 'custom-gateway-model' }, { model: 'other-model' }, {})).toBeUndefined();
+    });
+
+    it('reads only well-formed main-conversation hook models', () => {
+        expect(nativeHookModel({})).toBeUndefined();
+        expect(nativeHookModel({ model: 'claude-opus-5', agentId: 'agent-1' })).toBeUndefined();
+        expect(nativeHookModel({ model: { id: 'claude-opus-5' } })).toBeUndefined();
+        expect(nativeHookModel({ model: 'claude-opus-5\nInjected' })).toBeUndefined();
+        expect(nativeHookModel({ model: 'claude-opus-5', contextWindowSize: -1 })).toEqual({ model: 'claude-opus-5' });
+        expect(nativeHookModel({ model: 'claude-opus-5', contextWindowSize: 200000 })).toEqual({ model: 'claude-opus-5', contextWindowSize: 200000 });
+    });
+
+    it('sends one notice per unexpected mid-session switch and ignores older Claude and subagents', async () => {
+        const f = await setup(); f.hook('SessionStart');
+        const notices = () => f.client.sendSessionEvent.mock.calls.filter(c => String(c[0].message).includes('自动将模型'));
+        await f.hookEvent({ event: 'Stop' });
+        await f.hookEvent({ event: 'Stop', model: 'claude-fable-5-2', contextWindowSize: 1000000 });
+        await f.hookEvent({ event: 'Stop', model: 'claude-haiku-5-5', agentId: 'explore-1' });
+        expect(notices()).toHaveLength(0);
+        await f.hookEvent({ event: 'Stop', model: 'claude-fable-5-1', contextWindowSize: 1000000 });
+        await f.hookEvent({ event: 'Stop', model: 'claude-fable-5-1' });
+        await f.hookEvent({ event: 'Stop', model: 'claude-fable-5-2' });
+        await f.hookEvent({ event: 'Stop', model: 'claude-fable-5-1' });
+        expect(notices()).toHaveLength(1);
+        expect(notices()[0][0]).toEqual({ type: 'message', message: expect.stringContaining('claude-fable-5-2 切换为 claude-fable-5-1') });
+    });
+});
+
 describe('native LMC lifecycle', () => {
     it('reports an unresponsive steer with system diagnostics, then clears protection on its late receipt', async () => {
         fixture.diagnostic = { status: 'detected', checkedAt: 10, owners: ['UserNotificationCenter'], windowCount: 1 };

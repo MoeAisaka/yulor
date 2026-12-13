@@ -265,6 +265,9 @@ export async function claudeLocal(opts: {
             // Note: Local mode uses global Claude installation with --session-id flag
             // Launcher only intercepts fetch for thinking state tracking
             const env = buildSessionChildEnvironment(process.env, opts.claudeEnvVars)
+            // Claude 2.1.339+ otherwise stops a resumed session started by another
+            // account at a dialog; an explicit value from the user is kept.
+            env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG ??= '1'
 
             if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
                 ensureLocalProxyBypass(env);

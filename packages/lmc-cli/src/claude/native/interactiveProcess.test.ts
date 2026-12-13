@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 
 const fixture = vi.hoisted(() => ({
     args: [] as string[],
+    env: {} as NodeJS.ProcessEnv,
     failSpawn: false,
     failAddon: false,
     exit: undefined as undefined | ((result: { exitCode: number }) => Promise<void>),
@@ -13,8 +14,9 @@ vi.mock('node:module', () => ({
     createRequire: () => (name: string) => {
         if (name === '@lydell/node-pty') {
             if (fixture.failAddon) throw new Error('Missing ConPTY binary');
-            return { spawn: (_executable: string, args: string[]) => {
+            return { spawn: (_executable: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
                 fixture.args = args;
+                fixture.env = options.env;
                 if (fixture.failSpawn) throw new Error('Native startup failed');
                 return { pid: 1234, write() {}, pause() {}, resume() {}, onData() {},
                     onExit(callback: typeof fixture.exit) { fixture.exit = callback; } };
@@ -39,7 +41,7 @@ async function invoke(hook: HookCommand, payload: object) {
 }
 
 describe('native terminal hooks', () => {
-    beforeEach(() => { fixture.args = []; fixture.failSpawn = false; fixture.failAddon = false; fixture.exit = undefined; });
+    beforeEach(() => { fixture.args = []; fixture.env = {}; fixture.failSpawn = false; fixture.failAddon = false; fixture.exit = undefined; });
     afterEach(async () => { if (fixture.exit) { await fixture.exit({ exitCode: 0 }); fixture.exit = undefined; } });
 
     it('uses executable arguments and round-trips native hooks without a shell', async () => {
@@ -80,5 +82,33 @@ describe('native terminal hooks', () => {
         await expect(access(dirname(settingsPath))).rejects.toThrow();
         fixture.failAddon = true;
         expect(nativeTransportAvailable()).toBe(false);
+    });
+
+    it('forwards Claude 2.1.345+ hook model and context window, and stays compatible without them', async () => {
+        const onHook = vi.fn(async () => undefined);
+        await startNativeInteractiveProcess({ executable: 'claude', cwd: '.', sessionId, resume: false, onHook });
+        const settings = JSON.parse(await readFile(fixture.args[fixture.args.indexOf('--settings') + 1], 'utf8'));
+        const stop: HookCommand = settings.hooks.Stop[0].hooks[0];
+        await invoke(stop, { hook_event_name: 'Stop', session_id: sessionId, model: 'claude-fable-5-1',
+            context_window: { context_window_size: 200000 } });
+        expect(onHook).toHaveBeenLastCalledWith({ event: 'Stop', sessionId, model: 'claude-fable-5-1', contextWindowSize: 200000 }, expect.any(AbortSignal));
+        const permission: HookCommand = settings.hooks.PermissionRequest[0].hooks[0];
+        await invoke(permission, { hook_event_name: 'PermissionRequest', session_id: sessionId, tool_name: 'Bash',
+            model: { id: 'claude-opus-5', display_name: 'Opus 5' }, agent_id: 'agent-7' });
+        expect(onHook).toHaveBeenLastCalledWith(expect.objectContaining({ event: 'PermissionRequest', model: 'claude-opus-5', agentId: 'agent-7' }), expect.any(AbortSignal));
+        // Claude before 2.1.345 sends neither field; the hook must not invent them.
+        await invoke(stop, { hook_event_name: 'Stop', session_id: sessionId });
+        expect(onHook).toHaveBeenLastCalledWith({ event: 'Stop', sessionId }, expect.any(AbortSignal));
+    });
+
+    it('turns off the cross-account resume dialog unless the environment already chose', async () => {
+        vi.stubEnv('CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG', undefined as unknown as string);
+        await startNativeInteractiveProcess({ executable: 'claude', cwd: '.', sessionId, resume: true, onHook() {} });
+        expect(fixture.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG).toBe('1');
+        await fixture.exit!({ exitCode: 0 }); fixture.exit = undefined;
+        await startNativeInteractiveProcess({ executable: 'claude', cwd: '.', sessionId, resume: true, onHook() {},
+            env: { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '0' } });
+        expect(fixture.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG).toBe('0');
+        vi.unstubAllEnvs();
     });
 });

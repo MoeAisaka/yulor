@@ -1,9 +1,12 @@
 import { cachedModel } from '@/runtime/modelCatalogCache';
 // Codex registry compatibility fallback, checked against the existing WebApp
 // catalog (Codex 0.153 family for Astra, 0.144 family for GPT-5.6, 0.162
-// for GPT-6.1 Sol and GPT-6 Sol/Luna).
+// for GPT-6.1 Sol and GPT-6 Sol/Luna, 0.175 for GPT-6.3 Astra).
+// A runtime catalog captured from the live app-server (`cachedModel`) always
+// wins over this table, so a newer Codex can widen or narrow these levels.
 // This is a Codex harness catalog, not the public Responses API effort enum.
 const CODEX_MODEL_EFFORTS: Record<string, readonly string[]> = {
+    'gpt-6.3-astra': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     'gpt-6.1-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     'gpt-6-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     'gpt-6-luna': ['low', 'medium', 'high', 'xhigh', 'max'],

@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ cachedModel: vi.fn() }));
+vi.mock('@/runtime/modelCatalogCache', () => ({ cachedModel: mocks.cachedModel }));
+
 import { assertCodexModelEffort, ForeignEngineModelError, UnsupportedCodexEffortError } from './modelEffort';
 
 describe('assertCodexModelEffort', () => {
@@ -27,5 +31,20 @@ describe('assertCodexModelEffort', () => {
     it('still delegates to Codex when no model is set', () => {
         expect(() => assertCodexModelEffort(null, 'medium')).not.toThrow();
         expect(() => assertCodexModelEffort(undefined, undefined)).not.toThrow();
+    });
+
+    it('accepts every GPT-6.3 Astra effort level from Codex 0.175+', () => {
+        mocks.cachedModel.mockReturnValue(undefined);
+        for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+            expect(() => assertCodexModelEffort('gpt-6.3-astra', effort)).not.toThrow();
+        }
+        expect(() => assertCodexModelEffort('gpt-6.3-astra', 'minimal')).toThrow(UnsupportedCodexEffortError);
+    });
+
+    it('lets the live runtime catalog override the static GPT-6.3 Astra levels', () => {
+        mocks.cachedModel.mockReturnValue({ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', efforts: ['low', 'medium', 'high'] });
+        expect(() => assertCodexModelEffort('gpt-6.3-astra', 'high')).not.toThrow();
+        expect(() => assertCodexModelEffort('gpt-6.3-astra', 'ultra')).toThrow(UnsupportedCodexEffortError);
+        mocks.cachedModel.mockReturnValue(undefined);
     });
 });

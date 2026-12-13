@@ -27,7 +27,7 @@ import { NativeExitGuard, nativeExitConfirmation, type NativeExitChoice } from '
 export { nativeExitConfirmation, NATIVE_EXIT_REFUSED } from './exitGuard';
 import { hashObject } from '@/utils/deterministicJson';
 import { logger } from '@/ui/logger';
-import { startNativeInteractiveProcess } from './interactiveProcess';
+import { startNativeInteractiveProcess, type NativeHook } from './interactiveProcess';
 import { encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
 import { isHub } from '@/modules/orchestration/hubGuard';
@@ -40,6 +40,43 @@ import { getSharedRuntime } from '@/daemon/sharedRuntime';
 export function supportsNativeSteering(version: string | undefined): boolean {
     const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(version ?? '')?.slice(1).map(Number);
     return !!parts && (parts[0] > 2 || (parts[0] === 2 && (parts[1] > 1 || (parts[1] === 1 && parts[2] >= 286))));
+}
+
+/** Family and dash-separated version of a Claude id: claude-fable-5-2, claude-opus-5[1m], claude-sonnet-4-5-20250929. */
+function claudeModelRank(model: string): { family: string; version: number[] } | undefined {
+    const match = /^claude-([a-z]+)-(\d+(?:-\d{1,2})*)(?:-\d{8})?(?:\[[^\]]*\])?$/i.exec(model);
+    return match ? { family: match[1].toLowerCase(), version: match[2].split('-').map(Number) } : undefined;
+}
+
+/** Model a Claude 2.1.345+ hook reports for the main conversation; subagent hooks and malformed values are ignored. */
+export function nativeHookModel(hook: Pick<NativeHook, 'model' | 'contextWindowSize' | 'agentId'>): { model: string; contextWindowSize?: number } | undefined {
+    if (hook.agentId !== undefined && hook.agentId !== null && hook.agentId !== '') return undefined;
+    if (typeof hook.model !== 'string' || !/^[\w.:@/\[\]-]{1,200}$/.test(hook.model)) return undefined;
+    const size = hook.contextWindowSize;
+    return { model: hook.model, ...(typeof size === 'number' && Number.isSafeInteger(size) && size > 0 ? { contextWindowSize: size } : {}) };
+}
+
+/**
+ * A notice for a model switch nobody chose: Claude 2.1.345+ safeguards move
+ * Fable 5.2 to 5.1 and Opus 5.5 to 5, and `--fallback-model` takes over on
+ * overload. Other switches (another family, an upgrade, the configured model)
+ * are treated as the person's own `/model` choice and stay silent.
+ */
+export function nativeModelSwitchNotice(from: { model: string; contextWindowSize?: number }, to: { model: string; contextWindowSize?: number },
+    configured: Pick<EnhancedMode, 'model' | 'fallbackModel'>): string | undefined {
+    if (from.model === to.model || to.model === configured.model) return undefined;
+    const a = claudeModelRank(from.model), b = claudeModelRank(to.model);
+    const lower = !!a && !!b && a.family === b.family && (() => {
+        for (let i = 0; i < Math.max(a.version.length, b.version.length); i++) {
+            const diff = (b.version[i] ?? 0) - (a.version[i] ?? 0);
+            if (diff) return diff < 0;
+        }
+        return false;
+    })();
+    if (!lower && to.model !== configured.fallbackModel) return undefined;
+    const window = from.contextWindowSize && to.contextWindowSize && from.contextWindowSize !== to.contextWindowSize
+        ? `，上下文窗口 ${from.contextWindowSize.toLocaleString('en-US')} → ${to.contextWindowSize.toLocaleString('en-US')} tokens` : '';
+    return `Claude 已自动将模型从 ${from.model} 切换为 ${to.model}${window}（安全策略或回退触发，并非手动选择）。`;
 }
 
 /** How long a refused exit keeps LMC from asking again. */
@@ -152,6 +189,19 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     publishEngineDiagnostic(session.client, 'delivery', undefined);
     let lastWarning = '';
     const warn = (message: string) => { if (lastWarning !== message) { lastWarning = message; session.client.sendSessionEvent({ type: 'message', message }); } };
+    let observedModel: { model: string; contextWindowSize?: number } | undefined;
+    const modelNotices = new Set<string>();
+    const observeModel = (hook: NativeHook) => {
+        const next = nativeHookModel(hook);
+        if (!next) return;
+        const previous = observedModel;
+        observedModel = { ...next, contextWindowSize: next.contextWindowSize ?? previous?.contextWindowSize };
+        const notice = previous && nativeModelSwitchNotice(previous, observedModel, settings);
+        const key = `${previous?.model}->${next.model}`;
+        if (!notice || modelNotices.has(key)) return;
+        modelNotices.add(key);
+        session.client.sendSessionEvent({ type: 'message', message: notice });
+    };
     const reportDelivery = async (kind: 'guidance' | 'message', keys: string[], since: number, reason: 'unresponsive' | 'unconfirmed', stillPending: () => boolean) => {
         const generation = ++deliveryGeneration;
         publishEngineDiagnostic(session.client, 'delivery', { kind, keys, since, reason, systemPrompt: { status: 'unknown', checkedAt: Date.now() } });
@@ -537,6 +587,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             onOutput: () => progress.progress(),
             onHook: async (hook, signal) => {
                 progress.progress();
+                observeModel(hook);
                 // A later hook says nothing about an earlier tool: the same call's PermissionRequest and
                 // parallel calls follow within milliseconds. A desktop prompt is judged by the screen
                 // when its delay is over; turn boundaries below clear whatever is left.

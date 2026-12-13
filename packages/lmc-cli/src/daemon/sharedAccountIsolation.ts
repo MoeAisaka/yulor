@@ -356,13 +356,15 @@ export function resolveCodexSharedAccountIsolation(
         (entry) => isPlainRecord(entry) && entry.enabled === true,
     );
 
+    // Native `--disable <feature>` (Codex 0.50+) replaces the `-c features.<name>=false`
+    // overrides that Codex 0.175+ deprecates as startup CLI flags.
     const startupCliArgs: string[] = [
-        '-c', 'features.apps=false',
-        '-c', 'features.hooks=false',
-        '-c', 'features.plugin_hooks=false',
+        '--disable', 'apps',
+        '--disable', 'hooks',
+        '--disable', 'plugin_hooks',
     ];
     if (!accountHasEnabledPlugins) {
-        startupCliArgs.push('-c', 'features.plugins=false');
+        startupCliArgs.push('--disable', 'plugins');
     }
 
     const threadConfig: Record<string, unknown> = {

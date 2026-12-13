@@ -188,11 +188,15 @@ describe('sharedAccountIsolation', () => {
                 sessionMcpServers: { happy: happyBridge },
             });
             expect(bobIso.startupCliArgs).toEqual([
-                '-c', 'features.apps=false',
-                '-c', 'features.hooks=false',
-                '-c', 'features.plugin_hooks=false',
-                '-c', 'features.plugins=false',
+                '--disable', 'apps',
+                '--disable', 'hooks',
+                '--disable', 'plugin_hooks',
+                '--disable', 'plugins',
             ]);
+            // Codex 0.175+ deprecates `-c`/`--config` startup overrides; none may remain.
+            expect(bobIso.startupCliArgs).not.toContain('-c');
+            expect(bobIso.startupCliArgs).not.toContain('--config');
+            expect(bobIso.startupCliArgs.some((arg) => arg.startsWith('features.'))).toBe(false);
             expect(bobIso.threadConfig['features.plugins']).toBe(false);
             expect(bobIso.threadConfig.mcp_servers).toEqual({
                 'nowledge-mem': { enabled: false },
@@ -229,7 +233,12 @@ describe('sharedAccountIsolation', () => {
                 codexHomeDir: fakeCodexHome,
                 sessionMcpServers: { happy: happyBridge },
             });
-            expect(aliceIso.startupCliArgs).not.toContain('features.plugins=false');
+            expect(aliceIso.startupCliArgs).toEqual([
+                '--disable', 'apps',
+                '--disable', 'hooks',
+                '--disable', 'plugin_hooks',
+            ]);
+            expect(aliceIso.startupCliArgs).not.toContain('plugins');
             expect(aliceIso.threadConfig.plugins).toEqual({
                 'github@openai-curated': { enabled: false },
                 'alice-plugin@local': { enabled: true },

@@ -16,7 +16,13 @@ export function nativeTransportAvailable(): boolean {
     try { return typeof require('@lydell/node-pty').spawn === 'function' && typeof require('@xterm/headless').Terminal === 'function'; } catch { return false; }
 }
 
-export type NativeHook = { event: string; sessionId: string; toolName?: string; toolInput?: unknown; toolUseId?: string; requestId?: string };
+/**
+ * `model` and `contextWindowSize` arrive from Claude 2.1.345+ tool, permission
+ * and Stop hooks; older Claude sends neither. `agentId` marks a hook fired
+ * inside a subagent, whose model is not the session's model.
+ */
+export type NativeHook = { event: string; sessionId: string; toolName?: string; toolInput?: unknown; toolUseId?: string; requestId?: string;
+    model?: unknown; contextWindowSize?: unknown; agentId?: unknown };
 export async function startNativeInteractiveProcess(options: {
     executable: string; cwd: string; sessionId: string; resume: boolean;
     args?: string[]; env?: NodeJS.ProcessEnv; fastMode?: boolean;
@@ -48,7 +54,7 @@ export async function startNativeInteractiveProcess(options: {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const port = (server.address() as { port: number }).port;
     const hookScript = join(directory, 'hook.cjs');
-    await writeFile(hookScript, `const http=require('node:http');const {randomUUID}=require('node:crypto');let text='';process.stdin.on('data',c=>text+=c);process.stdin.on('end',()=>{const d=JSON.parse(text);const guarded=['PreToolUse','PermissionRequest'].includes(d.hook_event_name);const deny=()=>JSON.stringify(guarded?{hookSpecificOutput:d.hook_event_name==='PreToolUse'?{hookEventName:d.hook_event_name,permissionDecision:'deny',permissionDecisionReason:'LMC approval connection failed; wait for a new instruction.'}:{hookEventName:d.hook_event_name,decision:{behavior:'deny',message:'LMC approval connection failed; wait for a new instruction.'}}}:{});let ended=false;const finish=x=>{if(!ended){ended=true;process.stdout.write(x)}};const r=http.request({host:'127.0.0.1',port:${port},path:'/${nonce}',method:'POST',timeout:guarded?590000:4000},s=>{let body='';s.on('data',c=>body+=c);s.on('end',()=>finish(s.statusCode===200?body:deny()))});r.on('error',()=>finish(deny()));r.on('timeout',()=>r.destroy());r.end(JSON.stringify({event:d.hook_event_name,sessionId:d.session_id,...(guarded?{toolName:d.tool_name,toolInput:d.tool_input,toolUseId:d.tool_use_id,requestId:randomUUID()}:{})}))});`, { mode: 0o600 });
+    await writeFile(hookScript, `const http=require('node:http');const {randomUUID}=require('node:crypto');let text='';process.stdin.on('data',c=>text+=c);process.stdin.on('end',()=>{const d=JSON.parse(text);const guarded=['PreToolUse','PermissionRequest'].includes(d.hook_event_name);const deny=()=>JSON.stringify(guarded?{hookSpecificOutput:d.hook_event_name==='PreToolUse'?{hookEventName:d.hook_event_name,permissionDecision:'deny',permissionDecisionReason:'LMC approval connection failed; wait for a new instruction.'}:{hookEventName:d.hook_event_name,decision:{behavior:'deny',message:'LMC approval connection failed; wait for a new instruction.'}}}:{});let ended=false;const finish=x=>{if(!ended){ended=true;process.stdout.write(x)}};const r=http.request({host:'127.0.0.1',port:${port},path:'/${nonce}',method:'POST',timeout:guarded?590000:4000},s=>{let body='';s.on('data',c=>body+=c);s.on('end',()=>finish(s.statusCode===200?body:deny()))});r.on('error',()=>finish(deny()));r.on('timeout',()=>r.destroy());r.end(JSON.stringify({event:d.hook_event_name,sessionId:d.session_id,model:typeof d.model==='string'?d.model:d.model?.id,contextWindowSize:d.context_window?.context_window_size,agentId:d.agent_id,...(guarded?{toolName:d.tool_name,toolInput:d.tool_input,toolUseId:d.tool_use_id,requestId:randomUUID()}:{})}))});`, { mode: 0o600 });
     // Claude's documented exec-form hook avoids shell-specific quoting and
     // works with node.exe and paths containing spaces on Windows as well.
     // Keep the installed CLI untouched; only this process gets these hooks.
@@ -64,6 +70,9 @@ export async function startNativeInteractiveProcess(options: {
         PermissionRequest: permissionHook,
     } }), { mode: 0o600 });
     const env: NodeJS.ProcessEnv = { ...process.env, ...options.env, TERM: 'xterm-256color' };
+    // Claude 2.1.339+ otherwise stops a resumed session started by another
+    // account at a dialog nobody watches; an explicit value is left alone.
+    env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG ??= '1';
     for (const key of ['HAPPY_RECONNECT_SESSION_ID', 'HAPPY_RECONNECT_ENCRYPTION_KEY', 'HAPPY_RECONNECT_ENCRYPTION_VARIANT', 'CLAUDECODE']) delete env[key];
     let child: any;
     const relay = new NativeTerminalRelay({ write: data => child.write(data), screen: () => screen });

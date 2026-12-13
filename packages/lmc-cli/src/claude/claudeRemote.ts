@@ -107,6 +107,11 @@ export async function claudeRemote(opts: {
             process.env[key] = value;
         });
     }
+    // Claude 2.1.341+ `-p` refuses to continue a session started by another
+    // account or API key unless this is set (2.1.339+ honours it, older Claude
+    // ignores it). `--allow-account-switch` is equivalent but would be an
+    // unknown option to older binaries, so only the environment is used.
+    process.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG ??= '1';
 
     // Get initial message
     const initial = await opts.nextMessage();
