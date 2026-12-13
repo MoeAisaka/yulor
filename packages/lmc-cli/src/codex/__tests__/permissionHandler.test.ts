@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CodexPermissionHandler } from '../utils/permissionHandler';
+import { AttentionNotifier } from '@/modules/attention/attentionEvents';
 
 vi.mock('@/ui/logger', () => ({
     logger: {
@@ -9,11 +10,14 @@ vi.mock('@/ui/logger', () => ({
 
 function createSessionMock() {
     let state: Record<string, any> = {};
+    const handlers = new Map<string, (response: any) => Promise<void>>();
 
     return {
         session: {
             rpcHandlerManager: {
-                registerHandler: vi.fn(),
+                registerHandler: vi.fn((name: string, handler: (response: any) => Promise<void>) => {
+                    handlers.set(name, handler);
+                }),
             },
             updateAgentState: vi.fn((updater: (currentState: Record<string, any>) => Record<string, any>) => {
                 state = updater(state);
@@ -21,6 +25,7 @@ function createSessionMock() {
             }),
         },
         getState: () => state,
+        handlers,
     };
 }
 
@@ -154,6 +159,62 @@ describe('CodexPermissionHandler', () => {
         expect(result).toEqual({ decision: 'approved' });
         expect(getState().completedRequests['thread-1:change_title-1765385846663']).toMatchObject({
             status: 'approved',
+        });
+    });
+
+    describe('attention notifications', () => {
+        afterEach(() => vi.useRealTimers());
+
+        it('notifies once after 5s for pending Codex approvals and elicitation questions, and settles on response/abort/policy/reset', async () => {
+            vi.useFakeTimers();
+            const send = vi.fn(async () => {});
+            const attention = new AttentionNotifier({ title: () => 'Codex Task', send });
+            const { session, handlers } = createSessionMock();
+            const handler = new CodexPermissionHandler(session as any, attention);
+
+            // Auto-approved change_title never notifies.
+            await handler.handleToolCall('auto-1', 'change_title', { title: 'Hi' });
+
+            // Answered within 5s never notifies.
+            const fast = handler.handleToolCall('exec-fast', 'CodexBash', { command: ['ls'] }, { policyAutoApprove: true });
+            await vi.advanceTimersByTimeAsync(2000);
+            await handlers.get('permission')!({ id: 'exec-fast', approved: true });
+            await expect(fast).resolves.toEqual({ decision: 'approved' });
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(send).not.toHaveBeenCalled();
+
+            // Policy upgrade within 5s settles and never notifies.
+            const policyUpgraded = handler.handleToolCall('exec-policy', 'CodexBash', {}, { policyAutoApprove: true });
+            await vi.advanceTimersByTimeAsync(1000);
+            handler.onPolicyChange('yolo', false);
+            await expect(policyUpgraded).resolves.toEqual({ decision: 'approved' });
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(send).not.toHaveBeenCalled();
+
+            // Pending approval and MCP input question notify after 5s.
+            const slowExec = handler.handleToolCall('exec-slow', 'CodexPatch', {});
+            const slowQuestion = handler.handleToolCall('mcp-q', 'McpTool', {}, { kind: 'question' });
+            await vi.advanceTimersByTimeAsync(4999);
+            expect(send).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(send).toHaveBeenCalledWith({ kind: 'permission', title: 'Codex Task', body: '此会话正在等待工具授权: CodexPatch' });
+            expect(send).toHaveBeenCalledWith({ kind: 'question', title: 'Codex Task', body: '此会话有问题需要您回答: McpTool' });
+
+            // Aborted before 5s never notifies.
+            const aborted = handler.handleToolCall('exec-abort', 'CodexBash', {});
+            handler.abortAll();
+            await expect(aborted).resolves.toEqual({ decision: 'abort' });
+            await expect(slowExec).resolves.toEqual({ decision: 'abort' });
+            await expect(slowQuestion).resolves.toEqual({ decision: 'abort' });
+
+            // Reset before 5s never notifies.
+            const resetPending = handler.handleToolCall('exec-reset', 'CodexBash', {});
+            handler.reset('done');
+            await expect(resetPending).rejects.toThrow('Session reset');
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(send).toHaveBeenCalledTimes(2);
+            attention.stop();
         });
     });
 });
