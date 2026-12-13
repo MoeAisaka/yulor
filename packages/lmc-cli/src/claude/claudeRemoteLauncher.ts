@@ -18,6 +18,7 @@ import { RemoteModeDisplay } from "@/ui/ink/RemoteModeDisplay";
 import React from "react";
 import { claudeRemote } from "./claudeRemote";
 import { PermissionHandler } from "./utils/permissionHandler";
+import { createSessionAttentionNotifier } from "@/modules/attention/attentionEvents";
 import { mergeUsageLimits } from "./utils/usageLimits";
 import { Future } from "@/utils/future";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
@@ -135,7 +136,8 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     let backgroundTasks: BackgroundTasks = new Map();
 
     // Create permission handler
-    const permissionHandler = new PermissionHandler(session);
+    const attention = createSessionAttentionNotifier(() => session.client);
+    const permissionHandler = new PermissionHandler(session, attention);
 
     // Drop any permission requests left over in agent state from a
     // previous CLI process that died while a tool prompt was open. The
@@ -501,7 +503,8 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             const isNewSession = session.sessionId !== previousSessionId;
             if (isNewSession) {
                 messageBuffer.addMessage('Starting new Claude session...', 'status');
-                permissionHandler.reset(); // Reset permissions before starting new session
+                permissionHandler.reset();
+                attention.settleAll(); // Reset permissions before starting new session
                 sdkToLogConverter.resetParentChain(); // Reset parent chain for new conversation
                 logger.debug(`[remote]: New session detected (previous: ${previousSessionId}, current: ${session.sessionId})`);
             } else {
@@ -666,6 +669,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         lastAssistantText = '';
                         session.onTurnCompleted?.(finalReply);
                         safeIdle = true;
+                        attention.settleAll();
                         // The turn is over, so any task the engine did not mark
                         // backgrounded is over with it — including one whose
                         // terminal message never arrived.
@@ -745,6 +749,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 abortFuture = null;
                 logger.debug('[remote]: launch done');
                 permissionHandler.reset();
+                attention.settleAll();
                 modeHash = null;
                 mode = null;
                 if (!exitReason) await refresh.drain();
@@ -761,6 +766,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         }));
         // Clean up permission handler
         permissionHandler.reset();
+        attention.stop();
 
         // Reset Terminal
         const t0 = Date.now();

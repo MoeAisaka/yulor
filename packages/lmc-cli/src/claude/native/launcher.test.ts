@@ -8,7 +8,7 @@ vi.mock('@/modules/diagnostics/systemDiagnostics', async importOriginal => ({ ..
 vi.mock('./interactiveProcess', () => ({ startNativeInteractiveProcess: vi.fn(async (options: any) => { fixture.options = options; return fixture.process; }) }));
 vi.mock('@/runtime/managedRuntime', () => ({ claudeExecutable: () => '/fixture/claude', engineCapabilities: () => ({ turnQueue: true }), runtimeVersion: async () => ({ version: '2.1.286' }) }));
 vi.mock('../utils/sessionScanner', () => ({ createSessionScanner: vi.fn(async (options: any) => { fixture.scanner = options; return { cleanup: async () => {}, flush: async () => {}, onNewSession: fixture.activate }; }) }));
-vi.mock('../utils/permissionHandler', () => ({ PermissionHandler: class { reset() {} async handleModeChange() {} hasPendingRequests() { return false; } } }));
+vi.mock('@/modules/yulor/pushEvent', () => ({ postSessionPushEvent: vi.fn(async () => ({ success: true })) }));
 vi.mock('@/modules/orchestration/workerConfig', () => ({ watchSessionConfiguration: () => () => {} }));
 vi.mock('./refresh', () => ({ nativeRefresh: (_session: unknown, boundary: unknown) => { (fixture as any).boundary = boundary; return fixture.refresh; } }));
 vi.mock('../utils/systemPrompt', () => ({ systemPrompt: 'fixture' }));
@@ -17,6 +17,7 @@ vi.mock('@/modules/common/attachmentInbox', async importOriginal => ({
     saveAttachmentsToInbox: vi.fn(async (attachments: any[]) => attachments.map(a => ({ name: a.name, path: `/fixture/inbox/${a.name}`, size: a.data.length, isImage: true }))),
 }));
 import { formatInboxNote, saveAttachmentsToInbox } from '@/modules/common/attachmentInbox';
+import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
 import { claudeNativeLauncher, supportsNativeSteering, nativeExitConfirmation } from './launcher';
 import { startNativeInteractiveProcess } from './interactiveProcess';
 const mode: EnhancedMode = { model: 'sonnet', effort: 'low', permissionMode: 'default' };
@@ -26,6 +27,7 @@ beforeEach(() => { vi.useFakeTimers(); fixture.diagnostic = { status: 'none', ch
 afterEach(async () => { finish?.({ exitCode: 0 }); await running; vi.useRealTimers(); vi.unstubAllEnvs(); });
 async function setup(fresh = false) {
     fixture.activate.mockClear();
+    vi.mocked(postSessionPushEvent).mockClear();
     fixture.refresh = { pending: false, blocksSteering: false, drain: async () => {}, cancel: async () => {} };
     let composer = false;
     let inputLine = '$';
@@ -35,15 +37,17 @@ async function setup(fresh = false) {
     fixture.process = { relay, write, pid: 99991, settled: async () => {}, exit: new Promise(resolve => { finish = resolve; }) };
     let state: any = {};
     const handlers = new Map<string, (request: any) => any>();
-    const client = { getMetadata: () => ({}), sessionId: 'lmc-same', updateAgentState: vi.fn((update: (state: any) => any) => { state = update(state); }), updateMetadata: vi.fn(async (_update: (metadata: any) => any) => {}), sendSessionEvent: vi.fn(), sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}), closeClaudeSessionTurn: vi.fn(), rpcHandlerManager: { registerHandler: (name: string, handler: any) => handlers.set(name, handler), unregisterHandler: (name: string) => handlers.delete(name) } };
+    const client = { getMetadata: () => ({ name: 'Native Session' }), getAuthToken: () => 'fixture-token', sessionId: 'lmc-same', updateAgentState: vi.fn((update: (state: any) => any) => { state = update(state); }), updateMetadata: vi.fn(async (_update: (metadata: any) => any) => {}), sendSessionEvent: vi.fn(), sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}), closeClaudeSessionTurn: vi.fn(), rpcHandlerManager: { registerHandler: (name: string, handler: any) => handlers.set(name, handler), unregisterHandler: (name: string) => handlers.delete(name) } };
     const queue = new MessageQueue2<EnhancedMode>(m => JSON.stringify(m));
-    const session = { sessionId: fresh ? null : 'provider-same', path: '/fixture', getNativeMode: () => mode, client, queue, mcpServers: { happy: {}, 'lmc-computer': {} }, onSessionFound: vi.fn(), onThinkingChange: vi.fn() };
+    const session = { sessionId: fresh ? null : 'provider-same', path: '/fixture', getNativeMode: () => mode, api: { push: () => ({ sendSessionNotification: vi.fn() }) }, client, queue, mcpServers: { happy: {}, 'lmc-computer': {} }, onSessionFound: vi.fn(), onThinkingChange: vi.fn() };
     running = claudeNativeLauncher(session as any);
     await vi.advanceTimersByTimeAsync(0);
-    const hook = (event: string) => fixture.options.onHook({ event, sessionId: 'provider-same' });
+    const hook = (event: string) => fixture.options.onHook({ event, sessionId: 'provider-same' }, new AbortController().signal);
+    const hookEvent = (payload: Record<string, unknown>, signal = new AbortController().signal) =>
+        fixture.options.onHook({ sessionId: 'provider-same', ...payload }, signal);
     const screen = (ready: boolean) => { composer = ready; relay.outputChanged(); fixture.options.onScreen(); };
     const rpc = (request: any) => handlers.get('native-computer')!(request);
-    return { client, queue, session, write, hook, screen, rpc, relay, handlers, state: () => state,
+    return { client, queue, session, write, hook, hookEvent, screen, rpc, relay, handlers, state: () => state,
         setLines: (lines?: string[]) => { screenLines = lines; }, setInput: (text: string) => { inputLine = text; } };
 }
 describe('native LMC lifecycle', () => {
@@ -774,5 +778,69 @@ describe('native LMC lifecycle', () => {
         expect(nativeExitConfirmation(['claude: options are', '1. Exit', '3. Stay'])).toBeNull();
         expect(nativeExitConfirmation(['Background work is running', '1. Exit and stop tasks'])).toBeNull();
         expect(nativeExitConfirmation([])).toBeNull();
+    });
+    it('sends one attention event after 5s for a pending Yulor permission and none when answered in time', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
+        const answered = f.hookEvent({ event: 'PermissionRequest', toolName: 'Bash', toolInput: { command: 'ls' }, toolUseId: 'perm-fast', requestId: 'req-fast' });
+        await vi.advanceTimersByTimeAsync(2000);
+        await f.handlers.get('permission')!({ id: 'perm-fast', approved: true });
+        await answered;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+        const pending = f.hookEvent({ event: 'PermissionRequest', toolName: 'Bash', toolInput: { command: 'pwd' }, toolUseId: 'perm-slow', requestId: 'req-slow' });
+        void pending.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+        expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
+            token: 'fixture-token',
+            sessionId: 'lmc-same',
+            payload: { kind: 'permission', title: 'Native Session', body: '此会话正在等待工具授权: Bash' },
+        }));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+        await f.handlers.get('permission')!({ id: 'perm-slow', approved: false });
+        await pending;
+    });
+    it('sends a question event after 5s for AskUserQuestion', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
+        const pending = f.hookEvent({ event: 'PermissionRequest', toolName: 'AskUserQuestion', toolInput: { questions: [] }, toolUseId: 'ask-1', requestId: 'req-ask' });
+        void pending.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+        expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
+            payload: { kind: 'question', title: 'Native Session', body: '此会话有问题需要您回答' },
+        }));
+        await f.handlers.get('permission')!({ id: 'ask-1', approved: true });
+        await pending;
+    });
+    it('sends one desktop-control attention event after 5s and none if the next hook arrives first', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
+        await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_access', toolUseId: 'cu-fast', requestId: 'req-cu-1' });
+        await vi.advanceTimersByTimeAsync(2000);
+        await f.hookEvent({ event: 'PreToolUse', toolName: 'Read', toolUseId: 'read-1', requestId: 'req-read-1' });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+        await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_full_control', toolUseId: 'cu-slow', requestId: 'req-cu-2' });
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+        expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
+            payload: { kind: 'permission', title: 'Native Session', body: '此会话正在等待桌面控制授权' },
+        }));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+
+        // Next turn or PostToolUse settles it, and Stop/exit cancels pending desktop prompts before 5s.
+        await f.hookEvent({ event: 'PostToolUse', toolName: 'mcp__computer-use__request_full_control', toolUseId: 'cu-slow' });
+        await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_access', toolUseId: 'cu-stop', requestId: 'req-cu-3' });
+        await vi.advanceTimersByTimeAsync(2000);
+        await f.hook('Stop');
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
     });
 });

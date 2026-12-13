@@ -1,6 +1,25 @@
 import type { Session } from '../session';
 import type { PermissionHandler } from '../utils/permissionHandler';
 import type { NativeHook } from './interactiveProcess';
+import type { AttentionKind, AttentionWhat } from '@/modules/attention/attentionEvents';
+
+export const DESKTOP_APPROVAL_TOOL_PATTERN = /^mcp__.*computer-use.*__(request_access|request_full_control)$/;
+
+export function nativePreToolUseAttention(
+    session: Session,
+    hook: NativeHook,
+): { key: string; kind: AttentionKind; what: AttentionWhat } | null {
+    if (hook.event !== 'PreToolUse' || !hook.toolName) return null;
+    if (DESKTOP_APPROVAL_TOOL_PATTERN.test(hook.toolName)) {
+        return { key: hook.toolUseId || hook.toolName, kind: 'permission', what: 'desktop_approval' };
+    }
+    if (hook.toolName === 'AskUserQuestion') {
+        const worker = session.client.getMetadata()?.orchestration;
+        if (worker?.role === 'worker' && worker.hub.autonomy === true) return null;
+        return { key: hook.toolUseId || hook.toolName, kind: 'question', what: 'owner_question' };
+    }
+    return null;
+}
 
 export async function nativePermissionHook(session: Session, handler: PermissionHandler, hook: NativeHook, signal: AbortSignal): Promise<object | undefined> {
     if (hook.event !== 'PreToolUse' && hook.event !== 'PermissionRequest') return;

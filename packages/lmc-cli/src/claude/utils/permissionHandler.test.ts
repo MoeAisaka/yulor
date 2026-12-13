@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PermissionHandler } from './permissionHandler';
+import { AttentionNotifier } from '@/modules/attention/attentionEvents';
 import type { EnhancedMode } from '../loop';
 
 vi.mock('@/lib', () => ({
@@ -337,5 +338,45 @@ describe('PermissionHandler', () => {
             reason: 'denied',
         });
         expect(handler.isAborted('toolu_result')).toBe(true);
+    });
+
+    describe('attention notifications', () => {
+        afterEach(() => vi.useRealTimers());
+
+        it('notifies once after 5s for pending tool permissions and AskUserQuestion, and suppresses when settled early', async () => {
+            vi.useFakeTimers();
+            const send = vi.fn(async () => {});
+            const attention = new AttentionNotifier({ title: () => 'Claude Task', send });
+            const { session, handlers } = createSessionMock();
+            const handler = new PermissionHandler(session as any, attention);
+
+            const early = handler.handleToolCall('Bash', { command: 'ls' }, mode, { signal: new AbortController().signal, toolUseID: 'early-bash' });
+            await vi.advanceTimersByTimeAsync(2000);
+            await getPermissionResponseHandler(handlers)({ id: 'early-bash', approved: true });
+            await expect(early).resolves.toMatchObject({ behavior: 'allow' });
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(send).not.toHaveBeenCalled();
+
+            const pendingPerm = handler.handleToolCall('Bash', { command: 'rm -rf /tmp/x' }, mode, { signal: new AbortController().signal, toolUseID: 'slow-bash' });
+            const pendingQuestion = handler.handleToolCall('AskUserQuestion', { questions: [] }, mode, { signal: new AbortController().signal, toolUseID: 'slow-q' });
+            await vi.advanceTimersByTimeAsync(4999);
+            expect(send).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(send).toHaveBeenCalledWith({ kind: 'permission', title: 'Claude Task', body: '此会话正在等待工具授权: Bash' });
+            expect(send).toHaveBeenCalledWith({ kind: 'question', title: 'Claude Task', body: '此会话有问题需要您回答' });
+
+            const aborted = new AbortController();
+            const pendingAbort = handler.handleToolCall('Edit', {}, mode, { signal: aborted.signal, toolUseID: 'abort-edit' });
+            void pendingAbort.catch(() => undefined);
+            aborted.abort();
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(send).toHaveBeenCalledTimes(2);
+
+            handler.reset('done');
+            await expect(pendingPerm).rejects.toThrow('Session reset');
+            await expect(pendingQuestion).rejects.toThrow('Session reset');
+            attention.stop();
+        });
     });
 });
