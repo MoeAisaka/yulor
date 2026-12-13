@@ -29,6 +29,7 @@ describe('steerFailureKey', () => {
         expect(steerFailureKey('settings')).toBe('lmc.queue.steerSettings');
         expect(steerFailureKey('command')).toBe('lmc.queue.steerCommand');
         expect(steerFailureKey('idle')).toBe('lmc.queue.steerIdle');
+        expect(steerFailureKey('interrupting')).toBe('lmc.queue.steerInterrupting');
         expect(steerFailureKey('refreshing')).toBe('lmc.queue.steerRefreshing');
         for (const reason of ['refused', undefined]) {
             expect(steerFailureKey(reason)).toBe('lmc.queue.steerNotNow');

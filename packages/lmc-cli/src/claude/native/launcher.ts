@@ -100,6 +100,13 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     let deliveryBlocked = false;
     let blockedKey: string | null = null;
     let interruptRevision: number | null = null;
+    // Escape does not always stop a running step. Past this grace an unanswered
+    // interrupt stops blocking guidance and may be retried; a late idle
+    // composer still closes the turn.
+    const INTERRUPT_GRACE_MS = 20_000;
+    let interruptAt = 0;
+    let interruptNoticed = false;
+    const interruptPending = () => interruptRevision !== null && Date.now() - interruptAt < INTERRUPT_GRACE_MS;
     let draftClears = 0;
     let turnSerial = 0;
     let turnIsHub = isHub(session.client.getMetadata());
@@ -287,7 +294,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             const screen = process.relay.snapshot();
             if (screen.revision > interruptRevision && screen.composer) {
                 phase = 'stopping'; interruptRevision = null; draftClears = 0;
-            } else if (screen.revision > interruptRevision && draftClears < 3 && nativeComposerHasDraft(screen.lines, screen.cursor)) {
+            } else if (!guidance && screen.revision > interruptRevision && draftClears < 3 && nativeComposerHasDraft(screen.lines, screen.cursor)) {
                 // Claude restored the interrupted prompt into the composer. It is
                 // already in the transcript and was interrupted on purpose, so
                 // clear it (Escape twice) — otherwise this turn never closes and
@@ -298,6 +305,9 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 process.write(encodeNativeInput({ type: 'key', key: 'escape' }));
                 interruptRevision = process.relay.snapshot().revision;
                 setTimeout(schedule, 600);
+            } else if (!interruptPending() && !interruptNoticed) {
+                interruptNoticed = true;
+                warn('当前步骤没有响应中断，插入的消息仍排在最前，本轮结束后立即处理。也可以改用引导，或再点一次插入重试。');
             }
         }
         if (process && phase === 'stopping' && !finishingTurn) {
@@ -556,7 +566,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                         exitGuard.cancelledManually(result.revision);
                     }
                     if (!result.repeated && phase === 'busy' && request.input?.type === 'key' && request.input.key === 'escape') {
-                        interruptRevision = result.revision; schedule();
+                        interruptRevision = result.revision; interruptAt = Date.now(); interruptNoticed = false; schedule();
                     }
                     return result;
                 }
@@ -573,9 +583,11 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         });
         const interrupt = async () => {
             if (phase === 'sending' || guidance?.writing) throw new Error('原生消息正在交付');
-            if (phase === 'busy' && interruptRevision === null) {
+            if (phase === 'busy' && !interruptPending()) {
                 process!.write(encodeNativeInput({ type: 'key', key: 'escape' }));
                 interruptRevision = process!.relay.snapshot().revision;
+                interruptAt = Date.now(); interruptNoticed = false;
+                const recheck = setTimeout(schedule, INTERRUPT_GRACE_MS + 300); recheck.unref?.();
             }
             schedule();
         };
@@ -600,11 +612,12 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             steer: async item => {
                 if (!canSteer) return { steered: false, reason: 'unsupported' };
                 if (guidance) return { steered: false, reason: 'refused' };
-                if (item.attachments?.length) return { steered: false, reason: 'attachments' };
                 if (item.isolate || /^\s*[!/]/.test(item.message)) return { steered: false, reason: 'command' };
                 const serial = turnSerial;
                 const refusal = () => {
-                    if (stopped || exitGuard.active || phase !== 'busy' || turnSerial !== serial || interruptRevision !== null || pending.length) return 'idle';
+                    if (stopped || exitGuard.active || phase !== 'busy' || turnSerial !== serial || pending.length) return 'idle';
+                    // An insert already asked this step to stop; until it answers or the grace passes, nothing joins it.
+                    if (interruptPending()) return 'interrupting';
                     if (refresh?.blocksSteering) return 'refreshing';
                     // Ordinary Enter queues input for this running Claude.
                     // Model/effort changes wait for its next safe boundary;
@@ -616,7 +629,21 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 };
                 const initialRefusal = refusal();
                 if (initialRefusal) return { steered: false, reason: initialRefusal };
-                const steerText = sanitizeNativeText(item.message);
+                // Native guidance is text. Attachments are saved beside the session exactly as a
+                // normal delivery does, and the text names the saved paths so Claude can read them.
+                let attachmentNote = '';
+                if (item.attachments?.length) {
+                    try {
+                        if (!attachmentNotes.has(item.key)) attachmentNotes.set(item.key, formatInboxNote(await saveAttachmentsToInbox(item.attachments, { projectPath: session.path, sessionId: session.client.sessionId })));
+                        attachmentNote = attachmentNotes.get(item.key) ?? '';
+                    } catch { return { steered: false, reason: 'attachments' }; }
+                    if (!attachmentNote) return { steered: false, reason: 'attachments' };
+                    // Saving took a moment: the turn may have ended or another guidance may have started.
+                    if (guidance) return { steered: false, reason: 'refused' };
+                    const late = refusal();
+                    if (late) return { steered: false, reason: late };
+                }
+                const steerText = sanitizeNativeText(item.message + attachmentNote);
                 if (!steerText.trim()) return { steered: false, reason: 'refused' };
                 // Validate before any write: failures here may safely restore.
                 const bytes = encodeNativeInput({ type: 'text', text: steerText });

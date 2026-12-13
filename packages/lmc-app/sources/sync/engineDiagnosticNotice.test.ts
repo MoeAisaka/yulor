@@ -44,3 +44,35 @@ describe('session engine diagnostics', () => {
         expect(MachineMetadataSchema.parse({ ...machine, systemDiagnostics: undefined }).host).toBe('lab');
     });
 });
+
+import { latestRunningTool, quietStretch } from './engineDiagnosticNotice';
+
+describe('quiet stretch', () => {
+    const tool = (name: string, state: string, createdAt: number) => ({ kind: 'tool-call', createdAt, tool: { name, state, startedAt: createdAt, createdAt } });
+    const quiet = (status: 'alive' | 'none' | 'unknown', liveCount?: number) => ({ since: 0, observedAt: 300000, thresholdMs: 300000,
+        systemPrompt: { status: 'none' as const, checkedAt: 300000 }, toolProcesses: { status, liveCount, checkedAt: 300000 } }) as any;
+
+    it('names the tool the engine is inside and ignores calls left running in old history', () => {
+        const messages = [tool('Bash', 'running', 1000), { kind: 'agent-text', createdAt: 50_000 }, tool('mcp__happy__await_report', 'running', 60_000)];
+        expect(latestRunningTool(messages)).toMatchObject({ label: 'await_report', kind: 'waiting', since: 60_000 });
+        expect(latestRunningTool([tool('Bash', 'running', 1000), { kind: 'agent-text', createdAt: 50_000 }])).toBeNull();
+        expect(latestRunningTool([tool('Bash', 'completed', 1000)])).toBeNull();
+        expect(latestRunningTool([tool('Bash', 'running', 1000)])).toMatchObject({ label: 'Bash', kind: 'tool' });
+    });
+    it('says an approval wait at once, without waiting for the runner to report a quiet stretch', () => {
+        const running = latestRunningTool([tool('mcp__computer-use__request_access', 'running', 10_000)]);
+        expect(running).toMatchObject({ kind: 'approval' });
+        expect(quietStretch(undefined, running, 12_000)).toBeNull();
+        expect(quietStretch(undefined, running, 75_000)).toMatchObject({ kind: 'approval', minutes: 1 });
+        // Another server's tool with the same short name is an ordinary tool.
+        expect(latestRunningTool([tool('mcp__other__request_access', 'running', 1)])).toMatchObject({ kind: 'tool' });
+    });
+    it('tells a running tool, working helpers and a possibly stuck turn apart', () => {
+        const running = latestRunningTool([tool('Bash', 'running', 1000)]);
+        expect(quietStretch(undefined, running, 400_000)).toBeNull();
+        expect(quietStretch(quiet('alive', 2), running, 420_000)).toMatchObject({ kind: 'tool', tool: 'Bash', minutes: 7 });
+        expect(quietStretch(quiet('alive', 2), null, 420_000)).toMatchObject({ kind: 'helpers', helpers: 2 });
+        expect(quietStretch(quiet('unknown'), null, 420_000)).toMatchObject({ kind: 'helpers', helpers: 0 });
+        expect(quietStretch(quiet('none'), null, 420_000)).toMatchObject({ kind: 'silent' });
+    });
+});

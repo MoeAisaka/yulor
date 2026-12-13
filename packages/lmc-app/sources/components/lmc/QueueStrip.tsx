@@ -35,6 +35,9 @@ export interface QueueStripProps {
     onSaveEdit?: (key: string, text: string) => Promise<boolean>;
     onCancelEdit?: (key: string) => Promise<void>;
     onModeChange: (mode: QueueMode) => void;
+    /** Why the last action did not happen. Said in place; never a blocking dialog. */
+    notice?: string | null;
+    onDismissNotice?: () => void;
 }
 
 const QUEUE_KIND_LABEL = {
@@ -157,7 +160,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
         return () => clearTimeout(timer);
     }, [nextOrphanAt]);
 
-    if (props.items.length === 0) return null;
+    if (props.items.length === 0 && !props.notice) return null;
     const toggleMode = () => props.onModeChange(props.mode === 'batch' ? 'sequential' : 'batch');
     const canEdit = Boolean(props.onHoldEdit && props.onSaveEdit && props.onCancelEdit);
 
@@ -314,7 +317,20 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     </View>
                 );
             })}
-            <Pressable
+            {props.notice ? (
+                <Pressable
+                    accessibilityRole="alert"
+                    accessibilityLabel={props.notice}
+                    accessibilityLiveRegion="polite"
+                    onPress={props.onDismissNotice}
+                    style={(p) => [styles.notice, { opacity: p.pressed ? 0.7 : 1 }]}
+                >
+                    <Ionicons name="information-circle-outline" size={15} color={colors.tertiary} style={styles.noticeIcon} />
+                    <Text style={styles.noticeText}>{props.notice}</Text>
+                    <Ionicons name="close" size={13} color={colors.tertiary} style={styles.noticeIcon} />
+                </Pressable>
+            ) : null}
+            {props.items.length === 0 ? null : <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('lmc.queue.modeSwitch')}
                 onPress={toggleMode}
@@ -323,7 +339,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
             >
                 <Text style={styles.modeText}>{props.mode === 'batch' ? t('lmc.queue.modeBatch') : t('lmc.queue.modeSequential')}</Text>
                 <Ionicons name="chevron-down" size={12} color={colors.tertiary} />
-            </Pressable>
+            </Pressable>}
         </View>
     );
 });
@@ -469,6 +485,29 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 8,
         paddingVertical: 4,
         borderRadius: 8,
+    },
+    notice: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 6,
+        marginHorizontal: 2,
+        marginTop: 2,
+        marginBottom: 4,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        minHeight: 36,
+        borderRadius: 10,
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.035)',
+    },
+    noticeIcon: {
+        marginTop: 2,
+    },
+    noticeText: {
+        flex: 1,
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
     modeText: {
         fontSize: 12,

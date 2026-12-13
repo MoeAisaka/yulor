@@ -1815,27 +1815,38 @@ export function SessionViewLoaded({
     const handleSend = React.useCallback(() => {
         sendComposer(resolveSessionSendIntent(session, 'chat'));
     }, [sendComposer, session]);
+    // A refusal is information about a prompt that is still safe, so it is said
+    // in place, next to that prompt, and goes away by itself.
+    const [queueNotice, setQueueNotice] = React.useState<{ text: string; at: number } | null>(null);
+    const showQueueNotice = React.useCallback((text: string) => setQueueNotice({ text, at: Date.now() }), []);
+    const dismissQueueNotice = React.useCallback(() => setQueueNotice(null), []);
+    React.useEffect(() => {
+        if (!queueNotice) return;
+        const timer = setTimeout(() => setQueueNotice(null), 9000);
+        return () => clearTimeout(timer);
+    }, [queueNotice]);
+    React.useEffect(() => { setQueueNotice(null); }, [sessionId]);
     const handleQueueWithdraw = React.useCallback((key: string, orphan?: boolean) => {
         sessionDequeue(sessionId, key, orphan ? { orphan: true } : undefined).then((removed) => {
-            if (!removed) Modal.alert(t('lmc.queue.withdrawTooLate'));
+            if (!removed) showQueueNotice(t('lmc.queue.withdrawTooLate'));
         }).catch((error) => {
             console.error('dequeue failed:', error);
             // Nothing is running to answer. The next runner settles the prompt itself.
-            if (orphan) Modal.alert(t('lmc.queue.withdrawNeedsRunner'));
+            if (orphan) showQueueNotice(t('lmc.queue.withdrawNeedsRunner'));
         });
-    }, [sessionId]);
+    }, [sessionId, showQueueNotice]);
     const handleQueuePromote = React.useCallback((key: string) => {
         sessionPromoteQueued(sessionId, key).then((result) => {
-            if (!result.promoted) Modal.alert(t('lmc.queue.promoteTooLate'));
+            if (!result.promoted) showQueueNotice(t('lmc.queue.promoteTooLate'));
         }).catch((error) => { console.error('promote failed:', error); });
-    }, [sessionId]);
+    }, [sessionId, showQueueNotice]);
     const handleQueueSteer = React.useCallback((key: string) => {
         sessionSteerQueued(sessionId, key).then((result) => {
             // A refusal is not a failure: the prompt is still queued, and the
             // runner said which condition stopped it.
-            if (!result.steered) Modal.alert(t(steerFailureKey(result.reason)));
+            if (!result.steered) showQueueNotice(t(steerFailureKey(result.reason)));
         }).catch((error) => { console.error('steer failed:', error); });
-    }, [sessionId]);
+    }, [sessionId, showQueueNotice]);
     const handleQueueHoldEdit = React.useCallback(async (key: string): Promise<boolean> => {
         if (!sessionSupportsQueueEdit(session.metadata)) {
             Modal.alert(t('lmc.queue.editUnsupported'));
@@ -1897,9 +1908,11 @@ export function SessionViewLoaded({
                 onSaveEdit: handleQueueSaveEdit,
                 onCancelEdit: handleQueueCancelEdit,
                 onModeChange: handleQueueModeChange,
+                notice: queueNotice?.text ?? null,
+                onDismissNotice: dismissQueueNotice,
             }
             : undefined
-    ), [queueSupported, queuedPrompts, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
+    ), [queueNotice, dismissQueueNotice, queueSupported, queuedPrompts, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
 
     const workingHubWorkers = React.useMemo(
         () => findWorkingHubWorkers(session, allSessionsForConcurrency),

@@ -311,16 +311,48 @@ describe('native LMC lifecycle', () => {
         await vi.advanceTimersByTimeAsync(1000);
         expect(f.write.mock.calls[0][0]).toBe('\x1b[200~after\x1b[201~');
     });
-    it.each(['draft', 'settings', 'command', 'attachments'])('keeps a refused native steer queued (%s)', async reason => {
+    it.each(['draft', 'settings', 'command'])('keeps a refused native steer queued (%s)', async reason => {
         const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
         if (reason === 'draft') f.setInput('$ unfinished manual draft');
         f.queue.push(reason === 'command' ? '! touch unsafe' : 'guidance', reason === 'settings' ? { ...mode, permissionMode: 'yolo' } : mode,
-            reason === 'attachments' ? [{ data: new Uint8Array([1]), mimeType: 'application/pdf', name: 'document.pdf' }] : undefined, { key: 'refused' });
+            undefined, { key: 'refused' });
         const result = f.handlers.get('steer')!({ key: 'refused' });
         await vi.advanceTimersByTimeAsync(500);
         expect(await result).toEqual({ steered: false, reason: reason === 'draft' ? 'refused' : reason });
         expect(f.queue.snapshot().map(item => item.key)).toEqual(['refused']);
         expect(f.write).not.toHaveBeenCalled();
+    });
+    it('steers a prompt with attachments as text that names the saved files', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
+        const files = [{ data: new Uint8Array([1]), mimeType: 'image/png', name: 'shot.png' }];
+        f.queue.push('look at this', mode, files, { key: 'with-file' });
+        const note = formatInboxNote([{ name: 'shot.png', path: '/fixture/inbox/shot.png', size: 1, isImage: true }] as any);
+        const result = f.handlers.get('steer')!({ key: 'with-file' });
+        await vi.advanceTimersByTimeAsync(400);
+        expect(f.write.mock.calls[0][0]).toContain('look at this');
+        expect(f.write.mock.calls[0][0]).toContain('/fixture/inbox/shot.png');
+        expect(f.write.mock.calls[1][0]).toBe('\x1b[13;1u');
+        fixture.scanner.onQueuedMessage({ text: 'look at this' + note, timestamp: Date.now() });
+        await expect(result).resolves.toEqual({ steered: true });
+    });
+    it('names a pending insert instead of calling the turn idle, and frees guidance once Escape goes unanswered', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
+        await f.handlers.get('abort')!({});
+        expect(f.write.mock.calls.map(c => c[0])).toEqual(['\x1b']);
+        f.queue.push('guidance behind an insert', mode, undefined, { key: 'late' });
+        await expect(f.handlers.get('steer')!({ key: 'late' })).resolves.toEqual({ steered: false, reason: 'interrupting' });
+        expect(f.queue.snapshot().map(item => item.key)).toEqual(['late']);
+        // The step keeps running: no idle composer ever appears.
+        await vi.advanceTimersByTimeAsync(21_000);
+        expect(f.client.sendSessionEvent.mock.calls.some(c => c[0].message?.includes('没有响应中断'))).toBe(true);
+        const result = f.handlers.get('steer')!({ key: 'late' });
+        await vi.advanceTimersByTimeAsync(400);
+        expect(f.write.mock.calls.map(c => c[0]).slice(1)).toEqual(['\x1b[200~guidance behind an insert\x1b[201~', '\x1b[13;1u']);
+        fixture.scanner.onQueuedMessage({ text: 'guidance behind an insert', timestamp: Date.now() });
+        await expect(result).resolves.toEqual({ steered: true });
+        // A second insert may try Escape again after the grace.
+        await f.handlers.get('abort')!({});
+        expect(f.write.mock.calls.filter(c => c[0] === '\x1b')).toHaveLength(2);
     });
     it.each([false, true])('steers changed model/effort once and keeps them for the next idle boundary (refresh=%s)', async refreshing => {
         const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
