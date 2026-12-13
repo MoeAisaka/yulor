@@ -33,6 +33,20 @@ describe('refreshSessionRuntimeMetadata across an engine switch', () => {
         expect(refreshSessionRuntimeMetadata(stored, launched('claude')).claudeSessionId).toBe('claude-thread');
     });
 
+    it('backfills a missing server native thread id from launch metadata on same-engine reconnect', () => {
+        const missingAgy = { flavor: 'agy', path: '/p', machineId: 'm' } as any;
+        const nextAgy = refreshSessionRuntimeMetadata(missingAgy, { ...launched('agy'), agyConversationId: 'conv-recovered' });
+        expect(nextAgy.agyConversationId).toBe('conv-recovered');
+
+        const missingCodex = { flavor: 'codex', path: '/p', machineId: 'm' } as any;
+        const nextCodex = refreshSessionRuntimeMetadata(missingCodex, { ...launched('codex'), codexThreadId: 'thread-recovered' });
+        expect(nextCodex.codexThreadId).toBe('thread-recovered');
+
+        // Never overwrite an existing server thread id on same-engine reconnect
+        const existingAgy = { flavor: 'agy', agyConversationId: 'conv-server', path: '/p', machineId: 'm' } as any;
+        expect(refreshSessionRuntimeMetadata(existingAgy, { ...launched('agy'), agyConversationId: 'conv-launch' }).agyConversationId).toBe('conv-server');
+    });
+
     const configured = { ...stored, modelMode: 'claude-fable-5-1', effortLevel: 'medium' } as any;
 
     it('records the model the arriving engine actually booted with', () => {

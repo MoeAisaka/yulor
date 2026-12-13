@@ -16,7 +16,8 @@ import type { EnhancedMode } from '../loop';
 import type { TakenItem } from '@/utils/MessageQueue2';
 import { claudeExecutable, engineCapabilities } from '@/runtime/managedRuntime';
 import { createSessionScanner } from '../utils/sessionScanner';
-import { mapToClaudeMode } from '../utils/permissionMode';
+import { isClaudeBypassEquivalent, mapToClaudeMode } from '../utils/permissionMode';
+import { ensureClaudeOwnerWorkspaceTrusted } from './claudeTrust';
 import { claudeChromeChoice } from '@/runtime/computerUse';
 import { systemPrompt } from '../utils/systemPrompt';
 import { resolveClaudeBaseSystemPrompt, shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
@@ -582,6 +583,9 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         args.push('--mcp-config', tempMcpConfigPath);
         const allowedTools = [...session.allowedTools ?? [], ...settings.allowedTools ?? []];
         if (allowedTools.length) args.push('--allowedTools', allowedTools.join(','));
+        if (!session.isSharedAccount && !getSharedRuntime() && isClaudeBypassEquivalent(settings.permissionMode)) {
+            ensureClaudeOwnerWorkspaceTrusted(session.path);
+        }
         process = await startNativeInteractiveProcess({ executable: claudeExecutable(), cwd: session.path, sessionId: id, resume, args, env: session.claudeEnvVars, fastMode: settings.fastMode,
             onScreen: schedule,
             onOutput: () => progress.progress(),

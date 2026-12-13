@@ -16,7 +16,7 @@ import {
     agyListRewindPoints,
     type ForkSource,
 } from '@/sync/ops';
-import { getSessionForkSource } from '@/utils/sessionFork';
+import { getSessionForkSource, supportsRewindDuplicate } from '@/utils/sessionFork';
 import { MobileGlassSurface } from './MobileGlass';
 
 export interface DuplicateSheetProps {
@@ -64,6 +64,7 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
         session?.metadata?.claudeSessionId,
         session?.metadata?.codexThreadId,
         session?.metadata?.agyConversationId,
+        session?.metadata?.sharedDevice,
     ]);
     const canFork = Boolean(source);
 
@@ -83,6 +84,13 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
                 return;
             }
             if (source.kind === 'agy') {
+                if (!supportsRewindDuplicate(source)) {
+                    if (!cancelled) {
+                        setPoints([]);
+                        setPointsError(t('session.forkErrorMissingMetadata'));
+                    }
+                    return;
+                }
                 const agyResult = await agyListRewindPoints({
                     machineId: source.machineId,
                     directory: source.directory,

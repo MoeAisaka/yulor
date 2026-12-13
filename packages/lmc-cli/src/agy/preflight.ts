@@ -49,7 +49,8 @@ export function checkAgyLoginStatus(opts: { binary?: string | null; timeoutMs?: 
       return { status: 'unsupported', detail: 'Installed agy does not support login --status (needs 1.5.28+)' };
     }
     if (result.status === 0 && /signed in/i.test(output) && !/not signed in/i.test(output)) {
-      const method = /\(([^)]{1,60})\)/.exec(output)?.[1];
+      const rawMethod = /\(([^)]{1,60})\)/.exec(output)?.[1]?.trim();
+      const method = rawMethod && !rawMethod.includes('@') ? rawMethod : undefined;
       return { status: 'signed_in', detail: method ? `Signed in (${method})` : 'Signed in' };
     }
     if (/not signed in|not logged in|signed out|no credentials/i.test(output)) {

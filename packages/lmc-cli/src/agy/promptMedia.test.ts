@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -49,20 +49,50 @@ describe('agy native multimodal prompt blocks', () => {
   });
 
   it('enforces per-file and total byte caps', () => {
-    const paths = ['/inbox/a.png', '/inbox/b.png', '/inbox/c.png'];
-    const prompt = `${NOTE}\n${paths.map((p) => `- ${p} (1 MB)`).join('\n')}`;
-    const sizes: Record<string, number> = {
-      '/inbox/a.png': AGY_INLINE_MEDIA_PER_FILE_MAX_BYTES + 1,
-      '/inbox/b.png': 5 * 1024 * 1024,
-      '/inbox/c.png': 3 * 1024 * 1024,
-    };
-    const blocks = buildAgyInlineMediaBlocks(prompt, ALL, {
-      allowedRoots: ['/inbox'],
-      statSize: (p) => sizes[p] ?? null,
-      readFile: (p) => Buffer.alloc(sizes[p]),
+    withInbox((inbox) => {
+      const realInbox = realpathSync(inbox);
+      const a = join(realInbox, 'a.png'); writeFileSync(a, Buffer.from([1]));
+      const b = join(realInbox, 'b.png'); writeFileSync(b, Buffer.from([2]));
+      const c = join(realInbox, 'c.png'); writeFileSync(c, Buffer.from([3]));
+      const paths = [a, b, c];
+      const prompt = `${NOTE}\n${paths.map((p) => `- ${p} (1 MB)`).join('\n')}`;
+      const sizes: Record<string, number> = {
+        [a]: AGY_INLINE_MEDIA_PER_FILE_MAX_BYTES + 1,
+        [b]: 5 * 1024 * 1024,
+        [c]: 3 * 1024 * 1024,
+      };
+      const blocks = buildAgyInlineMediaBlocks(prompt, ALL, {
+        allowedRoots: [inbox],
+        statSize: (p) => sizes[p] ?? null,
+        readFile: (p) => Buffer.alloc(sizes[p]),
+      });
+      // a: over per-file cap; b: fits; c: would exceed 7 MiB total.
+      expect(blocks).toHaveLength(1);
     });
-    // a: over per-file cap; b: fits; c: would exceed 7 MiB total.
-    expect(blocks).toHaveLength(1);
+  });
+
+  it('rejects symlinked files and symlinked inbox roots that escape confinement', () => {
+    withInbox((inbox, root) => {
+      const secret = join(root, 'secret.txt');
+      writeFileSync(secret, 'sensitive-host-secret');
+      const linkFile = join(inbox, 'escape.png');
+      symlinkSync(secret, linkFile);
+
+      // Symlinked intermediate subdir inside inbox pointing outside.
+      const outsideDir = join(root, 'outside-dir');
+      mkdirSync(outsideDir);
+      const outsideImg = join(outsideDir, 'leak.png');
+      writeFileSync(outsideImg, Buffer.from([7, 8]));
+      const linkedSub = join(inbox, 'sub');
+      symlinkSync(outsideDir, linkedSub);
+
+      // Symlinked inbox root itself.
+      const linkedInbox = join(root, 'linked-inbox');
+      symlinkSync(outsideDir, linkedInbox);
+
+      const prompt = `${NOTE}\n- ${linkFile} (21 B)\n- ${join(linkedSub, 'leak.png')} (2 B)\n- ${join(linkedInbox, 'leak.png')} (2 B)`;
+      expect(buildAgyInlineMediaBlocks(prompt, ALL, { allowedRoots: [inbox, linkedInbox] })).toEqual([]);
+    });
   });
 });
 

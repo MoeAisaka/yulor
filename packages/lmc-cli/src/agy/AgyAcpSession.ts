@@ -1241,9 +1241,16 @@ export class AgyAcpSession {
         try {
           rawResult = await sendPrompt([textBlock, ...mediaBlocks]);
         } catch (error) {
-          // agy validates inline media before starting the turn; -32602 means nothing ran yet,
-          // so retry exactly once with the text-only prompt (inbox paths remain in the text).
-          if (mediaBlocks.length === 0 || !(error instanceof AcpRpcError) || error.rpcCode !== ACP_INVALID_PARAMS_CODE) {
+          // agy validates inline media before starting the turn; -32602 with zero
+          // observed output/tool/stream activity means nothing ran yet, so retry once text-only.
+          if (
+            mediaBlocks.length === 0
+            || !(error instanceof AcpRpcError)
+            || error.rpcCode !== ACP_INVALID_PARAMS_CODE
+            || turn.sawOutput
+            || turn.sawToolActivity
+            || turn.sawAnyTurnStreamEvent
+          ) {
             throw error;
           }
           this.log(`agy rejected inline media (${error.message}); retrying text-only`);

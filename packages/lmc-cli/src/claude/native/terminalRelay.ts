@@ -14,10 +14,12 @@ export function nativeComposerReady(lines: string[], cursor: { x: number; y: num
 /** A choice Claude shows in place of the composer (setting migrations, release
  * prompts, trusting a folder). Nothing LMC queues can be delivered until a
  * person answers. `arrows` marks a menu picked with the arrow keys rather
- * than by number. */
-export type NativeBlockingMenu = { title: string[]; options: string[]; arrows?: true };
-const NATIVE_MENU_FOOTER = /^Select with numbers \[[1-9]-[1-9]\]\.|^Enter to confirm · Esc to cancel$/;
+ * than by number; `yesNo` marks a Claude 2.1.346+ `y.` / `n.` prompt. */
+export type NativeBlockingMenu = { title: string[]; options: string[]; arrows?: true; yesNo?: true };
+const NATIVE_MENU_FOOTER = /^Select with numbers \[[1-9]-[1-9]\]\.|^Enter to confirm · Esc to cancel$|^Enter y\/n:?$|^Answer y or n\.?$/i;
+const NATIVE_MENU_YESNO_FOOTER = /^Enter y\/n:?$|^Answer y or n\.?$/i;
 const NATIVE_MENU_OPTION = /^(?:[❯›>]\s*)?[1-9]\.\s+\S/;
+const NATIVE_MENU_YESNO_OPTION = /^(?:[❯›>]\s*)?[yn]\.\s+\S/i;
 const NATIVE_MENU_CURSOR = /^[❯›>]\s+\S/;
 const NATIVE_MENU_RULE = /^[─━═_-]{8,}$/;
 const NATIVE_MENU_LINE_LIMIT = 160;
@@ -30,23 +32,35 @@ export function nativeBlockingMenu(lines: string[]): NativeBlockingMenu | null {
     let footer = visible.length - 1;
     while (footer >= 0 && !visible[footer]) footer--;
     if (footer < 0 || !NATIVE_MENU_FOOTER.test(visible[footer])) return null;
-    // Some menus leave one blank row between the choices and the footer.
+    // Some menus leave one blank row (or a stacked `Enter y/n:` prompt line)
+    // between the choices and the footer.
     let end = footer;
-    if (end > 0 && !visible[end - 1]) end--;
+    while (end > 0 && (!visible[end - 1] || NATIVE_MENU_YESNO_FOOTER.test(visible[end - 1]))) end--;
     let first = end;
     while (first > 0 && NATIVE_MENU_OPTION.test(visible[first - 1])) first--;
     let arrows = false;
+    let yesNo = false;
     if (end - first < 2) {
-        // An arrow-key menu (the folder trust question is one): unnumbered
-        // rows, exactly one of them under the cursor.
+        // Claude 2.1.346+ screen-reader folder trust menu uses `y.` / `n.` choices.
         first = end;
-        while (first > 0 && visible[first - 1] && !NATIVE_MENU_RULE.test(visible[first - 1]) && end - first < NATIVE_ARROW_MENU_ROWS) first--;
-        if (end - first < 2 || visible.slice(first, end).filter(row => NATIVE_MENU_CURSOR.test(row)).length !== 1) return null;
-        arrows = true;
+        while (first > 0 && NATIVE_MENU_YESNO_OPTION.test(visible[first - 1])) first--;
+        const ynRows = visible.slice(first, end);
+        const hasY = ynRows.some(row => /^(?:[❯›>]\s*)?y\.\s+\S/i.test(row));
+        const hasN = ynRows.some(row => /^(?:[❯›>]\s*)?n\.\s+\S/i.test(row));
+        if (ynRows.length === 2 && hasY && hasN) {
+            yesNo = true;
+        } else {
+            // An arrow-key menu (the folder trust question is one): unnumbered
+            // rows, exactly one of them under the cursor.
+            first = end;
+            while (first > 0 && visible[first - 1] && !NATIVE_MENU_RULE.test(visible[first - 1]) && end - first < NATIVE_ARROW_MENU_ROWS) first--;
+            if (end - first < 2 || visible.slice(first, end).filter(row => NATIVE_MENU_CURSOR.test(row)).length !== 1) return null;
+            arrows = true;
+        }
     }
     const options = visible.slice(first, end);
     const title: string[] = [];
-    if (arrows) {
+    if (arrows || yesNo) {
         // Its question sits in short paragraphs above the choices; keep the
         // nearest few lines, up to the rule that opens the dialog.
         for (let i = first - 1, gaps = 0; i >= 0 && title.length < 6 && gaps <= 3; i--) {
@@ -58,13 +72,18 @@ export function nativeBlockingMenu(lines: string[]): NativeBlockingMenu | null {
         for (let i = first - 1; i >= 0 && title.length < 4 && visible[i]; i--) title.unshift(visible[i]);
     }
     const clamp = (line: string) => line.length > NATIVE_MENU_LINE_LIMIT ? `${line.slice(0, NATIVE_MENU_LINE_LIMIT - 1)}…` : line;
-    return { title: title.map(clamp), options: options.map(line => clamp(line.replace(/^[❯›>]\s*/, ''))), ...(arrows ? { arrows: true as const } : {}) };
+    return {
+        title: title.map(clamp),
+        options: options.map(line => clamp(line.replace(/^[❯›>]\s*/, ''))),
+        ...(arrows ? { arrows: true as const } : {}),
+        ...(yesNo ? { yesNo: true as const } : {}),
+    };
 }
 
 /** What to tell a person about a menu that is holding queued messages back.
  * `starting` is a prompt shown before any session exists. */
 export function nativeBlockingMenuNotice(menu: NativeBlockingMenu, starting: boolean): string {
-    const how = menu.arrows ? '用方向键选中后回车' : '按对应数字后回车';
+    const how = menu.yesNo ? '按 y 或 n 后回车' : menu.arrows ? '用方向键选中后回车' : '按对应数字后回车';
     const lead = starting
         ? `原生 Claude 启动时需要你先做一个选择，会话才会开始，排队的消息会在选择后发送。请打开原生终端视图，${how}：`
         : `原生 Claude 正在等你在选项框里做选择，排队的消息会在选择后继续发送。请打开原生终端视图，${how}：`;

@@ -61,6 +61,19 @@ describe('getSessionForkSource', () => {
             agyConversationId: '559066af-90dd-4c18-b2f9-9fb39d48957c',
         });
         expect(supportsRewindDuplicate(source)).toBe(true);
+
+        const sharedAgy = getSessionForkSource({
+            id: 'shared-agy',
+            metadata: {
+                flavor: 'agy',
+                machineId: 'machine-1',
+                path: '/tmp/project',
+                agyConversationId: '559066af-90dd-4c18-b2f9-9fb39d48957c',
+                sharedDevice: true,
+            },
+        } as any);
+        expect(sharedAgy?.kind).toBe('agy');
+        expect(supportsRewindDuplicate(sharedAgy)).toBe(false);
     });
 
     it('returns null when required fork metadata is missing', () => {

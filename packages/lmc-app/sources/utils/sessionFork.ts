@@ -22,12 +22,15 @@ export type AgyForkSource = {
     machineId: string;
     directory: string;
     agyConversationId: string;
+    sharedDevice?: boolean;
 };
 
 export type ForkSource = ClaudeForkSource | CodexForkSource | AgyForkSource;
 
 export function supportsRewindDuplicate(source: ForkSource | null | undefined): boolean {
-    return Boolean(source);
+    if (!source) return false;
+    if (source.kind === 'agy' && source.sharedDevice) return false;
+    return true;
 }
 
 function nonEmpty(value: unknown): value is string {
@@ -66,6 +69,7 @@ export function getSessionForkSource(session: Session): ForkSource | null {
             machineId,
             directory,
             agyConversationId,
+            ...(session.metadata?.sharedDevice ? { sharedDevice: true } : {}),
         };
     }
 

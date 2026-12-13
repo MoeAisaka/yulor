@@ -79,11 +79,17 @@ export function refreshSessionRuntimeMetadata(metadata: Metadata, launch: Metada
             ...(nextMachineOrigins ? { machineOrigins: nextMachineOrigins } : {}),
         } : {}),
         // Clear old local thread IDs whenever switching engines OR migrating without native resume.
+        // Conversely, on same-engine reconnects where server metadata lost its native thread ID,
+        // backfill the resumed thread ID carried in launch metadata so idle-detach remains resumable.
         ...(resetNativeThread ? {
             claudeSessionId: undefined,
             codexThreadId: undefined,
             agyConversationId: undefined,
-        } : {}),
+        } : {
+            ...(!metadata.claudeSessionId && launch.claudeSessionId ? { claudeSessionId: launch.claudeSessionId } : {}),
+            ...(!metadata.codexThreadId && launch.codexThreadId ? { codexThreadId: launch.codexThreadId } : {}),
+            ...(!metadata.agyConversationId && launch.agyConversationId ? { agyConversationId: launch.agyConversationId } : {}),
+        }),
         // Model and effort are each engine's own vocabulary, and the stored pair
         // names what the engine that just left was running. Carrying it over is
         // not merely stale text under a new icon: the app reads these fields back

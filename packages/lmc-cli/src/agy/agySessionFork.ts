@@ -340,7 +340,6 @@ export async function forkAgySession(options: ForkAgySessionOptions): Promise<Fo
 
 const requireFromHere = createRequire(import.meta.url);
 const AGY_STEP_TYPE_USER_INPUT = 14;
-const MAX_REWIND_STEPS_SCANNED = 20_000;
 const MAX_REWIND_POINTS = 500;
 const MAX_PREVIEW_CHARS = 280;
 
@@ -360,11 +359,15 @@ export interface ListAgyRewindPointsOptions {
 function readVarint(buf: Uint8Array, pos: number): [number, number] | null {
   let result = 0;
   let shift = 0;
-  while (pos < buf.length && shift <= 49) {
+  let bytes = 0;
+  while (pos < buf.length && bytes < 10) {
     const byte = buf[pos++];
-    result += (byte & 0x7f) * 2 ** shift;
+    bytes += 1;
+    if (shift <= 49) {
+      result += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+    }
     if ((byte & 0x80) === 0) return [result, pos];
-    shift += 7;
   }
   return null;
 }
@@ -473,32 +476,42 @@ export function listAgyRewindPoints(options: ListAgyRewindPointsOptions): AgyRew
   const { DatabaseSync } = requireFromHere('node:sqlite');
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const rows = db
-      .prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx ASC LIMIT ?')
-      .all(MAX_REWIND_STEPS_SCANNED) as Array<{ idx: unknown; step_type: unknown; status: unknown; step_payload: unknown }>;
+    // Query only the newest user-input turns (step_type 14) so large 20k+ step DBs
+    // never truncate recent turns and never load payloads for non-user steps.
+    const newestUsers = db
+      .prepare('SELECT idx, step_payload FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT ?')
+      .all(AGY_STEP_TYPE_USER_INPUT, MAX_REWIND_POINTS + 1) as Array<{ idx: unknown; step_payload: unknown }>;
+    const userRows = newestUsers
+      .filter((row): row is { idx: number; step_payload: unknown } =>
+        typeof row.idx === 'number' && Number.isSafeInteger(row.idx) && row.idx >= 0,
+      )
+      .reverse();
+    if (userRows.length === 0) return [];
+
+    const maxRow = db.prepare('SELECT MAX(idx) AS maxIdx FROM steps').get() as { maxIdx?: unknown } | undefined;
+    const maxStepIdx = typeof maxRow?.maxIdx === 'number' && Number.isSafeInteger(maxRow.maxIdx) ? maxRow.maxIdx : -1;
+    const prevStepStmt = db.prepare('SELECT MAX(idx) AS lastIdx FROM steps WHERE idx < ?');
+
     const points: AgyRewindPoint[] = [];
-    let current: { userIdx: number; text: string; lastIdx: number } | null = null;
-    const flush = () => {
-      if (current && current.lastIdx > current.userIdx) {
-        points.push({
-          messageId: `step-${current.lastIdx}`,
-          text: current.text,
-          timestamp: mtimeMs,
-          stepIdx: current.lastIdx,
-        });
+    for (let i = 0; i < userRows.length; i += 1) {
+      const row = userRows[i];
+      const nextUser = userRows[i + 1];
+      let lastIdx: number;
+      if (nextUser) {
+        const prev = prevStepStmt.get(nextUser.idx) as { lastIdx?: unknown } | undefined;
+        lastIdx = typeof prev?.lastIdx === 'number' && Number.isSafeInteger(prev.lastIdx) ? prev.lastIdx : -1;
+      } else {
+        lastIdx = maxStepIdx;
       }
-    };
-    for (const row of rows) {
-      if (typeof row.idx !== 'number' || !Number.isSafeInteger(row.idx) || row.idx < 0) continue;
-      if (row.step_type === AGY_STEP_TYPE_USER_INPUT) {
-        flush();
-        const payload = row.step_payload instanceof Uint8Array ? row.step_payload : null;
-        current = { userIdx: row.idx, text: extractAgyUserText(payload) || `Turn ${points.length + 1}`, lastIdx: row.idx };
-      } else if (current) {
-        current.lastIdx = row.idx;
-      }
+      if (lastIdx <= row.idx) continue;
+      const payload = row.step_payload instanceof Uint8Array ? row.step_payload : null;
+      points.push({
+        messageId: `step-${lastIdx}`,
+        text: extractAgyUserText(payload) || `Turn ${points.length + 1}`,
+        timestamp: mtimeMs,
+        stepIdx: lastIdx,
+      });
     }
-    flush();
     return points.length > MAX_REWIND_POINTS ? points.slice(-MAX_REWIND_POINTS) : points;
   } finally {
     db.close();

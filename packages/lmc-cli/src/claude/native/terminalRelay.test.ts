@@ -62,6 +62,37 @@ describe('native blocking menus', () => {
         const menu = nativeBlockingMenu(['x'.repeat(400), '1. a', '2. b', 'Enter to confirm · Esc to cancel'])!;
         expect(menu.title[0]).toHaveLength(160);
     });
+    it('detects Claude 2.1.346 lowercase footer and y./n. folder trust menus', () => {
+        const linesWithBoth = [
+            '─'.repeat(80),
+            'Accessing workspace:',
+            '/Users/someone/worktrees/task-1',
+            '',
+            'Quick safety check: Is this a project you created or one you trust?',
+            '',
+            'y. Yes, I trust this folder and its repository',
+            'n. No, exit',
+            'Enter y/n:',
+            'enter to confirm · esc to cancel',
+        ];
+        const menu = nativeBlockingMenu(linesWithBoth)!;
+        expect(menu.yesNo).toBe(true);
+        expect(menu.arrows).toBeUndefined();
+        expect(menu.options).toEqual(['y. Yes, I trust this folder and its repository', 'n. No, exit']);
+        expect(nativeBlockingMenuNotice(menu, true)).toContain('按 y 或 n 后回车');
+
+        const linesDirectFooter = [
+            'Quick safety check: Is this a project you trust?',
+            'y. Yes, I trust this folder',
+            'n. No, exit',
+            'Enter y/n:',
+        ];
+        expect(nativeBlockingMenu(linesDirectFooter)?.yesNo).toBe(true);
+
+        // Lowercase arrow footer also works.
+        const lowerArrow = ['Choose one', '❯ First', '  Second', 'enter to confirm · esc to cancel'];
+        expect(nativeBlockingMenu(lowerArrow)?.arrows).toBe(true);
+    });
 });
 describe('native terminal ownership and input', () => {
     it('does not mistake input revisions for an engine response', () => {

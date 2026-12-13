@@ -215,4 +215,37 @@ describe('agy per-turn rewind (1.5.28+)', () => {
       .rejects.toThrow(/messageId is invalid/);
     expect(spawnFn).not.toHaveBeenCalled();
   });
+
+  it('returns the newest turns on >20k-step DBs and handles 10-byte protobuf varints', async () => {
+    const { listAgyRewindPoints } = await import('./agySessionFork');
+    const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createRequire } = await import('node:module');
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+    const home = mkdtempSync(join(tmpdir(), 'agy-rewind-large-'));
+    try {
+      mkdirSync(join(home, 'conversations'));
+      const db = new DatabaseSync(join(home, 'conversations', 'conv-large.db'));
+      db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)');
+      const text = Buffer.from('newest turn past 20k', 'utf8');
+      const userInput = Buffer.concat([Buffer.from([0x12, text.length]), text]);
+      // Prefix with a 10-byte negative int64 varint on field 1 (wire type 0 = 0x08).
+      const negInt64 = Buffer.from([0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+      const payload = Buffer.concat([negInt64, Buffer.from([0x9a, 0x01, userInput.length]), userInput]);
+      const ins = db.prepare('INSERT INTO steps VALUES (?, ?, 3, ?)');
+      ins.run(0, 14, payload);
+      ins.run(1, 15, null);
+      ins.run(25_000, 14, payload);
+      ins.run(25_001, 15, null);
+      ins.run(25_005, 132, null);
+      ins.run(25_010, 14, payload); // unanswered trailing user turn
+      db.close();
+      const points = listAgyRewindPoints({ agyConversationId: 'conv-large', agyHomeDir: home });
+      expect(points.map((p) => p.messageId)).toEqual(['step-1', 'step-25005']);
+      expect(points[1].text).toBe('newest turn past 20k');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

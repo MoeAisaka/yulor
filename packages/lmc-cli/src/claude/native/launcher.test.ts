@@ -21,6 +21,7 @@ vi.mock('../utils/sessionScanner', () => ({ createSessionScanner: vi.fn(async (o
 vi.mock('@/modules/yulor/pushEvent', () => ({ postSessionPushEvent: vi.fn(async () => ({ success: true })) }));
 vi.mock('@/modules/orchestration/workerConfig', () => ({ watchSessionConfiguration: () => () => {} }));
 vi.mock('./refresh', () => ({ nativeRefresh: (_session: unknown, boundary: unknown) => { (fixture as any).boundary = boundary; return fixture.refresh; } }));
+vi.mock('./claudeTrust', () => ({ ensureClaudeOwnerWorkspaceTrusted: vi.fn(() => ({ updated: false, trustedPaths: [] })) }));
 vi.mock('../utils/systemPrompt', () => ({ systemPrompt: 'fixture' }));
 vi.mock('@/modules/common/attachmentInbox', async importOriginal => ({
     ...await importOriginal<any>(),
@@ -29,6 +30,7 @@ vi.mock('@/modules/common/attachmentInbox', async importOriginal => ({
 import { formatInboxNote, saveAttachmentsToInbox } from '@/modules/common/attachmentInbox';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
 import { claudeNativeLauncher, supportsNativeSteering, nativeExitConfirmation, nativeHookModel, nativeModelSwitchNotice } from './launcher';
+import { ensureClaudeOwnerWorkspaceTrusted } from './claudeTrust';
 import { startNativeInteractiveProcess } from './interactiveProcess';
 const mode: EnhancedMode = { model: 'sonnet', effort: 'low', permissionMode: 'default' };
 let finish: (result: { exitCode: number }) => void;
@@ -39,6 +41,7 @@ async function setup(fresh = false, mcpServers: Record<string, unknown> = { happ
     fixture.activate.mockClear();
     fixture.mcpConfig = null;
     vi.mocked(postSessionPushEvent).mockClear();
+    vi.mocked(ensureClaudeOwnerWorkspaceTrusted).mockClear();
     fixture.refresh = { pending: false, blocksSteering: false, drain: async () => {}, cancel: async () => {} };
     let composer = false;
     let inputLine = '$';
@@ -921,5 +924,33 @@ describe('native LMC lifecycle', () => {
         expect(fixture.mcpConfig?.mcpServers).not.toHaveProperty('lmc-computer');
         expect(fixture.options.args[1]).not.toContain('For desktop GUI interaction');
         expect(fixture.options.args[1]).not.toContain('built-in computer-use');
+    });
+    it('pre-trusts the workspace only for owner bypassPermissions sessions and never for default or shared sessions', async () => {
+        // Default mode does not pre-trust.
+        await setup();
+        expect(ensureClaudeOwnerWorkspaceTrusted).not.toHaveBeenCalled();
+        finish({ exitCode: 0 });
+        await running;
+
+        // Owner bypassPermissions session pre-trusts session.path before spawning Claude.
+        vi.mocked(ensureClaudeOwnerWorkspaceTrusted).mockClear();
+        const bypassMode: EnhancedMode = { model: 'sonnet', effort: 'low', permissionMode: 'bypassPermissions' };
+        let bypassFinish!: (result: { exitCode: number }) => void;
+        const relay = new NativeTerminalRelay({ write: vi.fn(), screen: () => ({ lines: ['$'], cursor: { x: 1, y: 0 }, composer: true }) });
+        fixture.process = { relay, write: vi.fn(), pid: 99992, settled: async () => {}, exit: new Promise(resolve => { bypassFinish = resolve; }) };
+        const client = { getMetadata: () => ({ name: 'Bypass' }), getAuthToken: () => 't', sessionId: 'lmc-bypass', updateAgentState: vi.fn(), updateMetadata: vi.fn(async () => {}), sendSessionEvent: vi.fn(), sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}), closeClaudeSessionTurn: vi.fn(), rpcHandlerManager: { registerHandler: vi.fn(), unregisterHandler: vi.fn() } };
+        const bypassSession = { sessionId: 'p-bypass', path: '/fixture/worktree-1', isSharedAccount: false, getNativeMode: () => bypassMode, api: { push: () => ({ sendSessionNotification: vi.fn() }) }, client, queue: new MessageQueue2<EnhancedMode>(m => JSON.stringify(m)), mcpServers: { happy: {} }, onSessionFound: vi.fn(), onThinkingChange: vi.fn() };
+        running = claudeNativeLauncher(bypassSession as any);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ensureClaudeOwnerWorkspaceTrusted).toHaveBeenCalledExactlyOnceWith('/fixture/worktree-1');
+        bypassFinish({ exitCode: 0 });
+        await running;
+
+        // Shared member session exits fail-closed and never touches host ~/.claude.json.
+        vi.mocked(ensureClaudeOwnerWorkspaceTrusted).mockClear();
+        const sharedSession = { ...bypassSession, isSharedAccount: true, nativeComputer: true, nativeFallback: false };
+        const sharedResult = await claudeNativeLauncher(sharedSession as any);
+        expect(sharedResult).toBe('switch');
+        expect(ensureClaudeOwnerWorkspaceTrusted).not.toHaveBeenCalled();
     });
 });

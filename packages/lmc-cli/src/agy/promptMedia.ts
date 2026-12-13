@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { extname, isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -65,6 +65,42 @@ function isInsideRoot(path: string, roots: readonly string[]): boolean {
   });
 }
 
+function canonicalExistingRoots(roots: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const root of roots) {
+    try {
+      const resolvedRoot = resolvePath(root);
+      const rootStat = lstatSync(resolvedRoot);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+      out.push(realpathSync(resolvedRoot));
+    } catch {
+      // Missing or inaccessible inbox root.
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolve and validate an inbox file path against real filesystem symlinks:
+ * rejects lexical escapes, symlinked inbox roots, symlinked target files,
+ * and any intermediate symlink whose realpath escapes the canonical allowed roots.
+ */
+function resolveSafeInboxFile(candidatePath: string, lexicalRoots: readonly string[], realRoots: readonly string[]): string | null {
+  if (!isAbsolutePath(candidatePath)) return null;
+  if (realRoots.length === 0) return null;
+  if (!isInsideRoot(candidatePath, lexicalRoots) && !isInsideRoot(candidatePath, realRoots)) return null;
+  const resolved = resolvePath(candidatePath);
+  try {
+    const lst = lstatSync(resolved);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const realFile = realpathSync(resolved);
+    if (!isInsideRoot(realFile, realRoots)) return null;
+    return realFile;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Build native media blocks for eligible inbox attachments, gated on the agent's advertised
  * promptCapabilities and strict per-file / total byte caps. Anything ineligible stays reachable
@@ -76,32 +112,34 @@ export function buildAgyInlineMediaBlocks(
   opts: { allowedRoots: readonly string[]; readFile?: (p: string) => Buffer; statSize?: (p: string) => number | null },
 ): AgyPromptBlock[] {
   if (!caps || (!caps.image && !caps.audio && !caps.embeddedContext)) return [];
+  const realRoots = canonicalExistingRoots(opts.allowedRoots);
   const read = opts.readFile ?? ((p: string) => readFileSync(p));
   const sizeOf = opts.statSize ?? ((p: string) => {
     try {
-      const st = statSync(p);
-      return st.isFile() ? st.size : null;
+      const st = lstatSync(p);
+      return !st.isSymbolicLink() && st.isFile() ? st.size : null;
     } catch {
       return null;
     }
   });
   const blocks: AgyPromptBlock[] = [];
   let total = 0;
-  for (const path of extractAgyInboxPaths(promptText)) {
+  for (const rawPath of extractAgyInboxPaths(promptText)) {
     if (blocks.length >= MAX_INLINE_MEDIA_FILES) break;
-    if (!isAbsolutePath(path) || !isInsideRoot(path, opts.allowedRoots)) continue;
-    const mimeType = MEDIA_MIME_BY_EXT[extname(path).toLowerCase()];
+    const safePath = resolveSafeInboxFile(rawPath, opts.allowedRoots, realRoots);
+    if (!safePath) continue;
+    const mimeType = MEDIA_MIME_BY_EXT[extname(safePath).toLowerCase()];
     if (!mimeType) continue;
     const kind = mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('audio/') ? 'audio' : 'resource';
     if (kind === 'image' && !caps.image) continue;
     if (kind === 'audio' && !caps.audio) continue;
     if (kind === 'resource' && !caps.embeddedContext) continue;
-    const size = sizeOf(path);
+    const size = sizeOf(safePath);
     if (size === null || size <= 0 || size > AGY_INLINE_MEDIA_PER_FILE_MAX_BYTES) continue;
     if (total + size > AGY_INLINE_MEDIA_TOTAL_MAX_BYTES) continue;
     let data: string;
     try {
-      const bytes = read(path);
+      const bytes = read(safePath);
       if (bytes.length !== size) continue;
       data = bytes.toString('base64');
     } catch {
@@ -109,7 +147,7 @@ export function buildAgyInlineMediaBlocks(
     }
     total += size;
     if (kind === 'resource') {
-      blocks.push({ type: 'resource', resource: { uri: pathToFileURL(path).href, mimeType, blob: data } });
+      blocks.push({ type: 'resource', resource: { uri: pathToFileURL(safePath).href, mimeType, blob: data } });
     } else {
       blocks.push({ type: kind, mimeType, data });
     }

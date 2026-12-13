@@ -5235,4 +5235,97 @@ describe('AgyBackend persistent ACP mode', () => {
     expect(replies.join('')).toContain('fresh-after-outage-3');
     await backend.dispose();
   });
+
+  it('sends _meta.antigravity.eagerMcpServers on session/new and retries text-only once on -32602 inline media rejection', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'agy-media-retry-'));
+    const inboxDir = join(workDir, '.lmc-inbox');
+    mkdirSync(inboxDir, { recursive: true });
+    const imgPath = join(inboxDir, 'sample.png');
+    writeFileSync(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+    let sessionNewParams: any = null;
+    const promptCalls: any[][] = [];
+    const notices: string[] = [];
+    const replies: string[] = [];
+
+    const spawnFn = ((() =>
+      createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: {
+                promptCapabilities: { image: true, audio: true, embeddedContext: true },
+              },
+            },
+          });
+        } else if (msg.method === 'session/new') {
+          sessionNewParams = msg.params;
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('media-retry-conv') });
+        } else if (msg.method === 'session/set_mode' || msg.method === 'session/set_model') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/prompt') {
+          promptCalls.push(msg.params.prompt);
+          if (promptCalls.length === 1) {
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: 'Invalid prompt: unsupported image payload' },
+            });
+          } else {
+            self.send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: msg.params.sessionId,
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'text-fallback-ok' } },
+              },
+            });
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+            });
+          }
+        }
+      })) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: workDir,
+      permissionMode: 'default',
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+    backend.onMessage((m) => {
+      if (m.type === 'model-output') {
+        const chunk = m.fullText ?? m.textDelta;
+        if (chunk) replies.push(chunk);
+      } else if (m.type === 'event' && m.name === 'agy-media-fallback') {
+        const payload = m.payload as { message?: string } | undefined;
+        if (payload?.message) notices.push(payload.message);
+      }
+    });
+
+    try {
+      await backend.startSession();
+      const promptWithInboxImage = `请看这张图\n\n[用户随消息发来的文件已保存到本机，可直接读取]\n- ${imgPath} (8 B)`;
+      await backend.sendPrompt(workDir, promptWithInboxImage);
+
+      expect(sessionNewParams?._meta).toEqual({
+        antigravity: { eagerMcpServers: ['lmc'] },
+      });
+      expect(promptCalls).toHaveLength(2);
+      expect(promptCalls[0]).toHaveLength(2);
+      expect(promptCalls[0][1]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+      expect(promptCalls[1]).toHaveLength(1);
+      expect(promptCalls[1][0]).toMatchObject({ type: 'text' });
+      expect(notices).toHaveLength(1);
+      expect(replies.join('')).toContain('text-fallback-ok');
+    } finally {
+      await backend.dispose();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });
