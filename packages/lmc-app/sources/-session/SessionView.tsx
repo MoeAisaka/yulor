@@ -72,7 +72,7 @@ import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort, sessionCancelCommunication, sessionGoalAction, sessionSetAgentModes, spawnSideChat, sessionKill, sessionArchive } from '@/sync/ops';
 import { isQueueEditUnsupportedError, queueSteerState, sessionDequeue, sessionEditQueued, sessionSupportsOrphanWithdraw, sessionHoldQueued, sessionPromoteQueued, sessionReleaseQueued, sessionSetQueueMode, sessionSteerQueued, sessionSupportsQueueEdit, sessionSupportsTurnQueue, steerFailureKey, type MessageIntent, type QueueMode } from '@/sync/turnQueue';
-import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSideChatSessions } from '@/sync/storage';
+import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionGitStatus, useSessionMessages, useSessionPendingCommunications, useSessionUsage, useSetting, useSettingMutable, useSideChatSessions } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { getSessionForkSource } from '@/utils/sessionFork';
 import { useLmcAction } from '@/hooks/useLmcAction';
@@ -138,6 +138,7 @@ import { openSharedTerminalDialog } from '@/components/lmc/SharedTerminalPane';
 import { openRemoteBrowserDialog } from '@/components/lmc/RemoteBrowserPane';
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
+import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { composeMessageWithQuotes, mergeInsertedComposerText } from '@/utils/lmc/quoteReply';
 import { resolveVisibleSplitSessionId } from '@/utils/lmc/splitPane';
@@ -711,6 +712,13 @@ export const SessionView = React.memo((props: { id: string }) => {
         setSidebarExpanded((value) => !value);
     }, []);
     const useMobileHeaderToolbox = Boolean(session && showsSessionHeader && (!isTablet || windowWidth < 680));
+    const [workspaceViewMode, setWorkspaceViewMode] = useSettingMutable('workspaceViewMode');
+    const viewModeCopy = getV280CopyA(getCurrentLanguage()).viewMode;
+    const isConciseView = workspaceViewMode === 'concise';
+    const viewModeToggleLabel = `${viewModeCopy.label}: ${isConciseView ? viewModeCopy.concise : viewModeCopy.engineering}`;
+    const handleToggleViewMode = React.useCallback(() => {
+        setWorkspaceViewMode(isConciseView ? 'engineering' : 'concise');
+    }, [isConciseView, setWorkspaceViewMode]);
     const stageToggleLabel = getV280CopyB(getCurrentLanguage()).stage.toggle;
     const handleToggleStage = React.useCallback(() => {
         const bus = useWorkspaceBus.getState();
@@ -802,6 +810,19 @@ export const SessionView = React.memo((props: { id: string }) => {
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
                     <SidebarIcon name="albums-outline" size={19} color={stageOpen ? theme.colors.radio.active : theme.colors.header.tint} />
+                </Pressable>
+            )}
+            {session && (
+                <Pressable
+                    testID="session-view-mode-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={viewModeToggleLabel}
+                    accessibilityState={{ selected: isConciseView }}
+                    onPress={handleToggleViewMode}
+                    {...({ title: viewModeToggleLabel } as object)}
+                    style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
+                >
+                    <SidebarIcon name={isConciseView ? 'sparkles-outline' : 'eye-outline'} size={18} color={isConciseView ? theme.colors.radio.active : theme.colors.header.tint} />
                 </Pressable>
             )}
             {canShowSidebar && (

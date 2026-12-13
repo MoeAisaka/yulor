@@ -56,22 +56,45 @@ const DEFAULT_PROMPT_COPY: MarkdownReviewPromptCopy = {
 };
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
-const ATX_RE = /^ {0,3}(#{1,6})(?:\s+(.*?))?\s*$/;
-const SETEXT_RE = /^ {0,3}(=+|-+)\s*$/;
-const THEMATIC_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const ATX_PREFIX_RE = /^ {0,3}(#{1,6})(?:[ \t]|$)/;
+const SETEXT_RE = /^ {0,3}(=+|-+)[ \t]*$/;
+const THEMATIC_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const LIST_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 const QUOTE_RE = /^ {0,3}>/;
-const TABLE_DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const TABLE_CELL_DELIM_RE = /^:?-+:?$/;
 const HTML_BLOCK_RE = /^ {0,3}<(details|div|table|pre)\b/i;
 
 const isBlank = (line: string | undefined) => line === undefined || line.trim() === '';
+
+/** Linear O(N) ATX heading matcher (avoids quadratic whitespace backtracking). */
+function matchAtxHeading(line: string): { level: number; text: string } | null {
+    const match = ATX_PREFIX_RE.exec(line);
+    if (!match) return null;
+    let raw = line.slice(match[0].length).trim();
+    // Strip optional CommonMark closing `#` sequence in strict O(N) without regex.
+    let end = raw.length;
+    while (end > 0 && raw[end - 1] === '#') end -= 1;
+    if (end < raw.length && (end === 0 || raw[end - 1] === ' ' || raw[end - 1] === '\t')) {
+        raw = raw.slice(0, end).trimEnd();
+    }
+    return { level: match[1].length, text: raw };
+}
+
+/** Linear O(N) Markdown table delimiter check. */
+function isTableDelimiterLine(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed.includes('|')) return false;
+    const stripped = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+    const cells = stripped.split('|');
+    if (cells.length === 0) return false;
+    return cells.every((cell) => TABLE_CELL_DELIM_RE.test(cell.trim()));
+}
 
 function isTableStart(lines: readonly string[], index: number): boolean {
     const delimiter = lines[index + 1];
     return lines[index].includes('|')
         && delimiter !== undefined
-        && delimiter.includes('|')
-        && TABLE_DELIMITER_RE.test(delimiter);
+        && isTableDelimiterLine(delimiter);
 }
 
 /** Index of the line closing the fence opened at `start`, or the last line. */
@@ -87,7 +110,7 @@ function findFenceEnd(lines: readonly string[], start: number, fence: string): n
 function interruptsParagraph(lines: readonly string[], index: number): boolean {
     const line = lines[index];
     return FENCE_RE.test(line)
-        || ATX_RE.test(line)
+        || matchAtxHeading(line) !== null
         || QUOTE_RE.test(line)
         || /^ {0,3}(?:[-*+]|1[.)])\s+\S/.test(line)
         || THEMATIC_RE.test(line)
@@ -170,9 +193,9 @@ export function parseMarkdownReviewBlocks(source: string): MarkdownReviewBlock[]
             continue;
         }
 
-        const heading = ATX_RE.exec(line);
+        const heading = matchAtxHeading(line);
         if (heading) {
-            enterHeading(heading[1].length, (heading[2] ?? '').replace(/\s+#+$/, ''));
+            enterHeading(heading.level, heading.text);
             push('heading', i, i);
             i++;
             continue;

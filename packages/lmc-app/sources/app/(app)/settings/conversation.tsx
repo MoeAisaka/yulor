@@ -7,7 +7,8 @@ import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
 import { SettingsMenuHost, SettingsSelect } from '@/components/lmc/SettingsSelect';
 import { useSettingMutable } from '@/sync/storage';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
+import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { INTERACTIVE_ANSWERS_MODES, type InteractiveAnswersMode } from 'lmc-wire';
 
 const interactiveLabel = (mode: InteractiveAnswersMode) => mode === 'off' ? t('lmc.interactive.modeOff') : mode === 'ask' ? t('lmc.interactive.modeAsk') : t('lmc.interactive.modeAuto');
@@ -21,7 +22,9 @@ export default function ConversationSettingsScreen() {
     const [agentInputEnterToSend, setAgentInputEnterToSend] = useSettingMutable('agentInputEnterToSend');
     const [fileDiffsSidebar, setFileDiffsSidebar] = useSettingMutable('fileDiffsSidebar');
     const [groupToolCalls, setGroupToolCalls] = useSettingMutable('groupToolCalls');
+    const [workspaceViewMode, setWorkspaceViewMode] = useSettingMutable('workspaceViewMode');
     const [interactiveAnswers, setInteractiveAnswers] = useSettingMutable('interactiveAnswers');
+    const viewCopy = getV280CopyA(getCurrentLanguage()).viewMode;
     return (
         <SettingsMenuHost>
             <ItemList style={{ paddingTop: 0 }}>
@@ -60,6 +63,22 @@ export default function ConversationSettingsScreen() {
                 </ItemGroup>
 
                 <ItemGroup title={t('settingsAppearance.display')} footer={t('settingsAppearance.displayDescription')}>
+                    <Item
+                        title={viewCopy.label}
+                        subtitle={viewCopy.description}
+                        icon={<SettingsRowIcon name="eye-outline" tone="accent" />}
+                        rightElement={
+                            <SettingsSelect
+                                value={workspaceViewMode}
+                                options={[
+                                    { value: 'engineering', label: viewCopy.engineering },
+                                    { value: 'concise', label: viewCopy.concise },
+                                ]}
+                                onChange={setWorkspaceViewMode}
+                            />
+                        }
+                        showChevron={false}
+                    />
                     <Item
                         title={t('settingsAppearance.groupSessionsByEngine')}
                         subtitle={t('settingsAppearance.groupSessionsByEngineDescription')}

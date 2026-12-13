@@ -123,9 +123,17 @@ describe('parseDocx', () => {
 });
 
 describe('helpers', () => {
-    it('maps column letters and decodes entities', () => {
+    it('maps column letters and decodes entities safely without prototype pollution', () => {
         expect(columnIndex('A1')).toBe(0);
         expect(columnIndex('AB12')).toBe(27);
-        expect(decodeXmlEntities('&#x41;&#66;&amp;&unknown;')).toBe('AB&&unknown;');
+        expect(decodeXmlEntities('&#x41;&#66;&amp;&unknown;&constructor;&__proto__;')).toBe('AB&&unknown;&constructor;&__proto__;');
+    });
+
+    it('parses pathological long attribute-less tags in linear time (no ReDoS)', async () => {
+        const hugeTag = `<w:document><w:body><w:p><w:r><w:t ${'a'.repeat(160_000)}>ok</w:t></w:r></w:p></w:body></w:document>`;
+        const t0 = Date.now();
+        const preview = await parseDocx(zip({ 'word/document.xml': hugeTag }));
+        expect(Date.now() - t0).toBeLessThan(500);
+        expect(preview.blocks).toEqual([{ type: 'paragraph', text: 'ok' }]);
     });
 });

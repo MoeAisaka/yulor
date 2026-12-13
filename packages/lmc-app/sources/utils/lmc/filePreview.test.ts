@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, resolveMediaMime } from './filePreview';
+import { getFilePreviewKind, isBinaryPreviewKind, looksLikeSvg, parseJsonPreview, readFilePreview, resolveMediaMime } from './filePreview';
 
 describe('getFilePreviewKind', () => {
     it('classifies the v2.8.0 rich kinds', () => {
@@ -36,6 +36,11 @@ describe('readFilePreview', () => {
         expect('url' in ok && ok.url.startsWith('blob:')).toBe(true);
         expect('mime' in ok && ok.mime).toBe('image/svg+xml');
         await expect(readFilePreview(new Blob(['<html><script>x</script></html>']), 'svg', 'a.svg')).rejects.toThrow(/Invalid SVG/);
+        // ReDoS guard: 60 repeated comments without <svg must finish in linear time.
+        const t0 = Date.now();
+        expect(looksLikeSvg('<!---->'.repeat(60) + '<div>not svg</div>')).toBe(false);
+        expect(looksLikeSvg('\uFEFF<?xml version="1.0"?><!-- a --><!-- b --><!DOCTYPE svg><svg/>')).toBe(true);
+        expect(Date.now() - t0).toBeLessThan(200);
     });
 
     it('validates media MIME types', async () => {

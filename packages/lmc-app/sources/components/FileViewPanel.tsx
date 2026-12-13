@@ -27,7 +27,7 @@ import { decodeBase64ToBytes, fileName as nameFromPath, isBinaryExtension, looks
 import { deliverResourceFile } from '@/utils/deliverResourceFile';
 import { showToast } from '@/components/lmc/Toast';
 import { RichFilePreview } from '@/components/RichFilePreview';
-import { getFilePreviewKind, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
+import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { FILE_PREVIEW_LIMIT } from '@/sync/apiFileAssets';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
 import { lmcColors } from '@/components/lmc/lmcColors';
@@ -186,7 +186,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     const language = getFileLanguage(filePath);
     const isMarkdown = language === 'markdown';
     const previewKind = Platform.OS === 'web' ? getFilePreviewKind(fileName) : null;
-    const hasRichPreview = isMarkdown || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv';
+    const hasRichPreview = isMarkdown || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json';
 
     const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(
         hasRichPreview && !targetLine ? 'preview' : 'code',
@@ -264,7 +264,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         setSymbolLookup(null);
         setReviewMode(false);
 
-        const isMedia = previewKind === 'pdf' || previewKind === 'image';
+        const isMedia = Boolean(previewKind && isBinaryPreviewKind(previewKind));
         if (!isMedia && isBinaryExtension(filePath)) {
             setFileState({ kind: 'binary' });
             return;
@@ -281,7 +281,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     return;
                 }
 
-                if (isMedia) {
+                if (isMedia && previewKind) {
                     const paddedBytes = fileResponse.content.endsWith('==') ? 2 : fileResponse.content.endsWith('=') ? 1 : 0;
                     if (fileResponse.content.length * 3 / 4 - paddedBytes > FILE_PREVIEW_LIMIT) {
                         setFileState({ kind: 'binary', message: t('lmc.savedFiles.previewTooLarge') });
@@ -726,7 +726,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                         )}
                     </View>
                 </View>
-            ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv') ? (
+            ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json') ? (
                 <SessionTextPreview kind={previewKind} text={editContent} name={fileName} />
             ) : (
                 <View style={{ flex: 1, minHeight: 0 }}>
@@ -835,8 +835,15 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     );
 });
 
-function SessionTextPreview({ kind, text, name }: { kind: 'html' | 'csv' | 'tsv'; text: string; name: string }) {
-    const file = React.useMemo(() => ({ kind, text }), [kind, text]);
+function SessionTextPreview({ kind, text, name }: { kind: 'html' | 'csv' | 'tsv' | 'json'; text: string; name: string }) {
+    const file = React.useMemo<FilePreviewData>(() => {
+        if (kind === 'json') {
+            const lines = /\.jsonl$/i.test(name);
+            const parsed = parseJsonPreview(text, lines);
+            return { kind: 'json', text, value: parsed.value, valid: parsed.valid, lines };
+        }
+        return { kind, text };
+    }, [kind, text, name]);
     return <RichFilePreview file={file} name={name} fill />;
 }
 

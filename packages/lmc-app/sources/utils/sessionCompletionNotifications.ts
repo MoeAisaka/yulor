@@ -2,6 +2,7 @@ import { AppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import type { Session } from '@/sync/storageTypes';
 import { getSessionName } from '@/utils/sessionUtils';
+import { playCompletionChime } from '@/utils/lmc/completionChime';
 import { t } from '@/text';
 
 export type WebNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
@@ -11,6 +12,7 @@ const AUTO_PROMPTED_STORAGE_KEY = 'yulor.sessionCompletionNotificationAutoPrompt
 const DEFAULT_COOLDOWN_MS = 3000;
 
 const recentNotifiedAt = new Map<string, number>();
+const recentChimedAt = new Map<string, number>();
 
 type WebNotificationCtor = {
     permission: 'granted' | 'denied' | 'default';
@@ -248,17 +250,34 @@ export function handleSessionCompletionNotifications(params: {
     updatedSessionIds: readonly string[];
     currentViewingSessionId: string | null;
     enabled: boolean;
+    soundEnabled?: boolean;
 }): Session[] {
-    if (!params.enabled || params.updatedSessionIds.length === 0) return [];
-    const completed = collectCompletedSessionsForNotification({
-        prevSessions: params.prevSessions,
-        nextSessions: params.nextSessions,
-        updatedSessionIds: params.updatedSessionIds,
-        currentViewingSessionId: params.currentViewingSessionId,
-        isForegroundFocused: isAppForegroundFocused(),
-    });
+    if ((!params.enabled && !params.soundEnabled) || params.updatedSessionIds.length === 0) return [];
+    const completed = params.enabled
+        ? collectCompletedSessionsForNotification({
+            prevSessions: params.prevSessions,
+            nextSessions: params.nextSessions,
+            updatedSessionIds: params.updatedSessionIds,
+            currentViewingSessionId: params.currentViewingSessionId,
+            isForegroundFocused: isAppForegroundFocused(),
+        })
+        : [];
     for (const session of completed) {
         notifySessionCompleted(session);
+    }
+    if (params.soundEnabled) {
+        // Sound also fires for a completed turn in the currently viewed session, once per real turn end.
+        const chimeTargets = collectCompletedSessionsForNotification({
+            prevSessions: params.prevSessions,
+            nextSessions: params.nextSessions,
+            updatedSessionIds: params.updatedSessionIds,
+            currentViewingSessionId: params.currentViewingSessionId,
+            isForegroundFocused: false,
+            cooldownMap: recentChimedAt,
+        });
+        if (chimeTargets.length > 0) {
+            playCompletionChime();
+        }
     }
     return completed;
 }
@@ -307,4 +326,5 @@ export async function sendTestSessionNotification(): Promise<TestNotificationRes
 
 export function resetSessionCompletionNotificationStateForTest(): void {
     recentNotifiedAt.clear();
+    recentChimedAt.clear();
 }

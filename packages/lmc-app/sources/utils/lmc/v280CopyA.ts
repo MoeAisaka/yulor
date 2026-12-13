@@ -37,6 +37,7 @@ export interface V280CopyA {
     };
     viewMode: {
         label: string;
+        description: string;
         engineering: string;
         concise: string;
         conciseSummary: (steps: number) => string;
@@ -49,6 +50,8 @@ export interface V280CopyA {
         created: string;
         modified: string;
         verified: string;
+        soundTitle: string;
+        soundDescription: string;
     };
     miniApps: {
         shelfTitle: string;
@@ -85,11 +88,16 @@ const en: V280CopyA = {
         mediaUnsupported: 'This media format cannot be played here.',
     },
     viewMode: {
-        label: 'Work view', engineering: 'Engineering', concise: 'Concise',
+        label: 'Work view',
+        description: 'Engineering shows full tool calls; Concise shows clean step summaries until expanded.',
+        engineering: 'Engineering', concise: 'Concise',
         conciseSummary: (steps) => (steps === 1 ? 'Worked through 1 step' : `Worked through ${steps} steps`),
         showDetails: 'Show details',
     },
-    delivery: { title: 'Delivered', elapsed: (text) => `Took ${text}`, files: 'Files', created: 'New', modified: 'Edited', verified: 'Verified' },
+    delivery: {
+        title: 'Delivered', elapsed: (text) => `Took ${text}`, files: 'Files', created: 'New', modified: 'Edited', verified: 'Verified',
+        soundTitle: 'Completion chime', soundDescription: 'Play a soft two-note chime when a task completes.',
+    },
     miniApps: { shelfTitle: 'Mini-apps', save: 'Save mini-app', saved: 'Saved', open: 'Open', remove: 'Remove', limit: 'Up to 12 mini-apps can be saved.' },
 };
 
@@ -118,11 +126,16 @@ const zhHans: V280CopyA = {
         mediaUnsupported: '此媒体格式无法在这里播放。',
     },
     viewMode: {
-        label: '过程视图', engineering: '工程', concise: '简洁',
+        label: '过程视图',
+        description: '工程视图展示完整工具与日志；简洁视图默认折叠为通俗步骤摘要，点按可展开详情。',
+        engineering: '工程', concise: '简洁',
         conciseSummary: (steps) => `已完成 ${steps} 个步骤`,
         showDetails: '查看详情',
     },
-    delivery: { title: '已交付', elapsed: (text) => `用时 ${text}`, files: '文件', created: '新建', modified: '修改', verified: '已验证' },
+    delivery: {
+        title: '已交付', elapsed: (text) => `用时 ${text}`, files: '文件', created: '新建', modified: '修改', verified: '已验证',
+        soundTitle: '完成提示音', soundDescription: '任务完成时播放轻柔的双音提示。',
+    },
     miniApps: { shelfTitle: '小应用', save: '保存小应用', saved: '已保存', open: '打开', remove: '移除', limit: '最多可保存 12 个小应用。' },
 };
 
@@ -151,11 +164,16 @@ const zhHant: V280CopyA = {
         mediaUnsupported: '此媒體格式無法在這裡播放。',
     },
     viewMode: {
-        label: '過程檢視', engineering: '工程', concise: '簡潔',
+        label: '過程檢視',
+        description: '工程檢視顯示完整工具與日誌；簡潔檢視預設摺疊為通俗步驟摘要，點按可展開詳情。',
+        engineering: '工程', concise: '簡潔',
         conciseSummary: (steps) => `已完成 ${steps} 個步驟`,
         showDetails: '查看詳情',
     },
-    delivery: { title: '已交付', elapsed: (text) => `用時 ${text}`, files: '檔案', created: '新建', modified: '修改', verified: '已驗證' },
+    delivery: {
+        title: '已交付', elapsed: (text) => `用時 ${text}`, files: '檔案', created: '新建', modified: '修改', verified: '已驗證',
+        soundTitle: '完成提示音', soundDescription: '任務完成時播放輕柔的雙音提示。',
+    },
     miniApps: { shelfTitle: '小應用', save: '儲存小應用', saved: '已儲存', open: '開啟', remove: '移除', limit: '最多可儲存 12 個小應用。' },
 };
 
@@ -184,11 +202,16 @@ const ja: V280CopyA = {
         mediaUnsupported: 'このメディア形式はここでは再生できません。',
     },
     viewMode: {
-        label: '作業表示', engineering: 'エンジニアリング', concise: 'シンプル',
+        label: '作業表示',
+        description: 'エンジニアリングは詳細なツール履歴を表示、シンプルは要点のみ表示しタップで展開します。',
+        engineering: 'エンジニアリング', concise: 'シンプル',
         conciseSummary: (steps) => `${steps} ステップを実行しました`,
         showDetails: '詳細を表示',
     },
-    delivery: { title: '完了', elapsed: (text) => `所要時間 ${text}`, files: 'ファイル', created: '新規', modified: '編集', verified: '検証済み' },
+    delivery: {
+        title: '完了', elapsed: (text) => `所要時間 ${text}`, files: 'ファイル', created: '新規', modified: '編集', verified: '検証済み',
+        soundTitle: '完了チャイム', soundDescription: 'タスク完了時に控えめな通知音を鳴らします。',
+    },
     miniApps: { shelfTitle: 'ミニアプリ', save: 'ミニアプリを保存', saved: '保存済み', open: '開く', remove: '削除', limit: '保存できるミニアプリは最大 12 件です。' },
 };
 
@@ -217,11 +240,16 @@ const de: V280CopyA = {
         mediaUnsupported: 'Dieses Medienformat kann hier nicht abgespielt werden.',
     },
     viewMode: {
-        label: 'Arbeitsansicht', engineering: 'Technisch', concise: 'Kompakt',
+        label: 'Arbeitsansicht',
+        description: 'Technisch zeigt alle Werkzeugaufrufe; Kompakt fasst Schritte zusammen und klappt Details bei Bedarf auf.',
+        engineering: 'Technisch', concise: 'Kompakt',
         conciseSummary: (steps) => (steps === 1 ? '1 Schritt erledigt' : `${steps} Schritte erledigt`),
         showDetails: 'Details anzeigen',
     },
-    delivery: { title: 'Erledigt', elapsed: (text) => `Dauer ${text}`, files: 'Dateien', created: 'Neu', modified: 'Bearbeitet', verified: 'Geprüft' },
+    delivery: {
+        title: 'Erledigt', elapsed: (text) => `Dauer ${text}`, files: 'Dateien', created: 'Neu', modified: 'Bearbeitet', verified: 'Geprüft',
+        soundTitle: 'Abschlusston', soundDescription: 'Spielt einen sanften Zweiklang ab, wenn eine Aufgabe abgeschlossen ist.',
+    },
     miniApps: { shelfTitle: 'Mini-Apps', save: 'Mini-App speichern', saved: 'Gespeichert', open: 'Öffnen', remove: 'Entfernen', limit: 'Es können bis zu 12 Mini-Apps gespeichert werden.' },
 };
 
@@ -250,11 +278,16 @@ const es: V280CopyA = {
         mediaUnsupported: 'Este formato multimedia no se puede reproducir aquí.',
     },
     viewMode: {
-        label: 'Vista de trabajo', engineering: 'Técnica', concise: 'Concisa',
+        label: 'Vista de trabajo',
+        description: 'Técnica muestra las herramientas completas; Concisa muestra un resumen breve hasta que lo despliegas.',
+        engineering: 'Técnica', concise: 'Concisa',
         conciseSummary: (steps) => (steps === 1 ? '1 paso completado' : `${steps} pasos completados`),
         showDetails: 'Ver detalles',
     },
-    delivery: { title: 'Entregado', elapsed: (text) => `Duración ${text}`, files: 'Archivos', created: 'Nuevo', modified: 'Editado', verified: 'Verificado' },
+    delivery: {
+        title: 'Entregado', elapsed: (text) => `Duración ${text}`, files: 'Archivos', created: 'Nuevo', modified: 'Editado', verified: 'Verificado',
+        soundTitle: 'Sonido al finalizar', soundDescription: 'Reproduce un tono suave de dos notas cuando termina una tarea.',
+    },
     miniApps: { shelfTitle: 'Miniapps', save: 'Guardar miniapp', saved: 'Guardada', open: 'Abrir', remove: 'Quitar', limit: 'Se pueden guardar hasta 12 miniapps.' },
 };
 
@@ -283,11 +316,16 @@ const fr: V280CopyA = {
         mediaUnsupported: 'Ce format multimédia ne peut pas être lu ici.',
     },
     viewMode: {
-        label: 'Vue du travail', engineering: 'Technique', concise: 'Concise',
+        label: 'Vue du travail',
+        description: 'Technique affiche tous les outils ; Concise résume les étapes jusqu’à ouverture.',
+        engineering: 'Technique', concise: 'Concise',
         conciseSummary: (steps) => (steps <= 1 ? `${steps} étape effectuée` : `${steps} étapes effectuées`),
         showDetails: 'Voir les détails',
     },
-    delivery: { title: 'Livré', elapsed: (text) => `Durée ${text}`, files: 'Fichiers', created: 'Nouveau', modified: 'Modifié', verified: 'Vérifié' },
+    delivery: {
+        title: 'Livré', elapsed: (text) => `Durée ${text}`, files: 'Fichiers', created: 'Nouveau', modified: 'Modifié', verified: 'Vérifié',
+        soundTitle: 'Son de fin de tâche', soundDescription: 'Joue un discret carillon à deux notes lorsqu’une tâche se termine.',
+    },
     miniApps: { shelfTitle: 'Mini-apps', save: 'Enregistrer la mini-app', saved: 'Enregistrée', open: 'Ouvrir', remove: 'Retirer', limit: 'Jusqu’à 12 mini-apps peuvent être enregistrées.' },
 };
 
@@ -316,11 +354,16 @@ const ru: V280CopyA = {
         mediaUnsupported: 'Этот формат нельзя воспроизвести здесь.',
     },
     viewMode: {
-        label: 'Вид работы', engineering: 'Подробный', concise: 'Краткий',
+        label: 'Вид работы',
+        description: 'Подробный показывает все вызовы инструментов; Краткий сворачивает их в сводку шагов.',
+        engineering: 'Подробный', concise: 'Краткий',
         conciseSummary: (steps) => `Выполнено шагов: ${steps}`,
         showDetails: 'Подробнее',
     },
-    delivery: { title: 'Готово', elapsed: (text) => `Заняло ${text}`, files: 'Файлы', created: 'Новый', modified: 'Изменён', verified: 'Проверено' },
+    delivery: {
+        title: 'Готово', elapsed: (text) => `Заняло ${text}`, files: 'Файлы', created: 'Новый', modified: 'Изменён', verified: 'Проверено',
+        soundTitle: 'Звук завершения', soundDescription: 'Проигрывает мягкий двойной сигнал по завершении задачи.',
+    },
     miniApps: { shelfTitle: 'Мини-приложения', save: 'Сохранить мини-приложение', saved: 'Сохранено', open: 'Открыть', remove: 'Удалить', limit: 'Можно сохранить до 12 мини-приложений.' },
 };
 

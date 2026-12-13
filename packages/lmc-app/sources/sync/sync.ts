@@ -3749,6 +3749,7 @@ class Sync {
                 updatedSessionIds,
                 currentViewingSessionId: nextState.currentViewingSessionId,
                 enabled: nextState.settings.sessionCompletionNotifications !== false,
+                soundEnabled: nextState.settings.completionSoundEnabled === true,
             });
         }
     }

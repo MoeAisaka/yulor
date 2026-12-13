@@ -112,4 +112,13 @@ describe('formatMarkdownReviewFeedback', () => {
         expect(prompt).toContain('   > …');
         expect(prompt).not.toContain('   > 4');
     });
+
+    it('handles long whitespace runs in headings and table delimiters in linear time', () => {
+        const t0 = Date.now();
+        const doc = `# a${' '.repeat(80_000)}b ##\n\n| a | b |\n|${' '.repeat(80_000)}--- | --- |\n| 1 | 2 |`;
+        const blocks = parseMarkdownReviewBlocks(doc);
+        expect(Date.now() - t0).toBeLessThan(500);
+        expect(blocks[0]).toMatchObject({ type: 'heading' });
+        expect(blocks[1]).toMatchObject({ type: 'table' });
+    });
 });

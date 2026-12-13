@@ -9,7 +9,9 @@ import { Switch } from '@/components/Switch';
 import { useSettingMutable } from '@/sync/storage';
 import { useUpdates } from '@/hooks/useUpdates';
 import { SettingsMenuHost, SettingsSelect, type SelectOption } from '@/components/lmc/SettingsSelect';
-import { t, getLanguageNativeName, SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE, type SupportedLanguage } from '@/text';
+import { getCurrentLanguage, t, getLanguageNativeName, SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE, type SupportedLanguage } from '@/text';
+import { getV280CopyA } from '@/utils/lmc/v280CopyA';
+import { playCompletionChime } from '@/utils/lmc/completionChime';
 import {
     getWebNotificationPermission,
     requestWebNotificationPermission,
@@ -22,6 +24,8 @@ export default function GeneralSettingsScreen() {
     const [preferredLanguage, setPreferredLanguage] = useSettingMutable('preferredLanguage');
     const [commandPaletteEnabled, setCommandPaletteEnabled] = useSettingMutable('commandPaletteEnabled');
     const [sessionCompletionNotifications, setSessionCompletionNotifications] = useSettingMutable('sessionCompletionNotifications');
+    const [completionSoundEnabled, setCompletionSoundEnabled] = useSettingMutable('completionSoundEnabled');
+    const deliveryCopy = getV280CopyA(getCurrentLanguage()).delivery;
     const [webPermission, setWebPermission] = React.useState<WebNotificationPermission>(() => getWebNotificationPermission());
     const [testFeedback, setTestFeedback] = React.useState<string | null>(null);
 
@@ -123,6 +127,22 @@ export default function GeneralSettingsScreen() {
                             <Switch
                                 value={sessionCompletionNotifications}
                                 onValueChange={handleToggleSessionNotifications}
+                            />
+                        }
+                        showChevron={false}
+                        showDivider
+                    />
+                    <Item
+                        title={deliveryCopy.soundTitle}
+                        subtitle={deliveryCopy.soundDescription}
+                        icon={<SettingsRowIcon name="musical-notes-outline" />}
+                        rightElement={
+                            <Switch
+                                value={completionSoundEnabled}
+                                onValueChange={(next) => {
+                                    setCompletionSoundEnabled(next);
+                                    if (next) playCompletionChime();
+                                }}
                             />
                         }
                         showChevron={false}

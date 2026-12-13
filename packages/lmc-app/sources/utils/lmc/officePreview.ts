@@ -153,6 +153,7 @@ type XmlToken =
     | { type: 'text'; text: string };
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const MAX_TAG_ATTR_CHARS = 64 * 1024;
 
 export function decodeXmlEntities(text: string): string {
     return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (match, body: string) => {
@@ -160,8 +161,41 @@ export function decodeXmlEntities(text: string): string {
             const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
             return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
         }
-        return ENTITIES[body] ?? match;
+        return Object.hasOwn(ENTITIES, body) ? ENTITIES[body] : match;
     });
+}
+
+/** Strictly linear O(N) attribute scanner bounded to 64 KiB per tag (immune to ReDoS). */
+function parseXmlAttributes(source: string): Record<string, string> {
+    const attrs: Record<string, string> = {};
+    const len = Math.min(source.length, MAX_TAG_ATTR_CHARS);
+    let i = 0;
+    while (i < len) {
+        while (i < len && source.charCodeAt(i) <= 32) i += 1;
+        if (i >= len) break;
+        const nameStart = i;
+        while (i < len && source.charCodeAt(i) > 32 && source[i] !== '=' && source[i] !== '/') i += 1;
+        const name = source.slice(nameStart, i);
+        while (i < len && source.charCodeAt(i) <= 32) i += 1;
+        if (!name || i >= len || source[i] !== '=') {
+            if (i === nameStart) i += 1;
+            continue;
+        }
+        i += 1;
+        while (i < len && source.charCodeAt(i) <= 32) i += 1;
+        if (i >= len) break;
+        const quote = source[i];
+        if (quote !== '"' && quote !== "'") {
+            while (i < len && source.charCodeAt(i) > 32) i += 1;
+            continue;
+        }
+        const valStart = i + 1;
+        const valEnd = source.indexOf(quote, valStart);
+        if (valEnd < 0 || valEnd >= len) break;
+        attrs[name] = decodeXmlEntities(source.slice(valStart, valEnd));
+        i = valEnd + 1;
+    }
+    return attrs;
 }
 
 function* tokenize(xml: string): Generator<XmlToken> {
@@ -197,12 +231,7 @@ function* tokenize(xml: string): Generator<XmlToken> {
         const inner = selfClosing ? body.slice(0, -1) : body;
         const nameMatch = /^[^\s/>]+/.exec(inner);
         if (!nameMatch) continue;
-        const attrs: Record<string, string> = {};
-        const attrPattern = /([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
-        let match: RegExpExecArray | null;
-        while ((match = attrPattern.exec(inner.slice(nameMatch[0].length)))) {
-            attrs[match[1]] = decodeXmlEntities(match[3] ?? match[4] ?? '');
-        }
+        const attrs = parseXmlAttributes(inner.slice(nameMatch[0].length));
         yield { type: 'open', name: nameMatch[0], attrs, selfClosing };
     }
 }

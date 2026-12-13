@@ -26,7 +26,6 @@ import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollaps
 import { Typography } from '@/constants/Typography';
 import { useSetting } from '@/sync/storage';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
-import { playCompletionChime } from '@/utils/lmc/completionChime';
 import { TurnDeliveryCard, summarizeTurnDelivery } from '@/components/lmc/TurnDeliveryCard';
 
 interface ToolGroupViewProps {
@@ -157,7 +156,6 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
             : statuses.includes('stopped') ? 'stopped' : 'completed';
     const errors = tools.filter(m => m.tool.state === 'error').length;
     const concise = useSetting('workspaceViewMode') === 'concise';
-    const completionSound = useSetting('completionSoundEnabled');
     const viewCopy = getV280CopyA(getCurrentLanguage()).viewMode;
     const timelineLabel = concise && isCompleted && !expanded && status === 'completed'
         ? viewCopy.conciseSummary(tools.length)
@@ -171,13 +169,6 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
         [isCompleted, group.messages],
     );
     const handleOpenDeliveredFile = React.useCallback((path: string) => { openSessionFile(path, sessionId); }, [sessionId]);
-    // Chime only on a live running -> completed transition, never for history loaded already complete.
-    const wasRunning = React.useRef(!isCompleted);
-    React.useEffect(() => {
-        if (!isCompleted) { wasRunning.current = true; return; }
-        if (wasRunning.current && completionSound && tools.length >= 2) playCompletionChime();
-        wasRunning.current = false;
-    }, [isCompleted, completionSound, tools.length]);
 
     return (
         <View style={styles.outerContainer}>
