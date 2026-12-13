@@ -5,8 +5,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { t } from '@/text';
-import { useSession } from '@/sync/storage';
+import { getCurrentLanguage, t } from '@/text';
+import { useSession, useSessionGitStatusFiles } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
@@ -23,7 +23,21 @@ import { SANDBOX_FLAGS, parseSandboxEvent, wrapForSandbox } from '@/components/m
 import { downloadStandaloneHtml } from '@/utils/lmc/artifactExport';
 import { closeSplitView, openSessionInSplitView } from '@/utils/lmc/splitPane';
 import { submitInteractiveAction } from '@/sync/workspaceFeatures';
-import type { PinnedArtifact } from './workspaceBusStore';
+import {
+    resolveStageTab,
+    STAGE_TAB_FALLBACK_ORDER,
+    useWorkspaceBus,
+    type PinnedArtifact,
+    type StageTabKey,
+} from './workspaceBusStore';
+import { HubWorkersStageTab } from './HubWorkersStageTab';
+import { FileViewPanel } from '@/components/FileViewPanel';
+import { AllFilesDiffView } from '@/components/AllFilesDiffView';
+import { useSessionReaderState } from '@/components/codeReader/fileReaderStore';
+import { openQuickOpenFileDialog } from '@/components/codeReader/QuickOpenFileDialog';
+import { useGitStatusFiles } from '@/hooks/useGitStatusFiles';
+import { fileName as nameFromPath } from '@/utils/lmc/fileKinds';
+import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { SessionViewLoaded } from '@/-session/SessionView';
 
 const styles = StyleSheet.create((theme) => ({
@@ -33,6 +47,7 @@ const styles = StyleSheet.create((theme) => ({
         borderLeftWidth: 1,
         borderLeftColor: theme.colors.divider,
         backgroundColor: theme.colors.surface,
+        overflow: 'hidden',
     },
     header: {
         flexDirection: 'row',
@@ -57,11 +72,83 @@ const styles = StyleSheet.create((theme) => ({
     tab: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        paddingHorizontal: 10,
-        paddingVertical: 4,
+        flexShrink: 0,
         borderRadius: 999,
         borderWidth: 1,
+    },
+    tabPress: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingLeft: 10,
+        paddingRight: 4,
+        paddingVertical: 4,
+    },
+    tabClose: {
+        width: 22,
+        height: 22,
+        marginRight: 2,
+        borderRadius: 11,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    launcher: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+        gap: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 5,
+        borderRadius: 999,
+    },
+    toolRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.divider,
+    },
+    fileSwitcher: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.divider,
+    },
+    fileChip: {
+        maxWidth: 180,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 8,
+    },
+    fileChipText: {
+        fontSize: 12,
+        ...Typography.mono(),
+    },
+    emptyBody: {
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 24,
+        gap: 8,
+    },
+    emptyTitle: {
+        fontSize: 14,
+        color: theme.colors.text,
+        ...Typography.default('semiBold'),
+    },
+    emptyText: {
+        fontSize: 12.5,
+        lineHeight: 18,
+        textAlign: 'center',
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
     tabText: {
         fontSize: 12,
@@ -133,6 +220,111 @@ const styles = StyleSheet.create((theme) => ({
     },
 }));
 
+const MAX_SWITCHER_FILES = 24;
+
+/** File reader with a compact switcher over the files this session has in play. */
+function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: string | null }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const copy = getV280CopyB(getCurrentLanguage()).stage;
+    useGitStatusFiles(sessionId);
+    const gitStatus = useSessionGitStatusFiles(sessionId);
+    const reader = useSessionReaderState(sessionId);
+    const [controls, setControls] = React.useState<React.ReactNode>(null);
+    const [jump, setJump] = React.useState<{ path: string; line: number; seq: number } | null>(null);
+    const [opened, setOpened] = React.useState<string[]>([]);
+
+    const paths = React.useMemo(() => {
+        const changed = [...(gitStatus?.unstagedFiles ?? []), ...(gitStatus?.stagedFiles ?? [])]
+            .filter((file) => file.status !== 'deleted')
+            .map((file) => file.fullPath);
+        // Selecting a chip must not reorder the row, so the current file is only added when it is new.
+        const all = [...new Set([...reader.tabs, ...changed, ...opened, ...(filePath ? [filePath] : [])])];
+        const shown = all.slice(0, MAX_SWITCHER_FILES);
+        if (filePath && !shown.includes(filePath)) shown[shown.length - 1] = filePath;
+        return shown;
+    }, [filePath, gitStatus, reader.tabs, opened]);
+
+    const open = React.useCallback((path: string, line?: number | null) => {
+        setJump((previous) => (line ? { path, line, seq: (previous?.seq ?? 0) + 1 } : null));
+        setOpened((previous) => (previous.includes(path) ? previous : [...previous, path]));
+        useWorkspaceBus.getState().openFilesStage(sessionId, path);
+    }, [sessionId]);
+
+    const target = jump && jump.path === filePath ? jump : null;
+
+    return (
+        <View style={styles.body}>
+            <View style={styles.fileSwitcher}>
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    accessibilityLabel={copy.sessionFiles}
+                    style={{ flex: 1, minWidth: 0 }}
+                    contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                >
+                    {paths.map((path) => (
+                        <Pressable
+                            key={path}
+                            testID={`stage-file-${path}`}
+                            accessibilityRole="tab"
+                            accessibilityLabel={path}
+                            accessibilityState={{ selected: path === filePath }}
+                            onPress={() => open(path)}
+                            style={[styles.fileChip, path === filePath && { backgroundColor: theme.colors.surfaceHigh }]}
+                        >
+                            <Text numberOfLines={1} style={[styles.fileChipText, { color: path === filePath ? colors.brandInk : theme.colors.textSecondary }]}>
+                                {nameFromPath(path.replace(/\\/g, '/'))}
+                            </Text>
+                        </Pressable>
+                    ))}
+                </ScrollView>
+                <Pressable
+                    testID="stage-files-quick-open"
+                    accessibilityRole="button"
+                    accessibilityLabel={copy.quickOpen}
+                    onPress={() => openQuickOpenFileDialog(sessionId, open)}
+                    style={styles.iconBtn}
+                >
+                    <Ionicons name="search-outline" size={16} color={theme.colors.textSecondary} />
+                </Pressable>
+            </View>
+            {filePath ? (
+                <>
+                    {controls ? <View style={styles.toolRow}>{controls}</View> : null}
+                    <FileViewPanel
+                        key={`${sessionId}:${filePath}`}
+                        draftKey={`${sessionId}:${filePath}`}
+                        sessionId={sessionId}
+                        filePath={filePath}
+                        targetLine={target?.line ?? null}
+                        targetLineSeq={target?.seq}
+                        onHeaderRightSlotChange={setControls}
+                        onOpenFile={open}
+                    />
+                </>
+            ) : (
+                <View style={styles.emptyBody} testID="stage-files-empty">
+                    <Ionicons name="document-outline" size={28} color={colors.tertiary} />
+                    <Text style={styles.emptyTitle}>{copy.noFileTitle}</Text>
+                    <Text style={styles.emptyText}>{copy.noFileBody}</Text>
+                </View>
+            )}
+        </View>
+    );
+}
+
+function StageDiffTab({ sessionId }: { sessionId: string }) {
+    useGitStatusFiles(sessionId);
+    const [controls, setControls] = React.useState<React.ReactNode>(null);
+    return (
+        <View style={styles.body}>
+            {controls ? <View style={styles.toolRow}>{controls}</View> : null}
+            <AllFilesDiffView sessionId={sessionId} onHeaderRightSlotChange={setControls} />
+        </View>
+    );
+}
+
 export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
     primarySessionId: string;
     splitSessionId: string | null;
@@ -146,6 +338,16 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
     onCloseTerminalPane?: () => void;
     showBrowserPane?: boolean;
     onCloseBrowserPane?: () => void;
+    showFilesPane?: boolean;
+    filesPath?: string | null;
+    onCloseFilesPane?: () => void;
+    showDiffPane?: boolean;
+    onCloseDiffPane?: () => void;
+    showWorkersPane?: boolean;
+    onCloseWorkersPane?: () => void;
+    /** Offers launchers for tabs that are not open yet. */
+    canOpenRepoTabs?: boolean;
+    canOpenWorkersTab?: boolean;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -158,33 +360,32 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
     const hasPreview = Boolean(props.showPreviewPane);
     const hasTerminal = Boolean(props.showTerminalPane);
     const hasBrowser = Boolean(props.showBrowserPane);
-    const [activeMode, setActiveMode] = React.useState<'session' | 'artifact' | 'plan' | 'preview' | 'terminal' | 'browser'>(
-        hasBrowser ? 'browser'
-            : hasTerminal ? 'terminal'
-                : hasPreview ? 'preview'
-                    : hasPlan ? 'plan'
-                        : hasArtifact && !hasSplitSession ? 'artifact' : 'session',
-    );
+    const hasFiles = Boolean(props.showFilesPane);
+    const hasDiff = Boolean(props.showDiffPane);
+    const hasWorkers = Boolean(props.showWorkersPane);
+    const available: Record<StageTabKey, boolean> = {
+        session: hasSplitSession,
+        artifact: hasArtifact,
+        plan: hasPlan,
+        preview: hasPreview,
+        terminal: hasTerminal,
+        browser: hasBrowser,
+        files: hasFiles,
+        diff: hasDiff,
+        workers: hasWorkers,
+    };
+    const [activeMode, setActiveMode] = React.useState<StageTabKey>(() => (
+        // A side session outranks a pinned artifact when the pane first opens.
+        STAGE_TAB_FALLBACK_ORDER.find((tab) => available[tab] && !(tab === 'artifact' && hasSplitSession)) ?? 'session'
+    ));
+    const showing = resolveStageTab(activeMode, available);
     const frameRef = React.useRef<any>(null);
     const [pendingAction, setPendingAction] = React.useState<{ action: string; label?: string; payload: unknown } | null>(null);
     const [sendingAction, setSendingAction] = React.useState(false);
 
     React.useEffect(() => {
-        const pickFallback = (): 'session' | 'artifact' | 'plan' | 'preview' | 'terminal' | 'browser' => {
-            if (hasBrowser) return 'browser';
-            if (hasTerminal) return 'terminal';
-            if (hasPreview) return 'preview';
-            if (hasPlan) return 'plan';
-            if (hasArtifact) return 'artifact';
-            return 'session';
-        };
-        if (activeMode === 'browser' && !hasBrowser) setActiveMode(pickFallback());
-        else if (activeMode === 'terminal' && !hasTerminal) setActiveMode(pickFallback());
-        else if (activeMode === 'preview' && !hasPreview) setActiveMode(pickFallback());
-        else if (activeMode === 'plan' && !hasPlan) setActiveMode(pickFallback());
-        else if (activeMode === 'artifact' && !hasArtifact) setActiveMode(pickFallback());
-        else if (activeMode === 'session' && !hasSplitSession) setActiveMode(pickFallback());
-    }, [activeMode, hasArtifact, hasBrowser, hasPlan, hasPreview, hasSplitSession, hasTerminal]);
+        if (showing && showing !== activeMode) setActiveMode(showing);
+    }, [activeMode, showing]);
 
     React.useEffect(() => {
         if (props.pinnedArtifact) setActiveMode('artifact');
@@ -206,6 +407,15 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
     React.useEffect(() => {
         if (hasBrowser) setActiveMode('browser');
     }, [hasBrowser, primarySession?.metadata?.activeBrowserHandoff?.id, primarySession?.metadata?.activeBrowserHandoff?.status]);
+
+    // Declared after the auto-activation effects so an explicit request wins on mount.
+    const pendingFocus = useWorkspaceBus((state) => state.pendingStageFocus);
+    const focusAvailable = pendingFocus ? available[pendingFocus.tab] : false;
+    React.useEffect(() => {
+        if (!pendingFocus || !focusAvailable) return;
+        setActiveMode(pendingFocus.tab);
+        useWorkspaceBus.getState().consumeStageFocus(pendingFocus.seq);
+    }, [pendingFocus, focusAvailable]);
 
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
@@ -231,14 +441,13 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
         [props.pinnedArtifact],
     );
 
-    if (!hasSplitSession && !hasArtifact && !hasPlan && !hasPreview && !hasTerminal && !hasBrowser) return null;
+    if (!showing) return null;
 
-    const showingBrowser = hasBrowser && (activeMode === 'browser' || (!hasTerminal && !hasPreview && !hasPlan && !hasArtifact && !hasSplitSession));
-    const showingTerminal = !showingBrowser && hasTerminal && (activeMode === 'terminal' || (!hasPreview && !hasPlan && !hasArtifact && !hasSplitSession));
-    const showingPreview = !showingBrowser && !showingTerminal && hasPreview && (activeMode === 'preview' || (!hasPlan && !hasArtifact && !hasSplitSession));
-    const showingPlan = !showingBrowser && !showingTerminal && !showingPreview && hasPlan && (activeMode === 'plan' || (!hasArtifact && !hasSplitSession));
-    const showingArtifact = !showingBrowser && !showingTerminal && !showingPreview && !showingPlan && hasArtifact && (activeMode === 'artifact' || !hasSplitSession);
-    const tabCount = [hasSplitSession, hasArtifact, hasPlan, hasPreview, hasTerminal, hasBrowser].filter(Boolean).length;
+    const showingBrowser = showing === 'browser';
+    const showingTerminal = showing === 'terminal';
+    const showingPreview = showing === 'preview';
+    const showingPlan = showing === 'plan';
+    const showingArtifact = showing === 'artifact';
     const artifactSessionId = props.pinnedArtifact?.sessionId || props.primarySessionId;
 
     const handleConfirmAction = async () => {
@@ -277,9 +486,36 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
         navigateToSession(target);
     };
 
+    const copy = getV280CopyB(getCurrentLanguage()).stage;
+    const tabs: Array<{
+        key: StageTabKey;
+        icon: React.ComponentProps<typeof Ionicons>['name'];
+        label: string;
+        onClose?: () => void;
+    }> = [
+        { key: 'session', icon: 'chatbubbles-outline', label: splitSession ? getSessionName(splitSession) : '', onClose: closeSplitView },
+        { key: 'artifact', icon: 'browsers-outline', label: props.pinnedArtifact?.title || t('lmc.workspace.artifactPinnedTitle'), onClose: props.onUnpinArtifact },
+        { key: 'plan', icon: 'document-text-outline', label: t('lmc.workspace.planPaneTitle'), onClose: props.onClosePlanPane },
+        { key: 'preview', icon: 'globe-outline', label: t('lmc.workspace.previewPaneTitle'), onClose: props.onClosePreviewPane },
+        { key: 'terminal', icon: 'terminal-outline', label: t('lmc.workspace.terminalPaneTitle'), onClose: props.onCloseTerminalPane },
+        { key: 'browser', icon: 'browsers-outline', label: t('lmc.workspace.browserPaneTitle'), onClose: props.onCloseBrowserPane },
+        { key: 'files', icon: 'folder-outline', label: copy.tabFiles, onClose: props.onCloseFilesPane },
+        { key: 'diff', icon: 'git-compare-outline', label: copy.tabDiff, onClose: props.onCloseDiffPane },
+        { key: 'workers', icon: 'git-network-outline', label: copy.tabWorkers, onClose: props.onCloseWorkersPane },
+    ];
+    const openTabs = tabs.filter((tab) => available[tab.key]);
+    const bus = useWorkspaceBus.getState();
+    const launchers = [
+        { key: 'files' as const, label: copy.tabFiles, offered: props.canOpenRepoTabs && !hasFiles, open: bus.openFilesStage },
+        { key: 'diff' as const, label: copy.tabDiff, offered: props.canOpenRepoTabs && !hasDiff, open: bus.openDiffStage },
+        { key: 'workers' as const, label: copy.tabWorkers, offered: props.canOpenWorkersTab && !hasWorkers, open: bus.openWorkersStage },
+    ].filter((launcher) => launcher.offered);
+    // The stage tabs have no header of their own, so the row also shows when one stands alone.
+    const showTabRow = openTabs.length > 1 || hasFiles || hasDiff || hasWorkers;
+
     return (
         <View style={styles.pane} testID="desktop-split-pane">
-            {tabCount > 1 && (
+            {showTabRow && (
                 <View style={styles.tabsRow}>
                     <ScrollView
                         horizontal
@@ -287,103 +523,71 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
                         style={{ flex: 1, minWidth: 0 }}
                         contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
                     >
-                    {hasSplitSession && (
-                        <Pressable
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: !showingArtifact && !showingPlan && !showingPreview && !showingTerminal && !showingBrowser }}
-                            onPress={() => setActiveMode('session')}
-                            style={[styles.tab, {
-                                borderColor: !showingArtifact && !showingPlan && !showingPreview && !showingTerminal && !showingBrowser ? colors.brandInk : colors.border,
-                                backgroundColor: !showingArtifact && !showingPlan && !showingPreview && !showingTerminal && !showingBrowser ? theme.colors.surfaceHigh : 'transparent',
-                            }]}
-                        >
-                            <Ionicons name="chatbubbles-outline" size={13} color={!showingArtifact && !showingPlan && !showingPreview && !showingTerminal && !showingBrowser ? colors.brandInk : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.tabText, { color: !showingArtifact && !showingPlan && !showingPreview && !showingTerminal && !showingBrowser ? colors.brandInk : theme.colors.textSecondary, maxWidth: 130 }]}>
-                                {splitSession ? getSessionName(splitSession) : ''}
-                            </Text>
-                        </Pressable>
-                    )}
-                    {hasArtifact && (
-                        <Pressable
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: showingArtifact }}
-                            onPress={() => setActiveMode('artifact')}
-                            style={[styles.tab, {
-                                borderColor: showingArtifact ? colors.brandInk : colors.border,
-                                backgroundColor: showingArtifact ? theme.colors.surfaceHigh : 'transparent',
-                            }]}
-                        >
-                            <Ionicons name="browsers-outline" size={13} color={showingArtifact ? colors.brandInk : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.tabText, { color: showingArtifact ? colors.brandInk : theme.colors.textSecondary, maxWidth: 130 }]}>
-                                {props.pinnedArtifact?.title || t('lmc.workspace.artifactPinnedTitle')}
-                            </Text>
-                        </Pressable>
-                    )}
-                    {hasPlan && (
-                        <Pressable
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: showingPlan }}
-                            onPress={() => setActiveMode('plan')}
-                            style={[styles.tab, {
-                                borderColor: showingPlan ? colors.brandInk : colors.border,
-                                backgroundColor: showingPlan ? theme.colors.surfaceHigh : 'transparent',
-                            }]}
-                        >
-                            <Ionicons name="document-text-outline" size={13} color={showingPlan ? colors.brandInk : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.tabText, { color: showingPlan ? colors.brandInk : theme.colors.textSecondary, maxWidth: 130 }]}>
-                                {t('lmc.workspace.planPaneTitle')}
-                            </Text>
-                        </Pressable>
-                    )}
-                    {hasPreview && (
-                        <Pressable
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: showingPreview }}
-                            onPress={() => setActiveMode('preview')}
-                            style={[styles.tab, {
-                                borderColor: showingPreview ? colors.brandInk : colors.border,
-                                backgroundColor: showingPreview ? theme.colors.surfaceHigh : 'transparent',
-                            }]}
-                        >
-                            <Ionicons name="globe-outline" size={13} color={showingPreview ? colors.brandInk : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.tabText, { color: showingPreview ? colors.brandInk : theme.colors.textSecondary, maxWidth: 120 }]}>
-                                {t('lmc.workspace.previewPaneTitle')}
-                            </Text>
-                        </Pressable>
-                    )}
-                    {hasTerminal && (
-                        <Pressable
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: showingTerminal }}
-                            onPress={() => setActiveMode('terminal')}
-                            style={[styles.tab, {
-                                borderColor: showingTerminal ? colors.brandInk : colors.border,
-                                backgroundColor: showingTerminal ? theme.colors.surfaceHigh : 'transparent',
-                            }]}
-                        >
-                            <Ionicons name="terminal-outline" size={13} color={showingTerminal ? colors.brandInk : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.tabText, { color: showingTerminal ? colors.brandInk : theme.colors.textSecondary, maxWidth: 120 }]}>
-                                {t('lmc.workspace.terminalPaneTitle')}
-                            </Text>
-                        </Pressable>
-                    )}
-                    {hasBrowser && (
-                        <Pressable
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: showingBrowser }}
-                            onPress={() => setActiveMode('browser')}
-                            style={[styles.tab, {
-                                borderColor: showingBrowser ? colors.brandInk : colors.border,
-                                backgroundColor: showingBrowser ? theme.colors.surfaceHigh : 'transparent',
-                            }]}
-                        >
-                            <Ionicons name="browsers-outline" size={13} color={showingBrowser ? colors.brandInk : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.tabText, { color: showingBrowser ? colors.brandInk : theme.colors.textSecondary, maxWidth: 120 }]}>
-                                {t('lmc.workspace.browserPaneTitle')}
-                            </Text>
-                        </Pressable>
-                    )}
+                        {openTabs.map((tab) => {
+                            const active = showing === tab.key;
+                            const tint = active ? colors.brandInk : theme.colors.textSecondary;
+                            return (
+                                <View
+                                    key={tab.key}
+                                    style={[styles.tab, {
+                                        borderColor: active ? colors.brandInk : colors.border,
+                                        backgroundColor: active ? theme.colors.surfaceHigh : 'transparent',
+                                    }]}
+                                >
+                                    <Pressable
+                                        testID={`stage-tab-${tab.key}`}
+                                        accessibilityRole="tab"
+                                        accessibilityState={{ selected: active }}
+                                        onPress={() => setActiveMode(tab.key)}
+                                        style={styles.tabPress}
+                                    >
+                                        <Ionicons name={tab.icon} size={13} color={tint} />
+                                        <Text numberOfLines={1} style={[styles.tabText, { color: tint, maxWidth: 130 }]}>{tab.label}</Text>
+                                    </Pressable>
+                                    <Pressable
+                                        testID={`stage-tab-close-${tab.key}`}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={copy.closeTab(tab.label)}
+                                        onPress={tab.onClose}
+                                        hitSlop={4}
+                                        style={styles.tabClose}
+                                    >
+                                        <Ionicons name="close" size={12} color={theme.colors.textSecondary} />
+                                    </Pressable>
+                                </View>
+                            );
+                        })}
+                        {launchers.map((launcher) => (
+                            <Pressable
+                                key={launcher.key}
+                                testID={`stage-open-${launcher.key}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={copy.openTab(launcher.label)}
+                                onPress={() => launcher.open(props.primarySessionId)}
+                                style={styles.launcher}
+                            >
+                                <Ionicons name="add" size={13} color={colors.tertiary} />
+                                <Text numberOfLines={1} style={[styles.tabText, { color: colors.tertiary }]}>{launcher.label}</Text>
+                            </Pressable>
+                        ))}
                     </ScrollView>
+                </View>
+            )}
+
+            {/* Files and diff stay mounted while their tab is open, so edits, scroll and comments survive switching. */}
+            {hasFiles && (
+                <View style={[styles.body, showing !== 'files' && { display: 'none' }]}>
+                    <StageFilesTab key={props.primarySessionId} sessionId={props.primarySessionId} filePath={props.filesPath ?? null} />
+                </View>
+            )}
+            {hasDiff && (
+                <View style={[styles.body, showing !== 'diff' && { display: 'none' }]}>
+                    <StageDiffTab key={props.primarySessionId} sessionId={props.primarySessionId} />
+                </View>
+            )}
+            {showing === 'workers' && (
+                <View style={styles.body}>
+                    <HubWorkersStageTab primarySessionId={props.primarySessionId} />
                 </View>
             )}
 
@@ -481,12 +685,12 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
                                 style={[styles.actionBtn, { borderColor: colors.brand, backgroundColor: colors.brand }]}
                                 testID="pinned-artifact-action-send"
                             >
-                                <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>{t('lmc.workspace.interactiveActionSend')}</Text>
+                                <Text style={[styles.actionBtnText, { color: colors.onBrand }]}>{t('lmc.workspace.interactiveActionSend')}</Text>
                             </Pressable>
                         </View>
                     )}
                 </>
-            ) : splitSession ? (
+            ) : showing === 'session' && splitSession ? (
                 <>
                     <View style={styles.header}>
                         {showSplitRing
