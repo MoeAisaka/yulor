@@ -27,7 +27,7 @@ function makeValidKeys() {
     };
 }
 
-export function createInMemoryWebPushRepo(): WebPushSubscriptionRepo & { rows: Map<string, WebPushSubscriptionRow> } {
+function createInMemoryWebPushRepo(): WebPushSubscriptionRepo & { rows: Map<string, WebPushSubscriptionRow> } {
     const rows = new Map<string, WebPushSubscriptionRow>();
     let seq = 1;
 

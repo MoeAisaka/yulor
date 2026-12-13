@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Fastify } from '../types';
 import { prismaWebPushRepo } from '@/app/push/webPushRepo';
+import { sendWebPush } from '@/app/push/webPushSend';
 import {
     WebPushServiceError,
     deleteWebPushSubscription,
@@ -31,7 +32,7 @@ const TestBodySchema = z.object({
     body: z.string().max(200).optional(),
 }).strict();
 
-const defaultSender: WebPushSender = async () => 'failed';
+const defaultSender: WebPushSender = (row, message, keys) => sendWebPush(row, message, { keys });
 
 export interface WebPushRoutesDeps {
     repo?: WebPushSubscriptionRepo;

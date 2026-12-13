@@ -24,7 +24,10 @@
 
 import { db } from "@/storage/db";
 import { isUserActive } from "@/app/push/focusTracker";
-import { sendPushNotifications } from "@/app/push/pushSend";
+import { sendPushNotifications, type PushMessage, type PushTicket } from "@/app/push/pushSend";
+import { prismaWebPushRepo } from "@/app/push/webPushRepo";
+import { buildSessionWebPushMessage, deliverWebPush, type WebPushDeliverDeps } from "@/app/push/webPushSend";
+import type { WebPushSubscriptionRepo } from "@/app/push/webPushService";
 import { log } from "@/utils/log";
 
 /** What actually happened to a session-event push. */
@@ -35,6 +38,15 @@ export type PushOutcome =
     | { result: 'no_tokens' }
     | { result: 'failed'; reason: string };
 
+export interface PushDispatchDeps {
+    isActive?: (userId: string) => Promise<boolean>;
+    findExpoTokens?: (accountId: string) => Promise<Array<{ id: string; token: string }>>;
+    deleteExpoToken?: (id: string) => Promise<void>;
+    sendExpo?: (messages: PushMessage[]) => Promise<PushTicket[]>;
+    webPushRepo?: WebPushSubscriptionRepo;
+    webPushDeps?: WebPushDeliverDeps;
+}
+
 async function fetchTokensAndSend(params: {
     userId: string;
     sessionId: string;
@@ -42,57 +54,87 @@ async function fetchTokensAndSend(params: {
     body: string;
     data: Record<string, unknown>;
     channelId: string;
-}): Promise<PushOutcome> {
-    // All push tokens are mobile — web/CLI never register Expo tokens.
-    const tokens = await db.accountPushToken.findMany({
-        where: { accountId: params.userId }
+}, deps: PushDispatchDeps = {}): Promise<PushOutcome> {
+    const findExpoTokens = deps.findExpoTokens ?? (async (accountId: string) => db.accountPushToken.findMany({
+        where: { accountId },
+        select: { id: true, token: true },
+    }));
+    const deleteExpoToken = deps.deleteExpoToken ?? (async (id: string) => {
+        await db.accountPushToken.deleteMany({ where: { id } });
+    });
+    const sendExpo = deps.sendExpo ?? sendPushNotifications;
+    const webPushRepo = deps.webPushRepo ?? prismaWebPushRepo;
+
+    const kind = typeof params.data.kind === 'string' && params.data.kind.length > 0 ? params.data.kind : 'done';
+    const webMessage = buildSessionWebPushMessage({
+        title: params.title,
+        body: params.body,
+        kind,
+        sessionId: params.sessionId,
     });
 
-    if (tokens.length === 0) {
-        log({ module: 'push' }, `No push tokens for user ${params.userId} session ${params.sessionId} — skipped`);
+    const [tokens, webSummary] = await Promise.all([
+        findExpoTokens(params.userId),
+        deliverWebPush(webPushRepo, params.userId, webMessage, deps.webPushDeps),
+    ]);
+
+    let expoOk = 0;
+    const errors: string[] = [];
+
+    if (tokens.length > 0) {
+        const tickets = await sendExpo(
+            tokens.map(t => ({
+                to: t.token,
+                title: params.title,
+                body: params.body,
+                data: params.data,
+                sound: 'default' as const,
+                channelId: params.channelId,
+            })),
+        );
+
+        for (let i = 0; i < tickets.length; i++) {
+            const ticket = tickets[i];
+            if (ticket.status === 'ok') {
+                expoOk++;
+                continue;
+            }
+            errors.push(ticket.details?.error || ticket.message || 'unknown');
+            if (ticket.details?.error === 'DeviceNotRegistered') {
+                void deleteExpoToken(tokens[i].id);
+            }
+        }
+    }
+
+    if (webSummary.unavailable) {
+        errors.push('web_push_unavailable');
+    } else {
+        if (webSummary.gone > 0) errors.push('web_push_gone');
+        if (webSummary.failed > 0) errors.push('web_push_failed');
+    }
+
+    const totalTargets = tokens.length + webSummary.attempted;
+    const delivered = expoOk + webSummary.delivered;
+
+    if (totalTargets === 0) {
+        log({ module: 'push' }, `No push tokens or web subscriptions for user ${params.userId} session ${params.sessionId} — skipped`);
         return { result: 'no_tokens' };
     }
 
-    const tickets = await sendPushNotifications(
-        tokens.map(t => ({
-            to: t.token,
-            title: params.title,
-            body: params.body,
-            data: params.data,
-            sound: 'default' as const,
-            channelId: params.channelId
-        }))
-    );
-
-    let okCount = 0;
-    const errors: string[] = [];
-    for (let i = 0; i < tickets.length; i++) {
-        const ticket = tickets[i];
-        if (ticket.status === 'ok') {
-            okCount++;
-            continue;
-        }
-        errors.push(ticket.details?.error || ticket.message || 'unknown');
-        if (ticket.details?.error === 'DeviceNotRegistered') {
-            void db.accountPushToken.deleteMany({
-                where: { id: tokens[i].id }
-            });
-        }
+    if (delivered === totalTargets) {
+        log({ module: 'push' }, `Push sent for user ${params.userId} session ${params.sessionId}: ${delivered} target(s)`);
+        return { result: 'sent', tokens: delivered };
     }
 
-    if (errors.length === 0) {
-        log({ module: 'push' }, `Push sent for user ${params.userId} session ${params.sessionId}: ${okCount} token(s)`);
-        return { result: 'sent', tokens: okCount };
-    }
+    const reason = errors.join(', ') || 'delivery_failed';
 
-    // Nothing got through — an Expo outage or timeout, not a per-device problem.
-    if (okCount === 0) {
+    if (delivered === 0) {
         log({ module: 'push', level: 'error' }, `Push failed for user ${params.userId} session ${params.sessionId}: errors=${JSON.stringify(errors)}`);
-        return { result: 'failed', reason: errors.join(', ') };
+        return { result: 'failed', reason };
     }
 
-    log({ module: 'push', level: 'warn' }, `Push partial for user ${params.userId} session ${params.sessionId}: ok=${okCount} errors=${JSON.stringify(errors)}`);
-    return { result: 'partial', tokens: tokens.length, delivered: okCount, reason: errors.join(', ') };
+    log({ module: 'push', level: 'warn' }, `Push partial for user ${params.userId} session ${params.sessionId}: ok=${delivered}/${totalTargets} errors=${JSON.stringify(errors)}`);
+    return { result: 'partial', tokens: totalTargets, delivered, reason };
 }
 
 export async function dispatchSessionEventPush(params: {
@@ -101,12 +143,13 @@ export async function dispatchSessionEventPush(params: {
     title: string;
     body: string;
     data?: Record<string, unknown>;
-}): Promise<PushOutcome> {
+}, deps: PushDispatchDeps = {}): Promise<PushOutcome> {
     const { userId, sessionId, title, body, data } = params;
+    const checkActive = deps.isActive ?? isUserActive;
 
     try {
         try {
-            if (await isUserActive(userId)) {
+            if (await checkActive(userId)) {
                 log({ module: 'push' }, `Suppressed session-event push for user ${userId} session ${sessionId}: user active`);
                 return { result: 'suppressed', reason: 'active-ui-client' };
             }
@@ -122,7 +165,7 @@ export async function dispatchSessionEventPush(params: {
             body,
             data: { sessionId, ...(data ?? {}) },
             channelId: 'messages'
-        });
+        }, deps);
     } catch (error) {
         log({ module: 'push', level: 'error' }, `Session-event push dispatch failed: ${error}`);
         return { result: 'failed', reason: error instanceof Error ? error.message : String(error) };
