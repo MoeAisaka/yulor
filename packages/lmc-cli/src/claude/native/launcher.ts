@@ -1,5 +1,5 @@
 import { nativeRefresh, type BackgroundWorkChoice } from './refresh';
-import { nativePermissionHook, nativePreToolUseAttention } from './permissions';
+import { nativeAccessPromptVisible, nativePermissionHook, nativePreToolUseAttention } from './permissions';
 import { PermissionHandler } from '../utils/permissionHandler';
 import { createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
@@ -531,14 +531,18 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             onOutput: () => progress.progress(),
             onHook: async (hook, signal) => {
                 progress.progress();
+                // A later hook says nothing about an earlier tool: the same call's PermissionRequest and
+                // parallel calls follow within milliseconds. A desktop prompt is judged by the screen
+                // when its delay is over; turn boundaries below clear whatever is left.
                 if (hook.event === 'PostToolUse') settleHookAttention(hook.toolUseId || hook.toolName);
-                else settleHookAttention();
                 if (hook.event === 'PreToolUse') {
                     if (mapToClaudeMode(session.getNativeMode().permissionMode) !== permission) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Permission settings changed. End this turn so LMC can apply the current settings safely.' } };
                     const hookAttention = nativePreToolUseAttention(session, hook);
                     if (hookAttention) {
                         pendingHookAttention.add(hookAttention.key);
-                        attention.pending(hookAttention.key, { kind: hookAttention.kind, what: hookAttention.what });
+                        attention.pending(hookAttention.key, { kind: hookAttention.kind, what: hookAttention.what,
+                            coalesce: hookAttention.what === 'owner_question' ? 'question' : undefined,
+                            confirm: hookAttention.what === 'desktop_approval' ? () => !!process && nativeAccessPromptVisible(process.relay.snapshot().lines) : undefined });
                     }
                 }
                 if (hook.event === 'PreToolUse' || hook.event === 'PermissionRequest') return nativePermissionHook(session, permissions, hook, signal);

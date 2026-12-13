@@ -5,6 +5,13 @@ import type { AttentionKind, AttentionWhat } from '@/modules/attention/attention
 
 export const DESKTOP_APPROVAL_TOOL_PATTERN = /^mcp__.*computer-use.*__(request_access|request_full_control)$/;
 
+/** Claude's own access prompt is on screen: its Allow line is listed and its footer is the last line. */
+export function nativeAccessPromptVisible(lines: readonly string[]): boolean {
+    const shown = lines.map(line => line.trim()).filter(Boolean);
+    return /^enter to confirm · esc to cancel$/i.test(shown.at(-1) ?? '')
+        && shown.slice(-12).some(line => /^[1-9]\. Allow for this session \(\d+ apps?\)$/.test(line));
+}
+
 export function nativePreToolUseAttention(
     session: Session,
     hook: NativeHook,

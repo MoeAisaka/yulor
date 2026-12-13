@@ -816,31 +816,37 @@ describe('native LMC lifecycle', () => {
         await f.handlers.get('permission')!({ id: 'ask-1', approved: true });
         await pending;
     });
-    it('sends one desktop-control attention event after 5s and none if the next hook arrives first', async () => {
+    it('tells the owner about a desktop-control prompt only while the prompt is really on screen', async () => {
+        const prompt = ['tool: Calling computer-use…', 'Claude wants to use Notes', '> Read one note.', '  ◉ Notes (full access)',
+            'This approval lasts up to 24 hours.', '1. Deny, and tell Claude what to do differently', '2. Allow for this session (1 app)',
+            'Select with numbers [1-2]. Then Enter to submit or Escape to cancel:', 'enter to confirm · esc to cancel'];
         const f = await setup(); f.hook('SessionStart'); f.hook('UserPromptSubmit');
-        await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_access', toolUseId: 'cu-fast', requestId: 'req-cu-1' });
-        await vi.advanceTimersByTimeAsync(2000);
-        await f.hookEvent({ event: 'PreToolUse', toolName: 'Read', toolUseId: 'read-1', requestId: 'req-read-1' });
-        await vi.advanceTimersByTimeAsync(5000);
+
+        // Already granted: the tool returns at once, no prompt is shown, nobody is told.
+        await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_access', toolUseId: 'cu-granted', requestId: 'req-cu-1' });
+        await vi.advanceTimersByTimeAsync(6000);
         expect(postSessionPushEvent).not.toHaveBeenCalled();
 
-        await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_full_control', toolUseId: 'cu-slow', requestId: 'req-cu-2' });
-        await vi.advanceTimersByTimeAsync(4999);
+        // The prompt stays up. A parallel call's hook moments later says nothing about it.
+        f.setLines(prompt);
+        await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_full_control', toolUseId: 'cu-waiting', requestId: 'req-cu-2' });
+        await vi.advanceTimersByTimeAsync(200);
+        await f.hookEvent({ event: 'PreToolUse', toolName: 'Read', toolUseId: 'read-1', requestId: 'req-read-1' });
+        await vi.advanceTimersByTimeAsync(4799);
         expect(postSessionPushEvent).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
         expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
             payload: { kind: 'permission', title: 'Native Session', body: '此会话正在等待桌面控制授权' },
         }));
-        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.advanceTimersByTimeAsync(20_000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
 
-        // Next turn or PostToolUse settles it, and Stop/exit cancels pending desktop prompts before 5s.
-        await f.hookEvent({ event: 'PostToolUse', toolName: 'mcp__computer-use__request_full_control', toolUseId: 'cu-slow' });
+        // The turn ends before the delay: nothing more is sent.
         await f.hookEvent({ event: 'PreToolUse', toolName: 'mcp__computer-use__request_access', toolUseId: 'cu-stop', requestId: 'req-cu-3' });
         await vi.advanceTimersByTimeAsync(2000);
         await f.hook('Stop');
-        await vi.advanceTimersByTimeAsync(5000);
+        await vi.advanceTimersByTimeAsync(6000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
     });
 });

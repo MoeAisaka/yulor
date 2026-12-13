@@ -41,6 +41,9 @@ export interface AttentionNotifierOptions {
   title: () => string | undefined;
   send: (event: AttentionEvent) => Promise<unknown>;
   delayMs?: number;
+  /** Two paths can report the same wait: items that name the same `coalesce` group send one notice within this window. */
+  coalesceMs?: number;
+  now?: () => number;
   language?: 'en' | 'zh';
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -54,6 +57,7 @@ const labels = {
 export class AttentionNotifier {
   private readonly pendingItems = new Map<string, ReturnType<typeof setTimeout>>();
   private stopped = false;
+  private readonly lastSent = new Map<string, number>();
   private readonly delay: number;
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
@@ -62,10 +66,21 @@ export class AttentionNotifier {
     this.setTimer = options.setTimer ?? setTimeout;
     this.clearTimer = options.clearTimer ?? clearTimeout;
   }
-  pending(key: string, item: { kind: AttentionKind; what: AttentionWhat; name?: string }): void {
+  /** `confirm` is asked when the delay is over: a caller that can see whether the wait is still real
+   * (a prompt still on screen) answers there, instead of guessing from unrelated events. */
+  pending(key: string, item: { kind: AttentionKind; what: AttentionWhat; name?: string; confirm?: () => boolean; coalesce?: string }): void {
     if (this.stopped || this.pendingItems.has(key)) return;
     const timer = this.setTimer(() => {
       if (!this.pendingItems.has(key) || this.stopped) return;
+      let real = true;
+      try { real = item.confirm ? item.confirm() === true : true; } catch { real = false; }
+      if (!real) { this.pendingItems.delete(key); return; }
+      if (item.coalesce) {
+        const now = (this.options.now ?? Date.now)();
+        const last = this.lastSent.get(item.coalesce);
+        if (last !== undefined && now - last < (this.options.coalesceMs ?? 10_000)) return;
+        this.lastSent.set(item.coalesce, now);
+      }
       const safeName = typeof item.name === 'string' && item.name.length <= 60 && /^[A-Za-z0-9 ._-]+$/.test(item.name) ? item.name.trim() : '';
       const language = this.options.language ?? 'zh';
       const body = `${labels[language][item.what]}${safeName ? `: ${safeName}` : ''}`;

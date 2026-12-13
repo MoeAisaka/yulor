@@ -114,3 +114,40 @@ describe('createSessionAttentionNotifier', () => {
     n.stop();
   });
 });
+
+describe('attention notifier: confirmation and coalescing', () => {
+  it('asks the caller when the delay is over and stays silent when the wait is no longer real', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn(async () => undefined);
+    const n = new AttentionNotifier({ title: () => 'T', send });
+    let showing = false;
+    n.pending('a', { kind: 'permission', what: 'desktop_approval', confirm: () => showing });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send).not.toHaveBeenCalled();
+    showing = true;
+    n.pending('a', { kind: 'permission', what: 'desktop_approval', confirm: () => showing });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send).toHaveBeenCalledTimes(1);
+    n.pending('b', { kind: 'permission', what: 'desktop_approval', confirm: () => { throw new Error('screen gone'); } });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    n.stop();
+  });
+  it('sends one notice when two paths report the same kind of wait at once', async () => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    const send = vi.fn(async (_event: { kind: string }) => undefined);
+    const n = new AttentionNotifier({ title: () => 'T', send, now: () => now });
+    n.pending('hook-1', { kind: 'question', what: 'owner_question', coalesce: 'question' });
+    n.pending('request-1', { kind: 'question', what: 'owner_question', coalesce: 'question' });
+    n.pending('tool-1', { kind: 'permission', what: 'tool_permission', name: 'Bash' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send.mock.calls.map(call => call[0].kind)).toEqual(['question', 'permission']);
+    now += 11_000;
+    n.settled('hook-1');
+    n.pending('hook-2', { kind: 'question', what: 'owner_question', coalesce: 'question' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send).toHaveBeenCalledTimes(3);
+    n.stop();
+  });
+});
