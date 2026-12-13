@@ -1,0 +1,125 @@
+import React from 'react';
+// @ts-expect-error local renderer has no declarations
+import { act, create } from 'react-test-renderer';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', () => {
+    class Value {
+        constructor(public v: number) {}
+        setValue() {}
+        stopAnimation() {}
+        interpolate() { return 0.3; }
+    }
+    const anim = { start: () => {}, stop: () => {} };
+    return {
+        Animated: { Value, View: 'Animated.View', loop: () => anim, sequence: () => anim, timing: () => anim },
+        Easing: { inOut: () => () => 0, quad: () => 0 },
+        ScrollView: 'ScrollView',
+        TextInput: 'TextInput',
+        View: 'View',
+        Platform: { OS: 'web', select: (spec: Record<string, unknown>) => spec.web ?? spec.default },
+        StyleSheet: { create: (s: any) => s, absoluteFillObject: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 } },
+        useWindowDimensions: () => ({ width: 390, height: 844 }),
+    };
+});
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionTouchableOpacity: 'Touchable' }));
+const ops = vi.hoisted(() => ({ sessionAllow: vi.fn(async () => {}), sessionDeny: vi.fn(async () => {}), sessionSetAgentModes: vi.fn() }));
+vi.mock('@/sync/ops', () => ops);
+vi.mock('@/sync/storage', () => ({ useSession: () => ({ shared: false }), storage: {} }));
+vi.mock('react-native-unistyles', () => ({
+    useUnistyles: () => ({ theme: { dark: false, colors: { text: '#111', textSecondary: '#666', surface: '#fff', surfaceHigh: '#f4f4f4', divider: '#e5e5e5', textLink: '#E0457B' } } }),
+}));
+vi.mock('@/utils/responsive', () => ({ useIsTablet: () => false }));
+vi.mock('@/sync/personalization', () => ({ accentColors: { blue: { light: '#0060F0', dark: '#6DA8FF' } } }));
+vi.mock('@/text', () => ({ t: (key: string) => key }));
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+import { PermissionFooter } from './PermissionFooter';
+
+const flat = (style: any): Record<string, any> => (Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style ?? {});
+
+function render(props: Partial<React.ComponentProps<typeof PermissionFooter>> = {}) {
+    let tree: any;
+    act(() => {
+        tree = create(React.createElement(PermissionFooter, {
+            permission: { id: 'p1', status: 'pending' },
+            sessionId: 's1',
+            toolName: 'Bash',
+            toolInput: { command: 'ls' },
+            ...props,
+        } as any));
+    });
+    return tree;
+}
+const host = (tree: any, testID: string) => tree.root.find((node: any) => node.type === 'Touchable' && node.props.testID === testID);
+const press = async (tree: any, testID: string) => { await act(async () => { await tree.root.findByProps({ testID }).props.onPress(); }); };
+
+describe('PermissionFooter', () => {
+    beforeEach(() => { ops.sessionAllow.mockClear(); ops.sessionDeny.mockClear(); ops.sessionSetAgentModes.mockClear(); });
+
+    it('denies in one tap without a note (backward compatible call)', async () => {
+        const tree = render();
+        await press(tree, 'permission-deny');
+        expect(ops.sessionDeny).toHaveBeenCalledWith('s1', 'p1', undefined, undefined, undefined, undefined);
+    });
+
+    it('forwards an optional inline note as the deny reason and ignores a collapsed note', async () => {
+        const tree = render();
+        expect(tree.root.findAllByProps({ testID: 'permission-deny-note' })).toHaveLength(0);
+        await press(tree, 'permission-note-toggle');
+        const input = tree.root.findAll((node: any) => node.props.testID === 'permission-deny-note' && node.type === 'TextInput')[0];
+        act(() => input.props.onChangeText('  use rg instead  '));
+        await press(tree, 'permission-deny');
+        expect(ops.sessionDeny).toHaveBeenCalledWith('s1', 'p1', undefined, undefined, undefined, 'use rg instead');
+
+        // Collapsing the note hides it and prevents stale hidden text from being sent.
+        ops.sessionDeny.mockClear();
+        await press(tree, 'permission-note-toggle');
+        expect(tree.root.findAllByProps({ testID: 'permission-deny-note' })).toHaveLength(0);
+        await press(tree, 'permission-deny');
+        expect(ops.sessionDeny).toHaveBeenCalledWith('s1', 'p1', undefined, undefined, undefined, undefined);
+    });
+
+    it('keeps the Claude allow flows intact', async () => {
+        const tree = render();
+        await press(tree, 'permission-allow');
+        expect(ops.sessionAllow).toHaveBeenLastCalledWith('s1', 'p1');
+        await press(tree, 'permission-allow-tool');
+        expect(ops.sessionAllow).toHaveBeenLastCalledWith('s1', 'p1', undefined, ['Bash(ls)']);
+
+        const plan = render({ toolName: 'ExitPlanMode', toolInput: {} });
+        await press(plan, 'permission-allow-everything');
+        expect(ops.sessionAllow).toHaveBeenLastCalledWith('s1', 'p1', 'bypassPermissions');
+        expect(ops.sessionSetAgentModes).toHaveBeenLastCalledWith('s1', { permissionMode: 'bypassPermissions' });
+    });
+
+    it('keeps the Codex flows intact and offers no note there', async () => {
+        const tree = render({ toolName: 'CodexBash', metadata: { flavor: 'codex' } });
+        expect(tree.root.findAllByProps({ testID: 'permission-note-toggle' })).toHaveLength(0);
+        await press(tree, 'permission-codex-allow-session');
+        expect(ops.sessionAllow).toHaveBeenLastCalledWith('s1', 'p1', undefined, undefined, 'approved_for_session');
+        await press(tree, 'permission-codex-abort');
+        expect(ops.sessionDeny).toHaveBeenLastCalledWith('s1', 'p1', undefined, undefined, 'abort');
+    });
+
+    it('uses opaque 44px buttons with the accent only on the pending primary', () => {
+        const tree = render();
+        const allow = flat(host(tree, 'permission-allow').props.style);
+        const deny = flat(host(tree, 'permission-deny').props.style);
+        expect(allow).toMatchObject({ minHeight: 44, backgroundColor: '#E0457B', borderWidth: 1 });
+        expect(deny).toMatchObject({ minHeight: 44, backgroundColor: '#fff', borderColor: '#e5e5e5', borderWidth: 1 });
+        expect(deny.opacity).toBeUndefined();
+
+        const done = render({ permission: { id: 'p1', status: 'denied' } as any });
+        expect(done.root.findAllByProps({ testID: 'permission-note-toggle' })).toHaveLength(0);
+        expect(flat(host(done, 'permission-allow').props.style).backgroundColor).toBe('#fff');
+
+        const source = readFileSync(resolve(__dirname, 'PermissionFooter.tsx'), 'utf8');
+        expect(source).not.toContain('0.62');
+        expect(source).not.toMatch(/#0060F0|#6DA8FF|#2B62CF/i);
+        expect(source).not.toMatch(/\p{Extended_Pictographic}/u);
+    });
+});

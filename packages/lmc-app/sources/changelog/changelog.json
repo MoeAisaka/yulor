@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.6.0 — 钉钉新员工零权限待审批门禁；三级能力版本（基础版 / 进阶版 / 专业版）与一键升档引导",
+  "latestTitle": "Yulor 2.6.1 — 修复 iPhone 顶栏虚化遮挡与正文透字；用量看板额度卡片等宽等高；三套 Claude 授权窗口原生强调色重构",
   "entries": [
+    {
+      "title": "Yulor 2.6.1 — 修复 iPhone 顶栏虚化遮挡与正文透字；用量看板额度卡片等宽等高；三套 Claude 授权窗口原生强调色重构",
+      "summary": "2026-12-13 · 修复 iPhone Safari 与主屏幕 PWA 顶部栏按钮和标题被毛玻璃遮罩发糊及灵动岛下方正文透字的问题；用量看板的订阅额度与外部渠道卡片改用统一等宽等高网格，消除末行孤卡拉宽与同行参差不齐；同时按 Yulor 原生极简视觉体系与动态主题强调色全面打磨常规工具审批、桌面控制授权与原生终端三套 Claude 授权交互，并支持拒绝工具时可选附带说明。仅网页更新，服务端与 Agent 版本保持 `1.2.262`。",
+      "markdown": "- **修复 iPhone 顶栏虚化遮挡与正文透字（`ChatHeaderView.tsx`）**：\n  - 新增 `buildChatHeaderWebScrimStyles` 按真实安全区高度（`insets.top + barHeight`）动态计算顶部遮罩与不透明底色区间，确保灵动岛状态栏与顶栏标题、按钮整行处于完整遮挡之下，76px 平滑羽化严格从顶栏下沿开始，彻底消除滚动正文从标题下方透字。\n  - 为 Web 顶栏容器补充 `isolation: isolate`，并将顶栏控件容器提升至独立合成层（`position: relative`、`zIndex: 2`、`isolation: isolate`、`translate3d(0, 0, 0)`），避免 iOS WebKit 将毛玻璃遮罩错误合成在按钮与标题上方导致发糊。\n- **用量看板额度卡片等宽等高（`AccountQuotaCards.tsx` + `ExternalQuotaPanel.tsx`）**：\n  - 提取统一布局助手 `quotaGridLayout`：Web 端多列改用标准 CSS Grid（`repeat(n, minmax(0, 1fr))`、`alignItems: stretch`），卡片取消 `flexGrow: 1` 自动拉伸，彻底解决末行单卡拉宽与单池/双池卡片同行高度参差的问题；原生端按实际容器宽度精确等分列宽并底部对齐页脚信息。\n- **三套 Claude 授权窗口原生动态强调色打磨（`PermissionFooter.tsx` + `NativeAppApprovalCard.tsx` + `ClaudeNativeDialog.tsx` + `ops.ts`）**：\n  - 统一采用克制的 Yulor 中性表面与 1px 细描边，仅主确认按钮、顶栏小图标底块与待确认状态胶囊跟随用户自选动态主题强调色（适配全部 5 种强调色与深浅色模式），零 Emoji 与零杂色边框干扰，全部主操作热区统一至 44px。\n  - 常规工具审批（`PermissionFooter`）移除 Web 端半透明发虚样式，并为 `sessionDeny` 补齐可选 `reason` 参数透传，支持在保持一键拒绝的同时按需展开填写拒绝说明。\n  - 桌面控制审批（`NativeAppApprovalCard`）升级应用标签胶囊、等宽允许/拒绝主行与底部工具条，保持全部解析与防误触发安全逻辑不变。\n  - 原生终端兜底窗（`ClaudeNativeDialog`）迁入标准 `UtilityDialog` 容器，补齐全部按钮清晰边框与自动滚底，提供按终端实时菜单动态提取标签的一键快捷数字选项（规避常规提示把第二项误标成拒绝的风险），并将低频按键与粘贴区折叠收整。\n- **验证**：覆盖全部 11 种界面语言且非中文语种零中文泄漏，`tsc --noEmit` 与 9 组定向单测全部通过，经 Fable 5.2 独立复审并在真浏览器完成核验。"
+    },
     {
       "title": "Yulor 2.6.0 — 钉钉新员工零权限待审批门禁；三级能力版本（基础版 / 进阶版 / 专业版）与一键升档引导",
       "summary": "2026-12-13 · 钉钉企业登录新增可选的「新员工扫码进入待审批（零权限）」模式：未绑定的本公司在职员工扫码后可自动建号但处于零权限待审态，无法创建会话、连接主机或消耗额度，待管理员在成员管理中一键分配权限后即时生效，且全流程继续兼容在职校验与离职自动停权。前端新增直观的三级能力版本感知（Yulor 基础版 / 进阶版 / 专业版），按免密 SSH 与增强组件（Companion）绑定状态自动展示并支持一键引导升档。本次包含服务端与网页更新，零数据库结构变更，Agent 保持 `1.2.262`。",

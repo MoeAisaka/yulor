@@ -1334,8 +1334,10 @@ export async function sessionCancelCommunication(
 /**
  * Deny a permission request
  */
-export async function sessionDeny(sessionId: string, id: string, mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', allowedTools?: string[], decision?: 'denied' | 'abort'): Promise<void> {
-    const request: SessionPermissionRequest = { id, approved: false, mode, allowTools: allowedTools, decision };
+export async function sessionDeny(sessionId: string, id: string, mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', allowedTools?: string[], decision?: 'denied' | 'abort', reason?: string): Promise<void> {
+    // An optional note the agent receives as the rejection message; blank means the CLI's default.
+    const trimmedReason = reason?.trim();
+    const request: SessionPermissionRequest = { id, approved: false, mode, allowTools: allowedTools, decision, ...(trimmedReason ? { reason: trimmedReason } : {}) };
     await apiSocket.sessionRPC(sessionId, 'permission', request);
 }
 

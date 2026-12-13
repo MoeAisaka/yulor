@@ -1,13 +1,14 @@
 import { useSession } from '@/sync/storage';
 import { Text } from '@/components/StyledText';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, ScrollView, StyleSheet, View, Platform, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Animated, Easing, ScrollView, StyleSheet, TextInput, View, Platform, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { InteractionTouchableOpacity as TouchableOpacity } from '@/components/InteractionPressable';
 import { sessionAllow, sessionDeny, sessionSetAgentModes } from '@/sync/ops';
 import { useUnistyles } from 'react-native-unistyles';
 import { storage } from '@/sync/storage';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/responsive';
+import { lmcColors } from '@/components/lmc/lmcColors';
 
 interface PermissionActionButtonProps {
     label: string;
@@ -21,6 +22,7 @@ interface PermissionActionButtonProps {
     ringStyle: StyleProp<ViewStyle>;
     ringColor: string;
     numberOfLines?: number;
+    testID?: string;
 }
 
 const PermissionActionButton = React.memo(function PermissionActionButton({
@@ -35,6 +37,7 @@ const PermissionActionButton = React.memo(function PermissionActionButton({
     ringStyle,
     ringColor,
     numberOfLines = 1,
+    testID,
 }: PermissionActionButtonProps) {
     const pulse = useRef(new Animated.Value(0)).current;
 
@@ -76,10 +79,14 @@ const PermissionActionButton = React.memo(function PermissionActionButton({
 
     return (
         <TouchableOpacity
+            testID={testID}
             style={buttonStyle}
             onPress={onPress}
             disabled={disabled}
             activeOpacity={activeOpacity}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ disabled, busy: loading }}
         >
             <View style={contentStyle}>
                 <Text style={textStyle} numberOfLines={numberOfLines} ellipsizeMode="tail">
@@ -125,6 +132,10 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     const [loadingAllEdits, setLoadingAllEdits] = useState(false);
     const [loadingBypass, setLoadingBypass] = useState(false);
     const [loadingForSession, setLoadingForSession] = useState(false);
+    // Optional note sent with Deny. Deny itself stays a single tap.
+    const [noteOpen, setNoteOpen] = useState(false);
+    const [denyNote, setDenyNote] = useState('');
+    const accent = lmcColors(theme);
     
     const session = useSession(sessionId);
     const canApprove = !session?.shared || Boolean(session.accessActions?.includes('approve'));
@@ -207,7 +218,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
 
         setLoadingButton('deny');
         try {
-            await sessionDeny(sessionId, permission.id);
+            await sessionDeny(sessionId, permission.id, undefined, undefined, undefined, noteOpen ? (denyNote.trim() || undefined) : undefined);
         } catch (error) {
             console.error('Failed to deny permission:', error);
         } finally {
@@ -286,53 +297,50 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     const isCodexApprovedForSession = isCodex && isApproved && permission.decision === 'approved_for_session';
     const isCodexAborted = isCodex && isDenied && permission.decision === 'abort';
 
+    // Neutral surface + hairline for every option; only the pending primary
+    // answer carries the user's accent. No translucent Web variant.
     const styles = StyleSheet.create({
         container: {
             paddingHorizontal: 6,
             paddingTop: 4,
             paddingBottom: 8,
             justifyContent: 'center',
+            gap: 6,
         },
         optionsScroll: {
-            maxHeight: Math.min(260, Math.round(windowHeight * 0.35)),
+            maxHeight: Math.min(280, Math.round(windowHeight * 0.38)),
         },
         buttonContainer: {
             flexDirection: 'column',
-            gap: 7,
+            gap: 6,
             alignItems: isTablet ? 'flex-end' : 'stretch',
         },
         button: {
-            paddingHorizontal: 10,
-            paddingVertical: 7,
-            borderRadius: 7,
-            backgroundColor: Platform.select({ web: 'transparent', default: theme.colors.surface }),
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 10,
+            backgroundColor: theme.colors.surface,
             alignItems: 'center',
             justifyContent: 'center',
-            minHeight: 34,
+            minHeight: 44,
             maxWidth: '100%',
             borderWidth: 1,
-            borderColor: Platform.select({ web: theme.colors.textSecondary, default: theme.colors.divider }),
+            borderColor: theme.colors.divider,
             flexShrink: 1,
-            opacity: Platform.select({ web: 0.62, default: 1 }),
             overflow: 'hidden',
             position: 'relative',
         },
-        buttonAllow: {
-            borderColor: Platform.select({ web: theme.colors.textSecondary, default: theme.colors.divider }),
-        },
-        buttonDeny: {
-            borderColor: Platform.select({ web: theme.colors.textSecondary, default: theme.colors.divider }),
-        },
-        buttonAllowAll: {
-            borderColor: Platform.select({ web: theme.colors.textSecondary, default: theme.colors.divider }),
+        buttonPrimary: {
+            backgroundColor: accent.brand,
+            borderColor: accent.brand,
         },
         buttonSelected: {
-            backgroundColor: Platform.select({ web: 'transparent', default: theme.colors.surfaceHighest }),
-            borderColor: Platform.select({ web: theme.colors.textSecondary, default: theme.colors.divider }),
+            backgroundColor: theme.colors.surfaceHigh,
+            borderColor: theme.colors.textSecondary,
             opacity: 1,
         },
         buttonInactive: {
-            opacity: Platform.select({ web: 0.62, default: 0.52 }),
+            opacity: 0.5,
         },
         buttonContent: {
             flexDirection: 'row',
@@ -347,7 +355,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
             right: -1,
             bottom: -1,
             left: -1,
-            borderRadius: 8,
+            borderRadius: 11,
             borderWidth: 2,
         },
         buttonLoading: {
@@ -355,32 +363,43 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         },
         buttonText: {
             fontSize: 14,
-            lineHeight: 18,
-            fontWeight: '400',
-            color: theme.colors.text,
-        },
-        buttonTextAllow: {
-            color: theme.colors.text,
+            lineHeight: 19,
             fontWeight: '500',
-        },
-        buttonTextDeny: {
             color: theme.colors.text,
-            fontWeight: '500',
+            textAlign: 'center',
         },
-        buttonTextAllowAll: {
-            color: theme.colors.text,
-            fontWeight: '500',
+        buttonTextPrimary: {
+            color: accent.onBrand,
+            fontWeight: '600',
         },
         buttonTextSelected: {
             color: theme.colors.text,
-            fontWeight: '500',
+            fontWeight: '600',
         },
-        buttonForSession: {
-            borderColor: Platform.select({ web: theme.colors.textSecondary, default: theme.colors.divider }),
+        noteToggle: {
+            alignSelf: isTablet ? 'flex-end' : 'flex-start',
+            minHeight: 32,
+            justifyContent: 'center',
+            paddingHorizontal: 4,
+            borderRadius: 8,
         },
-        buttonTextForSession: {
+        noteToggleText: {
+            fontSize: 13,
+            color: theme.colors.textSecondary,
+        },
+        noteInput: {
+            minHeight: 44,
+            maxHeight: 110,
+            borderWidth: 1,
+            borderColor: theme.colors.divider,
+            borderRadius: 10,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            fontSize: 14,
             color: theme.colors.text,
-            fontWeight: '500',
+            backgroundColor: theme.colors.surface,
+            width: '100%',
+            ...(Platform.OS === 'web' ? { outlineStyle: 'none' } as any : {}),
         },
     });
 
@@ -392,6 +411,8 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         buttonStyle,
         textStyle,
         numberOfLines = 1,
+        testID,
+        primary = false,
     }: {
         label: string;
         loading: boolean;
@@ -400,6 +421,8 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         buttonStyle: StyleProp<ViewStyle>;
         textStyle: StyleProp<TextStyle>;
         numberOfLines?: number;
+        testID?: string;
+        primary?: boolean;
     }) => (
         <PermissionActionButton
             label={label}
@@ -414,8 +437,9 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
             contentStyle={styles.buttonContent}
             textStyle={textStyle}
             ringStyle={styles.buttonRing}
-            ringColor={theme.colors.text}
+            ringColor={primary && isPending ? accent.brandInk : theme.colors.text}
             numberOfLines={numberOfLines}
+            testID={testID}
         />
     );
 
@@ -444,15 +468,17 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                         loading: loadingButton === 'allow',
                         onPress: handleCodexApprove,
                         disabled: !isPending || loadingButton !== null || loadingForSession,
+                        primary: true,
+                        testID: 'permission-codex-allow',
                         buttonStyle: [
                             styles.button,
-                            isPending && styles.buttonAllow,
+                            isPending && styles.buttonPrimary,
                             isCodexApproved && styles.buttonSelected,
                             (isCodexAborted || isCodexApprovedForSession) && styles.buttonInactive
                         ],
                         textStyle: [
                             styles.buttonText,
-                            isPending && styles.buttonTextAllow,
+                            isPending && styles.buttonTextPrimary,
                             isCodexApproved && styles.buttonTextSelected
                         ],
                     })}
@@ -461,16 +487,15 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                         label: t('codex.permissions.yesForSession'),
                         loading: loadingForSession,
                         onPress: handleCodexApproveForSession,
+                        testID: 'permission-codex-allow-session',
                         disabled: !isPending || loadingButton !== null || loadingForSession,
                         buttonStyle: [
                             styles.button,
-                            isPending && styles.buttonForSession,
                             isCodexApprovedForSession && styles.buttonSelected,
                             (isCodexAborted || isCodexApproved) && styles.buttonInactive
                         ],
                         textStyle: [
                             styles.buttonText,
-                            isPending && styles.buttonTextForSession,
                             isCodexApprovedForSession && styles.buttonTextSelected
                         ],
                         numberOfLines: 2,
@@ -480,16 +505,15 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                         label: t('codex.permissions.stopAndExplain'),
                         loading: loadingButton === 'abort',
                         onPress: handleCodexAbort,
+                        testID: 'permission-codex-abort',
                         disabled: !isPending || loadingButton !== null || loadingForSession,
                         buttonStyle: [
                             styles.button,
-                            isPending && styles.buttonDeny,
                             isCodexAborted && styles.buttonSelected,
                             (isCodexApproved || isCodexApprovedForSession) && styles.buttonInactive
                         ],
                         textStyle: [
                             styles.buttonText,
-                            isPending && styles.buttonTextDeny,
                             isCodexAborted && styles.buttonTextSelected
                         ],
                         numberOfLines: 2,
@@ -513,15 +537,17 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                     loading: loadingButton === 'allow',
                     onPress: handleApprove,
                     disabled: !isPending || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
+                    primary: true,
+                    testID: 'permission-allow',
                     buttonStyle: [
                         styles.button,
-                        isPending && styles.buttonAllow,
+                        isPending && styles.buttonPrimary,
                         isApprovedViaAllow && styles.buttonSelected,
                         (isDenied || isApprovedViaAllEdits || isApprovedViaBypass || isApprovedForSession) && styles.buttonInactive
                     ],
                     textStyle: [
                         styles.buttonText,
-                        isPending && styles.buttonTextAllow,
+                        isPending && styles.buttonTextPrimary,
                         isApprovedViaAllow && styles.buttonTextSelected
                     ],
                 })}
@@ -532,16 +558,15 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                         label: t('claude.permissions.yesAllowAllEdits'),
                         loading: loadingAllEdits,
                         onPress: handleApproveAllEdits,
+                        testID: 'permission-allow-all-edits',
                         disabled: !isPending || !canConfigure || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
                         buttonStyle: [
                             styles.button,
-                            isPending && styles.buttonAllowAll,
                             isApprovedViaAllEdits && styles.buttonSelected,
                             (isDenied || isApprovedViaAllow || isApprovedViaBypass || isApprovedForSession) && styles.buttonInactive
                         ],
                         textStyle: [
                             styles.buttonText,
-                            isPending && styles.buttonTextAllowAll,
                             isApprovedViaAllEdits && styles.buttonTextSelected
                         ],
                         numberOfLines: 2,
@@ -554,16 +579,15 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                         label: t('claude.permissions.yesAllowEverything'),
                         loading: loadingBypass,
                         onPress: handleBypassPermissions,
+                        testID: 'permission-allow-everything',
                         disabled: !isPending || !canConfigure || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
                         buttonStyle: [
                             styles.button,
-                            isPending && styles.buttonForSession,
                             isApprovedViaBypass && styles.buttonSelected,
                             (isDenied || isApprovedViaAllow || isApprovedViaAllEdits || isApprovedForSession) && styles.buttonInactive
                         ],
                         textStyle: [
                             styles.buttonText,
-                            isPending && styles.buttonTextForSession,
                             isApprovedViaBypass && styles.buttonTextSelected
                         ],
                         numberOfLines: 2,
@@ -576,16 +600,15 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                         label: t('claude.permissions.yesForTool'),
                         loading: loadingForSession,
                         onPress: handleApproveForSession,
+                        testID: 'permission-allow-tool',
                         disabled: !isPending || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
                         buttonStyle: [
                             styles.button,
-                            isPending && styles.buttonForSession,
                             isApprovedForSession && styles.buttonSelected,
                             (isDenied || isApprovedViaAllow || isApprovedViaAllEdits || isApprovedViaBypass) && styles.buttonInactive
                         ],
                         textStyle: [
                             styles.buttonText,
-                            isPending && styles.buttonTextForSession,
                             isApprovedForSession && styles.buttonTextSelected
                         ],
                         numberOfLines: 2,
@@ -596,21 +619,51 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                     label: t('claude.permissions.noTellClaude'),
                     loading: loadingButton === 'deny',
                     onPress: handleDeny,
+                    testID: 'permission-deny',
                     disabled: !isPending || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
                     buttonStyle: [
                         styles.button,
-                        isPending && styles.buttonDeny,
                         isDenied && styles.buttonSelected,
                         (isApproved) && styles.buttonInactive
                     ],
                     textStyle: [
                         styles.buttonText,
-                        isPending && styles.buttonTextDeny,
                         isDenied && styles.buttonTextSelected
                     ],
                     numberOfLines: 2,
                 })}
             </ScrollView>
+            {isPending && canApprove && (
+                <>
+                    <TouchableOpacity
+                        testID="permission-note-toggle"
+                        accessibilityRole="button"
+                        accessibilityLabel={t(noteOpen ? 'claude.permissions.hideNote' : 'claude.permissions.addNote')}
+                        accessibilityState={{ expanded: noteOpen }}
+                        onPress={() => setNoteOpen((open) => !open)}
+                        hitSlop={6}
+                        style={styles.noteToggle}
+                    >
+                        <Text style={styles.noteToggleText}>
+                            {t(noteOpen ? 'claude.permissions.hideNote' : 'claude.permissions.addNote')}
+                        </Text>
+                    </TouchableOpacity>
+                    {noteOpen && (
+                        <TextInput
+                            testID="permission-deny-note"
+                            accessibilityLabel={t('claude.permissions.noteLabel')}
+                            placeholder={t('claude.permissions.notePlaceholder')}
+                            placeholderTextColor={theme.colors.textSecondary}
+                            value={denyNote}
+                            onChangeText={setDenyNote}
+                            editable={loadingButton === null}
+                            multiline
+                            maxLength={2000}
+                            style={styles.noteInput}
+                        />
+                    )}
+                </>
+            )}
         </View>
     );
 };

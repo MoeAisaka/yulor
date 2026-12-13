@@ -1120,7 +1120,21 @@ export const en: TranslationStructure = {
             yesAllowEverything: 'Yes, allow everything during this session',
             yesForTool: "Yes, don't ask again for this tool",
             noTellClaude: 'No, and provide feedback',
-        }
+            awaitingApproval: "Awaiting approval",
+            addNote: "Add a note",
+            hideNote: "Hide note",
+            noteLabel: "Note for Claude when denying",
+            notePlaceholder: "Optional: what should Claude do instead?",
+        },
+        native: {
+            pending: "Pending",
+            inControl: "In control",
+            connecting: "Connecting…",
+            exited: "Exited",
+            moreKeys: "More keys",
+            fewerKeys: "Fewer keys",
+            chooseOption: ({ index }: { index: number }) => `Choose option ${index}`,
+        },
     },
 
     textSelection: {

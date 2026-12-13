@@ -67,9 +67,28 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
 
         const chatHeader = src('components/ChatHeaderView.tsx');
         expect(chatHeader).toContain("backdropFilter: 'blur(16px) saturate(1.12)'");
-        expect(chatHeader).toContain("rgba(0, 0, 0, 0.02) 91%, transparent 100%");
-        expect(chatHeader).toContain('+ 76');
+        expect(chatHeader).toContain("maskStops.push('transparent 100%')");
+        expect(chatHeader).toContain('export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 76;');
+        expect(chatHeader).toContain('buildChatHeaderWebScrimStyles(insets.top + barHeight, CHAT_HEADER_WEB_FEATHER_HEIGHT, theme.colors.surface)');
         expect(chatHeader).toContain("lmcChatBackdrop: 'true'");
+        // iOS Safari / PWA WebKit: the header is its own stacking context, the
+        // veil stays untransformed at zIndex 0, and the controls ride their own
+        // composited layer above it so they are never blurred.
+        const code = stripComments(chatHeader);
+        const block = (name: string) => {
+            const start = code.indexOf(`    ${name}: {`);
+            expect(start).toBeGreaterThan(-1);
+            return code.slice(start, code.indexOf('\n    },', start));
+        };
+        expect(block('container')).toContain("isolation: 'isolate'");
+        const scrim = block('webScrim');
+        expect(scrim).toContain('zIndex: 0');
+        expect(scrim).not.toContain('transform');
+        const wrapper = block('contentWrapper');
+        expect(wrapper).toContain("position: 'relative'");
+        expect(wrapper).toContain('zIndex: 2');
+        expect(wrapper).toContain("isolation: 'isolate'");
+        expect(wrapper).toContain("transform: 'translate3d(0, 0, 0)'");
         expect(chatHeader).not.toContain('{!isTablet && (');
 
         // Floating top notices/banners, resource popover, and tool overlay must sit above

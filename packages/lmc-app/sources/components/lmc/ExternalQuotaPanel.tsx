@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import { Text } from '@/components/StyledText';
-import { AccountQuotaCards, accountQuotaCardStyles } from './AccountQuotaCards';
+import { AccountQuotaCards, accountQuotaCardStyles, quotaGridLayout } from './AccountQuotaCards';
 import { lmcColors } from './lmcColors';
 import { SegmentedTabs, StableTabPanels } from './SegmentedTabs';
 import { getCurrentLanguage, t } from '@/text';
@@ -75,7 +75,7 @@ export function ExternalQuotaCardsView({
     const effectiveSelected = showFilter && selectedCardId !== 'all' && cards.some((c) => c.id === selectedCardId) ? selectedCardId : 'all';
     const visibleCards = effectiveSelected === 'all' ? cards : cards.filter((c) => c.id === effectiveSelected);
     const cols = width >= 900 && visibleCards.length >= 3 ? 3 : width >= 550 && visibleCards.length >= 2 ? 2 : 1;
-    const cardWidth = cols === 3 ? (width - 20) / 3 : cols === 2 ? (width - 10) / 2 : '100%';
+    const grid = quotaGridLayout({ count: cols, containerWidth: width });
     const collapsedByDefault = quotaCardsCollapsedByDefault(cards.length);
     const collapseKey = (id: string) => `${title}\u0000${id}`;
     const isCollapsed = (id: string) => collapsible && (collapseOverrides[collapseKey(id)] ?? collapsedByDefault);
@@ -116,7 +116,7 @@ export function ExternalQuotaCardsView({
                     })}
                 </View>
             )}
-            <View style={{ flexDirection: cols === 1 ? 'column' : 'row', flexWrap: 'wrap', gap: cols === 1 ? 8 : 10, alignItems: 'flex-start' }}>
+            <View testID="external-quota-grid" style={grid.container}>
                 {visibleCards.map((card) => {
                     const stale = failed || card.stale;
                     const collapsed = isCollapsed(card.id);
@@ -167,7 +167,7 @@ export function ExternalQuotaCardsView({
                         <DashboardCard
                             key={card.id}
                             testID={`external-quota-card-${card.id}`}
-                            style={[s.card, { width: cardWidth, flexGrow: cols > 1 ? 1 : 0 }]}
+                            style={[s.card, grid.card, collapsed && { alignSelf: 'flex-start' }]}
                         >
                             {collapsible ? (
                                 <Pressable
@@ -184,7 +184,7 @@ export function ExternalQuotaCardsView({
                                 </Pressable>
                             ) : header}
                             {!collapsed && (
-                                <View style={s.body}>
+                                <View style={[s.body, cols > 1 && s.bodyFill]}>
                                     {!card.metrics.length && !!card.emptyText && (
                                         <Text style={s.note}>{card.emptyText}</Text>
                                     )}
@@ -221,7 +221,7 @@ export function ExternalQuotaCardsView({
                                         );
                                     })}
                                     {!!card.footerText && (
-                                        <Text style={[s.note, { fontSize: 10, lineHeight: 14 }]}>{card.footerText}</Text>
+                                        <Text style={[s.note, { fontSize: 10, lineHeight: 14 }, cols > 1 && { marginTop: 'auto' }]}>{card.footerText}</Text>
                                     )}
                                 </View>
                             )}

@@ -1,6 +1,6 @@
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import * as React from 'react';
-import { View, ActivityIndicator, TextInput } from 'react-native';
+import { View, ActivityIndicator, TextInput, Platform, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -63,6 +63,9 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     headerSide: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto', flexShrink: 0 },
     meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 },
     body: { marginTop: 10, gap: 10 },
+    // In a multi-column row the cards share one height: the body takes the
+    // slack so the details line and the footer sit on the same baseline.
+    bodyFill: { flexGrow: 1 },
     groupLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
     summary: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     summaryLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
@@ -95,6 +98,41 @@ const date = (value: number, now: number) => new Date(value).toLocaleString(getD
     ...(new Date(value).toDateString() === new Date(now).toDateString() ? {} : { month: 'numeric' as const, day: 'numeric' as const }),
     hour: '2-digit', minute: '2-digit',
 });
+
+/** Gap between quota cards that share a row. */
+export const QUOTA_GRID_GAP = 10;
+
+/**
+ * One layout rule for every quota card grid (AI and operator tabs). Several
+ * columns: on Web a CSS grid of equal tracks, so a trailing card in a short
+ * last row keeps its column width instead of stretching across the row, and
+ * the cards of a row share one height. Natively an exact column width with no
+ * grow, in a wrapping row whose lines stretch their items to equal height.
+ */
+export function quotaGridLayout({ count, containerWidth, platform = Platform.OS }: {
+    count: number; containerWidth: number; platform?: string;
+}): { container: ViewStyle; card: ViewStyle } {
+    const columns = Math.max(1, Math.floor(count));
+    if (columns === 1) {
+        return { container: { flexDirection: 'column', gap: 8 }, card: { width: '100%', flexGrow: 0, minWidth: 0 } };
+    }
+    if (platform === 'web') {
+        return {
+            container: {
+                display: 'grid',
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                gap: QUOTA_GRID_GAP,
+                alignItems: 'stretch',
+            } as unknown as ViewStyle,
+            card: { width: '100%', flexGrow: 0, minWidth: 0 },
+        };
+    }
+    const columnWidth = Math.max(0, Math.floor((containerWidth - QUOTA_GRID_GAP * (columns - 1)) / columns));
+    return {
+        container: { flexDirection: 'row', flexWrap: 'wrap', gap: QUOTA_GRID_GAP, alignItems: 'stretch' },
+        card: { width: columnWidth, flexGrow: 0, flexShrink: 0, minWidth: 0 },
+    };
+}
 
 /** Which cards a person opened or closed, kept for as long as the page lives so the menu reopens as they left it. */
 const rememberedCollapse = new Map<string, boolean>();
@@ -185,6 +223,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         + (snapshot?.providers ?? []).filter(p => !isQuotaProviderHidden(p.engine, effectiveHidden) && isQuotaProviderHidden(quotaProviderHideKey(p), effectiveHidden)).length;
     const autoCount = containerWidth >= 950 ? 3 : containerWidth >= 620 ? 2 : 1;
     const count = columns === 'auto' ? Math.min(autoCount, Math.max(1, visibleProviders.length)) : columns;
+    const grid = quotaGridLayout({ count, containerWidth });
     const purple = theme.dark ? '#AC98E9' : '#9981CF';
     const warn = theme.dark ? '#E6AE66' : '#A16C24';
     const currentLang = getCurrentLanguage();
@@ -431,7 +470,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         {visibleProviders.length > 0 && (() => {
             const engineCounts: Record<string, number> = {};
             for (const item of visibleProviders) engineCounts[item.engine] = (engineCounts[item.engine] ?? 0) + 1;
-            return <View style={{ flexDirection: count === 1 ? 'column' : 'row', flexWrap: 'wrap', gap: count === 1 ? 8 : 10, alignItems: 'flex-start' }}>
+            return <View testID="account-quota-grid" style={grid.container}>
         {visibleProviders.map((p, index) => {
             const engine = p.engine;
             const multiForEngine = (engineCounts[engine] ?? 0) > 1;
@@ -490,7 +529,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     {canToggle && <Ionicons name={collapsed ? 'chevron-down' : 'chevron-up'} size={14} color={theme.colors.textSecondary} />}
                 </View>
             </View>;
-            return <DashboardCard key={cardKey} style={[styles.card, { width: count === 3 ? '32%' : count === 2 ? '49%' : '100%', flexGrow: count === 1 ? 0 : 1 }]} testID={cardTestID}>
+            return <DashboardCard key={cardKey} style={[styles.card, grid.card, collapsed && { alignSelf: 'flex-start' }]} testID={cardTestID}>
                 {canToggle
                     ? <Pressable interaction="none" testID={`${cardTestID}-toggle`} accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
                         accessibilityLabel={t(collapsed ? 'localFeatures.quotaExpandCard' : 'localFeatures.quotaCollapseCard', { name: p.accountLabel ? `${name} ${p.accountLabel}` : name })}
@@ -570,7 +609,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         </View>
                     </View>
                 )}
-                <View style={styles.body}>
+                <View style={[styles.body, count > 1 && styles.bodyFill]}>
                     {engine === 'agy' && p.status && p.status !== 'ready' && !retainedAgy && <Text testID="quota-agy-status" style={styles.note}>{t(`localFeatures.quotaStatus_${p.status}`)}</Text>}
                     {showMeters && quotaMeterGroups(p).map(group => {
                         const exhausted = exhaustedSlot(group.slots, now);

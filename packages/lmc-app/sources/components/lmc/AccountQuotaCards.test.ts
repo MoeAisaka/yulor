@@ -102,7 +102,7 @@ vi.mock('@/text', () => ({
     },
 }));
 
-import { AccountQuotaCards } from './AccountQuotaCards';
+import { AccountQuotaCards, quotaGridLayout, QUOTA_GRID_GAP } from './AccountQuotaCards';
 import { QuotaRings } from './QuotaRings';
 
 const now = Date.UTC(2026, 10, 24, 2, 0);
@@ -549,5 +549,56 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         expect(tree.root.findAllByProps({ testID: 'avatar-quota-low-codex' })).toHaveLength(0);
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
+    });
+});
+
+describe('quotaGridLayout', () => {
+    it('lays Web multi-column grids out as equal CSS grid tracks with no stretched trailing card', () => {
+        for (const count of [2, 3]) {
+            const { container, card } = quotaGridLayout({ count, containerWidth: 1000, platform: 'web' });
+            expect(container).toMatchObject({
+                display: 'grid',
+                gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))`,
+                gap: 10,
+                alignItems: 'stretch',
+            });
+            expect(card).toEqual({ width: '100%', flexGrow: 0, minWidth: 0 });
+        }
+        expect(QUOTA_GRID_GAP).toBe(10);
+    });
+
+    it('gives native multi-column grids an exact non-growing column width with stretched rows', () => {
+        const { container, card } = quotaGridLayout({ count: 3, containerWidth: 1000, platform: 'ios' });
+        expect(container).toMatchObject({ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'stretch' });
+        expect(card).toMatchObject({ width: Math.floor((1000 - 20) / 3), flexGrow: 0, minWidth: 0 });
+        // Three columns plus two gaps never overflow the row, so the third card never wraps.
+        expect((card.width as number) * 3 + 20).toBeLessThanOrEqual(1000);
+        expect(quotaGridLayout({ count: 2, containerWidth: 641, platform: 'android' }).card.width).toBe(315);
+    });
+
+    it('stacks a single column at full width without growing', () => {
+        for (const platform of ['web', 'ios']) {
+            const { container, card } = quotaGridLayout({ count: 1, containerWidth: 360, platform });
+            expect(container).toMatchObject({ flexDirection: 'column' });
+            expect(card).toEqual({ width: '100%', flexGrow: 0, minWidth: 0 });
+        }
+    });
+
+    it('renders the AI quota cards with the shared grid rules, so two cards in three columns keep their column width', async () => {
+        const now = Date.now();
+        const provider = (engine: 'claude' | 'codex') => ({
+            engine, status: 'ready', plan: null, capturedAt: now - 30_000, refreshFailed: false, stale: false, resetCredits: null,
+            windows: [{ id: 'five_hour', remaining: 50, resetsAt: now + 3_600_000, durationMins: 300, pending: false }],
+        });
+        const snapshot = { refreshing: false, providers: [provider('claude'), provider('codex')] } as unknown as AccountQuotaSnapshot;
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(AccountQuotaCards, { snapshot, loading: false, failed: false, available: true, now, onRefresh: vi.fn(), columns: 3 } as any));
+        });
+        const grid = tree.root.findByProps({ testID: 'account-quota-grid' });
+        expect(grid.props.style).toMatchObject({ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', alignItems: 'stretch' });
+        const card = tree.root.findByProps({ testID: 'quota-claude' });
+        expect(card.props.style).toEqual(expect.arrayContaining([{ width: '100%', flexGrow: 0, minWidth: 0 }]));
+        await act(async () => tree.unmount());
     });
 });

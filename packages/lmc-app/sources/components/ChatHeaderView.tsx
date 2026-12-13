@@ -46,6 +46,49 @@ interface ChatHeaderViewProps {
     backdropVisible?: boolean;
 }
 
+/** Height of the soft fade the Web header veil trails below its bar. */
+export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 76;
+const CHAT_HEADER_FEATHER_STEPS = 8;
+
+/** C2-continuous easing (zero slope and curvature at both ends): no Mach band where the fade starts or stops. */
+const smootherstep = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+const pct = (value: number) => Number(value.toFixed(2));
+
+export interface ChatHeaderWebScrimStyles {
+    height: number;
+    /** Percent of the veil's height that stays fully opaque: the safe area plus the header bar. */
+    solidEndPct: number;
+    maskImage: string;
+    WebkitMaskImage: string;
+    backgroundImage: string;
+}
+
+/**
+ * The Web header veil, sized from the real bar bottom (safe-area inset plus
+ * bar height). Everything from the top edge down to `barBottom` is fully
+ * masked in and painted with the opaque surface, so transcript text can never
+ * show through the iPhone status-bar/header row. Only below the bar does a
+ * `featherHeight` smootherstep fade run out to `transparent 100%`.
+ */
+export function buildChatHeaderWebScrimStyles(barBottom: number, featherHeight: number, surfaceColor: string): ChatHeaderWebScrimStyles {
+    const bar = Math.max(0, barBottom);
+    const feather = Math.max(1, featherHeight);
+    const height = bar + feather;
+    const solidEndPct = pct((bar / height) * 100);
+    const span = 100 - solidEndPct;
+    const at = (t: number) => pct(solidEndPct + span * t);
+    const maskStops = ['#000 0%', `#000 ${solidEndPct}%`];
+    for (let i = 1; i < CHAT_HEADER_FEATHER_STEPS; i += 1) {
+        const t = i / CHAT_HEADER_FEATHER_STEPS;
+        maskStops.push(`rgba(0, 0, 0, ${(1 - smootherstep(t)).toFixed(3)}) ${at(t)}%`);
+    }
+    maskStops.push('transparent 100%');
+    const mask = `linear-gradient(to bottom, ${maskStops.join(', ')})`;
+    const mix = (amount: number) => `color-mix(in srgb, ${surfaceColor} ${amount}%, transparent)`;
+    const backgroundImage = `linear-gradient(to bottom, ${surfaceColor} 0%, ${surfaceColor} ${solidEndPct}%, ${mix(86)} ${at(0.3)}%, ${mix(58)} ${at(0.62)}%, ${mix(25)} 100%)`;
+    return { height, solidEndPct, maskImage: mask, WebkitMaskImage: mask, backgroundImage };
+}
+
 // The title is a control like the two beside it: same capsule, same height,
 // sized to its own text. The scrim stays underneath them all, feathering past
 // the controls into content.
@@ -101,21 +144,27 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     }, [backdropStrength, backdropVisible, glassEnabled]);
 
     if (Platform.OS === 'web') {
+        const barHeight = isTablet ? DESKTOP_HEADER_HEIGHT : headerHeight;
+        const scrim = buildChatHeaderWebScrimStyles(insets.top + barHeight, CHAT_HEADER_WEB_FEATHER_HEIGHT, theme.colors.surface);
         return (
             // Transparent: the transcript runs full height beneath, and only the
             // title and the actions float above it as pills.
             <View style={[styles.container, { paddingTop: insets.top }]} pointerEvents="box-none">
                 {/* The transcript scrolls under a transparent header on both desktop
-                    and mobile web, so render one long smoothstep frosted + tinted veil
-                    across the top edge: opaque behind header icons, feathering gently
-                    downward with zero visible horizontal cut line. */}
+                    and mobile web. The veil is opaque across the safe area and the
+                    bar, then feathers out over 76px below it with no cut line. */}
                 <View
                     pointerEvents="none"
                     {...{ dataSet: { lmcChatBackdrop: 'true' } }}
-                    style={[styles.webScrim, { height: insets.top + (isTablet ? DESKTOP_HEADER_HEIGHT : headerHeight) + 76 }]}
+                    style={[styles.webScrim, {
+                        height: scrim.height,
+                        maskImage: scrim.maskImage,
+                        WebkitMaskImage: scrim.WebkitMaskImage,
+                        backgroundImage: scrim.backgroundImage,
+                    } as any]}
                 />
                 <View style={styles.contentWrapper}>
-                    <View style={[styles.webContent, { height: isTablet ? DESKTOP_HEADER_HEIGHT : headerHeight }]}>
+                    <View style={[styles.webContent, { height: barHeight }]}>
                         {onMenuPress && !isTablet ? (
                             <Pressable
                                 onPress={onMenuPress}
@@ -333,6 +382,9 @@ const styles = StyleSheet.create((theme) => ({
     container: {
         position: 'relative',
         zIndex: 100,
+        // Web: a stacking context of its own, so the veil's backdrop filter
+        // only samples what is under the header and never the header itself.
+        ...Platform.select({ web: { isolation: 'isolate' } as any, default: {} }),
     },
     headerBackdrop: {
         position: 'absolute',
@@ -349,14 +401,12 @@ const styles = StyleSheet.create((theme) => ({
         right: 0,
         ...Platform.select({
             web: {
-                // Long C2-smooth frosted glass + gentle surface veil: keeps header
-                // title/actions completely legible while feathering imperceptibly
-                // over 124px without any Mach-band seam. Disabled while modals open.
+                // Frosted glass under the feather; the mask and the tint come from
+                // buildChatHeaderWebScrimStyles at render time, sized from the
+                // real safe-area inset. No transform here: a transformed
+                // backdrop layer is what made iOS WebKit blur the controls.
                 backdropFilter: 'blur(16px) saturate(1.12)',
                 WebkitBackdropFilter: 'blur(16px) saturate(1.12)',
-                maskImage: 'linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.98) 18%, rgba(0, 0, 0, 0.86) 30%, rgba(0, 0, 0, 0.66) 42%, rgba(0, 0, 0, 0.42) 55%, rgba(0, 0, 0, 0.22) 68%, rgba(0, 0, 0, 0.09) 80%, rgba(0, 0, 0, 0.02) 91%, transparent 100%)',
-                WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.98) 18%, rgba(0, 0, 0, 0.86) 30%, rgba(0, 0, 0, 0.66) 42%, rgba(0, 0, 0, 0.42) 55%, rgba(0, 0, 0, 0.22) 68%, rgba(0, 0, 0, 0.09) 80%, rgba(0, 0, 0, 0.02) 91%, transparent 100%)',
-                backgroundImage: `linear-gradient(to bottom, color-mix(in srgb, ${theme.colors.surface} 95%, transparent) 0%, color-mix(in srgb, ${theme.colors.surface} 86%, transparent) 28%, color-mix(in srgb, ${theme.colors.surface} 58%, transparent) 60%, color-mix(in srgb, ${theme.colors.surface} 25%, transparent) 100%)`,
             } as any,
             default: {},
         }),
@@ -364,8 +414,18 @@ const styles = StyleSheet.create((theme) => ({
     contentWrapper: {
         width: '100%',
         alignItems: 'center',
-        // Keep controls above the independently composited backdrop/mask.
-        zIndex: Platform.OS === 'web' ? 1 : undefined,
+        // Web: keep the controls on their own composited layer above the
+        // backdrop-filtered veil, so iOS Safari / PWA WebKit never folds the
+        // title and buttons into the blurred layer.
+        ...Platform.select({
+            web: {
+                position: 'relative',
+                zIndex: 2,
+                isolation: 'isolate',
+                transform: 'translate3d(0, 0, 0)',
+            } as any,
+            default: {},
+        }),
     },
     content: {
         flexDirection: 'row',
