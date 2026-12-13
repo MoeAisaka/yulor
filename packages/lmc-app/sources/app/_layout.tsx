@@ -35,6 +35,7 @@ import { AsyncLock } from '@/utils/lock';
 import { useTauriZoom } from '@/hooks/useTauriZoom';
 import { useTauriDrag } from '@/hooks/useTauriDrag';
 import { BrowserNavigationShortcuts } from '@/hooks/useBrowserNavigationShortcuts';
+import { attachWebPushNavigationListener } from '@/sync/webPush';
 import { ensureLanguageLoaded, subscribeLanguageLoaded } from '@/text';
 
 export {
@@ -325,6 +326,15 @@ export default function RootLayout() {
     React.useEffect(() => {
         setConsoleOutputEnabled(consoleLoggingEnabled);
     }, [consoleLoggingEnabled]);
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') {
+            return;
+        }
+        return attachWebPushNavigationListener((path) => {
+            router.push(path as never);
+        });
+    }, [router]);
 
 
     //

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { Item } from '@/components/Item';
 import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
+import { WebPushNotificationSection } from '@/components/lmc/settings/WebPushNotificationSection';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
@@ -139,6 +140,7 @@ export default function GeneralSettingsScreen() {
                         />
                     )}
                 </ItemGroup>
+                {Platform.OS === 'web' && <WebPushNotificationSection />}
                 {Platform.OS === 'web' && (
                     <ItemGroup>
                         <Item

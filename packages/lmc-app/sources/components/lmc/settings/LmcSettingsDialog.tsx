@@ -191,7 +191,9 @@ export function LmcSettingsDialog({
             t('settingsFeatures.commandPalette'),
             t('localFeatures.sessionNotificationSection'),
             t('localFeatures.sessionNotificationTitle'),
-            '通知', '系统通知', '浏览器通知', '完成通知', 'Notification', 'Notifications',
+            t('localFeatures.webPushSectionTitle'),
+            t('localFeatures.webPushRowTitle'),
+            '通知', '系统通知', '浏览器通知', '完成通知', 'Notification', 'Notifications', 'Push', 'Web Push', 'PWA',
         ],
         appearance: [
             t('lmc.settings.appearance'), t('settings.appearance'), t('personalization.title'),
