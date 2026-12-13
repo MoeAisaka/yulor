@@ -25,3 +25,13 @@ export async function prepareAgyAttachmentPrompt(session: ApiSessionClient, text
     }
     return text + formatInboxNote(saved);
 }
+
+export {
+    AGY_INLINE_MEDIA_PER_FILE_MAX_BYTES,
+    AGY_INLINE_MEDIA_TOTAL_MAX_BYTES,
+    buildAgyInlineMediaBlocks,
+    extractAgyInboxPaths,
+    parseAgyPromptCapabilities,
+    type AgyPromptBlock,
+    type AgyPromptCapabilities,
+} from './promptMedia';

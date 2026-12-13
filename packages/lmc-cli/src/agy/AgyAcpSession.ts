@@ -41,6 +41,12 @@ import {
 } from './contextUsage';
 import packageJson from '../../package.json';
 import {
+  buildAgyInlineMediaBlocks,
+  parseAgyPromptCapabilities,
+  type AgyPromptBlock,
+  type AgyPromptCapabilities,
+} from './promptMedia';
+import {
   AgyTurnCancelledError,
   appendBoundedStderr,
   extractAgyStderrError,
@@ -53,6 +59,39 @@ import {
 
 const VALID_CONVERSATION_ID = /^[a-zA-Z0-9_-]{1,200}$/;
 const MAX_ACP_LINE_BYTES = 4 * 1024 * 1024;
+const ACP_INVALID_PARAMS_CODE = -32602;
+/** agy 1.5.26+: keep LMC's own MCP server eager; other servers may load lazily. */
+export const AGY_EAGER_MCP_META = Object.freeze({ antigravity: Object.freeze({ eagerMcpServers: Object.freeze(['lmc']) }) });
+const AUTO_REVIEW_REASON_MAX_CHARS = 240;
+
+/** Defensive extraction of an agy autoReview escalation/denial reason from tool_call/permission payloads. */
+export function extractAgyAutoReviewReason(payload: unknown): string | null {
+  const visit = (value: unknown, depth: number): string | null => {
+    if (!value || typeof value !== 'object' || depth > 4) return null;
+    const obj = value as Record<string, unknown>;
+    const direct = obj.autoReview ?? obj.auto_review;
+    if (direct && typeof direct === 'object') {
+      const d = direct as Record<string, unknown>;
+      for (const key of ['reason', 'explanation', 'message', 'rationale']) {
+        const v = d[key];
+        if (typeof v === 'string' && v.trim()) {
+          const clean = v.replace(/\s+/g, ' ').trim();
+          return clean.length > AUTO_REVIEW_REASON_MAX_CHARS ? `${clean.slice(0, AUTO_REVIEW_REASON_MAX_CHARS)}...` : clean;
+        }
+      }
+    } else if (typeof direct === 'string' && direct.trim()) {
+      const clean = direct.replace(/\s+/g, ' ').trim();
+      return clean.length > AUTO_REVIEW_REASON_MAX_CHARS ? `${clean.slice(0, AUTO_REVIEW_REASON_MAX_CHARS)}...` : clean;
+    }
+    for (const key of ['_meta', 'antigravity', 'toolCall', 'tool_call', 'update']) {
+      const found = visit(obj[key], depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  return visit(payload, 0);
+}
+
 const CONTROL_RPC_TIMEOUT_MS = 30_000;
 // Large persisted histories need more time to restore than lightweight control RPCs.
 // Keep recovery bounded without dispatching or replaying a prompt before it is ready.
@@ -402,6 +441,8 @@ export interface AgyAcpSessionOptions {
   spawnFn: SpawnFn;
   env?: NodeJS.ProcessEnv;
   agyHomeDir?: string;
+  /** Extra attachment-inbox roots whose files may be inlined as native media blocks. */
+  inboxRoots?: readonly string[];
   usageHandoffFs?: Partial<AgyUsageHandoffFs>;
   confirmUsageDurable?: () => Promise<void>;
   loadFallbackHandoff?: (conversationId: string) => string | null | undefined;
@@ -734,6 +775,7 @@ function selectAuthorizedPermissionOption(
 
 export class AgyAcpSession {
   private readonly cwd: string;
+  private readonly inboxRoots?: readonly string[];
   private readonly spawnFn: SpawnFn;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly agyHomeDir?: string;
@@ -770,6 +812,9 @@ export class AgyAcpSession {
   private turnStderrBuf = '';
 
   private initialized = false;
+  private promptCapabilities: AgyPromptCapabilities | null = null;
+  private autoReviewAdvertised = false;
+  private readonly autoReviewNoticeKeys = new Set<string>();
   private activeSessionId: string | null = null;
   private availableModels: Array<{ modelId?: string; name?: string }> = [];
   private availableModeIds: string[] = [];
@@ -805,6 +850,7 @@ export class AgyAcpSession {
 
   constructor(opts: AgyAcpSessionOptions) {
     this.cwd = opts.cwd;
+    this.inboxRoots = opts.inboxRoots;
     this.spawnFn = opts.spawnFn;
     this.env = opts.env;
     this.agyHomeDir = opts.agyHomeDir;
@@ -1172,13 +1218,16 @@ export class AgyAcpSession {
 
       let promptResult: Record<string, any>;
       try {
-        const rawResult = await Promise.race([
+        const textBlock: AgyPromptBlock = { type: 'text', text: effectivePrompt };
+        const mediaBlocks = this.buildInlineMediaBlocks(effectivePrompt);
+        const promptProc: AcpProcessHandle = setupProc;
+        const sendPrompt = (blocks: AgyPromptBlock[]) => Promise.race([
           this.sendRpc(
-            setupProc,
+            promptProc,
             'session/prompt',
             {
               sessionId,
-              prompt: [{ type: 'text', text: effectivePrompt }],
+              prompt: blocks,
             },
             undefined,
             true,
@@ -1188,6 +1237,23 @@ export class AgyAcpSession {
           ),
           forcePromptSettlePromise,
         ]);
+        let rawResult: unknown;
+        try {
+          rawResult = await sendPrompt([textBlock, ...mediaBlocks]);
+        } catch (error) {
+          // agy validates inline media before starting the turn; -32602 means nothing ran yet,
+          // so retry exactly once with the text-only prompt (inbox paths remain in the text).
+          if (mediaBlocks.length === 0 || !(error instanceof AcpRpcError) || error.rpcCode !== ACP_INVALID_PARAMS_CODE) {
+            throw error;
+          }
+          this.log(`agy rejected inline media (${error.message}); retrying text-only`);
+          this.emit({
+            type: 'event',
+            name: 'agy-media-fallback',
+            payload: { message: 'Antigravity 未接受附件的原生多模态内容，已改为仅发送文件路径。' },
+          });
+          rawResult = await sendPrompt([textBlock]);
+        }
         promptResult = asPlainObject(rawResult);
       } finally {
         clearTurnWatchdog?.();
@@ -1815,7 +1881,7 @@ export class AgyAcpSession {
     }
 
     if (!this.initialized) {
-      await this.sendRpc(
+      const initResult = await this.sendRpc(
         proc,
         'initialize',
         {
@@ -1828,6 +1894,9 @@ export class AgyAcpSession {
       );
       if (this.proc === proc) {
         this.initialized = true;
+        this.promptCapabilities = parseAgyPromptCapabilities(initResult);
+        const initCaps = asPlainObject(asPlainObject(initResult).agentCapabilities);
+        this.autoReviewAdvertised = asPlainObject(asPlainObject(initCaps._meta).antigravity).autoReview === true;
       }
       this.assertTurnNotCancelled(turn);
     }
@@ -1844,6 +1913,7 @@ export class AgyAcpSession {
               sessionId: expectedConversationId,
               cwd: this.cwd,
               mcpServers: [],
+              _meta: AGY_EAGER_MCP_META,
             },
             RESUME_RPC_TIMEOUT_MS,
             true,
@@ -1872,6 +1942,7 @@ export class AgyAcpSession {
             {
               cwd: this.cwd,
               mcpServers: [],
+              _meta: AGY_EAGER_MCP_META,
             },
             CONTROL_RPC_TIMEOUT_MS,
             true,
@@ -1910,6 +1981,7 @@ export class AgyAcpSession {
             sessionId: skipSessionId,
             cwd: this.cwd,
             mcpServers: [],
+            _meta: AGY_EAGER_MCP_META,
           },
           RESUME_RPC_TIMEOUT_MS,
           true,
@@ -2457,6 +2529,32 @@ export class AgyAcpSession {
     pending.resolve(msg.result);
   }
 
+  private buildInlineMediaBlocks(promptText: string): AgyPromptBlock[] {
+    try {
+      return buildAgyInlineMediaBlocks(promptText, this.promptCapabilities, {
+        allowedRoots: [join(this.cwd, '.lmc-inbox'), ...(this.inboxRoots ?? [])],
+      });
+    } catch (error) {
+      this.log(`agy inline media skipped: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  private noteAutoReviewReason(payload: unknown, toolKey: string, denied: boolean): void {
+    if (isSkipPermissionsMode(this.currentPermissionMode)) return;
+    const reason = extractAgyAutoReviewReason(payload);
+    if (!reason) return;
+    const key = `${toolKey}:${reason}`;
+    if (this.autoReviewNoticeKeys.has(key)) return;
+    if (this.autoReviewNoticeKeys.size >= 64) this.autoReviewNoticeKeys.clear();
+    this.autoReviewNoticeKeys.add(key);
+    this.emit({
+      type: 'event',
+      name: 'agy-auto-review',
+      payload: { reason, denied, toolCallId: toolKey || null, advertised: this.autoReviewAdvertised },
+    });
+  }
+
   private handleServerRequest(
     proc: AcpProcessHandle,
     requestId: string | number,
@@ -2499,6 +2597,12 @@ export class AgyAcpSession {
         this.currentPermissionMode === 'safe-yolo' ||
         isSafeLmcChangeTitlePermissionRequest(params);
       const outcome = selectAuthorizedPermissionOption(params.options, allow);
+      const permToolCall = asPlainObject(params.toolCall);
+      this.noteAutoReviewReason(
+        params,
+        typeof permToolCall.toolCallId === 'string' ? permToolCall.toolCallId : '',
+        !allow,
+      );
 
       this.writeJsonRpc(proc, {
         jsonrpc: '2.0',
@@ -2587,6 +2691,14 @@ export class AgyAcpSession {
         this.scheduleMidTurnOutputFlush(turn);
       }
       return;
+    }
+
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      this.noteAutoReviewReason(
+        update,
+        typeof update.toolCallId === 'string' ? update.toolCallId : '',
+        update.status === 'failed',
+      );
     }
 
     if (kind === 'tool_call') {

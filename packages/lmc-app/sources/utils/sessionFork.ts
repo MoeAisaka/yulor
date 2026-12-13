@@ -27,7 +27,7 @@ export type AgyForkSource = {
 export type ForkSource = ClaudeForkSource | CodexForkSource | AgyForkSource;
 
 export function supportsRewindDuplicate(source: ForkSource | null | undefined): boolean {
-    return Boolean(source && source.kind !== 'agy');
+    return Boolean(source);
 }
 
 function nonEmpty(value: unknown): value is string {

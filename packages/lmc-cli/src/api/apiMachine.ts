@@ -40,6 +40,8 @@ import {
 } from '@/codex/codexThreadFork';
 import {
     AgyForkSourceMissingError,
+    AgyForkRewindPointNotFoundError,
+    listAgyRewindPoints,
     AgyForkUnsupportedError,
     forkAgySession,
 } from '@/agy/agySessionFork';
@@ -502,9 +504,29 @@ export class ApiMachineClient {
             }
         });
 
+        this.rpcHandlerManager.registerHandler('agy-list-rewind-points', async (params: any) => {
+            const agyConversationId = requireNonEmptyString(params?.agyConversationId, 'agyConversationId');
+            const agyHomeOverride = resolveSharedAccountForkProfileDir(params?.sharedAccountId, 'agy-home');
+            try {
+                const points = listAgyRewindPoints({
+                    agyConversationId,
+                    ...(agyHomeOverride ? { agyHomeDir: join(agyHomeOverride, '.gemini', 'antigravity-cli') } : {}),
+                });
+                return { type: 'success', points };
+            } catch (error) {
+                if (error instanceof AgyForkSourceMissingError) {
+                    throw new Error(error.message);
+                }
+                throw error;
+            }
+        });
+
         this.rpcHandlerManager.registerHandler('agy-fork-session', async (params: any) => {
             const directory = requireNonEmptyString(params?.directory, 'directory');
             const agyConversationId = requireNonEmptyString(params?.agyConversationId, 'agyConversationId');
+            const cutAfterMessageId = params?.cutAfterMessageId === undefined || params?.cutAfterMessageId === null
+                ? undefined
+                : requireNonEmptyString(params.cutAfterMessageId, 'cutAfterMessageId');
             const agyHomeOverride = resolveSharedAccountForkProfileDir(params?.sharedAccountId, 'agy-home');
             const env = agyHomeOverride
                 ? {
@@ -518,10 +540,15 @@ export class ApiMachineClient {
                 return await forkAgySession({
                     cwd: directory,
                     agyConversationId,
+                    ...(cutAfterMessageId ? { messageId: cutAfterMessageId } : {}),
                     ...(env ? { env } : {}),
                 });
             } catch (error) {
-                if (error instanceof AgyForkSourceMissingError || error instanceof AgyForkUnsupportedError) {
+                if (
+                    error instanceof AgyForkSourceMissingError
+                    || error instanceof AgyForkUnsupportedError
+                    || error instanceof AgyForkRewindPointNotFoundError
+                ) {
                     throw new Error(error.message);
                 }
                 throw error;

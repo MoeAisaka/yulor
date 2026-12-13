@@ -271,7 +271,19 @@ export interface AgyForkSessionOptions {
     directory: string;
     /** Source Antigravity conversation ID (Session.metadata.agyConversationId). */
     agyConversationId: string;
+    /** Optional agy 1.5.28+ per-turn cut point (`step-N`) from agyListRewindPoints. */
+    cutAfterMessageId?: string;
 }
+
+export interface AgyRewindPoint {
+    messageId: string;
+    text: string;
+    timestamp: number;
+}
+
+export type AgyListRewindPointsResult =
+    | { type: 'success'; points: AgyRewindPoint[] }
+    | { type: 'error'; errorMessage: string };
 
 export type AgyForkSessionResult =
     | { type: 'success'; newAgyConversationId: string }
@@ -612,16 +624,42 @@ export async function codexListRewindPoints(
     }
 }
 
-export async function agyForkSession(options: AgyForkSessionOptions): Promise<AgyForkSessionResult> {
+export async function agyListRewindPoints(
+    options: Omit<AgyForkSessionOptions, 'cutAfterMessageId'>,
+): Promise<AgyListRewindPointsResult> {
     const { machineId, directory, agyConversationId } = options;
     try {
-        const result = await apiSocket.machineRPC<AgyForkSessionResult | { error?: string }, {
+        const result = await apiSocket.machineRPC<AgyListRewindPointsResult | { error?: string }, {
             directory: string;
             agyConversationId: string;
         }>(
             machineId,
-            'agy-fork-session',
+            'agy-list-rewind-points',
             { directory, agyConversationId },
+        );
+        if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') {
+            return { type: 'error', errorMessage: result.error };
+        }
+        return result as AgyListRewindPointsResult;
+    } catch (error) {
+        return {
+            type: 'error',
+            errorMessage: error instanceof Error ? error.message : 'Failed to list Antigravity rewind points',
+        };
+    }
+}
+
+export async function agyForkSession(options: AgyForkSessionOptions): Promise<AgyForkSessionResult> {
+    const { machineId, directory, agyConversationId, cutAfterMessageId } = options;
+    try {
+        const result = await apiSocket.machineRPC<AgyForkSessionResult | { error?: string }, {
+            directory: string;
+            agyConversationId: string;
+            cutAfterMessageId?: string;
+        }>(
+            machineId,
+            'agy-fork-session',
+            { directory, agyConversationId, ...(cutAfterMessageId ? { cutAfterMessageId } : {}) },
         );
         if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') {
             return { type: 'error', errorMessage: result.error };
@@ -1634,6 +1672,8 @@ export type ForkSource = ClaudeForkSource | CodexForkSource | AgyForkSource;
 
 type ForkOptions = {
     cutAfterUuid?: string;
+    /** Antigravity per-turn cut point (`step-N`). */
+    cutAfterMessageId?: string;
     cutAfterItemId?: string;
     forkedFromMessageId?: string;
     /** Marks the forked child as a hidden side chat (kept out of the session list). */
@@ -1709,6 +1749,7 @@ export async function forkAndSpawn(
             machineId: source.machineId,
             directory: source.directory,
             agyConversationId: source.agyConversationId,
+            ...(opts.cutAfterMessageId ? { cutAfterMessageId: opts.cutAfterMessageId } : {}),
         });
 
         if (forkResult.type !== 'success') {
