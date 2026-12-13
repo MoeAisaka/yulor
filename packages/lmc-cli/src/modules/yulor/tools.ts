@@ -36,6 +36,7 @@ import {
     type KvClient,
     type ScheduledRoutine,
 } from './routines';
+import { postSessionPushEvent } from './pushEvent';
 
 export type YulorToolResponse = { text: string; isError: boolean };
 
@@ -207,12 +208,12 @@ export function createHttpYulorPort(opts: {
             return res.data;
         },
         async sendPushEvent(sessionId, payload) {
-            const res = await axios.post(
-                `${base}/v1/sessions/${encodeURIComponent(sessionId)}/push-event`,
+            return postSessionPushEvent({
+                token: opts.token,
+                sessionId,
                 payload,
-                { headers: authHeaders, timeout: 15_000 },
-            );
-            return res.data;
+                serverUrl: base,
+            });
         },
         async listFiles(limit: number) {
             if (isSharedRuntime) {

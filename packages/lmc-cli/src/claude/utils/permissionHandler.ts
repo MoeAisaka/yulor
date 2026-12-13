@@ -11,6 +11,7 @@ import { Session } from "../session";
 import { EnhancedMode, PermissionMode } from "../loop";
 import { getToolDescriptor } from "./getToolDescriptor";
 import { isClaudeBypassEquivalent, mapToClaudeMode } from "./permissionMode";
+import type { AttentionNotifier } from "@/modules/attention/attentionEvents";
 
 // Shared by SDK callbacks and native hooks. Only depend on the fields this
 // handler consumes: newer SDKs also require a transport requestId, which is
@@ -55,11 +56,13 @@ export class PermissionHandler {
     private modeRevision = 0;
     private queryEpoch = 0;
     private modeUpdate: Promise<void> | null = null;
+    private attention?: AttentionNotifier;
 
     hasPendingRequests(): boolean { return this.pendingRequests.size > 0; }
 
-    constructor(session: Session) {
+    constructor(session: Session, attention?: AttentionNotifier) {
         this.session = session;
+        this.attention = attention;
         this.setupClientHandler();
     }
 
@@ -147,6 +150,7 @@ export class PermissionHandler {
         if (pending.settled) return;
         pending.settled = true;
         if (this.pendingRequests.get(id) === pending) this.pendingRequests.delete(id);
+        this.attention?.settled(id);
         this.responses.set(id, { ...response, receivedAt: Date.now() });
         if (error) pending.reject(error);
         else if (response.approved) pending.resolve({ behavior: 'allow', updatedInput: { ...(pending.input as Record<string, unknown> || {}), ...response.updatedInput } });
@@ -326,6 +330,11 @@ export class PermissionHandler {
                 input
             };
             this.pendingRequests.set(id, pending);
+            if (toolName === 'AskUserQuestion') {
+                this.attention?.pending(id, { kind: 'question', what: 'owner_question', coalesce: 'question' });
+            } else {
+                this.attention?.pending(id, { kind: 'permission', what: 'tool_permission', name: toolName });
+            }
 
             // Trigger callback to send delayed messages immediately
             if (this.onPermissionRequestCallback) {
@@ -424,7 +433,8 @@ export class PermissionHandler {
         this.permissionMode = 'default';
 
         // Cancel all pending requests
-        for (const [, pending] of this.pendingRequests.entries()) {
+        for (const [id, pending] of this.pendingRequests.entries()) {
+            this.attention?.settled(id);
             pending.settled = true;
             pending.reject(new Error('Session reset'));
         }

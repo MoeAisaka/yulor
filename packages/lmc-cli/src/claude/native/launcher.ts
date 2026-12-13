@@ -1,6 +1,7 @@
 import { nativeRefresh, type BackgroundWorkChoice } from './refresh';
-import { nativePermissionHook } from './permissions';
+import { nativeAccessPromptVisible, nativePermissionHook, nativePreToolUseAttention } from './permissions';
 import { PermissionHandler } from '../utils/permissionHandler';
+import { createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
 import { normalizeRemotePermissionMode } from '../utils/permissionMode';
 import { claudeTurnFailure } from '@/modules/orchestration/quota';
@@ -81,7 +82,18 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     let exitRefusedWork: string[] = [];
     let exitPurpose: 'switch' | 'restart' | 'refresh' = 'switch';
     let retainedPurpose: 'switch' | 'restart' | 'refresh' = exitPurpose;
-    const permissions = new PermissionHandler(session);
+    const attention = createSessionAttentionNotifier(() => session.client);
+    const pendingHookAttention = new Set<string>();
+    const settleHookAttention = (key?: string) => {
+        if (key && pendingHookAttention.has(key)) {
+            pendingHookAttention.delete(key);
+            attention.settled(key);
+            return;
+        }
+        for (const pendingKey of pendingHookAttention) attention.settled(pendingKey);
+        pendingHookAttention.clear();
+    };
+    const permissions = new PermissionHandler(session, attention);
     permissions.reset('Previous Claude transport exited');
     await permissions.handleModeChange(normalizeRemotePermissionMode(settings.permissionMode));
     let stopWatchingConfiguration = () => {};
@@ -322,6 +334,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 const finalReply = lastAssistantText;
                 lastAssistantText = '';
                 phase = 'idle'; session.onThinkingChange(false); progress.setBusy(false); tasks.endTurn();
+                settleHookAttention(); attention.settleAll();
                 if (finishedStatus === 'completed') {
                     session.onTurnCompleted?.(finalReply);
                 }
@@ -518,8 +531,19 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             onOutput: () => progress.progress(),
             onHook: async (hook, signal) => {
                 progress.progress();
+                // A later hook says nothing about an earlier tool: the same call's PermissionRequest and
+                // parallel calls follow within milliseconds. A desktop prompt is judged by the screen
+                // when its delay is over; turn boundaries below clear whatever is left.
+                if (hook.event === 'PostToolUse') settleHookAttention(hook.toolUseId || hook.toolName);
                 if (hook.event === 'PreToolUse') {
                     if (mapToClaudeMode(session.getNativeMode().permissionMode) !== permission) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Permission settings changed. End this turn so LMC can apply the current settings safely.' } };
+                    const hookAttention = nativePreToolUseAttention(session, hook);
+                    if (hookAttention) {
+                        pendingHookAttention.add(hookAttention.key);
+                        attention.pending(hookAttention.key, { kind: hookAttention.kind, what: hookAttention.what,
+                            coalesce: hookAttention.what === 'owner_question' ? 'question' : undefined,
+                            confirm: hookAttention.what === 'desktop_approval' ? () => !!process && nativeAccessPromptVisible(process.relay.snapshot().lines) : undefined });
+                    }
                 }
                 if (hook.event === 'PreToolUse' || hook.event === 'PermissionRequest') return nativePermissionHook(session, permissions, hook, signal);
                 if (hook.event === 'SessionStart') { session.onSessionFound(id); phase = 'idle'; }
@@ -541,6 +565,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     if (pending.length && /^\s*!/.test(pendingText)) void scanner.onNewSession(id);
                     turnStatus = hook.event === 'StopFailure' ? 'failed' : 'completed';
                     phase = 'stopping';
+                    attention.settleAll();
                 }
                 schedule();
                 return undefined;
@@ -566,6 +591,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                         exitGuard.cancelledManually(result.revision);
                     }
                     if (!result.repeated && phase === 'busy' && request.input?.type === 'key' && request.input.key === 'escape') {
+                        settleHookAttention();
                         interruptRevision = result.revision; interruptAt = Date.now(); interruptNoticed = false; schedule();
                     }
                     return result;
@@ -583,6 +609,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         });
         const interrupt = async () => {
             if (phase === 'sending' || guidance?.writing) throw new Error('原生消息正在交付');
+            settleHookAttention();
             if (phase === 'busy' && !interruptPending()) {
                 process!.write(encodeNativeInput({ type: 'key', key: 'escape' }));
                 interruptRevision = process!.relay.snapshot().revision;
@@ -701,6 +728,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         return 'switch';
     } finally {
         stopped = true; exitGuard.exited(-1); stopWatchingConfiguration(); permissions.reset();
+        pendingHookAttention.clear(); attention.stop();
         if (tempMcpConfigPath) {
             try { unlinkSync(tempMcpConfigPath); } catch { /* best-effort cleanup */ }
             tempMcpConfigPath = null;

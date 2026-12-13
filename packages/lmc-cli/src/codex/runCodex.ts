@@ -26,6 +26,7 @@ import { ApiClient } from '@/api/api';
 import { CodexAppServerClient } from './codexAppServerClient';
 import type { ReasoningEffort } from './codexAppServerTypes';
 import { CodexPermissionHandler } from './utils/permissionHandler';
+import { createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
 import { ReasoningProcessor } from './utils/reasoningProcessor';
 import { DiffProcessor } from './utils/diffProcessor';
 import { randomUUID } from 'node:crypto';
@@ -1021,7 +1022,8 @@ export async function runCodex(opts: {
     );
     client.setActivityHandler(() => progress.progress());
 
-    permissionHandler = new CodexPermissionHandler(session);
+    const attention = createSessionAttentionNotifier(() => session);
+    permissionHandler = new CodexPermissionHandler(session, attention);
     // Drop any permission requests left in agent state from a previous CLI
     // process that died while a tool prompt was open — see the matching
     // call in claudeRemoteLauncher for the full rationale.
@@ -1151,7 +1153,10 @@ export async function runCodex(opts: {
         }
 
         try {
-            const result = await permissionHandler.handleToolCall(params.callId, toolName, input, { policyAutoApprove: params.type === 'exec' || params.type === 'patch' });
+            const result = await permissionHandler.handleToolCall(params.callId, toolName, input, {
+                policyAutoApprove: params.type === 'exec' || params.type === 'patch',
+                ...(params.requiresInput ? { kind: 'question' as const } : {}),
+            });
             logger.debug('[Codex] Permission result:', result.decision);
             return result.decision;
         } catch (error) {
@@ -1881,6 +1886,7 @@ export async function runCodex(opts: {
             } finally {
                 // Reset permission handler, reasoning processor, and diff processor
                 permissionHandler.reset();
+                attention.settleAll();
                 reasoningProcessor.abort();  // Use abort to properly finish any in-progress tool calls
                 diffProcessor.reset();
                 activeTurnModeHash = null;
@@ -1911,6 +1917,7 @@ export async function runCodex(opts: {
         throw error;
     } finally {
         // Clean up resources when main loop exits
+        attention.stop();
         progress.stop();
         client.setActivityHandler(null);
         resolveClientReady(false);

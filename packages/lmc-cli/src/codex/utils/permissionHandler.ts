@@ -14,6 +14,7 @@ import {
     PermissionResult,
     PendingRequest
 } from '@/utils/BasePermissionHandler';
+import type { AttentionKind, AttentionNotifier } from '@/modules/attention/attentionEvents';
 
 // Re-export types for backwards compatibility
 export type { PermissionResult, PendingRequest };
@@ -38,8 +39,8 @@ export class CodexPermissionHandler extends BasePermissionHandler {
         'change_title',
     ];
 
-    constructor(session: ApiSessionClient) {
-        super(session);
+    constructor(session: ApiSessionClient, attention?: AttentionNotifier) {
+        super(session, attention);
     }
 
     protected getLogPrefix(): string {
@@ -86,7 +87,7 @@ export class CodexPermissionHandler extends BasePermissionHandler {
         toolCallId: string,
         toolName: string,
         input: unknown,
-        options?: { policyAutoApprove?: boolean },
+        options?: { policyAutoApprove?: boolean; kind?: AttentionKind },
     ): Promise<PermissionResult> {
         const worker = this.session.getMetadata?.()?.orchestration;
         if (worker?.role === 'worker' && worker.hub.autonomy === true
@@ -120,6 +121,12 @@ export class CodexPermissionHandler extends BasePermissionHandler {
                 toolName,
                 input,
                 policyAutoApprove: options?.policyAutoApprove === true,
+            });
+            const kind: AttentionKind = options?.kind ?? 'permission';
+            this.attention?.pending(toolCallId, {
+                kind,
+                what: kind === 'question' ? 'owner_question' : 'tool_permission',
+                name: toolName,
             });
 
             // Update agent state with pending request

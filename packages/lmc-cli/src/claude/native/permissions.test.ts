@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { nativePermissionHook } from './permissions';
+import { nativePermissionHook, nativePreToolUseAttention } from './permissions';
 const hook = { event: 'PreToolUse', sessionId: 'provider', toolName: 'AskUserQuestion', toolInput: { question: 'choice' }, requestId: 'request' };
 describe('native worker permission transport', () => {
     it('keeps independent questions native and delegates autonomous worker questions through the existing policy', async () => {
@@ -20,5 +20,17 @@ describe('native worker permission transport', () => {
         const signal = new AbortController().signal;
         expect(await nativePermissionHook(session, handler, { ...hook, event: 'PermissionRequest', toolName: 'Bash', toolUseId: 'tool' }, signal)).toEqual({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: result } });
         expect(handler.handleToolCall).toHaveBeenCalledWith('Bash', hook.toolInput, {}, { signal, toolUseID: 'tool' });
+    });
+    it('classifies desktop-control and independent AskUserQuestion PreToolUse hooks for attention', () => {
+        const independent = { client: { getMetadata: () => ({}) } } as any;
+        const worker = { client: { getMetadata: () => ({ orchestration: { role: 'worker', hub: { autonomy: true } } }) } } as any;
+        expect(nativePreToolUseAttention(independent, { event: 'PreToolUse', sessionId: 'p', toolName: 'mcp__computer-use__request_access', toolUseId: 'cu-1' }))
+            .toEqual({ key: 'cu-1', kind: 'permission', what: 'desktop_approval' });
+        expect(nativePreToolUseAttention(independent, { event: 'PreToolUse', sessionId: 'p', toolName: 'mcp__host_computer-use_v2__request_full_control' }))
+            .toEqual({ key: 'mcp__host_computer-use_v2__request_full_control', kind: 'permission', what: 'desktop_approval' });
+        expect(nativePreToolUseAttention(independent, { event: 'PreToolUse', sessionId: 'p', toolName: 'AskUserQuestion', toolUseId: 'q-1' }))
+            .toEqual({ key: 'q-1', kind: 'question', what: 'owner_question' });
+        expect(nativePreToolUseAttention(worker, { event: 'PreToolUse', sessionId: 'p', toolName: 'AskUserQuestion', toolUseId: 'q-2' })).toBeNull();
+        expect(nativePreToolUseAttention(independent, { event: 'PreToolUse', sessionId: 'p', toolName: 'Bash', toolUseId: 'b-1' })).toBeNull();
     });
 });

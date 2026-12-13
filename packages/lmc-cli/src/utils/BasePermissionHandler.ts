@@ -10,6 +10,7 @@
 import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
 import { AgentState } from "@/api/types";
+import type { AttentionNotifier } from "@/modules/attention/attentionEvents";
 
 /**
  * Permission response from the mobile app.
@@ -48,6 +49,7 @@ export interface PermissionResult {
 export abstract class BasePermissionHandler {
     protected pendingRequests = new Map<string, PendingRequest>();
     protected session: ApiSessionClient;
+    protected attention?: AttentionNotifier;
     private isResetting = false;
 
     /**
@@ -55,8 +57,9 @@ export abstract class BasePermissionHandler {
      */
     protected abstract getLogPrefix(): string;
 
-    constructor(session: ApiSessionClient) {
+    constructor(session: ApiSessionClient, attention?: AttentionNotifier) {
         this.session = session;
+        this.attention = attention;
         this.setupRpcHandler();
     }
 
@@ -99,6 +102,7 @@ export abstract class BasePermissionHandler {
     protected settlePending(id: string, pending: PendingRequest, result: PermissionResult): boolean {
         if (this.pendingRequests.get(id) !== pending) return false;
         this.pendingRequests.delete(id);
+        this.attention?.settled(id);
         pending.resolve(result);
         this.session.updateAgentState(current => {
             const request = current.requests?.[id];
@@ -160,6 +164,7 @@ export abstract class BasePermissionHandler {
         this.pendingRequests.clear();
 
         for (const [id, pending] of pendingSnapshot) {
+            this.attention?.settled(id);
             try {
                 pending.resolve({ decision: 'abort' });
             } catch (err) {
@@ -210,6 +215,7 @@ export abstract class BasePermissionHandler {
 
             // Reject all pending requests from snapshot
             for (const [id, pending] of pendingSnapshot) {
+                this.attention?.settled(id);
                 try {
                     pending.reject(new Error('Session reset'));
                 } catch (err) {
