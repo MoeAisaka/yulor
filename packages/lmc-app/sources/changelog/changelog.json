@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.5.1 — 左下角微缩额度圆环跟随主要周额度；调高并发建议默认值并修复手机端账户菜单偏左",
+  "latestTitle": "Yulor 2.5.2 — 根治三引擎空新对话残留；Claude 原生模式放行已授权桌面 MCP（Agent 1.2.261）",
   "entries": [
+    {
+      "title": "Yulor 2.5.2 — 根治三引擎空新对话残留；Claude 原生模式放行已授权桌面 MCP（Agent 1.2.261）",
+      "summary": "2026-12-13 · 三大引擎的全新空会话若在首条消息前因鉴权失败、启动异常或长时间空闲退出，退出时自动归档不再遗留离线「新对话」幽灵条目；守护进程重启恢复也会对零消息、无原生线程 ID 的崩溃空会话通过乐观锁执行可逆归档，永不硬删消息。同时 Claude 原生模式不再剥离本机已授权的 `lmc-computer` / `yulor-desktop` 桌面 MCP，也不再强制切换触发 24 小时弹窗的 Anthropic 内置桌面控制。需要 Agent `1.2.261`。",
+      "markdown": "- **根治空「新对话」幽灵残留（`emptySessionCleanup.ts` + `runAgy.ts` + `runCodex.ts` + `runClaude.ts` + `sessionRecovery.ts` + `serverSessionMetadata.ts`，Agent `1.2.261`）**：\n  - 新增统一判定函数 `shouldArchiveEmptySessionOnExit`：仅当全新创建的会话在退出时从未发生用户交互、无标题、无交接/编排元信息且无任何可恢复的原生线程 ID（含 Claude 原生模式未落盘的临时 UUID），才自动写入 `lifecycleState: 'archived'`；已有对话历史、重连、刷新/切换交接、分叉会话、执行单元或所有权移交绝不误归档。\n  - 守护进程 `StartupSessionRecovery` 在设备崩溃重启后遇到无原生线程 ID 的残留运行态记录时，通过 `archiveEmptyServerSession` 校验离线、非共享、`seq === 0` 且服务端消息数为 0 后，基于 `expectedVersion` 乐观锁可逆写入 `lifecycleState: 'archived'`，并发写入冲突或任何接口异常均严格保守放过。\n- **Claude 原生模式恢复放行本机已授权桌面 MCP（`claude/native/launcher.ts`，Agent `1.2.261`）**：\n  - 移除原先剥离 `lmc-computer` 的解构过滤，完整保留设备已配置/已授权的 `yulor-desktop` 与 `lmc-computer` MCP 工具。\n  - 当会话具备已授权的桌面 MCP 时，引导优先直接调用对应工具而非触发绕过免确认参数的 Anthropic 内置桌面授权弹窗；未获桌面授权的普通成员仍不注入任何桌面工具或提示，权限边界不变。\n- **验证**：`emptySessionCleanup.test.ts`、`sessionRecovery.test.ts`、`serverSessionMetadata.test.ts`、`launcher.test.ts`、`AgyBackend.acp.test.ts` 与类型检查全部通过，经 Fable 5.2 独立复审确认，全机队升级至 Agent `1.2.261` 并完成跨平台实机验收。"
+    },
     {
       "title": "Yulor 2.5.1 — 左下角微缩额度圆环跟随主要周额度；调高并发建议默认值并修复手机端账户菜单偏左",
       "summary": "2026-12-13 · 侧栏左下角的微缩版额度圆环现统一只追踪各引擎的主要 7 天周额度（不再受 5 小时窗口或附赠小池子影响，Antigravity 单环跟随 Gemini 主周池）；将订阅额度卡片的默认并发建议上限放宽至 Claude 15、Codex 15、Antigravity 10（仅用于视觉提醒，不阻断会话）；同时修复手机端侧栏滑入期间点开左下角账户菜单时整体偏左 4px、未对齐后方抽屉左右边界的问题。仅网页更新，Agent 版本不变。",

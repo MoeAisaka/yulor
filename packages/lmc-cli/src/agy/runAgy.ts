@@ -81,6 +81,7 @@ import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachment
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
 import { isEngineAuthError, registerEngineAuth } from '@/utils/engineAuth';
+import { shouldArchiveEmptySessionOnExit } from '@/utils/emptySessionCleanup';
 
 export interface RunAgyOptions {
   credentials: Credentials;
@@ -158,6 +159,7 @@ export interface FinalizeAgyRunnerShutdownParams {
     serializedHandoff: string | null,
   ) => Promise<void>;
   archiveRequested: boolean;
+  archiveReason?: string;
   refreshHandoff: boolean;
   onAfterBackendSettled?: () => void;
 }
@@ -228,7 +230,7 @@ export async function finalizeAgyRunnerShutdown(
         lifecycleState: 'archived',
         lifecycleStateSince: Date.now(),
         archivedBy: 'cli',
-        archiveReason: 'User terminated',
+        archiveReason: params.archiveReason ?? 'User terminated',
       }));
     }
     if (!disposeError) {
@@ -380,6 +382,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   let shouldExit = false;
   let refreshHandoff = false;
   let archiveRequested = false;
+  let ownershipLost = false;
+  let hadUserInteraction = Boolean(reconnectId || initialResumeConversationId);
   let abortController = new AbortController();
   let thinking = false;
   let turnActive = false;
@@ -456,6 +460,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     (reconnectId && typeof session.getMetadata()?.agyConversationId === 'string'
       ? session.getMetadata()!.agyConversationId
       : undefined);
+  if (activeConversationId) {
+    hadUserInteraction = true;
+  }
   const sessionOverrideAccountId = !sharedRuntime
     ? resolveSharedAccountOverrideForSession(session.sessionId, configuration.lmcHomeDir)
     : null;
@@ -739,6 +746,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         session.keepAlive(thinking, 'remote');
       }
       if (msg.status === 'running' && !turnActive && !autonomousTurnActive) {
+        hadUserInteraction = true;
         clearIdleAcpHibernateTimer();
         lastTurnAssistantText = '';
         autonomousTurnActive = true;
@@ -938,6 +946,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
     const prompt = await prepareAgyAttachmentPrompt(session, message.content.text ?? '', process.cwd());
     if (!prompt.trim()) return;
+    hadUserInteraction = true;
     displayedModel = mode.model;
     currentEffort = mode.effort;
     permissionMode = mode.permissionMode;
@@ -979,6 +988,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   });
   session.on('ownership-lost', () => {
     archiveRequested = false;
+    ownershipLost = true;
     shouldExit = true;
     messageQueue.close();
     void handleAbort();
@@ -1015,6 +1025,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
     const inherited = await consumePendingHandoff(session);
     if (inherited) {
+      hadUserInteraction = true;
       session.sendSessionEvent({ type: 'engine-handoff', ...inherited });
       session.sendUserTextMessage(inherited.briefing, { displayText: `[handoff from ${inherited.from}]` });
     }
@@ -1135,12 +1146,19 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     clearInterval(keepAliveInterval);
 
     let afterSettledCleaned = false;
+    const autoArchiveEmpty = !archiveRequested && shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+      reconnected: Boolean(reconnectId),
+      refreshHandoff,
+      ownershipLost,
+      hadUserInteraction,
+    });
     const shutdownOutcome = await finalizeAgyRunnerShutdown({
       backend,
       onBackendMessage,
       getSession: () => session,
       persistFallbackHandoff,
-      archiveRequested,
+      archiveRequested: archiveRequested || autoArchiveEmpty,
+      archiveReason: archiveRequested ? 'User terminated' : 'Empty session exited',
       refreshHandoff,
       onAfterBackendSettled: () => {
         if (afterSettledCleaned) return;

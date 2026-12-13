@@ -1,4 +1,4 @@
-import { fetchSessionMetadata } from './serverSessionMetadata';
+import { archiveEmptyServerSession, fetchSessionMetadata } from './serverSessionMetadata';
 import { confirmExistingSessionResume } from './existingSessionResume';
 import { assertSessionOwnerAvailable } from './sessionOwnership';
 import { SessionRegistration } from './sessionRegistration';
@@ -1936,6 +1936,11 @@ export async function startDaemon(): Promise<void> {
         const result = await resumeSession(id, { ...options, bypassConcurrencyLimit: true }, canStart);
         if (result.type !== 'success') throw new Error(result.type === 'error' ? result.errorMessage : 'Saved directory unavailable');
         logger.debug(`[DAEMON] Automatically reconnected session ${id}`);
+      },
+      archiveEmpty: async (id) => {
+        const encryption = findTrackedSessionById(id)?.encryption;
+        if (!encryption) return false;
+        return archiveEmptyServerSession(id, encryption.encryptionKey, encryption.encryptionVariant, credentials.token);
       },
       error: (id, error) => logger.warn(`[DAEMON] Automatic recovery deferred for ${id}`, error),
     });

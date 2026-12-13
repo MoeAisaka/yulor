@@ -500,7 +500,14 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             resumed: Boolean(session.sessionId),
         });
         const basePrompt = resolveClaudeBaseSystemPrompt(systemPrompt, includeAutoTitle);
-        const args = ['--append-system-prompt', basePrompt + '\nFor computer interaction, use the built-in computer-use tools. Do not silently substitute third-party desktop tools.\n\n' + LMC_OPTIONS_SYSTEM_PROMPT];
+        const mcpServers = { ...session.mcpServers };
+        const configuredDesktopMcp = 'yulor-desktop' in mcpServers
+            ? 'yulor-desktop'
+            : ('lmc-computer' in mcpServers ? 'lmc-computer' : null);
+        const desktopGuidance = configuredDesktopMcp
+            ? `\nFor desktop GUI interaction, use the configured \`${configuredDesktopMcp}\` MCP tools directly (already authorized on this device) instead of Anthropic built-in computer-use approval prompts unless explicitly requested.`
+            : '';
+        const args = ['--append-system-prompt', basePrompt + desktopGuidance + '\n\n' + LMC_OPTIONS_SYSTEM_PROMPT];
         if (session.marketplaceCatalogPrompt?.trim()) {
             const rawCatalog = session.marketplaceCatalogPrompt.trim();
             // Keep argv comfortably under Windows' 32K CreateProcess command-line limit.
@@ -520,7 +527,6 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (permission) args.push('--permission-mode', permission);
         const chrome = claudeChromeChoice(session.claudeArgs);
         if (chrome !== undefined) args.push(chrome ? '--chrome' : '--no-chrome');
-        const { 'lmc-computer': _thirdPartyDesktop, ...mcpServers } = session.mcpServers;
         tempMcpConfigPath = join(tmpdir(), `lmc-claude-native-mcp-${globalThis.process.pid}-${randomUUID()}.json`);
         writeFileSync(tempMcpConfigPath, JSON.stringify({ mcpServers }), { mode: 0o600, flag: 'wx' });
         args.push('--mcp-config', tempMcpConfigPath);

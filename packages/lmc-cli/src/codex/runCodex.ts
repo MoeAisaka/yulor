@@ -9,6 +9,7 @@ import { readComputerUseSetup } from '@/runtime/computerUse';
 import { codexUsageLimits } from './usageLimits';
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { registerEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
+import { shouldArchiveEmptySessionOnExit } from '@/utils/emptySessionCleanup';
 import { reportSessionRefreshFailure } from './reportSessionRefreshFailure';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/utils/sessionRuntimeMetadata';
 import { SessionRefreshQueue } from './sessionRefresh';
@@ -442,7 +443,10 @@ export async function runCodex(opts: {
     };
 
     let thinking = false;
+    let hadUserInteraction = Boolean(reconnectSessionId || opts.resumeThreadId || session.getMetadata()?.codexThreadId);
+    let ownershipLost = false;
     const handleUserMessage = createSerialAsyncHandler<UserMessage>(async (message) => {
+        hadUserInteraction = true;
         const metadata = session.getMetadata();
         const workerMode = metadata?.orchestration?.role === 'worker' ? resolveWorkerPermissionMode(metadata, 'codex') : undefined;
         const modeResolution = remoteModeState.resolve({ ...message.meta, ...(!message.meta?.permissionMode && workerMode ? { permissionMode: workerMode } : {}) });
@@ -822,6 +826,7 @@ export async function runCodex(opts: {
     });
 
     const handleYieldSession = async () => {
+        ownershipLost = true;
         logger.debug('[Codex] Session ownership transferred to another machine - exiting without archiving');
         await handleAbort();
         try {
@@ -843,10 +848,27 @@ export async function runCodex(opts: {
     };
 
     const handleIdleDetachSession = async () => {
-        logger.debug('[Codex] Detaching idle daemon session without archiving (context preserved for resume)');
         await handleAbort();
         try {
             if (session) {
+                const archiveEmpty = shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+                    reconnected: Boolean(reconnectSessionId),
+                    refreshHandoff,
+                    ownershipLost,
+                    hadUserInteraction,
+                });
+                if (archiveEmpty) {
+                    logger.debug('[Codex] Archiving unstarted empty idle daemon session');
+                    await session.updateMetadata((currentMetadata) => ({
+                        ...currentMetadata,
+                        lifecycleState: 'archived',
+                        lifecycleStateSince: Date.now(),
+                        archivedBy: 'cli',
+                        archiveReason: 'Empty session exited',
+                    }));
+                } else {
+                    logger.debug('[Codex] Detaching idle daemon session without archiving (context preserved for resume)');
+                }
                 session.sendSessionDeath();
                 try {
                     await api.deactivateSession(session.sessionId);
@@ -1439,6 +1461,7 @@ export async function runCodex(opts: {
     // Taking a session over: same door as agent mail, for the same reason.
     const inherited = await consumePendingHandoff(session);
     if (inherited) {
+        hadUserInteraction = true;
         logger.debug(`[Codex] Delivering a ${inherited.source} handoff from the previous engine`);
         // Two deliveries of the same text for two audiences: the event is the
         // boundary the transcript draws and opens, the message is what the
@@ -1933,6 +1956,20 @@ export async function runCodex(opts: {
         }
 
         try {
+            if (shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+                reconnected: Boolean(reconnectSessionId),
+                refreshHandoff,
+                ownershipLost,
+                hadUserInteraction,
+            })) {
+                await session.updateMetadata((currentMetadata) => ({
+                    ...currentMetadata,
+                    lifecycleState: 'archived',
+                    lifecycleStateSince: Date.now(),
+                    archivedBy: 'cli',
+                    archiveReason: 'Empty session exited',
+                }));
+            }
             logger.debug('[codex]: sendSessionDeath');
             session.sendSessionDeath();
             logger.debug('[codex]: flush begin');

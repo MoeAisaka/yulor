@@ -55,6 +55,8 @@ interface LoopOptions {
     marketplaceCatalogPrompt?: string
     /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
     isSharedAccount?: boolean
+    /** Invoked when exiting specifically for a refresh or engine-switch handoff. */
+    onRefreshHandoff?: () => void
 }
 
 export async function loop(opts: LoopOptions): Promise<number> {
@@ -92,7 +94,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
                 if (session.nativeComputer) {
                     const result = await claudeNativeLauncher(session);
                     if (result === 'exit') return 1;
-                    if (result === 'refresh') return 0;
+                    if (result === 'refresh') { opts.onRefreshHandoff?.(); return 0; }
                     if (result === 'restart') { session.nativeComputer = true; break; }
                     session.nativeFallback = true;
                     mode = 'remote';

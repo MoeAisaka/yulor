@@ -107,3 +107,46 @@ it('preserves a corrupt journal and refuses speculative recovery', async () => {
     expect(ports.resume).not.toHaveBeenCalled();
     expect(readFileSync(file, 'utf8')).toBe('{invalid');
 });
+it('cleans up an unstarted empty session with no provider thread when archiveEmpty confirms it is empty', async () => {
+    const { ports } = setup('codex');
+    const archiveEmpty = vi.fn(async () => true);
+    ports.metadata.mockResolvedValue({
+        machineId: 'machine',
+        lifecycleState: 'running',
+        flavor: 'agy',
+        path: '/fixture',
+        engineAuth: { status: 'required', checkedAt: 100 },
+    } as Metadata);
+    await new StartupSessionRecovery({ ...ports, archiveEmpty }).run();
+    expect(archiveEmpty).toHaveBeenCalledTimes(1);
+    expect(ports.resume).not.toHaveBeenCalled();
+    expect(ports.error).not.toHaveBeenCalled();
+    expect(ports.journal.list()).toEqual([]);
+});
+it('fails closed and never deletes a threadless session that has a title or fails server emptiness verification', async () => {
+    const titled = setup('codex');
+    const archiveTitled = vi.fn(async () => true);
+    titled.ports.metadata.mockResolvedValue({
+        machineId: 'machine',
+        lifecycleState: 'running',
+        flavor: 'agy',
+        path: '/fixture',
+        summary: { text: 'Real conversation', updatedAt: 10 },
+    } as Metadata);
+    await new StartupSessionRecovery({ ...titled.ports, archiveEmpty: archiveTitled }).run();
+    expect(archiveTitled).not.toHaveBeenCalled();
+    expect(titled.ports.error).toHaveBeenCalledTimes(1);
+
+    const nonEmpty = setup('codex');
+    const archiveRejected = vi.fn(async () => false);
+    nonEmpty.ports.metadata.mockResolvedValue({
+        machineId: 'machine',
+        lifecycleState: 'running',
+        flavor: 'agy',
+        path: '/fixture',
+    } as Metadata);
+    await new StartupSessionRecovery({ ...nonEmpty.ports, archiveEmpty: archiveRejected }).run();
+    expect(archiveRejected).toHaveBeenCalledTimes(1);
+    expect(nonEmpty.ports.error).toHaveBeenCalledTimes(1);
+    expect(nonEmpty.ports.journal.list()).toHaveLength(1);
+});

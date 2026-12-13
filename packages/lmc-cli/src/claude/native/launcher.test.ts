@@ -1,11 +1,21 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { NativeTerminalRelay } from './terminalRelay';
 import type { EnhancedMode } from '../loop';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
-const fixture = vi.hoisted(() => ({ options: null as any, process: null as any, scanner: null as any, refresh: null as any, activate: vi.fn(), diagnostic: { status: 'none', checkedAt: 1 } as any }));
+const fixture = vi.hoisted(() => ({ options: null as any, mcpConfig: null as any, process: null as any, scanner: null as any, refresh: null as any, activate: vi.fn(), diagnostic: { status: 'none', checkedAt: 1 } as any }));
 vi.mock('@/modules/diagnostics/systemDiagnostics', async importOriginal => ({ ...await importOriginal<any>(), detectSystemPrompt: async () => fixture.diagnostic, observeToolProcesses: async () => ({ status: 'alive', liveCount: 1, checkedAt: Date.now() }) }));
-vi.mock('./interactiveProcess', () => ({ startNativeInteractiveProcess: vi.fn(async (options: any) => { fixture.options = options; return fixture.process; }) }));
+vi.mock('./interactiveProcess', () => ({
+    startNativeInteractiveProcess: vi.fn(async (options: any) => {
+        fixture.options = options;
+        const cfgIdx = Array.isArray(options?.args) ? options.args.indexOf('--mcp-config') : -1;
+        fixture.mcpConfig = cfgIdx >= 0 && typeof options.args[cfgIdx + 1] === 'string'
+            ? JSON.parse(readFileSync(options.args[cfgIdx + 1], 'utf8'))
+            : null;
+        return fixture.process;
+    }),
+}));
 vi.mock('@/runtime/managedRuntime', () => ({ claudeExecutable: () => '/fixture/claude', engineCapabilities: () => ({ turnQueue: true }), runtimeVersion: async () => ({ version: '2.1.286' }) }));
 vi.mock('../utils/sessionScanner', () => ({ createSessionScanner: vi.fn(async (options: any) => { fixture.scanner = options; return { cleanup: async () => {}, flush: async () => {}, onNewSession: fixture.activate }; }) }));
 vi.mock('@/modules/yulor/pushEvent', () => ({ postSessionPushEvent: vi.fn(async () => ({ success: true })) }));
@@ -25,8 +35,9 @@ let finish: (result: { exitCode: number }) => void;
 let running: Promise<unknown>;
 beforeEach(() => { vi.useFakeTimers(); fixture.diagnostic = { status: 'none', checkedAt: 1 }; });
 afterEach(async () => { finish?.({ exitCode: 0 }); await running; vi.useRealTimers(); vi.unstubAllEnvs(); });
-async function setup(fresh = false) {
+async function setup(fresh = false, mcpServers: Record<string, unknown> = { happy: {}, 'lmc-computer': { command: '/usr/local/bin/desktop', args: ['mcp'] } }) {
     fixture.activate.mockClear();
+    fixture.mcpConfig = null;
     vi.mocked(postSessionPushEvent).mockClear();
     fixture.refresh = { pending: false, blocksSteering: false, drain: async () => {}, cancel: async () => {} };
     let composer = false;
@@ -39,7 +50,7 @@ async function setup(fresh = false) {
     const handlers = new Map<string, (request: any) => any>();
     const client = { getMetadata: () => ({ name: 'Native Session' }), getAuthToken: () => 'fixture-token', sessionId: 'lmc-same', updateAgentState: vi.fn((update: (state: any) => any) => { state = update(state); }), updateMetadata: vi.fn(async (_update: (metadata: any) => any) => {}), sendSessionEvent: vi.fn(), sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}), closeClaudeSessionTurn: vi.fn(), rpcHandlerManager: { registerHandler: (name: string, handler: any) => handlers.set(name, handler), unregisterHandler: (name: string) => handlers.delete(name) } };
     const queue = new MessageQueue2<EnhancedMode>(m => JSON.stringify(m));
-    const session = { sessionId: fresh ? null : 'provider-same', path: '/fixture', getNativeMode: () => mode, api: { push: () => ({ sendSessionNotification: vi.fn() }) }, client, queue, mcpServers: { happy: {}, 'lmc-computer': {} }, onSessionFound: vi.fn(), onThinkingChange: vi.fn() };
+    const session = { sessionId: fresh ? null : 'provider-same', path: '/fixture', getNativeMode: () => mode, api: { push: () => ({ sendSessionNotification: vi.fn() }) }, client, queue, mcpServers, onSessionFound: vi.fn(), onThinkingChange: vi.fn() };
     running = claudeNativeLauncher(session as any);
     await vi.advanceTimersByTimeAsync(0);
     const hook = (event: string) => fixture.options.onHook({ event, sessionId: 'provider-same' }, new AbortController().signal);
@@ -619,7 +630,9 @@ describe('native LMC lifecycle', () => {
         expect(f.client.closeClaudeSessionTurn).toHaveBeenCalledWith('completed');
         expect(f.write).toHaveBeenCalledTimes(4);
         expect(fixture.options).toMatchObject({ resume: true, sessionId: 'provider-same' });
-        expect(fixture.options.args.join(' ')).not.toContain('lmc-computer');
+        expect(fixture.mcpConfig?.mcpServers).toHaveProperty('lmc-computer');
+        expect(fixture.options.args[1]).toContain('`lmc-computer`');
+        expect(fixture.options.args[1]).not.toContain('Do not silently substitute third-party desktop tools');
     });
     it('never retries unresponsive delivery; explicit terminal input remains available after timeout', async () => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true); f.queue.push('once', mode);
@@ -848,5 +861,25 @@ describe('native LMC lifecycle', () => {
         await f.hook('Stop');
         await vi.advanceTimersByTimeAsync(6000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    });
+    it('keeps yulor-desktop and lmc-computer MCP tools available and only injects desktop guidance when granted', async () => {
+        await setup(false, {
+            happy: {},
+            'yulor-desktop': { command: '/usr/local/bin/yulor-desktop', args: ['mcp'] },
+            'lmc-computer': { command: '/usr/local/bin/desktop', args: ['mcp'] },
+        });
+        expect(fixture.mcpConfig?.mcpServers).toHaveProperty('yulor-desktop');
+        expect(fixture.mcpConfig?.mcpServers).toHaveProperty('lmc-computer');
+        expect(fixture.options.args[1]).toContain('`yulor-desktop`');
+        expect(fixture.options.args[1]).not.toContain('Do not silently substitute third-party desktop tools');
+
+        finish({ exitCode: 0 });
+        await running;
+
+        await setup(false, { happy: {} });
+        expect(fixture.mcpConfig?.mcpServers).not.toHaveProperty('yulor-desktop');
+        expect(fixture.mcpConfig?.mcpServers).not.toHaveProperty('lmc-computer');
+        expect(fixture.options.args[1]).not.toContain('For desktop GUI interaction');
+        expect(fixture.options.args[1]).not.toContain('built-in computer-use');
     });
 });

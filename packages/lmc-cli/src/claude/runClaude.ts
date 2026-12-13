@@ -7,6 +7,7 @@ import { cachedModel, cachedDefaultEffort, readModelCatalogs } from '@/runtime/m
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { readComputerUseSetup, withClaudeChromeDefault } from '@/runtime/computerUse';
 import { registerEngineAuth } from '@/utils/engineAuth';
+import { hasClaudeResumeArg, shouldArchiveEmptySessionOnExit } from '@/utils/emptySessionCleanup';
 import { restoreReconnectMessageCursor } from '@/utils/reconnectMessageCursor';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata, SESSION_STATE_REVISION } from '@/utils/sessionRuntimeMetadata';
 import os from 'node:os';
@@ -718,10 +719,18 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
     });
+    let hadUserInteraction = Boolean(
+        reconnectSessionId
+        || hasClaudeResumeArg(options.claudeArgs)
+        || session.getMetadata()?.claudeSessionId,
+    );
+    let ownershipLost = false;
+    let refreshHandoff = false;
     // Taking a session over: the briefing goes in the same way agent mail does,
     // as a user message, because that is the only door into a running engine.
     const inherited = await consumePendingHandoff(session);
     if (inherited) {
+        hadUserInteraction = true;
         logger.debug(`[START] Delivering a ${inherited.source} handoff from the previous engine`);
         // Two deliveries of the same text for two audiences: the event is the
         // boundary the transcript draws and opens, the message is what the
@@ -949,6 +958,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
 
     session.onUserMessage(async (message) => {
+        hadUserInteraction = true;
         if (currentSession?.nativeComputer && /^\s*\//.test(message.content.text) && !/^\s*\/goal(?:\s|$)/.test(message.content.text)) {
             session.sendSessionEvent({ type: 'message', message: '原生模式下请在原生控制窗口输入斜杠命令；聊天框仅接收普通消息。' });
             return;
@@ -1177,23 +1187,28 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Only the explicit Archive RPC stamps the lifecycle. Disconnects, signals
     // and crashes leave the session visible and available for later recovery.
-    const cleanup = async (opts: { archive?: boolean } = {}) => {
+    const cleanup = async (opts: { archive?: boolean; ownershipLost?: boolean } = {}) => {
         logger.debug(`[START] Received termination signal, cleaning up (archive=${opts.archive === true})...`);
 
         try {
-            // Update lifecycle state to archived before closing — only
-            // when explicitly archiving. On Ctrl-C / SIGTERM we leave
-            // lifecycleState alone so the server treats this exactly
-            // like a network blip: active=false via missed keepalives,
-            // but the session stays visible and resumable in the app.
+            // Update lifecycle state to archived before closing — when explicitly
+            // archiving OR when a freshly spawned session exits with zero messages
+            // and no recoverable thread (avoiding ghost "New chat" rows).
             if (session) {
-                if (opts.archive === true) {
-                    session.updateMetadata((currentMetadata) => ({
+                const autoArchiveEmpty = opts.archive !== true && shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+                    reconnected: Boolean(reconnectSessionId),
+                    refreshHandoff,
+                    ownershipLost: ownershipLost || opts.ownershipLost === true,
+                    hadUserInteraction,
+                    nativeUnwritten: currentSession?.nativeUnwritten === true,
+                });
+                if (opts.archive === true || autoArchiveEmpty) {
+                    await session.updateMetadata((currentMetadata) => ({
                         ...currentMetadata,
                         lifecycleState: 'archived',
                         lifecycleStateSince: Date.now(),
                         archivedBy: 'cli',
-                        archiveReason: 'User terminated'
+                        archiveReason: opts.archive === true ? 'User terminated' : 'Empty session exited'
                     }));
                 }
 
@@ -1263,7 +1278,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // want the metadata stamped — it's the user explicitly choosing to
     // retire the session, not just disconnecting.
     registerKillSessionHandler(session.rpcHandlerManager, () => cleanup({ archive: true }));
-    session.on('ownership-lost', () => { void cleanup({ archive: false }); });
+    session.on('ownership-lost', () => { ownershipLost = true; void cleanup({ archive: false, ownershipLost: true }); });
     triggerIdleDetach = () => { void cleanup({ archive: false }); };
 
     // Create claude loop
@@ -1302,6 +1317,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             });
             sessionInstance.handoff = handoffPort;
             sessionInstance.onTurnStarted = (promptText) => {
+                hadUserInteraction = true;
                 failures?.observeTurnPrompt(promptText);
                 unreportedTurnGuard?.observeTurnPrompt(promptText);
             };
@@ -1333,11 +1349,30 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         jsRuntime: options.jsRuntime,
         marketplaceCatalogPrompt: ownerMarketplaceCatalogPrompt,
         isSharedAccount: effectiveIsolatedSharedAccount,
+        onRefreshHandoff: () => { refreshHandoff = true; },
     });
 
     // Cleanup session resources (intervals, callbacks) - prevents memory leak
     // Note: currentSession is set by onSessionReady callback during loop()
     (currentSession as Session | null)?.cleanup();
+
+    // Archive freshly created unstarted empty sessions on exit so they never
+    // remain as offline ghost "New chat" rows in the active sidebar.
+    if (shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+        reconnected: Boolean(reconnectSessionId),
+        refreshHandoff,
+        ownershipLost,
+        hadUserInteraction,
+        nativeUnwritten: (currentSession as Session | null)?.nativeUnwritten === true,
+    })) {
+        await session.updateMetadata((currentMetadata) => ({
+            ...currentMetadata,
+            lifecycleState: 'archived',
+            lifecycleStateSince: Date.now(),
+            archivedBy: 'cli',
+            archiveReason: 'Empty session exited',
+        }));
+    }
 
     // Send session death message
     session.sendSessionDeath();

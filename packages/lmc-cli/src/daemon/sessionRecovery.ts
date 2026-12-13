@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Metadata } from '@/api/types';
 import type { SessionRefreshOptions } from './sessionRefresh';
+import { isUnstartedEmptySessionMetadata } from '@/utils/emptySessionCleanup';
 
 type ActiveSession = { sessionId: string; pid: number };
 const valid = (entry: ActiveSession) => entry && /^[a-zA-Z0-9_-]{1,128}$/.test(entry.sessionId)
@@ -53,6 +54,8 @@ type Ports = {
     stopping(): boolean;
     metadata(id: string): Promise<Metadata | null>;
     resume(id: string, metadata: Metadata, options: SessionRefreshOptions, canStart: () => boolean): Promise<void>;
+    /** Optional cleanup for dead, unstarted 0-message sessions with no provider thread (e.g. crashed before first prompt). */
+    archiveEmpty?(id: string, metadata: Metadata): Promise<boolean>;
     error(id: string, error: unknown): void;
 };
 
@@ -83,8 +86,28 @@ export class StartupSessionRecovery {
                         this.ports.journal.forget(id); this.pending.delete(id); continue;
                     }
                     const engine = metadata.flavor;
-                    if (metadata.machineId !== this.ports.machineId || metadata.lifecycleState !== 'running'
-                        || !((engine === 'codex' && metadata.codexThreadId) || (engine === 'claude' && metadata.claudeSessionId) || (engine === 'agy' && metadata.agyConversationId))) {
+                    const supportedEngine = engine === 'codex' || engine === 'claude' || engine === 'agy';
+                    const hasNativeThread = Boolean(
+                        (engine === 'codex' && metadata.codexThreadId)
+                        || (engine === 'claude' && metadata.claudeSessionId)
+                        || (engine === 'agy' && metadata.agyConversationId),
+                    );
+                    if (metadata.machineId !== this.ports.machineId || metadata.lifecycleState !== 'running' || !hasNativeThread) {
+                        if (
+                            supportedEngine
+                            && metadata.machineId === this.ports.machineId
+                            && metadata.lifecycleState === 'running'
+                            && !hasNativeThread
+                            && isUnstartedEmptySessionMetadata(metadata)
+                            && this.ports.archiveEmpty
+                        ) {
+                            const cleaned = await this.ports.archiveEmpty(id, metadata);
+                            if (cleaned) {
+                                this.ports.journal.forget(id);
+                                this.pending.delete(id);
+                                continue;
+                            }
+                        }
                         this.pending.delete(id);
                         throw new Error('Session ownership or original provider identity unavailable');
                     }
