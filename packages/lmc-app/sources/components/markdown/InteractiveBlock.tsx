@@ -5,14 +5,16 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { showToast } from '@/components/lmc/Toast';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
 import { submitInteractiveAction } from '@/sync/workspaceFeatures';
 import { downloadStandaloneHtml } from '@/utils/lmc/artifactExport';
-import { storage, useSetting } from '@/sync/storage';
+import { storage, useSetting, useSettingMutable } from '@/sync/storage';
+import { MAX_PINNED_MINI_APPS } from '@/sync/settings';
+import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { useShallow } from 'zustand/react/shallow';
 import type { MarkdownBlock } from './parseMarkdown';
 import { SANDBOX_FLAGS, isOverSandboxLimit, parseSandboxEvent, resolveInteractiveRef, wrapForSandbox } from './interactiveSandbox';
@@ -145,6 +147,16 @@ export const InteractiveBlock = React.memo((props: { block: Block; sessionId?: s
     const collapsed = mode === 'off' && !opened;
 
     const openFullscreen = () => Modal.show({ component: FullscreenInteractive, props: { html, title } });
+    const [miniApps, setMiniApps] = useSettingMutable('pinnedMiniApps');
+    const miniAppCopy = getV280CopyA(getCurrentLanguage()).miniApps;
+    const miniAppId = (block.id || block.ref || `${title}:${html.length}`).slice(0, 128);
+    const miniAppSaved = miniApps.some(app => app.id === miniAppId);
+    const saveMiniApp = () => {
+        if (miniAppSaved) return;
+        if (miniApps.length >= MAX_PINNED_MINI_APPS || html.length > 200000) { showToast(miniAppCopy.limit, 'error'); return; }
+        setMiniApps([...miniApps, { id: miniAppId, title: title.slice(0, 120) || miniAppId, html, ...(props.sessionId ? { sessionId: props.sessionId.slice(0, 128) } : {}), pinnedAt: Date.now() }]);
+        showToast(miniAppCopy.saved, 'info');
+    };
     const headerButton = (label: string, onPress: () => void, testID: string) => <Pressable accessibilityRole="button" onPress={onPress} style={styles.button} testID={testID}><Text style={styles.buttonText}>{label}</Text></Pressable>;
 
     if (collapsed) {
@@ -158,6 +170,7 @@ export const InteractiveBlock = React.memo((props: { block: Block; sessionId?: s
             {network && <Text style={styles.tag} testID="interactive-network">{t('lmc.interactive.network')}</Text>}
             {!pending && !!html && headerButton(showSource ? t('lmc.interactive.page') : t('lmc.interactive.source'), () => setShowSource(v => !v), 'interactive-source')}
             {!pending && !failure && Platform.OS === 'web' && headerButton(t('lmc.workspace.artifactPin'), () => useWorkspaceBus.getState().pinArtifact({ id: block.id || block.ref || undefined, title, html, sessionId: props.sessionId }), 'interactive-pin-button')}
+            {!pending && !failure && !!html && Platform.OS === 'web' && headerButton(miniAppSaved ? miniAppCopy.saved : miniAppCopy.save, saveMiniApp, miniAppSaved ? 'interactive-mini-app-saved' : 'interactive-mini-app-save')}
             {!pending && !!html && Platform.OS === 'web' && headerButton(t('lmc.workspace.artifactExportHtml'), () => downloadStandaloneHtml(title, html), 'interactive-export-button')}
             {!pending && !failure && headerButton(t('lmc.interactive.fullscreen'), openFullscreen, 'interactive-fullscreen-button')}
         </View>
@@ -182,7 +195,7 @@ export const InteractiveBlock = React.memo((props: { block: Block; sessionId?: s
                             style={[styles.button, { backgroundColor: lmcColors(theme).brand, borderColor: lmcColors(theme).brand }]}
                             testID="interactive-action-confirm-send"
                         >
-                            <Text style={[styles.buttonText, { color: '#FFFFFF', fontWeight: '600' }]}>{t('lmc.workspace.interactiveActionSend')}</Text>
+                            <Text style={[styles.buttonText, { color: lmcColors(theme).onBrand, fontWeight: '600' }]}>{t('lmc.workspace.interactiveActionSend')}</Text>
                         </Pressable>
                     </View>
                 )}

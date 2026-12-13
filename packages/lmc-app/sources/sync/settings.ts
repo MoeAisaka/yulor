@@ -37,6 +37,16 @@ export const ScheduledRoutineSchema = z.object({
 });
 export type ScheduledRoutine = z.infer<typeof ScheduledRoutineSchema>;
 
+export const MAX_PINNED_MINI_APPS = 12;
+export const PinnedMiniAppSchema = z.object({
+    id: z.string().min(1).max(128),
+    title: z.string().min(1).max(120),
+    html: z.string().max(200000),
+    sessionId: z.string().min(1).max(128).optional(),
+    pinnedAt: z.number(),
+});
+export type PinnedMiniApp = z.infer<typeof PinnedMiniAppSchema>;
+
 export const SettingsSchema = z.object({
     // Schema version for compatibility detection
     schemaVersion: z.number().default(SUPPORTED_SCHEMA_VERSION).describe('Settings schema version for compatibility checks'),
@@ -63,6 +73,9 @@ export const SettingsSchema = z.object({
     lockedSessionIds: z.array(z.string()).max(200).describe('Session IDs hidden from the main list and search behind the locked-chats PIN gate'),
     lockedChatsPinHash: z.string().max(200).nullable().describe('Salted SHA-256 hash of the locked-chats PIN (never plaintext)'),
     scheduledRoutines: z.array(ScheduledRoutineSchema).max(50).describe('Account-synced recurring routines managed from the Scheduled Routines Hub'),
+    workspaceViewMode: z.enum(['engineering', 'concise']).describe('Tool work rendering: full engineering detail or plain-language concise summaries'),
+    completionSoundEnabled: z.boolean().describe('Play a subtle chime when a session turn completes'),
+    pinnedMiniApps: z.array(PinnedMiniAppSchema).max(MAX_PINNED_MINI_APPS).describe('Interactive pages saved as mini-apps for the sidebar shelf'),
 
     // Drives the archive-visibility toggle: it hides archived sessions, not
     // merely disconnected ones. The key keeps its original name because these
@@ -173,6 +186,9 @@ export const settingsDefaults: Settings = {
     lockedSessionIds: [],
     lockedChatsPinHash: null,
     scheduledRoutines: [],
+    workspaceViewMode: 'engineering',
+    completionSoundEnabled: false,
+    pinnedMiniApps: [],
 
     hideInactiveSessions: true,
     sortSessionsByActivity: true,
@@ -309,6 +325,14 @@ export function settingsParse(settings: unknown): Settings {
                         }
                     }
                     salvaged[key] = validRoutines;
+                } else if (key === 'pinnedMiniApps' && Array.isArray(value)) {
+                    const validApps: PinnedMiniApp[] = [];
+                    for (const item of value) {
+                        if (validApps.length >= MAX_PINNED_MINI_APPS) break;
+                        const itemParsed = PinnedMiniAppSchema.safeParse(item);
+                        if (itemParsed.success) validApps.push(itemParsed.data);
+                    }
+                    salvaged[key] = validApps;
                 } else if (key === 'projectAvatarOverrides') {
                     salvaged[key] = parseRecordEntries(value, ProjectAvatarOverrideEntrySchema);
                 } else if (key === 'sessionProjectOrder') {

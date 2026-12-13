@@ -53,7 +53,7 @@ export function ProgressStepMark({ tone }: { tone: ProgressStepTone }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     if (tone === 'done') {
-        return <View style={[styles.mark, { backgroundColor: colors.brand }]}><Ionicons name="checkmark" size={12} color="#FFFFFF" /></View>;
+        return <View style={[styles.mark, { backgroundColor: colors.brand }]}><Ionicons name="checkmark" size={12} color={colors.onBrand} /></View>;
     }
     if (tone === 'failed') {
         return <View style={[styles.mark, { backgroundColor: theme.colors.status.error }]}><Text style={styles.markBang}>!</Text></View>;

@@ -242,7 +242,7 @@ function downloadWebScriptFile(filename: string, content: string): boolean {
 
 export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkEnvDialogProps) {
     const { theme } = useUnistyles();
-    const { brandInk } = lmcColors(theme);
+    const { brandInk, brand, onBrand } = lmcColors(theme);
     const zh = isChineseLanguage(getCurrentLanguage());
     const ownedMachines = useAllMachines({ includeOffline: true });
 
@@ -1581,12 +1581,12 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                             paddingHorizontal: 14,
                                             paddingVertical: 10,
                                             borderRadius: 9,
-                                            backgroundColor: brandInk,
+                                            backgroundColor: brand,
                                             opacity: !canApplyOnline || applying ? 0.5 : 1,
                                         }}
                                     >
-                                        <Ionicons name="shield-checkmark-outline" size={16} color="#FFFFFF" />
-                                        <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>
+                                        <Ionicons name="shield-checkmark-outline" size={16} color={onBrand} />
+                                        <Text style={{ fontSize: 13, fontWeight: '700', color: onBrand }}>
                                             {applying
                                                 ? (zh ? '正在应用并体检…' : 'Applying & Auditing…')
                                                 : (zh ? '一键应用运行时加固' : 'Apply Runtime Hardening')}
@@ -1606,21 +1606,21 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                         paddingVertical: 10,
                                         borderRadius: 9,
                                         borderWidth: 1,
-                                        borderColor: brandInk,
-                                        backgroundColor: isBootstrapMode ? brandInk : `${brandInk}14`,
+                                        borderColor: isBootstrapMode ? brand : brandInk,
+                                        backgroundColor: isBootstrapMode ? brand : `${brandInk}14`,
                                         opacity: generatingScript ? 0.6 : 1,
                                     }}
                                 >
                                     <Ionicons
                                         name="terminal-outline"
                                         size={15}
-                                        color={isBootstrapMode ? '#FFFFFF' : brandInk}
+                                        color={isBootstrapMode ? onBrand : brandInk}
                                     />
                                     <Text
                                         style={{
                                             fontSize: 13,
                                             fontWeight: '700',
-                                            color: isBootstrapMode ? '#FFFFFF' : brandInk,
+                                            color: isBootstrapMode ? onBrand : brandInk,
                                         }}
                                     >
                                         {generatingScript
