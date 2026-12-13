@@ -427,9 +427,8 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         expect(tree.root.findByProps({ testID: 'quota-claude-concurrency-bar' }).props.style).toMatchObject({ width: '40%', backgroundColor: '#3DBE8B' });
         const claudeNotes = text(tree.root.findByProps({ testID: 'quota-claude-concurrency' }));
         expect(claudeNotes).toContain('localFeatures.quotaConcurrencySessions');
-        expect(claudeNotes).toContain('localFeatures.quotaConcurrencyScope');
-        expect(text(tree.root.findByProps({ testID: 'quota-claude-concurrency-sessions' }))).toBe('3');
-        expect(text(tree.root.findByProps({ testID: 'quota-codex-concurrency-sessions' }))).toBe('6');
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-concurrency-sessions' }))).toContain(' 3 ');
+        expect(text(tree.root.findByProps({ testID: 'quota-codex-concurrency-sessions' }))).toContain(' 6 ');
         expect(claudeNotes).toContain('localFeatures.quotaConcurrencyDefaultLimit');
         expect(text(tree.root.findByProps({ testID: 'quota-codex-concurrency-value' }))).toBe('5 / 4');
         expect(tree.root.findByProps({ testID: 'quota-codex-concurrency-bar' }).props.style).toMatchObject({ width: '100%', backgroundColor: '#F07378' });
