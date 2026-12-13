@@ -53,7 +53,7 @@ export default {
     expo: {
         name,
         slug: "happy",
-        version: "2.6.1",
+        version: "2.6.2",
         runtimeVersion: "21",
         orientation: "default",
         icon: "./sources/assets/images/yulor-icon.png",

@@ -22,6 +22,7 @@ import {
     MOBILE_GLASS_CONTROL_RADIUS,
     MOBILE_GLASS_CONTROL_SIZE,
     MOBILE_GLASS_HEADER_HEIGHT,
+    resolveWebTopSafeAreaInset,
 } from './headerMetrics';
 
 interface HeaderProps {
@@ -72,7 +73,9 @@ export const Header = React.memo((props: HeaderProps) => {
     } = props;
 
     const insets = useSafeAreaInsets();
-    const paddingTop = safeAreaEnabled ? insets.top : 0;
+    const paddingTop = safeAreaEnabled
+        ? (Platform.OS === 'web' ? resolveWebTopSafeAreaInset(insets.top) : insets.top)
+        : 0;
     const headerHeight = useHeaderHeight();
     const isTablet = useIsTablet();
     const isDesktop = Platform.OS === 'web' || isRunningOnMac();

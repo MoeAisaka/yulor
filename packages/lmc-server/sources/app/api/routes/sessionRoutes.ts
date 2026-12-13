@@ -10,8 +10,8 @@ import { sessionDelete } from "@/app/session/sessionDelete";
 import { loadSharedSessionGrants, readableSession, sessionResponse, visibleSessionRows } from '@/lmc/access/sessions';
 import { activityCache } from "@/app/presence/sessionCache";
 
-const OWN_SESSIONS_DEFAULT_LIMIT = 150;
-const OWN_SESSIONS_WITH_SHARED_LIMIT = 50;
+const OWN_SESSIONS_DEFAULT_LIMIT = 250;
+const OWN_SESSIONS_WITH_SHARED_LIMIT = 250;
 const SHARED_SESSIONS_POOL_LIMIT = 250;
 
 const SESSION_LIST_SELECT = {

@@ -114,7 +114,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ModelMode, PermissionMode } from '@/components/PermissionModeSelector';
 import { resolveAgentDefaultConfig } from '@/sync/agentDefaults';
 import { performAgentGoalAction } from './agentGoalActionHandler';
-import { DESKTOP_HEADER_HEIGHT, MOBILE_GLASS_HEADER_HEIGHT } from '@/components/navigation/headerMetrics';
+import { DESKTOP_HEADER_HEIGHT, MOBILE_GLASS_HEADER_HEIGHT, resolveWebTopSafeAreaInset } from '@/components/navigation/headerMetrics';
 import {
     getRigGitSummary,
     getRigReasoningSelection,
@@ -156,6 +156,7 @@ export const SessionView = React.memo((props: { id: string }) => {
     const isDataReady = useIsDataReady();
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
+    const effectiveTopInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
     const headerHeight = useHeaderHeight();
@@ -829,7 +830,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     paddingTop: !(isLandscape && deviceType === 'phone' && Platform.OS !== 'web')
                         ? contentRunsUnderHeader
                             ? 0
-                            : safeArea.top + mobileHeaderHeight + (!isTablet && realtimeStatus !== 'disconnected' ? VOICE_PILL_TOTAL_HEIGHT : 0)
+                            : effectiveTopInset + mobileHeaderHeight + (!isTablet && realtimeStatus !== 'disconnected' ? VOICE_PILL_TOTAL_HEIGHT : 0)
                         : 0,
                 }}
             >
@@ -968,7 +969,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                 <SessionToolOverlay
                     sessionId={sessionId}
                     messageId={toolOverlayMessageId}
-                    top={safeArea.top + mobileHeaderHeight + 8}
+                    top={effectiveTopInset + mobileHeaderHeight + 8}
                     onClose={closeOverlay}
                 />
             )}
@@ -992,12 +993,12 @@ export const SessionView = React.memo((props: { id: string }) => {
                             // 8pt padding provides the gutter); when collapsed, clear
                             // the persistent top-left sidebar toggle header cleanly.
                             ? {
-                                top: safeArea.top + (zenMode ? DESKTOP_HEADER_HEIGHT + 8 : STATUS_CARD_INSET),
+                                top: effectiveTopInset + (zenMode ? DESKTOP_HEADER_HEIGHT + 8 : STATUS_CARD_INSET),
                                 left: zenMode ? 16 : 0,
                                 width: statusCardWidth,
                             }
                             : {
-                                top: safeArea.top + mobileHeaderHeight + 8 + (inChatSearchOpen ? 56 : 0),
+                                top: effectiveTopInset + mobileHeaderHeight + 8 + (inChatSearchOpen ? 56 : 0),
                                 left: 0,
                                 right: 0,
                                 alignItems: 'center',
@@ -1162,7 +1163,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             {/* A wide pane keeps its banners in the left gutter; the new-version pill still floats at the top of the transcript (D28). */}
             {session && paneHasGutter && (
                 <View pointerEvents="box-none" style={{ position: 'absolute', zIndex: 1050, left: 0, right: 0, alignItems: 'center', paddingHorizontal: 12,
-                    top: safeArea.top + (isTablet ? DESKTOP_HEADER_HEIGHT : mobileHeaderHeight) + 8 }}>
+                    top: effectiveTopInset + (isTablet ? DESKTOP_HEADER_HEIGHT : mobileHeaderHeight) + 8 }}>
                     <NewVersionNotice />
                 </View>
             )}
@@ -1200,7 +1201,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                 />
             )}
             {canShowSidebar && (
-            <Animated.View {...(Platform.OS === 'web' ? {dataSet:{lmcResourceWindow:showSidebar?'open':'closed'}} : {})} pointerEvents={showSidebar ? 'auto' : 'none'} accessibilityElementsHidden={!showSidebar} importantForAccessibility={showSidebar ? 'auto' : 'no-hide-descendants'} style={{ position: 'absolute', right: 16, top: safeArea.top + mobileHeaderHeight + 12, width: sidebarWidth, height: Math.min(760, Math.max(280, windowHeight - 150)), maxHeight: '86%', ...(Platform.OS === 'web' ? { opacity: showSidebar ? 1 : 0, visibility: showSidebar ? 'visible' : 'hidden', transform: [{translateY:showSidebar?0:-8},{scale:showSidebar?1:.98}], transformOrigin: 'top right' } as any : {display: showSidebar ? 'flex' : 'none'}), borderRadius: 16, backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 3), overflow: 'hidden', zIndex: 1060 }}>
+            <Animated.View {...(Platform.OS === 'web' ? {dataSet:{lmcResourceWindow:showSidebar?'open':'closed'}} : {})} pointerEvents={showSidebar ? 'auto' : 'none'} accessibilityElementsHidden={!showSidebar} importantForAccessibility={showSidebar ? 'auto' : 'no-hide-descendants'} style={{ position: 'absolute', right: 16, top: effectiveTopInset + mobileHeaderHeight + 12, width: sidebarWidth, height: Math.min(760, Math.max(280, windowHeight - 150)), maxHeight: '86%', ...(Platform.OS === 'web' ? { opacity: showSidebar ? 1 : 0, visibility: showSidebar ? 'visible' : 'hidden', transform: [{translateY:showSidebar?0:-8},{scale:showSidebar?1:.98}], transformOrigin: 'top right' } as any : {display: showSidebar ? 'flex' : 'none'}), borderRadius: 16, backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 3), overflow: 'hidden', zIndex: 1060 }}>
                 <View style={{padding: 12, flexDirection: 'row', alignItems: 'center', gap: 6}}>
                     {resourceBrowser && <Pressable style={iconActionFrame} accessibilityLabel={t('lmc.common.backToResources')} onPress={() => setResourceBrowser(false)}><SidebarIcon name="chevron-back" size={20} color={theme.colors.text}/></Pressable>}
                     <Text style={{flex:1,fontSize:15,fontWeight:'600',color:theme.colors.text}}>{resourceBrowser ? t('lmc.common.projectFiles') : t('lmc.common.resources')}</Text>
@@ -1338,6 +1339,7 @@ export function SessionViewLoaded({
     const { theme } = useUnistyles();
     const router = useRouter();
     const safeArea = useSafeAreaInsets();
+    const effectiveTopInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
     const headerHeight = useHeaderHeight();
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
@@ -1415,7 +1417,7 @@ export function SessionViewLoaded({
         ? 12
         // Web: clear the top bar (or the floating pills on a phone), plus air.
         : Platform.OS === 'web'
-        ? safeArea.top + (isTablet ? DESKTOP_HEADER_HEIGHT + 4 : headerHeight + 16)
+        ? effectiveTopInset + (isTablet ? DESKTOP_HEADER_HEIGHT + 4 : headerHeight + 16)
         : deviceType === 'phone'
             ? safeArea.top
                 + MOBILE_GLASS_HEADER_HEIGHT
@@ -2069,7 +2071,7 @@ export function SessionViewLoaded({
                         topContentInset={chatListTopContentInset}
                         bottomContentInset={usesFloatingMobileDock ? bottomDockInset : undefined}
                         scrollButtonInset={usesFloatingMobileDock ? scrollButtonInset : undefined}
-                        headerOverlayHeight={safeArea.top + MOBILE_GLASS_HEADER_HEIGHT}
+                        headerOverlayHeight={effectiveTopInset + MOBILE_GLASS_HEADER_HEIGHT}
                         onHeaderBackdropVisibilityChange={onHeaderBackdropVisibilityChange}
                         onBottomDockVisibilityChange={usesFloatingMobileDock
                             ? handleChatBottomVisibilityChange

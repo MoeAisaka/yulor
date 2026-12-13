@@ -12,6 +12,47 @@ export const MOBILE_GLASS_CONTROL_RADIUS = MOBILE_GLASS_CONTROL_SIZE / 2;
 export const MOBILE_TITLE_PILL_GAP = 14;
 
 /**
+ * Extra top clearance for iOS 26+ standalone Home Screen PWAs.
+ *
+ * WebKit in iOS standalone mode overlays a system-level progressive blur skirt
+ * extending roughly 30-34pt below the Dynamic Island status bar (on top of the
+ * WKWebView itself, where in-page CSS z-index cannot paint above it). Adding
+ * 30px pushes the header controls cleanly below the OS blur band while leaving
+ * desktop browsers and regular Safari tabs untouched (0px).
+ */
+export const IOS_STANDALONE_PWA_TOP_CLEARANCE = 30;
+
+export function resolveIosStandalonePwaTopClearance(env?: {
+    platform?: string;
+    standalone?: boolean;
+    userAgent?: string;
+    maxTouchPoints?: number;
+}): number {
+    const isWeb = env?.platform !== undefined
+        ? env.platform === 'web'
+        : typeof window !== 'undefined' && typeof document !== 'undefined';
+    if (!isWeb) return 0;
+
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+    const ua = env?.userAgent ?? nav?.userAgent ?? '';
+    const touchPoints = env?.maxTouchPoints ?? nav?.maxTouchPoints ?? 0;
+    const isIos = /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touchPoints > 1);
+    if (!isIos) return 0;
+
+    const isStandalone = env?.standalone !== undefined
+        ? env.standalone
+        : Boolean(
+            (nav as { standalone?: boolean } | undefined)?.standalone === true
+            || (typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)')?.matches),
+        );
+    return isStandalone ? IOS_STANDALONE_PWA_TOP_CLEARANCE : 0;
+}
+
+export function resolveWebTopSafeAreaInset(rawTopInset: number): number {
+    return Math.max(0, rawTopInset) + resolveIosStandalonePwaTopClearance();
+}
+
+/**
  * How far in from both edges the title pill is allowed to reach.
  *
  * The same inset on both sides, so the pill stays centred on the header rather

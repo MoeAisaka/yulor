@@ -2,6 +2,7 @@
    Prevents scroll-chaining from inner scrollable elements to the body. */
 html, body {
     overscroll-behavior: none;
+    background-color: var(--colors-surface, #ffffff);
     /* macOS Safari's default subpixel AA aliases badly under the body zoom
        below ("chopped" bold, faint regular text); Chrome re-rasterizes and is
        unaffected. Force grayscale AA, and stop Safari faux-bolding the

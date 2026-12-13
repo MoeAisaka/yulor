@@ -69,11 +69,12 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(chatHeader).toContain("backdropFilter: 'blur(16px) saturate(1.12)'");
         expect(chatHeader).toContain("maskStops.push('transparent 100%')");
         expect(chatHeader).toContain('export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 76;');
-        expect(chatHeader).toContain('buildChatHeaderWebScrimStyles(insets.top + barHeight, CHAT_HEADER_WEB_FEATHER_HEIGHT, theme.colors.surface)');
+        expect(chatHeader).toContain('buildChatHeaderWebScrimStyles(barBottom, CHAT_HEADER_WEB_FEATHER_HEIGHT, theme.colors.surface)');
+        expect(chatHeader).toContain("lmcChatHeaderPlate: 'true'");
         expect(chatHeader).toContain("lmcChatBackdrop: 'true'");
-        // iOS Safari / PWA WebKit: the header is its own stacking context, the
-        // veil stays untransformed at zIndex 0, and the controls ride their own
-        // composited layer above it so they are never blurred.
+        // iOS Safari / PWA WebKit: the header plate stays solid (no backdropFilter),
+        // the below-bar veil starts strictly below barBottom with zero transform,
+        // and controls ride their own composited layer above both.
         const code = stripComments(chatHeader);
         const block = (name: string) => {
             const start = code.indexOf(`    ${name}: {`);
@@ -81,9 +82,13 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
             return code.slice(start, code.indexOf('\n    },', start));
         };
         expect(block('container')).toContain("isolation: 'isolate'");
+        const plate = block('webHeaderPlate');
+        expect(plate).toContain('top: 0');
+        expect(plate).not.toContain('backdropFilter');
         const scrim = block('webScrim');
         expect(scrim).toContain('zIndex: 0');
         expect(scrim).not.toContain('transform');
+        expect(scrim).not.toContain('top: 0');
         const wrapper = block('contentWrapper');
         expect(wrapper).toContain("position: 'relative'");
         expect(wrapper).toContain('zIndex: 2');

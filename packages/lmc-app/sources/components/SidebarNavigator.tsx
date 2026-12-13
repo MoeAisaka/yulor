@@ -11,7 +11,7 @@ import { useSetting, useSettingMutable } from '@/sync/storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { YulorIcon } from './lmc/YulorIcon';
-import { DESKTOP_HEADER_HEIGHT } from './navigation/headerMetrics';
+import { DESKTOP_HEADER_HEIGHT, resolveWebTopSafeAreaInset } from './navigation/headerMetrics';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
@@ -190,6 +190,7 @@ const PersistentHeader = React.memo(() => {
     const canGoBackEffective = canGoBack || overlayCanBack;
     const canGoForwardEffective = canGoForward || overlayCanForward;
     const effectiveHeaderHeight = Platform.OS === 'web' ? DESKTOP_HEADER_HEIGHT : headerHeight;
+    const effectiveTopInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
 
     return (
         <View
@@ -198,10 +199,10 @@ const PersistentHeader = React.memo(() => {
                 top: Platform.OS === 'web' ? 'var(--lmc-session-header-offset, 0px)' as any : 0,
                 left: 0,
                 right: 0,
-                paddingTop: safeArea.top,
+                paddingTop: effectiveTopInset,
                 paddingLeft: isMacTauri ? TAURI_HEADER_CONTROL_LEFT : 16,
                 paddingRight: 16,
-                height: safeArea.top + effectiveHeaderHeight,
+                height: effectiveTopInset + effectiveHeaderHeight,
                 flexDirection: 'row',
                 alignItems: 'center',
                 zIndex: 1100,

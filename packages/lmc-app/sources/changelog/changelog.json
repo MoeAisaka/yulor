@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.6.1 — 修复 iPhone 顶栏虚化遮挡与正文透字；用量看板额度卡片等宽等高；三套 Claude 授权窗口原生强调色重构",
+  "latestTitle": "Yulor 2.6.2 — 放宽本人会话列表拉取上限至 250 条避免历史会话被挤出；彻底修复 iOS 26 主屏幕 PWA 顶部系统虚化遮挡顶栏",
   "entries": [
+    {
+      "title": "Yulor 2.6.2 — 放宽本人会话列表拉取上限至 250 条避免历史会话被挤出；彻底修复 iOS 26 主屏幕 PWA 顶部系统虚化遮挡顶栏",
+      "summary": "2026-12-13 · 修复管理员账号存在共享成员会话时 `GET /v1/sessions` 本人会话池上限仅 50 条的问题：将其统一放宽至 250 条，防止频繁派发并归档执行单元后把较早的长期对话挤出侧栏与搜索列表；同时针对 iOS 26 主屏幕独立 PWA 在灵动岛下方强制叠加约 34pt 系统渐进虚化层的问题，将顶栏改为顶部实色底板加顶栏下沿 76px 羽化两层，并在 iOS 独立 PWA 模式下统一增加 30px 顶部避让，使顶栏按钮与标题完整移出系统虚化区。本次包含服务端与网页更新，零数据库变更，Agent 保持 `1.2.262`。",
+      "markdown": "- **本人会话池上限放宽至 250 条（`sessionRoutes.ts`）**：\n  - 此前当账号存在共享成员会话时，`GET /v1/sessions` 的本人会话池上限会被压低至 50 条；随着执行单元频繁创建与自动归档，较早活跃的长期会话会被挤出前 50 位而从侧栏与搜索中消失（数据仍在库中未丢失）。\n  - 现将 `OWN_SESSIONS_DEFAULT_LIMIT` 与 `OWN_SESSIONS_WITH_SHARED_LIMIT` 统一放宽至 250 条（与共享会话池一致，复用既有复合索引与 `changedSince` 增量同步），确保历史长期对话持续可见。\n- **彻底修复 iOS 26 主屏幕 PWA 顶部系统虚化遮挡顶栏（`headerMetrics.ts` + `ChatHeaderView.tsx` + `SessionView.tsx` + `theme.css`）**：\n  - 拆分顶栏 Web 背景为两层：顶栏本体使用零 `backdrop-filter` 的实色底板（`lmcChatHeaderPlate`）配合根页面主题背景色，为 WebKit 顶边采样提供稳定实色锚点并消除无效模糊开销；76px 平滑毛玻璃羽化遮罩（`lmcChatBackdrop`）严格从顶栏下沿 `barBottom` 起算，零像素重叠顶栏控件。\n  - 新增 `resolveIosStandalonePwaTopClearance`：仅在 iOS / iPadOS 主屏幕独立 PWA 模式下为顶栏、会话正文顶部留白与顶部浮层统一增加 30px 避让，将所有顶栏按钮与标题完整移出 iOS 26 系统渐进虚化带；桌面浏览器与普通 Safari 标签页保持 0px 变更。\n- **验证**：服务端 `sessionRoutes.spec.ts`、前端 `ChatHeaderView.test.ts` 与 `webPerformanceGuards.test.ts` 及两侧 `tsc --noEmit` 全部通过，经 Fable 5.2 独立复审并在真浏览器核验。"
+    },
     {
       "title": "Yulor 2.6.1 — 修复 iPhone 顶栏虚化遮挡与正文透字；用量看板额度卡片等宽等高；三套 Claude 授权窗口原生强调色重构",
       "summary": "2026-12-13 · 修复 iPhone Safari 与主屏幕 PWA 顶部栏按钮和标题被毛玻璃遮罩发糊及灵动岛下方正文透字的问题；用量看板的订阅额度与外部渠道卡片改用统一等宽等高网格，消除末行孤卡拉宽与同行参差不齐；同时按 Yulor 原生极简视觉体系与动态主题强调色全面打磨常规工具审批、桌面控制授权与原生终端三套 Claude 授权交互，并支持拒绝工具时可选附带说明。仅网页更新，服务端与 Agent 版本保持 `1.2.262`。",

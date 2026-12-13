@@ -179,8 +179,8 @@ describe("GET /v1/sessions split-pool & delta sync", () => {
 
     it("keeps shared member sessions isolated from own session volume and loads grants once", async () => {
         const base = 1_700_000_000_000;
-        // 140 newer admin sessions that previously evicted older shared sessions under a single LIMIT 150
-        for (let i = 0; i < 140; i++) {
+        // 260 newer admin sessions (e.g. archived worker bursts) that must not evict older shared member sessions
+        for (let i = 0; i < 260; i++) {
             state.sessions.push(makeSession(`own-${i}`, 'admin-1', base + 10_000 + i));
         }
         // 25 older member sessions
@@ -199,7 +199,7 @@ describe("GET /v1/sessions split-pool & delta sync", () => {
         expect(body.sharedSessionIds).toHaveLength(25);
         const returnedOwn = body.sessions.filter((s: any) => !s.shared);
         const returnedShared = body.sessions.filter((s: any) => s.shared);
-        expect(returnedOwn).toHaveLength(50);
+        expect(returnedOwn).toHaveLength(250);
         expect(returnedShared).toHaveLength(25);
         expect(returnedShared.map((s: any) => s.id)).toContain('mem-24');
         // Grants queried strictly once (not 3x as before).
@@ -245,15 +245,15 @@ describe("GET /v1/sessions split-pool & delta sync", () => {
         expect(body.sessions.map((s: any) => s.id)).toEqual(['mem-old']);
     });
 
-    it("keeps full 150 own limit for regular accounts with zero shared sessions", async () => {
+    it("keeps full 250 own limit for regular accounts with zero shared sessions", async () => {
         state.userId = 'member-solo';
         const base = 1_700_000_000_000;
-        for (let i = 0; i < 160; i++) {
+        for (let i = 0; i < 260; i++) {
             state.sessions.push(makeSession(`solo-${i}`, 'member-solo', base + i));
         }
 
         const res = await app.inject({ method: 'GET', url: '/v1/sessions' });
         expect(res.statusCode).toBe(200);
-        expect(res.json().sessions).toHaveLength(150);
+        expect(res.json().sessions).toHaveLength(250);
     });
 });
