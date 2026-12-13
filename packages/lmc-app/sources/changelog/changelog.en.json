@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.4.3 — Desktop-control approval card understands the newer Claude Code prompt and can be answered from the web",
+  "latestTitle": "Yulor 2.4.4 — Attention notices reach you again; subscription quota cards tell concurrent requests from concurrent sessions",
   "entries": [
+    {
+      "title": "Yulor 2.4.4 — Attention notices reach you again; subscription quota cards tell concurrent requests from concurrent sessions",
+      "summary": "2026-12-13 · Notices sent when a session needs your approval or answer, and alerts from scheduled routines, had no working endpoint on the server and were never delivered. They are delivered again. A subscription account's quota card now splits concurrency in two: concurrent requests, the sessions generating a reply right now, and concurrent sessions, the sessions bound to that subscription and online. Both are counted per subscription account. Server and web update; the Agent version is unchanged.",
+      "markdown": "- **Notice delivery (`app/api/api.ts`)**: the session-event and push-token routes were never registered on the server, so `send_notification` and routine alerts received 404. They are registered now and keep their existing sign-in and session-ownership checks.\n- **Quota card (`AccountQuotaCards.tsx`)**:\n  - \"Concurrent requests\" is the number of sessions on this subscription generating a reply right now, compared with the recommended limit and marked when above it.\n  - \"Concurrent sessions\" is the number of sessions bound to this subscription and online, on its own row.\n  - The card states the scope: per subscription account, summed across devices, including members' sessions on shared devices. The recommended limit applies to concurrent requests and can still be set per account in manage mode.\n- **Verification**: quota card tests pass, server and app type checks pass; after deployment the notice endpoint no longer returns 404."
+    },
     {
       "title": "Yulor 2.4.3 — Desktop-control approval card understands the newer Claude Code prompt and can be answered from the web",
       "summary": "2026-12-13 · Claude Code 2.1.3xx changed the heading, option order and footer of its desktop-control approval prompt. The web approval card did not recognise it, so only the quiet-turn notice appeared. Both the newer and the older prompt are now recognised; the card shows the apps, the reason and Claude's own explanation of the grant, and can be allowed or denied directly. Web only; the Agent version is unchanged.",

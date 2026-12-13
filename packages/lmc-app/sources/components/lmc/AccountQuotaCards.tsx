@@ -249,11 +249,16 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     accessibilityValue={{ min: 0, max: reading.limit, now: reading.busy, text: `${value} · ${limitNote}` }} style={styles.track}>
                     <View testID={`${testID}-bar`} style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${Math.min(100, (reading.busy / reading.limit) * 100)}%`, backgroundColor: quotaToneColor(reading.tone, theme.dark) }} />
                 </View>
+                {/* Sessions online on this subscription: a different thing from requests in flight, so its own row. */}
+                <View style={styles.windowHead}>
+                    <Text numberOfLines={1} style={[styles.label, { flexShrink: 1 }]}>{t('localFeatures.quotaConcurrencySessions')}</Text>
+                    <Text testID={`${testID}-sessions`} style={styles.value}>{reading.live}</Text>
+                </View>
                 <View style={styles.windowNotes}>
-                    <Text style={styles.note}>{t('localFeatures.quotaConcurrencyLive', { count: reading.live })} ·</Text>
                     <Text style={[styles.note, reading.tone === 'low' && { color: quotaToneColor('low', theme.dark) }]}>
-                        {reading.tone === 'low' ? `${t('localFeatures.quotaConcurrencyOver')} · ${limitNote}` : limitNote}
+                        {reading.tone === 'low' ? `${t('localFeatures.quotaConcurrencyOver')} · ${limitNote}` : limitNote} ·
                     </Text>
+                    <Text style={styles.note}>{t('localFeatures.quotaConcurrencyScope')}</Text>
                 </View>
             </View>
         </View>;
