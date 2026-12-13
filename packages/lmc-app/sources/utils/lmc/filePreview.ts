@@ -1,10 +1,62 @@
 import { isBinaryExtension, resolveFileImageMime } from './fileKinds';
+import { parseDocx, parseXlsx, type DocxPreview, type XlsxPreview } from './officePreview';
 
-export type FilePreviewKind = 'markdown' | 'text' | 'html' | 'csv' | 'tsv' | 'image' | 'pdf';
-type TextKind = Exclude<FilePreviewKind, 'image' | 'pdf'>;
+export type FilePreviewKind = 'markdown' | 'text' | 'html' | 'csv' | 'tsv' | 'image' | 'pdf'
+    | 'xlsx' | 'docx' | 'svg' | 'audio' | 'video' | 'json';
+type UrlKind = 'image' | 'pdf' | 'svg' | 'audio' | 'video';
+type TextKind = Exclude<FilePreviewKind, UrlKind | 'xlsx' | 'docx' | 'json'>;
 export type FilePreviewData =
     | { kind: TextKind; text: string }
-    | { kind: 'image' | 'pdf'; url: string };
+    | { kind: 'json'; text: string; value: unknown; valid: boolean; lines: boolean }
+    | { kind: UrlKind; url: string; mime?: string }
+    | XlsxPreview
+    | DocxPreview;
+
+/** Kinds read as bytes (not UTF-8 text): callers must not route them through a text viewer. */
+export function isBinaryPreviewKind(kind: FilePreviewKind | null | undefined): boolean {
+    return kind === 'image' || kind === 'pdf' || kind === 'svg' || kind === 'audio' || kind === 'video' || kind === 'xlsx' || kind === 'docx';
+}
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const AUDIO_TYPES: Record<string, string> = {
+    mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
+    m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', weba: 'audio/webm',
+};
+const VIDEO_TYPES: Record<string, string> = {
+    mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime',
+};
+const MEDIA_MIME_ALIASES: Record<string, string> = { 'audio/mp3': 'audio/mpeg', 'audio/x-wav': 'audio/wav', 'audio/wave': 'audio/wav', 'audio/x-m4a': 'audio/mp4', 'audio/x-flac': 'audio/flac' };
+const ALLOWED_MEDIA = new Set([...Object.values(AUDIO_TYPES), ...Object.values(VIDEO_TYPES)]);
+const MAX_JSON_TREE_CHARS = 5 * 1024 * 1024;
+const MAX_JSONL_LINES = 5000;
+
+/** Validated audio/video MIME from metadata or, failing that, the file name. */
+export function resolveMediaMime(name: string, mimeType = ''): string | undefined {
+    const raw = normalizedMime(mimeType);
+    const mime = MEDIA_MIME_ALIASES[raw] ?? raw;
+    if (ALLOWED_MEDIA.has(mime)) return mime;
+    const ext = extension(name);
+    return AUDIO_TYPES[ext] ?? VIDEO_TYPES[ext];
+}
+
+/** Parses JSON or JSON Lines; on failure the raw text is still shown. */
+export function parseJsonPreview(text: string, lines: boolean): { value: unknown; valid: boolean } {
+    const source = text.replace(/^\uFEFF/, '');
+    if (source.length > MAX_JSON_TREE_CHARS) return { value: undefined, valid: false };
+    try {
+        if (!lines) return { value: JSON.parse(source), valid: true };
+        const rows = source.split(/\r?\n/).filter(line => line.trim());
+        if (rows.length > MAX_JSONL_LINES) return { value: undefined, valid: false };
+        return { value: rows.map(line => JSON.parse(line)), valid: true };
+    } catch {
+        return { value: undefined, valid: false };
+    }
+}
+
+function looksLikeSvg(head: string) {
+    return /^\s*(?:\uFEFF)?(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(head);
+}
 
 const literalExtensions = new Set('txt log json jsonl yaml yml toml ini conf xml css js jsx mjs cjs ts tsx py sh bash zsh sql go rs java kt swift c h cpp php rb diff patch rst'.split(' '));
 const literalNames = new Set(['dockerfile', 'makefile', '.gitignore', '.gitattributes']);
@@ -21,6 +73,11 @@ export function getFilePreviewKind(name: string, mimeType = ''): FilePreviewKind
     const mime = normalizedMime(mimeType);
     const ext = extension(name);
     if (mime === 'application/pdf') return 'pdf';
+    if (mime === 'image/svg+xml' || ext === 'svg') return 'svg';
+    if (mime === XLSX_MIME || ext === 'xlsx') return 'xlsx';
+    if (mime === DOCX_MIME || ext === 'docx') return 'docx';
+    const media = resolveMediaMime(name, mimeType);
+    if (media) return media.startsWith('video/') ? 'video' : 'audio';
     if (resolveFileImageMime('', mime)) return 'image';
     if (ext === 'pdf') return 'pdf';
     if (resolveFileImageMime(name, mime, true)) return 'image';
@@ -28,6 +85,7 @@ export function getFilePreviewKind(name: string, mimeType = ''): FilePreviewKind
     if (['md', 'markdown'].includes(ext) || /^text\/(markdown|x-markdown)$/.test(mime)) return 'markdown';
     if (ext === 'tsv' || mime === 'text/tab-separated-values') return 'tsv';
     if (ext === 'csv' || mime === 'text/csv') return 'csv';
+    if (['json', 'jsonl', 'ndjson'].includes(ext) || mime === 'application/json' || mime === 'application/x-ndjson') return 'json';
     if (isBinaryExtension(name)) return null;
     const base = name.split(/[/\\]/).pop()?.toLowerCase() ?? '';
     if (mime.startsWith('text/') || /^application\/(json|xml|x-yaml|yaml)$/.test(mime) ||
@@ -46,6 +104,23 @@ export async function readFilePreview(blob: Blob, kind: FilePreviewKind, name: s
         const mime = resolveFileImageMime(name, mimeType, true);
         if (!mime) throw new Error('Unsupported image');
         return { kind, url: URL.createObjectURL(blob.slice(0, blob.size, mime)) };
+    }
+    if (kind === 'svg') {
+        // Rendered only through <img>, where SVG scripts and external loads never run.
+        if (!looksLikeSvg(await blob.slice(0, 4096).text())) throw new Error('Invalid SVG');
+        return { kind, url: URL.createObjectURL(blob.slice(0, blob.size, 'image/svg+xml')), mime: 'image/svg+xml' };
+    }
+    if (kind === 'audio' || kind === 'video') {
+        const mime = resolveMediaMime(name, mimeType);
+        if (!mime || (kind === 'video') !== mime.startsWith('video/')) throw new Error('Unsupported media');
+        return { kind, url: URL.createObjectURL(blob.slice(0, blob.size, mime)), mime };
+    }
+    if (kind === 'xlsx') return parseXlsx(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'docx') return parseDocx(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'json') {
+        const text = await blob.text();
+        const lines = /\.(jsonl|ndjson)$/i.test(name) || normalizedMime(mimeType) === 'application/x-ndjson';
+        return { kind, text, lines, ...parseJsonPreview(text, lines) };
     }
     return { kind, text: await blob.text() };
 }

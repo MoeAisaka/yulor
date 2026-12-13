@@ -14,7 +14,7 @@ import { MessageView } from './MessageView';
 import { Metadata } from '@/sync/storageTypes';
 import { layout } from './layout';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { Message, ToolCallMessage } from '@/sync/typesMessage';
 import { getToolActivityLabel, getToolSummaryCategory, isInteractiveQuestionToolName, ToolSummaryCategory } from '@/utils/toolDisplay';
 import { YulorIcon, type YulorIconName } from './lmc/YulorIcon';
@@ -24,6 +24,10 @@ import { getTimelineStatus, isTimelineExpanded } from '@/utils/turnTimeline';
 import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Typography } from '@/constants/Typography';
+import { useSetting } from '@/sync/storage';
+import { getV280CopyA } from '@/utils/lmc/v280CopyA';
+import { playCompletionChime } from '@/utils/lmc/completionChime';
+import { TurnDeliveryCard, summarizeTurnDelivery } from '@/components/lmc/TurnDeliveryCard';
 
 interface ToolGroupViewProps {
     group: ToolGroupItem;
@@ -56,7 +60,13 @@ export const ToolGroupView = React.memo<ToolGroupViewProps>((props) => {
         forceCompleted,
     } = props;
     const router = useRouter();
-    const summary = React.useMemo(() => generateGroupSummary(group.messages), [group.messages]);
+    const concise = useSetting('workspaceViewMode') === 'concise';
+    const detailedSummary = React.useMemo(() => generateGroupSummary(group.messages), [group.messages]);
+    const toolCount = group.messages.filter(m => m.kind === 'tool-call').length;
+    // Concise view trades the raw tool digest for a plain-language step count until expanded.
+    const summary = concise && !expanded && toolCount > 1
+        ? getV280CopyA(getCurrentLanguage()).viewMode.conciseSummary(toolCount)
+        : detailedSummary;
     const summaryCategory = React.useMemo(() => getGroupSummaryCategory(group.messages), [group.messages]);
     const hasRunning = !forceCompleted && group.hasRunning;
     const suppressChildren = hideSingleToolChildren && group.messages.length === 1 && group.messages[0]?.kind === 'tool-call';
@@ -146,7 +156,28 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
         : !isCompleted ? 'running' : statuses.includes('unknown') ? 'unknown'
             : statuses.includes('stopped') ? 'stopped' : 'completed';
     const errors = tools.filter(m => m.tool.state === 'error').length;
-    const timelineLabel = `${t('toolGroup.timeline.process')} · ${t(`toolGroup.timeline.${status}`)}`;
+    const concise = useSetting('workspaceViewMode') === 'concise';
+    const completionSound = useSetting('completionSoundEnabled');
+    const viewCopy = getV280CopyA(getCurrentLanguage()).viewMode;
+    const timelineLabel = concise && isCompleted && !expanded && status === 'completed'
+        ? viewCopy.conciseSummary(tools.length)
+        : `${t('toolGroup.timeline.process')} · ${t(`toolGroup.timeline.${status}`)}`;
+    const timelineDetail = errors ? t('toolGroup.timeline.errors', { count: errors })
+        : concise && !expanded ? viewCopy.showDetails
+            : t('toolGroup.timeline.operations', { count: tools.length });
+    const delivery = React.useMemo(
+        () => (isCompleted && tools.length >= 2 ? summarizeTurnDelivery(tools.map(m => m.tool)) : null),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [isCompleted, group.messages],
+    );
+    const handleOpenDeliveredFile = React.useCallback((path: string) => { openSessionFile(path, sessionId); }, [sessionId]);
+    // Chime only on a live running -> completed transition, never for history loaded already complete.
+    const wasRunning = React.useRef(!isCompleted);
+    React.useEffect(() => {
+        if (!isCompleted) { wasRunning.current = true; return; }
+        if (wasRunning.current && completionSound && tools.length >= 2) playCompletionChime();
+        wasRunning.current = false;
+    }, [isCompleted, completionSound, tools.length]);
 
     return (
         <View style={styles.outerContainer}>
@@ -157,8 +188,11 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
                     label={timelineLabel}
                     onPress={handleAnchoredToggle}
                     timeline
-                    detail={errors ? t('toolGroup.timeline.errors', { count: errors }) : t('toolGroup.timeline.operations', { count: tools.length })}
+                    detail={timelineDetail}
                 />} />
+                {delivery && group.completedAt !== null && (
+                    <TurnDeliveryCard elapsedMs={group.completedAt - group.startedAt} summary={delivery} onOpenFile={handleOpenDeliveredFile} />
+                )}
             </View>
         </View>
     );

@@ -23,6 +23,7 @@ import { AccountSettingsRow } from './lmc/AccountSettingsRow';
 import { DingtalkLinkPrompt } from './lmc/dingtalk/DingtalkLinkPrompt';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
 import { useSidebarMetrics } from './lmc/sidebarMetrics';
+import { PinnedMiniAppsShelf } from './lmc/PinnedMiniAppsShelf';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -219,6 +220,7 @@ export const SidebarView = React.memo(() => {
                 <DeviceEngineSessionList hideSearch hideAccount query={query} />
             </View>
 
+            <PinnedMiniAppsShelf />
             <DingtalkLinkPrompt inset={0} />
             <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcTourAnchor: 'account-settings'}} : {})} ref={accountCardRef} style={[styles.card, styles.accountCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}>
                 <AccountSettingsRow menuCardRef={accountCardRef} />
