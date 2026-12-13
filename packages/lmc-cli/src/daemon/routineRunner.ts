@@ -1,10 +1,10 @@
-import axios from 'axios';
 import os from 'node:os';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { readPersistedSessions } from '@/persistence';
 import { mergeMachineQuotaSnapshots, type AccountQuotaProvider } from 'lmc-wire';
 import { hasAccountQuotaSource, readDashboardQuota } from './accountQuota';
+import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
 import {
     createHttpKvClient,
     dispatchPromptToLocalSession,
@@ -145,16 +145,18 @@ export function startDaemonRoutineRunner(opts: {
                     }
                     : undefined,
                 notifyError: async (routine, errorMessage) => {
-                    await axios.post(
-                        `${base}/v1/sessions/${encodeURIComponent(routine.sessionId)}/push-event`,
-                        {
+                    await postSessionPushEvent({
+                        token: opts.token,
+                        sessionId: routine.sessionId,
+                        payload: {
                             kind: 'question',
                             title: `定时巡检未触发：${routine.title}`,
                             body: errorMessage.slice(0, 480),
                             data: { source: 'daemon-routine-runner', routineId: routine.id },
                         },
-                        { headers: { Authorization: `Bearer ${opts.token}`, 'Content-Type': 'application/json' }, timeout: 10_000 },
-                    ).catch(() => {});
+                        serverUrl: base,
+                        timeoutMs: 10_000,
+                    }).catch(() => {});
                 },
             });
             if (result.claimed > 0) {
@@ -327,16 +329,18 @@ export function startSessionRoutineRunner(opts: {
                     }
                     : undefined,
                 notifyError: async (routine, errorMessage) => {
-                    await axios.post(
-                        `${base}/v1/sessions/${encodeURIComponent(opts.sessionId)}/push-event`,
-                        {
+                    await postSessionPushEvent({
+                        token: opts.token,
+                        sessionId: opts.sessionId,
+                        payload: {
                             kind: 'question',
                             title: `定时巡检未触发：${routine.title}`,
                             body: errorMessage.slice(0, 480),
                             data: { source: 'session-routine-runner', routineId: routine.id },
                         },
-                        { headers: { Authorization: `Bearer ${opts.token}`, 'Content-Type': 'application/json' }, timeout: 10_000 },
-                    ).catch(() => {});
+                        serverUrl: base,
+                        timeoutMs: 10_000,
+                    }).catch(() => {});
                 },
             });
             if (result.claimed > 0) {

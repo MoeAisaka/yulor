@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AttentionNotifier } from './attentionEvents';
+import { logger } from '@/ui/logger';
+import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
+import { AttentionNotifier, createSessionAttentionNotifier } from './attentionEvents';
+
+vi.mock('@/modules/yulor/pushEvent', () => ({
+  postSessionPushEvent: vi.fn(async () => ({ success: true })),
+}));
 
 describe('AttentionNotifier', () => {
   afterEach(() => vi.useRealTimers());
@@ -45,5 +51,66 @@ describe('AttentionNotifier', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(send).toHaveBeenCalledTimes(3);
     expect(send.mock.calls.map(([e]) => e.body)).toEqual(['此会话正在等待工具授权', '此会话正在等待工具授权', '此会话正在等待工具授权: Safe_App-1.2']); n.stop();
+  });
+  it('settles all pending timers on settleAll while still accepting later turns', async () => {
+    vi.useFakeTimers(); const send = vi.fn(async () => {});
+    const n = new AttentionNotifier({ title: () => 'Title', send });
+    n.pending('a', { kind: 'permission', what: 'tool_permission' });
+    n.pending('b', { kind: 'question', what: 'owner_question' });
+    n.settleAll();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send).not.toHaveBeenCalled();
+    n.pending('a', { kind: 'permission', what: 'tool_permission' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send).toHaveBeenCalledTimes(1);
+    n.stop();
+  });
+});
+
+describe('createSessionAttentionNotifier', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(postSessionPushEvent).mockReset();
+    vi.mocked(postSessionPushEvent).mockResolvedValue({ success: true });
+    vi.restoreAllMocks();
+  });
+  it('posts via the shared push helper with session title and skips when auth token is absent', async () => {
+    vi.useFakeTimers();
+    let client: any = { sessionId: 'sess-1', getMetadata: () => ({ summary: { text: 'My Session' } }) };
+    const n = createSessionAttentionNotifier(() => client);
+    n.pending('p1', { kind: 'permission', what: 'tool_permission', name: 'Bash' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    client = { sessionId: 'sess-1', getAuthToken: () => 'tok-secret', getMetadata: () => ({ summary: { text: 'My Session' } }) };
+    n.settled('p1');
+    n.pending('p1', { kind: 'permission', what: 'tool_permission', name: 'Bash' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
+      token: 'tok-secret',
+      sessionId: 'sess-1',
+      payload: { kind: 'permission', title: 'My Session', body: '此会话正在等待工具授权: Bash' },
+    }));
+    n.stop();
+  });
+  it('logs send failures at debug level without body or secrets', async () => {
+    vi.useFakeTimers();
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    vi.mocked(postSessionPushEvent).mockRejectedValueOnce(new Error('network down'));
+    const n = createSessionAttentionNotifier(() => ({
+      sessionId: 'sess-2',
+      getAuthToken: () => 'super-secret-token',
+      getMetadata: () => ({ name: 'Private Title' }),
+    }));
+    n.pending('q1', { kind: 'question', what: 'owner_question' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(debugSpy).toHaveBeenCalledTimes(1);
+    const logged = String(debugSpy.mock.calls[0][0]);
+    expect(logged).toContain('question');
+    expect(logged).not.toContain('Private Title');
+    expect(logged).not.toContain('此会话');
+    expect(logged).not.toContain('super-secret-token');
+    n.stop();
   });
 });

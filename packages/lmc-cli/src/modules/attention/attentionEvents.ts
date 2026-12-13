@@ -1,3 +1,7 @@
+import axios from 'axios';
+import { logger } from '@/ui/logger';
+import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
+
 export type AttentionWhat = 'tool_permission' | 'owner_question' | 'desktop_approval';
 export type AttentionKind = 'permission' | 'question';
 export interface AttentionEvent { kind: AttentionKind; title: string; body: string }
@@ -35,6 +39,7 @@ export class AttentionNotifier {
       const body = `${labels[language][item.what]}${safeName ? `: ${safeName}` : ''}`;
       try { void Promise.resolve(this.options.send({ kind: item.kind, title: this.options.title()?.trim() || 'Session', body })).catch(() => undefined); } catch {}
     }, this.delay);
+    (timer as { unref?: () => void })?.unref?.();
     this.pendingItems.set(key, timer);
   }
   settled(key: string): void {
@@ -42,9 +47,55 @@ export class AttentionNotifier {
     if (timer !== undefined) this.clearTimer(timer);
     this.pendingItems.delete(key);
   }
-  stop(): void {
-    this.stopped = true;
+  settleAll(): void {
     for (const timer of this.pendingItems.values()) this.clearTimer(timer);
     this.pendingItems.clear();
   }
+  stop(): void {
+    this.stopped = true;
+    this.settleAll();
+  }
+}
+
+export interface AttentionSessionSource {
+  sessionId: string;
+  getAuthToken?: () => string;
+  getMetadata?: () => { name?: string | null; summary?: { text?: string | null } | null } | null | undefined;
+}
+
+export function createSessionAttentionNotifier(
+  getClient: () => AttentionSessionSource | null | undefined,
+  options?: Omit<AttentionNotifierOptions, 'title' | 'send'> & {
+    serverUrl?: string;
+    timeoutMs?: number;
+  },
+): AttentionNotifier {
+  return new AttentionNotifier({
+    ...options,
+    title: () => {
+      const meta = getClient()?.getMetadata?.();
+      return meta?.summary?.text?.trim() || meta?.name?.trim() || undefined;
+    },
+    send: async (event) => {
+      const client = getClient();
+      const token = client?.getAuthToken?.();
+      if (!client?.sessionId || !token) return;
+      try {
+        await postSessionPushEvent({
+          token,
+          sessionId: client.sessionId,
+          payload: { kind: event.kind, title: event.title, body: event.body },
+          serverUrl: options?.serverUrl,
+          timeoutMs: options?.timeoutMs ?? 10_000,
+        });
+      } catch (error) {
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        const code = axios.isAxiosError(error) ? error.code : undefined;
+        logger.debug(
+          `[attention] Failed to send ${event.kind} push event` +
+            `${status ? ` (HTTP ${status})` : code ? ` (${code})` : ''}`,
+        );
+      }
+    },
+  });
 }
