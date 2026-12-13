@@ -21,6 +21,8 @@ export interface AdminSharingOverviewState {
     effectivePolicy: EffectiveMemberPolicy | null;
     /** True only while an admin has DingTalk sign-in switched on. */
     dingtalkLogin: boolean;
+    /** Signed in but waiting for an administrator to assign permissions (server refuses everything else). */
+    approvalPending: boolean;
     hasOtherAccounts: boolean;
     memberNameById: Record<string, string>;
     memberAvatarById: Record<string, string>;
@@ -36,6 +38,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     isCoAdmin: false,
     effectivePolicy: null,
     dingtalkLogin: false,
+    approvalPending: false,
     hasOtherAccounts: false,
     memberNameById: {},
     memberAvatarById: {},
@@ -75,10 +78,11 @@ function errorStatus(error: unknown): number | null {
 
 async function fetchOverview(token: string, expectedGen: number): Promise<void> {
     try {
-        const [meRes, dirRes] = await Promise.all([
-            accountMe(),
-            accountDirectory().catch(() => ({ accounts: [] as AccountDirectoryItem[] })),
-        ]);
+        const meRes = await accountMe();
+        // A pending account may only read itself: skip the directory instead of drawing a 403.
+        const dirRes = meRes.account.role !== 'admin' && meRes.account.approvalPending === true
+            ? { accounts: [] as AccountDirectoryItem[] }
+            : await accountDirectory().catch(() => ({ accounts: [] as AccountDirectoryItem[] }));
         if (expectedGen !== generation || sync.getCredentials()?.token !== token) return;
 
         const me = meRes.account;
@@ -134,6 +138,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             isCoAdmin: me.role === 'co_admin',
             effectivePolicy: me.effectivePolicy ?? null,
             dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
+            approvalPending: me.role !== 'admin' && me.approvalPending === true,
             hasOtherAccounts,
             memberNameById,
             memberAvatarById,
@@ -264,6 +269,7 @@ export function useCurrentLmcAccount() {
         canViewTeamUsage,
         effectivePolicy: overview.effectivePolicy,
         dingtalkLogin: overview.dingtalkLogin,
+        approvalPending: overview.approvalPending,
         showQuota,
     };
 }

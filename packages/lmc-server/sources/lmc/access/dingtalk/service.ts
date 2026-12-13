@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { AccessError, type AccountRole } from '../policy';
-import { buildAuthorizeUrl, type DingtalkClient, type DingtalkCredentials } from './client';
+import { buildAuthorizeUrl, type DingtalkClient, type DingtalkCredentials, type DingtalkUserIdentity } from './client';
 import type { DingtalkRuntime } from './config';
 
 export const STATE_TTL_MS = 10 * 60_000;
@@ -52,10 +52,47 @@ export interface DingtalkRepo {
     suspendForOffboarding(accountId: string, detail: { trigger: 'sync' | 'login' }): Promise<boolean>;
     restoreOffboarded(actorId: string, accountId: string): Promise<boolean>;
     audit(entry: AuditEntry): Promise<void>;
+    /**
+     * Atomically creates a zero-permission member (unguessable random password, no grants),
+     * its DingTalk binding and the pending-approval flag. Tries `usernames` in order.
+     * `identity_taken` when the DingTalk identity got bound meanwhile (concurrent scan).
+     */
+    provisionPendingMember(input: PendingProvisionInput): Promise<PendingProvisionResult>;
+}
+
+export type PendingProvisionInput = {
+    corpId: string;
+    unionId: string;
+    userId: string;
+    usernames: string[];
+    adminNote: string | null;
+    requestedAt: number;
+};
+export type PendingProvisionResult =
+    | { kind: 'created'; accountId: string; username: string }
+    | { kind: 'identity_taken' }
+    | { kind: 'unavailable' };
+
+const USERNAME_RE = /^[\p{L}\p{N}_-]{3,64}$/u;
+
+/**
+ * Login names for a self-onboarded DingTalk member: `dt_<userId>` (unsafe characters folded to
+ * `_`), then stable hash fallbacks `dt_<hash>` derived from the unionId. Every candidate matches
+ * the account username rule; the `dt_` prefix keeps them apart from names admins hand out.
+ */
+export function pendingUsernameCandidates(userId: string, unionId: string): string[] {
+    const slug = String(userId ?? '')
+        .replace(/[^A-Za-z0-9_-]+/g, '_')
+        .replace(/_{2,}/g, '_')
+        .replace(/^[_-]+|[_-]+$/g, '')
+        .slice(0, 61);
+    const digest = createHash('sha256').update(`dingtalk-pending:${unionId}`).digest('hex');
+    const candidates = [slug ? `dt_${slug}` : '', `dt_${digest.slice(0, 10)}`, `dt_${digest.slice(0, 20)}`];
+    return Array.from(new Set(candidates.filter((name) => USERNAME_RE.test(name))));
 }
 
 export type CallbackResult =
-    | { kind: 'login'; accountId: string; token: string; returnPath: string }
+    | { kind: 'login'; accountId: string; token: string; returnPath: string; pendingApproval?: true }
     | { kind: 'bound'; returnPath: string }
     | { kind: 'error'; code: CallbackErrorCode; returnPath: string };
 export type CallbackErrorCode =
@@ -94,6 +131,10 @@ export function createDingtalkService(deps: {
     origin: string;
     now?: () => number;
     onSuspended?: (accountId: string) => void;
+    /** Pending-approval lookup (memberPolicyStore in production); absent ⇒ never pending. */
+    isApprovalPending?: (accountId: string) => boolean;
+    /** Best-effort admin notification after a pending account was created. */
+    onPendingProvisioned?: (accountId: string) => void;
     log?: (message: string) => void;
 }) {
     const now = deps.now ?? Date.now;
@@ -158,6 +199,45 @@ export function createDingtalkService(deps: {
         };
     }
 
+    /**
+     * Unbound employee scanned in while `autoProvisionPending` is on: confirm the organisation
+     * membership with DingTalk, then create a zero-permission member that waits for an admin.
+     * Returns null when the identity was bound concurrently (caller retries as a bound login).
+     */
+    async function provisionPending(
+        client: DingtalkClient,
+        credentials: DingtalkCredentials,
+        identity: DingtalkUserIdentity,
+        returnPath: string,
+    ): Promise<CallbackResult | null> {
+        const fail = (code: CallbackErrorCode): CallbackResult => ({ kind: 'error', code, returnPath });
+        const lookup = await client.userIdByUnionId(identity.unionId);
+        if (lookup.kind === 'not_found') return fail('not_member');
+        if (lookup.kind !== 'found' || !DINGTALK_USER_ID_RE.test(lookup.userId)) return fail('status_unknown');
+        const status = await client.memberStatus(lookup.userId, identity.unionId);
+        if (status.kind === 'gone') return fail('not_member');
+        if (status.kind !== 'active') return fail('status_unknown');
+        const created = await deps.repo.provisionPendingMember({
+            corpId: credentials.corpId,
+            unionId: identity.unionId,
+            userId: lookup.userId,
+            usernames: pendingUsernameCandidates(lookup.userId, identity.unionId),
+            adminNote: status.name ?? identity.nick ?? null,
+            requestedAt: now(),
+        });
+        if (created.kind === 'identity_taken') return null;
+        if (created.kind !== 'created') return fail('status_unknown');
+        await deps.repo.audit({ actorId: 'system', targetId: created.accountId, action: 'dingtalk.provision.pending', after: { userId: lookup.userId, username: created.username } });
+        try {
+            deps.onPendingProvisioned?.(created.accountId);
+        } catch {
+            log('DingTalk pending-approval notification failed');
+        }
+        const token = await deps.repo.issueWebLogin(created.accountId);
+        await deps.repo.audit({ actorId: created.accountId, targetId: created.accountId, action: 'dingtalk.login', after: { pendingApproval: true } });
+        return { kind: 'login', accountId: created.accountId, token, returnPath, pendingApproval: true };
+    }
+
     async function handleCallback(input: { state: unknown; authCode: unknown; error: unknown; nonce: string | null }): Promise<CallbackResult> {
         const fail = (code: CallbackErrorCode, returnPath = '/'): CallbackResult => ({ kind: 'error', code, returnPath });
         let active;
@@ -183,11 +263,21 @@ export function createDingtalkService(deps: {
         if (!identity.corpId || identity.corpId !== credentials.corpId) return fail('corp_mismatch', returnPath);
 
         if (row.purpose === 'login') {
-            const binding = await deps.repo.findBindingByUnionId(identity.unionId);
-            if (!binding || binding.corpId !== credentials.corpId) return fail('not_bound', returnPath);
+            let binding = await deps.repo.findBindingByUnionId(identity.unionId);
+            if (!binding) {
+                // Default (switch off): byte-identical "bind first" answer.
+                if (!active.runtime.autoProvisionPending) return fail('not_bound', returnPath);
+                const provisioned = await provisionPending(client, credentials, identity, returnPath);
+                if (provisioned) return provisioned;
+                // Someone else's concurrent scan bound this identity first: continue as a bound login.
+                binding = await deps.repo.findBindingByUnionId(identity.unionId);
+                if (!binding) return fail('status_unknown', returnPath);
+            }
+            if (binding.corpId !== credentials.corpId) return fail('not_bound', returnPath);
             const account = await deps.repo.getAccount(binding.accountId);
             if (!account?.enabled) return fail('account_unavailable', returnPath);
             if (account.role !== 'admin') {
+                // Pending (not yet approved) members are checked too, so leavers never get in.
                 const status = await client.memberStatus(binding.userId, binding.unionId);
                 if (status.kind === 'gone') {
                     if (await deps.repo.suspendForOffboarding(account.id, { trigger: 'login' })) deps.onSuspended?.(account.id);
@@ -198,7 +288,8 @@ export function createDingtalkService(deps: {
             }
             const token = await deps.repo.issueWebLogin(account.id);
             await deps.repo.audit({ actorId: account.id, targetId: account.id, action: 'dingtalk.login' });
-            return { kind: 'login', accountId: account.id, token, returnPath };
+            const pending = account.role !== 'admin' && deps.isApprovalPending?.(account.id) === true;
+            return { kind: 'login', accountId: account.id, token, returnPath, ...(pending ? { pendingApproval: true as const } : {}) };
         }
 
         // Self-service binding: the starting web login must still be alive.

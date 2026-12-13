@@ -20,6 +20,8 @@ import { useProfile } from '@/sync/storage';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
 import { MemberResourceCard } from './MemberResourceCard';
+import { YulorTierCard } from './YulorTierCard';
+import { openYulorTierDialog } from './YulorTierDialog';
 import { popoverMotionDataSet, usePopoverPresence, type PopoverPhase } from './PopoverPresence';
 import { attachOverlayTouchLock } from '@/utils/webOverlayTouchLock';
 
@@ -182,6 +184,10 @@ export function AccountMenu({
                     </>
                 )}
                 <View style={styles.divider} />
+                <YulorTierCard
+                    style={{ marginBottom: 6 }}
+                    onPress={go(() => { setTimeout(() => openYulorTierDialog(), 0); })}
+                />
                 {canOpenDashboard && (
                     <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />
                 )}

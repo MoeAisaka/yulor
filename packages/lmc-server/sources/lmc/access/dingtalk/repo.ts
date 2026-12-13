@@ -1,11 +1,14 @@
+import { randomBytes } from 'node:crypto';
 import { db } from '@/storage/db';
 import type { Prisma } from '@/generated/client';
-import { lmcAuth } from '../../auth';
+import { lmcAuth, prepareLmcAccount } from '../../auth';
+import { memberPolicyStore } from '../memberPolicies';
 import { accessTransaction } from '../transaction';
 import type { AccountRole } from '../policy';
 import type { DingtalkRepo, DingtalkStateRow } from './service';
 
 const accountSelect = { id: true, role: true, enabled: true } as const;
+const IDENTITY_TAKEN = Symbol('identity_taken');
 
 function uniqueTarget(error: unknown): string | null {
     const e = error as { code?: string; meta?: { target?: unknown } } | null;
@@ -110,5 +113,44 @@ export const prismaDingtalkRepo: DingtalkRepo = {
                 ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}),
             },
         });
+    },
+    async provisionPendingMember(input) {
+        // Unguessable and never shown: pending members sign in through DingTalk only.
+        const password = randomBytes(32).toString('base64url');
+        for (const username of input.usernames) {
+            const create = await prepareLmcAccount(username, password);
+            let markedPendingId: string | null = null;
+            try {
+                const accountId = await accessTransaction(async (tx) => {
+                    if (await tx.lmcDingtalkBinding.findUnique({ where: { unionId: input.unionId }, select: { accountId: true } })) throw IDENTITY_TAKEN;
+                    const id = await create(tx); // role defaults to member; zero machine or extension grants
+                    await tx.lmcDingtalkBinding.create({
+                        data: { accountId: id, corpId: input.corpId, unionId: input.unionId, userId: input.userId, boundById: 'system' },
+                    });
+                    // Written before commit: the account is never visible without its pending gate.
+                    memberPolicyStore.setApprovalPending(id, true, 'system', { adminNote: input.adminNote ?? undefined, requestedAt: input.requestedAt });
+                    markedPendingId = id;
+                    return id;
+                });
+                return { kind: 'created' as const, accountId, username };
+            } catch (error) {
+                if (markedPendingId) {
+                    try {
+                        // Fail closed: only remove the pending flag if the account row definitely does not exist.
+                        const persisted = await db.account.findUnique({ where: { id: markedPendingId }, select: { id: true } });
+                        if (!persisted) memberPolicyStore.setApprovalPending(markedPendingId, false, 'system');
+                    } catch { /* ambiguous DB state: keep pending flag fail-closed */ }
+                }
+                if (error === IDENTITY_TAKEN) return { kind: 'identity_taken' as const };
+                const target = uniqueTarget(error);
+                if (target === null) throw error;
+                if (/unionId|userId|corpId|Dingtalk/i.test(target)) return { kind: 'identity_taken' as const };
+                if (/username/i.test(target)) continue;
+                if (await db.lmcDingtalkBinding.findUnique({ where: { unionId: input.unionId }, select: { accountId: true } })) {
+                    return { kind: 'identity_taken' as const };
+                }
+            }
+        }
+        return { kind: 'unavailable' as const };
     },
 };

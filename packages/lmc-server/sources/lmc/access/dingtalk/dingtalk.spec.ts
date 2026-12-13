@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDingtalkClient } from './client';
+import { createDingtalkClient, sanitizeDingtalkDisplayName } from './client';
 import { dingtalkConfigView, resetDingtalkConfigCacheForTest, resolveDingtalkRuntime, updateDingtalkConfig } from './config';
 import { NONCE_COOKIE, dingtalkLoginOptions, registerDingtalkRoutes } from './routes';
-import { CALLBACK_PATH, createDingtalkService, massOffboardingThreshold, sanitizeReturnPath, STATE_TTL_MS } from './service';
+import { CALLBACK_PATH, createDingtalkService, massOffboardingThreshold, pendingUsernameCandidates, sanitizeReturnPath, STATE_TTL_MS } from './service';
 import { createDingtalkSimulator, createMemoryRepo, TEST_SECRETS } from './testkit';
 
 const ORIGIN = 'http://192.0.2.10:4193'; // non-loopback http origin (RFC 5737 doc range) on purpose: no HTTPS requirement in this module
@@ -41,11 +41,12 @@ afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
 });
 
-async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean } = {}) {
+async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean; autoProvisionPending?: boolean } = {}) {
     const mem = createMemoryRepo();
     const sim = createDingtalkSimulator(CORP);
     const logs: string[] = [];
     const revoked: string[] = [];
+    const provisioned: string[] = [];
     const service = createDingtalkService({
         repo: mem.repo,
         runtime: resolveDingtalkRuntime,
@@ -53,6 +54,8 @@ async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean } 
         origin: ORIGIN,
         log: (m) => logs.push(m),
         onSuspended: (id) => revoked.push(id),
+        isApprovalPending: (id) => mem.pending.has(id),
+        onPendingProvisioned: (id) => provisioned.push(id),
     });
     const app = Fastify();
     apps.push(app);
@@ -83,7 +86,7 @@ async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean } 
     const admin = mem.addAccount('acct-admin', 'admin');
     const adminToken = mem.login(admin);
     if (opts.enable) {
-        updateDingtalkConfig({ enabled: true, appKey: APP_KEY, corpId: CORP, appSecret: TEST_SECRETS.appSecret, ...(opts.allowPasswordLogin === false ? { allowPasswordLogin: false } : {}) }, admin);
+        updateDingtalkConfig({ enabled: true, appKey: APP_KEY, corpId: CORP, appSecret: TEST_SECRETS.appSecret, ...(opts.allowPasswordLogin === false ? { allowPasswordLogin: false } : {}), ...(opts.autoProvisionPending ? { autoProvisionPending: true } : {}) }, admin);
     }
     const startLogin = async (returnPath?: string) => {
         const res = await call('POST', '/v1/lmc/dingtalk/login/start', { body: returnPath ? { returnPath } : {} });
@@ -103,7 +106,7 @@ async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean } 
         const url = new URL(target, 'http://x.invalid');
         return { res, target, result: url.searchParams.get('dingtalk'), path: url.pathname, cookies: ([] as string[]).concat(res.headers['set-cookie'] ?? []) };
     };
-    return { mem, sim, logs, revoked, service, app, call, responses, admin, adminToken, startLogin, startBind, callback };
+    return { mem, sim, logs, revoked, provisioned, service, app, call, responses, admin, adminToken, startLogin, startBind, callback };
 }
 
 function parseStart(res: LightMyRequestResponse) {
@@ -505,5 +508,147 @@ describe('membership sync', () => {
         expect(report).toMatchObject({ checked: 10, gone: 4, suspended: 0, aborted: true });
         expect([...h.mem.accounts.values()].every((a) => a.enabled)).toBe(true);
         expect(h.mem.audits.some((a) => a.action === 'dingtalk.sync.aborted')).toBe(true);
+    });
+});
+
+describe('zero-permission pending self-onboarding (autoProvisionPending)', () => {
+    it('is off by default: unbound scans still answer not_bound and create nothing', async () => {
+        const h = await harness({ enable: true });
+        expect(dingtalkConfigView().autoProvisionPending).toBe(false);
+        expect(resolveDingtalkRuntime().autoProvisionPending).toBe(false);
+        h.sim.members.set('user-new', { unionId: 'union-new', name: '新同事' });
+        const s = await h.startLogin();
+        const out = await h.callback({ authCode: h.sim.issueCode('union-new'), state: s.state }, s.nonce);
+        expect(out.result).toBe('not_bound');
+        expect(out.cookies.some((c) => c.startsWith('lmc_session='))).toBe(false);
+        expect(h.mem.accounts.size).toBe(1); // only the admin
+        expect(h.mem.pending.size).toBe(0);
+        expect(h.provisioned).toEqual([]);
+    });
+
+    it('only admins can switch it on; the switch is audited and echoed without secrets', async () => {
+        const h = await harness({ enable: true });
+        h.mem.addAccount('acct-m');
+        const memberToken = h.mem.login('acct-m');
+        expect((await h.call('PUT', '/v1/lmc/dingtalk/config', { token: memberToken, body: { autoProvisionPending: true } })).statusCode).toBe(403);
+        expect((await h.call('PUT', '/v1/lmc/dingtalk/config', { body: { autoProvisionPending: true } })).statusCode).toBe(401);
+        expect((await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { autoProvisionPending: 'yes' } })).statusCode).toBe(400);
+        const res = await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { autoProvisionPending: true } });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().config.autoProvisionPending).toBe(true);
+        expect(resolveDingtalkRuntime().autoProvisionPending).toBe(true);
+        expect(h.mem.audits.find((a) => a.action === 'dingtalk.config.update')?.after).toEqual({ autoProvisionPending: true });
+        assertNoSecretLeak(h);
+    });
+
+    it('creates a pending member with a DingTalk binding, zero grants and a pre-filled note, then signs it in', async () => {
+        const h = await harness({ enable: true, autoProvisionPending: true });
+        h.sim.members.set('manager.42', { unionId: 'union-new', name: ' 王\u202e五\n ' });
+        const s = await h.startLogin('/settings');
+        const out = await h.callback({ authCode: h.sim.issueCode('union-new'), state: s.state }, s.nonce);
+        expect(out.result).toBe('pending_approval');
+        expect(out.path).toBe('/settings');
+        const session = out.cookies.find((c) => c.startsWith('lmc_session='))!;
+        expect(session).toMatch(/^lmc_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=2592000$/);
+        const [accountId] = [...h.mem.pending.keys()];
+        expect(h.mem.accounts.get(accountId)).toEqual({ id: accountId, role: 'member', enabled: true });
+        expect(h.mem.bindings.get(accountId)).toMatchObject({ unionId: 'union-new', userId: 'manager.42', corpId: CORP, boundById: 'system' });
+        expect(h.mem.pending.get(accountId)).toMatchObject({ adminNote: '王 五', username: 'dt_manager_42' });
+        expect(h.provisioned).toEqual([accountId]);
+        expect(h.mem.audits.some((a) => a.action === 'dingtalk.provision.pending' && a.targetId === accountId)).toBe(true);
+        const token = session.split(';')[0].slice('lmc_session='.length);
+        expect(h.mem.logins.get(h.mem.hash(token))).toMatchObject({ accountId, kind: 'web' });
+        // Scanning again signs the same pending account in, still flagged pending.
+        const s2 = await h.startLogin();
+        const again = await h.callback({ authCode: h.sim.issueCode('union-new'), state: s2.state }, s2.nonce);
+        expect(again.result).toBe('pending_approval');
+        expect(h.mem.pending.size).toBe(1);
+        expect(h.mem.accounts.size).toBe(2);
+        // Once approved, the same scan is an ordinary sign-in.
+        h.mem.pending.delete(accountId);
+        const s3 = await h.startLogin();
+        expect((await h.callback({ authCode: h.sim.issueCode('union-new'), state: s3.state }, s3.nonce)).result).toBe('signed_in');
+        assertNoSecretLeak(h);
+    });
+
+    it('falls back to the DingTalk nick when the directory has no name', async () => {
+        const h = await harness({ enable: true, autoProvisionPending: true });
+        h.sim.members.set('u1', { unionId: 'union-nick' });
+        const s = await h.startLogin();
+        expect((await h.callback({ authCode: h.sim.issueCode('union-nick'), state: s.state }, s.nonce)).result).toBe('pending_approval');
+        expect([...h.mem.pending.values()][0].adminNote).toBe('Test User');
+    });
+
+    it('refuses identities outside the organisation and changes nothing when DingTalk is unsure', async () => {
+        const h = await harness({ enable: true, autoProvisionPending: true });
+        let s = await h.startLogin();
+        expect((await h.callback({ authCode: h.sim.issueCode('union-stranger'), state: s.state }, s.nonce)).result).toBe('not_member');
+        s = await h.startLogin();
+        expect((await h.callback({ authCode: h.sim.issueCode('union-stranger', OTHER_CORP), state: s.state }, s.nonce)).result).toBe('corp_mismatch');
+        h.sim.members.set('user-x', { unionId: 'union-x' });
+        for (const mode of ['ratelimit', 'timeout', 'bad_unionid'] as const) {
+            h.sim.memberMode = mode;
+            s = await h.startLogin();
+            expect((await h.callback({ authCode: h.sim.issueCode('union-x'), state: s.state }, s.nonce)).result).toBe('status_unknown');
+        }
+        expect(h.mem.accounts.size).toBe(1);
+        expect(h.mem.bindings.size).toBe(0);
+        expect(h.mem.pending.size).toBe(0);
+    });
+
+    it('a concurrent scan that already bound the identity continues as a bound sign-in', async () => {
+        const h = await harness({ enable: true, autoProvisionPending: true });
+        h.sim.members.set('user-r', { unionId: 'union-r' });
+        const original = h.mem.repo.provisionPendingMember;
+        h.mem.repo.provisionPendingMember = async (input) => {
+            bindMember(h, 'acct-race', 'union-r', 'user-r');
+            h.mem.pending.set('acct-race', { adminNote: null, requestedAt: 1, username: 'dt_user-r' });
+            return original({ ...input });
+        };
+        const s = await h.startLogin();
+        const out = await h.callback({ authCode: h.sim.issueCode('union-r'), state: s.state }, s.nonce);
+        expect(out.result).toBe('pending_approval');
+        expect(h.mem.accounts.size).toBe(2);
+        expect([...h.mem.logins.values()].some((l) => l.accountId === 'acct-race')).toBe(true);
+    });
+
+    it('still offboards pending members: at sign-in and in the periodic sync', async () => {
+        const h = await harness({ enable: true, autoProvisionPending: true });
+        h.sim.members.set('user-p1', { unionId: 'union-p1' });
+        h.sim.members.set('user-p2', { unionId: 'union-p2' });
+        for (const u of ['union-p1', 'union-p2']) {
+            const s = await h.startLogin();
+            expect((await h.callback({ authCode: h.sim.issueCode(u), state: s.state }, s.nonce)).result).toBe('pending_approval');
+        }
+        for (let i = 0; i < 10; i++) bindMember(h, `acct-${i}`, `union-${i}`, `user-${i}`);
+        const [p1, p2] = [...h.mem.pending.keys()];
+        // Left the company (errcode 60121) → sync suspends the not-yet-approved account.
+        h.sim.members.delete('user-p1');
+        const report = await h.service.runMembershipSync();
+        expect(report).toMatchObject({ checked: 12, gone: 1, suspended: 1, aborted: false });
+        expect(h.mem.accounts.get(p1)!.enabled).toBe(false);
+        expect(h.revoked).toContain(p1);
+        // Left → next scan is refused and suspends.
+        h.sim.members.delete('user-p2');
+        const s = await h.startLogin();
+        expect((await h.callback({ authCode: h.sim.issueCode('union-p2'), state: s.state }, s.nonce)).result).toBe('account_unavailable');
+        expect(h.mem.accounts.get(p2)!.enabled).toBe(false);
+        expect([...h.mem.logins.values()].some((l) => l.accountId === p1 || l.accountId === p2)).toBe(false);
+    });
+
+    it('derives safe usernames and display names', () => {
+        const re = /^[\p{L}\p{N}_-]{3,64}$/u;
+        expect(pendingUsernameCandidates('manager4521', 'u')[0]).toBe('dt_manager4521');
+        expect(pendingUsernameCandidates('a.b@c', 'u')[0]).toBe('dt_a_b_c');
+        expect(pendingUsernameCandidates('...', 'u')[0]).toMatch(/^dt_[a-f0-9]{10}$/);
+        for (const id of ['x'.repeat(128), '@@@', '0123', 'a-b_c']) {
+            const list = pendingUsernameCandidates(id, 'union-' + id);
+            expect(list.length).toBeGreaterThanOrEqual(2);
+            for (const name of list) expect(name).toMatch(re);
+        }
+        expect(sanitizeDingtalkDisplayName('  Alice\u0000  Bob\u202e ')).toBe('Alice Bob');
+        expect(sanitizeDingtalkDisplayName('名'.repeat(100))).toBe('名'.repeat(64));
+        expect(sanitizeDingtalkDisplayName('\n\t')).toBeNull();
+        expect(sanitizeDingtalkDisplayName(42)).toBeNull();
     });
 });

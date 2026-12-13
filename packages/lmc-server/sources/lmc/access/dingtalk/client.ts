@@ -26,9 +26,9 @@ export type FetchLike = (input: string, init?: {
 
 export type DingtalkCredentials = { appKey: string; appSecret: string; corpId: string };
 
-export type DingtalkUserIdentity = { unionId: string; corpId: string | null };
+export type DingtalkUserIdentity = { unionId: string; corpId: string | null; nick?: string | null };
 export type MemberLookup =
-    | { kind: 'active'; userId: string; unionId: string | null }
+    | { kind: 'active'; userId: string; unionId: string | null; name?: string | null }
     | { kind: 'gone' }
     | { kind: 'unknown' };
 export type UnionLookup =
@@ -61,6 +61,23 @@ export function buildAuthorizeUrl(input: { appKey: string; corpId: string; redir
 
 const isNonEmptyString = (value: unknown, max = 256): value is string =>
     typeof value === 'string' && value.length > 0 && value.length <= max;
+
+export const DISPLAY_NAME_MAX = 64;
+
+/**
+ * Bounded, display-only name from DingTalk (nick / name): control and bidi-override characters
+ * stripped, whitespace collapsed, at most 64 characters. Anything else yields null.
+ */
+export function sanitizeDingtalkDisplayName(value: unknown): string | null {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 1024) return null;
+    const cleaned = value
+        .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned) return null;
+    const chars = Array.from(cleaned);
+    return chars.length > DISPLAY_NAME_MAX ? chars.slice(0, DISPLAY_NAME_MAX).join('').trim() : cleaned;
+}
 
 export function createDingtalkClient(options: {
     credentials: DingtalkCredentials;
@@ -165,9 +182,10 @@ export function createDingtalkClient(options: {
                 headers: { 'x-acs-dingtalk-access-token': userToken },
             });
             if (meRes.status !== 200) throw new DingtalkUpstreamError(meRes.status >= 400 && meRes.status < 500 ? 'rejected' : 'http');
-            const me = meRes.body as { unionId?: unknown } | null;
+            const me = meRes.body as { unionId?: unknown; nick?: unknown } | null;
             if (!isNonEmptyString(me?.unionId, 128)) throw new DingtalkUpstreamError('invalid_response');
-            return { unionId: me!.unionId, corpId };
+            const nick = sanitizeDingtalkDisplayName(me!.nick);
+            return { unionId: me!.unionId, corpId, ...(nick ? { nick } : {}) };
         },
         /** POST /topapi/user/getbyunionid. */
         async userIdByUnionId(unionId: string): Promise<UnionLookup> {
@@ -186,7 +204,8 @@ export function createDingtalkClient(options: {
             if (res.result.userid !== userId) return { kind: 'unknown' };
             const unionId = isNonEmptyString(res.result.unionid, 128) ? res.result.unionid : null;
             if (expectedUnionId !== undefined && unionId !== expectedUnionId) return { kind: 'unknown' };
-            return { kind: 'active', userId, unionId };
+            const name = sanitizeDingtalkDisplayName(res.result.name);
+            return { kind: 'active', userId, unionId, ...(name ? { name } : {}) };
         },
     };
 }

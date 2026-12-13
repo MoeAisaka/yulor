@@ -8,6 +8,7 @@ type Login = {kind: string; expiresAt: Date; account: {id: string; username: str
 export function registerInternalIdentityRoutes(app: FastifyInstance, deps: {
   publicOrigin: string;
   findLogin: (hash: string) => Promise<Login | null>;
+  isBlocked?: (accountId: string) => Promise<boolean>;
 }) {
   const origin = new URL(deps.publicOrigin).origin;
   const local = (req: FastifyRequest) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.raw.socket.remoteAddress ?? '');
@@ -15,6 +16,7 @@ export function registerInternalIdentityRoutes(app: FastifyInstance, deps: {
     if (!/^[a-f0-9]{64}$/.test(reference)) return null;
     const login = await deps.findLogin(reference);
     if (!login || login.account.enabled === false || login.kind !== 'web' || login.expiresAt.getTime() <= Date.now()) return null;
+    if (deps.isBlocked && await deps.isBlocked(login.account.id)) return null;
     return {version: 1, subject: login.account.id, name: login.account.username ?? login.account.id,
       reference, expiresAt: login.expiresAt.toISOString()};
   };

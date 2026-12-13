@@ -24,6 +24,7 @@ import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 
@@ -49,7 +50,11 @@ export const SidebarNavigator = React.memo(() => {
     React.useEffect(installSidebarMotion, []);
     const isTablet = useIsTablet();
     const zenMode = useSetting('zenMode');
-    const isDesktopLayout = auth.isAuthenticated && isTablet;
+    const currentAccount = useCurrentLmcAccount();
+    // An account awaiting admin approval sees only the waiting screen: no sidebar, drawer or account menu.
+    const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
+    const workspaceReady = auth.isAuthenticated && !pendingApproval;
+    const isDesktopLayout = workspaceReady && isTablet;
     const showSidebar = isDesktopLayout && !zenMode;
     const { width: windowWidth } = useLayoutWindowDimensions();
 
@@ -132,8 +137,8 @@ export const SidebarNavigator = React.memo(() => {
             {/* Persistent header overlay — always visible on desktop, same position regardless of zen mode */}
             {isDesktopLayout && !showSidebar && <PersistentHeader />}
             {/* Phone: the session list is a floating card over whatever screen is open. */}
-            {auth.isAuthenticated && !isDesktopLayout && <FloatingSessionDrawer />}
-            {auth.isAuthenticated && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
+            {workspaceReady && !isDesktopLayout && <FloatingSessionDrawer />}
+            {workspaceReady && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
             <ToastLayer />
         </View>
     );

@@ -17,6 +17,7 @@ import { t } from '@/text';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { QuotaRings } from './QuotaRings';
+import { YulorTierPill } from './YulorTierCard';
 import { measureUntransformedElementRect } from './PopoverPresence';
 
 /** What the row spends before the name and the rings: its padding, the avatar, the chevron and three gaps. */
@@ -156,6 +157,8 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
             {showQuota && (
                 <QuotaRings snapshot={quota.snapshot} now={quota.now} availableWidth={Math.max(0, rowWidth - ROW_CHROME - NAME_ROOM)} hiddenProviders={hiddenQuotaProviders} />
             )}
+            {/* Quota rows keep their whole width for the rings (D23); the menu still shows the tier. */}
+            {currentAccount.loaded !== false && !showQuota && <YulorTierPill />}
             <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
         </Pressable>
     );

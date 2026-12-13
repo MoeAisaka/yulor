@@ -5,7 +5,10 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { openLmcSettings, openUsage, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
+    tierSession: { token: null as string | null },
+    fetchPortableSshProfile: vi.fn(),
+    modalShow: vi.fn(),
     openLmcSettings: vi.fn(),
     openUsage: vi.fn(),
     openChangelog: vi.fn(),
@@ -90,7 +93,8 @@ vi.mock('@/components/ItemList', () => ({ ItemList: 'ItemList' }));
 vi.mock('@/components/ItemGroup', () => ({ ItemGroup: 'ItemGroup' }));
 vi.mock('@/components/Item', () => ({ Item: 'Item' }));
 vi.mock('@/components/lmc/settings/ProfileSection', () => ({ ProfileSection: 'ProfileSection' }));
-vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), confirm: vi.fn(), alert: vi.fn() } }));
+vi.mock('@/modal', () => ({ Modal: { show: modalShow, confirm: vi.fn(), alert: vi.fn() } }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('@/auth/AuthContext', () => ({ useOptionalAuth: () => null, useAuth: () => ({ credentials: { token: 't', secret: 's' }, logout: vi.fn() }) }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '1.0.0' } } }));
 vi.mock('@/utils/webInputProbeBootstrap', () => ({
@@ -107,7 +111,7 @@ vi.mock('@/sync/storage', () => ({
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://lmc.example' }));
 vi.mock('@/hooks/useConnectTerminal', () => ({ useConnectTerminal: () => ({ connectTerminal: vi.fn(), isLoading: false }) }));
 vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn() }));
-vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials: () => null } }));
+vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials: () => (tierSession.token ? { token: tierSession.token } : null) } }));
 vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
 vi.mock('@/components/lmc/ChangelogDialog', () => ({ openChangelog }));
 vi.mock('./elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
@@ -118,7 +122,7 @@ vi.mock('@/sync/adminSharingOverview', () => ({
     useCurrentLmcAccount: () => mockCurrentAccount.current,
 }));
 vi.mock('@/sync/useAccountQuota', () => ({ useAccountQuota: () => ({ providers: [], loading: false, error: false, refresh: vi.fn() }) }));
-vi.mock('@/sync/apiAccounts', () => ({ accountMe }));
+vi.mock('@/sync/apiAccounts', () => ({ accountMe, fetchPortableSshProfile }));
 vi.mock('@/components/lmc/MembersDialog', () => ({ openMembers }));
 vi.mock('@/components/lmc/ResourceSharingDialog', () => ({ openResourceSharingList }));
 vi.mock('@/text', () => ({
@@ -178,7 +182,9 @@ describe('AccountMenu and Settings consolidation', () => {
             tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
         });
         const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
-        expect(labels).toEqual(['A', 'Alice', '设置', '仪表盘', '能力市场', '设置', '退出登录']);
+        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', '能力市场', '设置', '退出登录']);
+        // Signed out as far as the sync client knows: no tier request is made.
+        expect(fetchPortableSshProfile).not.toHaveBeenCalled();
         expect(labels).not.toContain('设备与 Agent 升级');
         expect(labels).not.toContain('个人资料');
         expect(labels).not.toContain('我的共享');
@@ -229,6 +235,43 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(coAdminLabels).toContain('仪表盘');
         await act(async () => coAdminMenuTree.unmount());
         mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
+        vi.unstubAllGlobals();
+    });
+
+    it('shows the capability tier card for every role and closes the menu before the tier dialog', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        vi.useFakeTimers();
+        tierSession.token = 'token-tier';
+        fetchPortableSshProfile.mockResolvedValue({
+            profile: { devices: [{ alias: 'my-pc' }] },
+            hosts: [],
+        });
+        for (const role of ['admin', 'co_admin', 'member'] as const) {
+            mockCurrentAccount.current = { accountId: role, username: role, role, showQuota: false, isAdmin: role === 'admin' };
+            modalShow.mockClear();
+            const onClose = vi.fn();
+            const onNavigate = vi.fn();
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320, onNavigate }, onClose }));
+            });
+            const card = tree.root.findByProps({ testID: 'yulor-tier-card' });
+            expect(card.props.accessibilityRole).toBe('button');
+            expect(card.props.accessibilityLabel).toBe('Yulor 进阶版, 已绑定 1 台电脑, 一键升档');
+            await act(async () => card.props.onPress());
+            expect(onClose).toHaveBeenCalledTimes(1);
+            expect(onNavigate).toHaveBeenCalledTimes(1);
+            expect(modalShow).not.toHaveBeenCalled();
+            await act(async () => { vi.runAllTimers(); });
+            expect(modalShow).toHaveBeenCalledTimes(1);
+            expect(modalShow.mock.calls[0][0].component.name).toBe('YulorTierDialog');
+            await act(async () => tree.unmount());
+        }
+        // One request served all three menus.
+        expect(fetchPortableSshProfile).toHaveBeenCalledTimes(1);
+        tierSession.token = null;
+        mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
+        vi.useRealTimers();
         vi.unstubAllGlobals();
     });
 

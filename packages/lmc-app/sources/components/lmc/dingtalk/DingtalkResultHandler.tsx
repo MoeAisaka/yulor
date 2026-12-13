@@ -14,6 +14,11 @@ export function DingtalkResultHandler() {
     React.useEffect(() => {
         const code = consumeDingtalkResult();
         if (!code || code === 'signed_in') return;
+        // Signed in but waiting for an admin: the waiting screen explains it; just pick up the state.
+        if (code === 'pending_approval') {
+            invalidateAdminSharingOverview();
+            return;
+        }
         if (code === 'bound') {
             void refreshDingtalkMe();
             invalidateAdminSharingOverview();

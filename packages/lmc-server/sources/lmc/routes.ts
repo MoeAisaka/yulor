@@ -10,6 +10,7 @@ import {
 } from './firstRunSetup';
 import { registerLmcIdentityRoute } from './identityRoute';
 import { registerInternalIdentityRoutes } from './internalIdentityRoute';
+import { isPendingApprovalBlocked } from './access/pendingApproval';
 import { registerAccountRoutes } from './access/routes';
 import { accountsService } from './access/accounts';
 import { registerResourceRoutes } from './access/resourceRoutes';
@@ -17,6 +18,9 @@ import { registerCommandRoutes } from './access/commandRoutes';
 import { createAndDispatchSharedWorkerRun, registerDeviceRunRoutes, resumeSharedWorkerRun } from './access/deviceRuns';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged } from './access/sessionNotifications';
+import { memberPolicyStore } from './access/memberPolicies';
+import { prismaWebPushRepo } from '@/app/push/webPushRepo';
+import { deliverWebPush } from '@/app/push/webPushSend';
 import { registerMarketplaceRoutes } from './marketplace/routes';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
@@ -73,6 +77,27 @@ const requestSchema=z.object({publicKey:keySchema,pollSecret:z.string().regex(/^
 const cookieToken=(request:FastifyRequest)=>request.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith('lmc_session='))?.slice(12)||'';
 const bearer=(request:FastifyRequest)=>request.headers.authorization?.replace(/^Bearer /,'')||'';
 const expired=(date:Date)=>date.getTime()<Date.now()-10*60_000;
+
+/**
+ * Best-effort heads-up for administrators when a DingTalk scan created a pending member:
+ * refreshes open admin consoles and sends a Web Push (no names or identifiers in the payload).
+ */
+async function notifyAdminsOfPendingMember(): Promise<void> {
+    try {
+        const admins = await db.account.findMany({ where: { role: 'admin', enabled: true }, select: { id: true }, take: 50 });
+        const adminIds = admins.map((a) => a.id);
+        notifyAccountAccessChanged(adminIds);
+        await Promise.all(adminIds.map((id) => deliverWebPush(prismaWebPushRepo, id, {
+            title: '新成员待分配权限',
+            body: '有新成员通过钉钉扫码加入，请在成员管理中分配权限',
+            kind: 'approval',
+            sessionId: null,
+            url: '/',
+        }).catch(() => undefined)));
+    } catch {
+        // Notification only; the pending account itself is already safely gated.
+    }
+}
 
 export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const origin=new URL(process.env.LMC_PUBLIC_ORIGIN||'http://127.0.0.1:4193').origin;
@@ -583,8 +608,12 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     if (!origin.startsWith('https:') && !['127.0.0.1','localhost','[::1]'].includes(new URL(origin).hostname)) throw new Error('Public LMC origin requires HTTPS');
     registerLmcIdentityRoute(app, {publicOrigin: origin, verifyToken: token => lmcAuth.verifyToken(token),
         findAccount: id => db.account.findUnique({where: {id}, select: {id: true, username: true}})});
-    registerInternalIdentityRoutes(app, {publicOrigin: origin, findLogin: hash => db.lmcLogin.findUnique({
-        where: {hash}, select: {kind: true, expiresAt: true, account: {select: {id: true, username: true, enabled: true}}}})});
+    registerInternalIdentityRoutes(app, {
+        publicOrigin: origin,
+        findLogin: hash => db.lmcLogin.findUnique({
+            where: {hash}, select: {kind: true, expiresAt: true, account: {select: {id: true, username: true, enabled: true}}}}),
+        isBlocked: accountId => isPendingApprovalBlocked(accountId, async id => (await db.account.findUnique({ where: { id }, select: { role: true } }))?.role ?? null),
+    });
     const cookie=(token:string,maxAge:number)=>`lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${origin.startsWith('https:')?'; Secure':''}`;
     // DingTalk sign-in: off unless an admin switches it on with complete credentials.
     let dingtalkClient: { key: string; client: DingtalkClient } | null = null;
@@ -598,6 +627,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         origin,
         onSuspended: (accountId: string) => authRevocations.emit('user', accountId),
+        isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
+        onPendingProvisioned: () => { void notifyAdminsOfPendingMember(); },
         log: (message: string) => console.log(message),
     });
     registerDingtalkRoutes(app, {

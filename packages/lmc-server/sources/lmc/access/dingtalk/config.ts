@@ -34,6 +34,8 @@ const StoredSchema = z.object({
     appSecretSealed: z.string().max(2048).nullable(),
     secretUpdatedAt: z.number().int().nullable(),
     syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable(),
+    /** Unbound employees who scan in get a zero-permission account awaiting admin approval. */
+    autoProvisionPending: z.boolean().optional(),
     updatedAt: z.number().int().nullable(),
     updatedBy: z.string().max(191).nullable(),
 });
@@ -60,6 +62,7 @@ export const DingtalkConfigPatchSchema = z.object({
     appSecret: z.string().regex(APP_SECRET_RE).optional(),
     clearAppSecret: z.literal(true).optional(),
     syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable().optional(),
+    autoProvisionPending: z.boolean().optional(),
 }).strict().refine((patch) => !(patch.appSecret !== undefined && patch.clearAppSecret), 'appSecret and clearAppSecret are exclusive');
 export type DingtalkConfigPatch = z.infer<typeof DingtalkConfigPatchSchema>;
 
@@ -69,6 +72,7 @@ export type DingtalkRuntime = {
     allowPasswordLogin: boolean;
     credentials: { appKey: string; appSecret: string; corpId: string } | null;
     syncIntervalMinutes: number;
+    autoProvisionPending: boolean;
 };
 
 /** Admin view: never contains the secret. */
@@ -83,6 +87,7 @@ export type DingtalkConfigView = {
     appSecret: { configured: boolean; source: 'stored' | 'env' | null; updatedAt: number | null };
     syncIntervalMinutes: number;
     syncIntervalSource: 'stored' | 'env' | 'default';
+    autoProvisionPending: boolean;
     multiAccountEnabled: boolean;
     updatedAt: number | null;
 };
@@ -228,6 +233,7 @@ export function resolveDingtalkRuntime(): DingtalkRuntime {
         allowPasswordLogin: stored.allowPasswordLogin,
         credentials,
         syncIntervalMinutes: syncMinutes(stored).value,
+        autoProvisionPending: stored.autoProvisionPending === true,
     };
 }
 
@@ -250,6 +256,7 @@ export function dingtalkConfigView(): DingtalkConfigView {
         },
         syncIntervalMinutes: interval.value,
         syncIntervalSource: interval.source,
+        autoProvisionPending: stored.autoProvisionPending === true,
         multiAccountEnabled: multiAccountEnabled(),
         updatedAt: stored.updatedAt,
     };
@@ -271,6 +278,9 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
     if (patch.corpId !== undefined && patch.corpId !== before.corpId) { next.corpId = patch.corpId; changes.corpId = patch.corpId; }
     if (patch.syncIntervalMinutes !== undefined && patch.syncIntervalMinutes !== before.syncIntervalMinutes) {
         next.syncIntervalMinutes = patch.syncIntervalMinutes; changes.syncIntervalMinutes = patch.syncIntervalMinutes;
+    }
+    if (patch.autoProvisionPending !== undefined && patch.autoProvisionPending !== (before.autoProvisionPending === true)) {
+        next.autoProvisionPending = patch.autoProvisionPending; changes.autoProvisionPending = patch.autoProvisionPending;
     }
     if (patch.appSecret !== undefined) {
         next.appSecretSealed = sealDingtalkSecret(patch.appSecret);

@@ -170,7 +170,8 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
                 result = { kind: 'error', code: 'upstream_error', returnPath: '/' };
             }
             if (result.kind === 'login') {
-                return sendRedirect(withResult(result.returnPath, 'signed_in'), [clearNonce, deps.sessionCookie(result.token)]);
+                // Same session cookie either way; the waiting screen takes over for pending accounts.
+                return sendRedirect(withResult(result.returnPath, result.pendingApproval ? 'pending_approval' : 'signed_in'), [clearNonce, deps.sessionCookie(result.token)]);
             }
             if (result.kind === 'bound') return sendRedirect(withResult(result.returnPath, 'bound'), [clearNonce]);
             return sendRedirect(withResult(result.returnPath, result.code), [clearNonce]);

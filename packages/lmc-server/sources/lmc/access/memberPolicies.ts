@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -55,6 +55,12 @@ export const MemberGovernancePolicySchema = z
         promptReviewLevel: z.enum(PROMPT_REVIEW_LEVELS).optional(),
         modelPolicy: MemberModelPolicySchema.optional(),
         adminNote: z.string().max(64).optional(),
+        /**
+         * Self-onboarded (e.g. DingTalk scan) accounts wait here with zero permissions until an
+         * administrator approves them. Never honoured for admins (see pendingApproval.ts).
+         */
+        approvalPending: z.boolean().optional(),
+        approvalRequestedAt: z.number().int().nonnegative().optional(),
         updatedAt: z.number().int().nonnegative().optional(),
         updatedBy: z.string().regex(SAFE_ID).optional(),
     })
@@ -158,25 +164,41 @@ export function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy
     };
 }
 
-function readState(): StoredMemberPolicies {
+function readStateChecked(): { ok: true; state: StoredMemberPolicies } | { ok: false } {
     const filePath = storePath();
     if (!existsSync(filePath)) {
-        return { schemaVersion: 1, accounts: {} };
+        return { ok: true, state: { schemaVersion: 1, accounts: {} } };
     }
     try {
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return { ok: false };
+        }
         const accounts: Record<string, MemberGovernancePolicy> = {};
-        if (raw?.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts)) {
+        if (raw.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts)) {
             for (const [id, entry] of Object.entries(raw.accounts)) {
                 if (!SAFE_ID.test(id)) continue;
                 const parsed = MemberGovernancePolicySchema.safeParse(entry);
                 if (parsed.success) accounts[id] = parsed.data;
             }
         }
-        return { schemaVersion: 1, accounts };
+        return { ok: true, state: { schemaVersion: 1, accounts } };
     } catch {
-        return { schemaVersion: 1, accounts: {} };
+        return { ok: false };
     }
+}
+
+function readState(): StoredMemberPolicies {
+    const checked = readStateChecked();
+    return checked.ok ? checked.state : { schemaVersion: 1, accounts: {} };
+}
+
+function readStateForMutation(): StoredMemberPolicies {
+    const checked = readStateChecked();
+    if (!checked.ok) {
+        throw new AccessError(500, 'member_policy_store_corrupt', '成员策略文件损坏，已拒绝覆盖写入');
+    }
+    return checked.state;
 }
 
 function writeState(state: StoredMemberPolicies): void {
@@ -187,12 +209,57 @@ function writeState(state: StoredMemberPolicies): void {
         writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
     } finally {
+        pendingCache = null;
         if (existsSync(tmp)) {
             try {
                 unlinkSync(tmp);
             } catch {}
         }
     }
+}
+
+/**
+ * Hot-path index of pending-approval accounts (consulted on every authenticated request).
+ * Keyed by file path + mtime + size so it follows DATA_DIR switches in tests and writes made
+ * by another process, and is dropped on every local write.
+ */
+let pendingCache: { path: string; mtimeMs: number; size: number; pending: Map<string, number | null> } | null = null;
+
+function pendingIndex(): Map<string, number | null> {
+    const filePath = storePath();
+    let mtimeMs = -1;
+    let size = -1;
+    try {
+        const st = statSync(filePath);
+        mtimeMs = st.mtimeMs;
+        size = st.size;
+    } catch {
+        // Missing file: nobody is pending.
+    }
+    if (pendingCache && pendingCache.path === filePath && pendingCache.mtimeMs === mtimeMs && pendingCache.size === size) {
+        return pendingCache.pending;
+    }
+    const pending = new Map<string, number | null>();
+    if (size >= 0) {
+        const checked = readStateChecked();
+        if (!checked.ok) {
+            // Preserve the last known pending index for this file path instead of failing open on transient corruption.
+            if (pendingCache && pendingCache.path === filePath) {
+                return pendingCache.pending;
+            }
+            return pending;
+        }
+        for (const [id, entry] of Object.entries(checked.state.accounts)) {
+            if (entry.approvalPending === true) pending.set(id, entry.approvalRequestedAt ?? null);
+        }
+    }
+    pendingCache = { path: filePath, mtimeMs, size, pending };
+    return pending;
+}
+
+export interface ApprovalState {
+    pending: boolean;
+    requestedAt: number | null;
 }
 
 export function resolveEffectiveMemberPolicy(
@@ -400,7 +467,7 @@ export const memberPolicyStore = {
     setAdminNote(accountId: string, rawNote: string | null, actorId: string): string | null {
         if (!SAFE_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');
         const note = normalizeAdminNote(rawNote);
-        const state = readState();
+        const state = readStateForMutation();
         const prev = state.accounts[accountId] ?? {};
         const next: MemberGovernancePolicy = {
             ...prev,
@@ -416,10 +483,59 @@ export const memberPolicyStore = {
         writeState(state);
         return note;
     },
+    /** Cheap cached lookup used by the HTTP/socket guards. */
+    isApprovalPending(accountId: string): boolean {
+        if (!SAFE_ID.test(accountId)) return false;
+        return pendingIndex().has(accountId);
+    },
+    hasAnyApprovalPending(): boolean {
+        return pendingIndex().size > 0;
+    },
+    getApprovalState(accountId: string): ApprovalState {
+        if (!SAFE_ID.test(accountId)) return { pending: false, requestedAt: null };
+        const index = pendingIndex();
+        return index.has(accountId)
+            ? { pending: true, requestedAt: index.get(accountId) ?? null }
+            : { pending: false, requestedAt: null };
+    },
+    /**
+     * Marks or clears the pending-approval gate. `adminNote` (when a string) pre-fills the
+     * admin remark, truncated to the 64-char limit; `null` clears it; omitted leaves it.
+     */
+    setApprovalPending(
+        accountId: string,
+        pending: boolean,
+        actorId: string,
+        opts: { adminNote?: string | null; requestedAt?: number } = {},
+    ): ApprovalState {
+        if (!SAFE_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');
+        const state = readStateForMutation();
+        const prev = state.accounts[accountId] ?? {};
+        const next: MemberGovernancePolicy = { ...prev, updatedAt: Date.now(), updatedBy: SAFE_ID.test(actorId) ? actorId : 'system' };
+        if (pending) {
+            next.approvalPending = true;
+            next.approvalRequestedAt = opts.requestedAt ?? prev.approvalRequestedAt ?? Date.now();
+        } else {
+            delete next.approvalPending;
+            delete next.approvalRequestedAt;
+        }
+        if (typeof opts.adminNote === 'string') {
+            const note = normalizeAdminNote(opts.adminNote.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 64));
+            if (note) next.adminNote = note;
+            else delete next.adminNote;
+        } else if (opts.adminNote === null) {
+            delete next.adminNote;
+        }
+        state.accounts[accountId] = next;
+        writeState(state);
+        return pending
+            ? { pending: true, requestedAt: next.approvalRequestedAt ?? null }
+            : { pending: false, requestedAt: null };
+    },
     set(accountId: string, patch: MemberGovernancePolicyPatch, actorId: string): MemberGovernancePolicy {
         if (!SAFE_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');
         const parsed = MemberGovernancePolicyPatchSchema.parse(patch);
-        const state = readState();
+        const state = readStateForMutation();
         const prev = state.accounts[accountId] ?? {};
         const next: MemberGovernancePolicy = {
             ...prev,

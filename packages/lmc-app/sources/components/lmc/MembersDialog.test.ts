@@ -471,4 +471,68 @@ describe('accountRequest & MembersDialog', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('floats DingTalk members awaiting approval to the top, shows the banner, and approves them in one step', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockMachines.current = [{ id: 'm-1', active: true, metadata: { displayName: 'Studio Mac' } }];
+        let pending = true;
+        const approveBodies: unknown[] = [];
+        const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = url.replace('https://yulor.example.com/', '');
+            const method = init?.method ?? 'GET';
+            if (path === '/v1/lmc/accounts/me') {
+                return { ok: true, json: async () => ({ account: { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 }, capabilities: { version: 3 } }) };
+            }
+            if (path === '/v1/lmc/accounts') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        accounts: [
+                            { id: 'u-admin', username: 'Alice', adminNote: null, role: 'admin', enabled: true, accessVersion: 1, approvalPending: false },
+                            { id: 'u-new', username: 'dt_wangwu', adminNote: '王五', role: 'member', enabled: true, accessVersion: 1, approvalPending: pending, approvalRequestedAt: pending ? 1 : null },
+                        ],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/accounts/u-new/approve' && method === 'POST') {
+                approveBodies.push(JSON.parse(String(init?.body ?? '{}')));
+                pending = false;
+                return { ok: true, json: async () => ({ accountId: 'u-new', approvalPending: false, machines: 1, extensions: 0, policyApplied: false }) };
+            }
+            if (path === '/v1/lmc/onboarding/defaults') return { ok: false, status: 404, json: async () => ({}) };
+            if (path === '/v1/lmc/machines/roles') return { ok: true, json: async () => ({ roles: {} }) };
+            if (path === '/v1/lmc/invitations') return { ok: true, json: async () => ({ invitations: [] }) };
+            throw new Error(`Unexpected request: ${method} ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        let tree: any;
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+            const texts = () => tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
+            expect(texts()).toContain('dingtalk.approval.badge');
+            expect(tree.root.findAll((n: any) => n.props?.testID === 'members-pending-banner').length).toBe(1);
+            // Pending member card is rendered before the admin's card.
+            const names = texts().filter((x: string) => x.includes('Alice') || x.includes('dt_wangwu'));
+            expect(names[0]).toContain('dt_wangwu');
+
+            const approveButton = tree.root.find((n: any) => n.props?.testID === 'member-approve-u-new' && typeof n.props?.onPress === 'function');
+            await act(async () => { approveButton.props.onPress(); });
+            expect(tree.root.findAll((n: any) => n.props?.testID === 'member-approval-panel-u-new').length).toBeGreaterThan(0);
+            const machineToggle = tree.root.find((n: any) => n.props?.testID === 'member-approval-machine-m-1' && typeof n.props?.onPress === 'function');
+            await act(async () => { machineToggle.props.onPress(); });
+            const confirm = tree.root.find((n: any) => n.props?.testID === 'member-approval-confirm-u-new' && typeof n.props?.onPress === 'function');
+            await act(async () => { confirm.props.onPress(); });
+            await act(async () => { await Promise.resolve(); });
+
+            expect(approveBodies).toEqual([{ grants: [{ machineId: 'm-1', actions: ['read', 'execute'] }], adminNote: '王五' }]);
+            expect(texts()).not.toContain('dingtalk.approval.badge');
+            expect(tree.root.findAll((n: any) => n.props?.testID === 'members-pending-banner').length).toBe(0);
+        } finally {
+            await act(async () => tree?.unmount());
+            mockMachines.current = [];
+            vi.unstubAllGlobals();
+        }
+    });
 });

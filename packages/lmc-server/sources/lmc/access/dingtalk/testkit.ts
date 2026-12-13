@@ -15,7 +15,7 @@ export const TEST_SECRETS = {
 type Mode = 'ok' | 'timeout' | 'http5xx' | 'http429' | 'ratelimit' | 'missing' | 'malformed' | 'network' | 'unauthorized' | 'bad_unionid';
 
 export function createDingtalkSimulator(corpId: string) {
-    const members = new Map<string, { unionId: string }>();
+    const members = new Map<string, { unionId: string; name?: string }>();
     const codes = new Map<string, { unionId: string; corpId: string | null }>();
     const lastIdentity = new Map<string, string>();
     const sim: { memberMode: Mode; oauthMode: Mode; calls: string[] } = {
@@ -69,7 +69,7 @@ export function createDingtalkSimulator(corpId: string) {
             if (u.pathname === '/topapi/v2/user/get') {
                 const m = members.get(body.userid);
                 if (!m) return json(200, { errcode: 60121, errmsg: '找不到该用户' });
-                return json(200, { errcode: 0, errmsg: 'ok', result: { userid: body.userid, unionid: sim.memberMode === 'bad_unionid' ? 'someone-else' : m.unionId, active: true } });
+                return json(200, { errcode: 0, errmsg: 'ok', result: { userid: body.userid, unionid: sim.memberMode === 'bad_unionid' ? 'someone-else' : m.unionId, active: true, ...(m.name !== undefined ? { name: m.name } : {}) } });
             }
             return json(404, {});
     };
@@ -95,6 +95,8 @@ export function createMemoryRepo() {
     const bindings = new Map<string, DingtalkBinding>();
     const states = new Map<string, DingtalkStateRow & { consumedAt: Date | null }>();
     const audits: AuditEntry[] = [];
+    const pending = new Map<string, { adminNote: string | null; requestedAt: number; username: string }>();
+    let provisionSeq = 0;
     const hash = (v: string) => createHash('sha256').update(v).digest('hex');
     const repo: DingtalkRepo = {
         async getAccount(id) { const a = accounts.get(id); return a ? { ...a } : null; },
@@ -148,6 +150,19 @@ export function createMemoryRepo() {
             return true;
         },
         async audit(entry) { audits.push(entry); },
+        async provisionPendingMember(input) {
+            if ([...bindings.values()].some((b) => b.unionId === input.unionId || (b.corpId === input.corpId && b.userId === input.userId))) {
+                return { kind: 'identity_taken' };
+            }
+            const taken = new Set([...pending.values()].map((p) => p.username));
+            const username = input.usernames.find((name) => !taken.has(name));
+            if (!username) return { kind: 'unavailable' };
+            const id = `acct-dt-${++provisionSeq}`;
+            accounts.set(id, { id, role: 'member', enabled: true });
+            bindings.set(id, { accountId: id, corpId: input.corpId, unionId: input.unionId, userId: input.userId, boundById: 'system', createdAt: new Date(), lastCheckedAt: null, offboardedAt: null });
+            pending.set(id, { adminNote: input.adminNote, requestedAt: input.requestedAt, username });
+            return { kind: 'created', accountId: id, username };
+        },
     };
     return {
         repo,
@@ -156,6 +171,7 @@ export function createMemoryRepo() {
         bindings,
         states,
         audits,
+        pending,
         hash,
         addAccount(id: string, role: DingtalkAccount['role'] = 'member') {
             accounts.set(id, { id, role, enabled: true });

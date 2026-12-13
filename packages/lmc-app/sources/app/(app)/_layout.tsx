@@ -19,22 +19,33 @@ import { openSessionDrawer } from '@/components/lmc/sessionDrawerStore';
 import { useOrchestrationSpawnRelay } from '@/sync/orchestrationSpawnRelay';
 import { useScheduledRoutinesRuntime } from '@/sync/scheduledRoutinesRuntime';
 import { DingtalkResultHandler } from '@/components/lmc/dingtalk/DingtalkResultHandler';
+import { DingtalkPendingApprovalScreen } from '@/components/lmc/dingtalk/DingtalkPendingApprovalScreen';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+
+/** Background relays that call workspace APIs; never mounted for an account awaiting approval. */
+function WorkspaceRuntime() {
+    // Hubs asking for workers on machines their runner cannot reach: this app
+    // carries those requests out for every hub on the account.
+    useOrchestrationSpawnRelay();
+    useScheduledRoutinesRuntime();
+    return null;
+}
 
 export const unstable_settings = {
     initialRouteName: 'index',
 };
 
 export default function RootLayout() {
-    // Hubs asking for workers on machines their runner cannot reach: this app
-    // carries those requests out for every hub on the account.
-    useOrchestrationSpawnRelay();
-    useScheduledRoutinesRuntime();
     // Keep UIKit in charge of most iPhone/iPad headers. Screens that belong to
     // the floating-glass family opt into createHeader below.
     const shouldUseCustomHeader = Platform.OS === 'android' || isRunningOnMac() || Platform.OS === 'web';
     const isDesktop = Platform.OS === 'web' || isRunningOnMac();
     const { theme } = useUnistyles();
     const auth = useAuth();
+    const currentAccount = useCurrentLmcAccount();
+    // Signed in through DingTalk but no permissions yet: the server refuses everything else,
+    // so show only the waiting screen and keep every workspace relay unmounted.
+    const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
     const isTablet = useIsTablet();
     // Phone web has no list page to go back to: the new-session screen opens
     // the floating drawer from its header instead.
@@ -57,8 +68,11 @@ export default function RootLayout() {
         >
             <MobileGlassBackdrop enabled={!isDesktop} />
             {auth.isAuthenticated && <DingtalkResultHandler />}
+            {auth.isAuthenticated && !pendingApproval && <WorkspaceRuntime />}
         <Stack
-            screenLayout={({ children }) => auth.isAuthenticated && !currentInvitation() ? <>{children}</> : <LmcLogin />}
+            screenLayout={({ children }) => auth.isAuthenticated && !currentInvitation()
+                ? (pendingApproval ? <DingtalkPendingApprovalScreen /> : <>{children}</>)
+                : <LmcLogin />}
             initialRouteName='index'
             screenOptions={{
                 header: shouldUseCustomHeader ? createHeader : undefined,

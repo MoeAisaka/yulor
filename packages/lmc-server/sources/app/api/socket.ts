@@ -21,6 +21,12 @@ import { db } from '@/storage/db';
 import { initSessionNotifications } from '@/lmc/access/sessionNotifications';
 import { initSharedExecution } from '@/lmc/access/execution';
 import { parseRuntimeScope, allowsRuntimePacket } from '@/lmc/access/runtimeScope';
+import { isPendingApprovalBlocked } from '@/lmc/access/pendingApproval';
+import { memberPolicyStore } from '@/lmc/access/memberPolicies';
+import { multiAccountEnabled } from '@/lmc/access/features';
+
+const lookupAccountRole = async (accountId: string) =>
+    (await db.account.findUnique({ where: { id: accountId }, select: { role: true } }))?.role ?? null;
 
 export function startSocket(app: Fastify) {
     const io = new Server(app.server, {
@@ -123,6 +129,11 @@ export function startSocket(app: Fastify) {
             return;
         }
 
+        // Accounts waiting for administrator approval get no realtime channel at all.
+        if (await isPendingApprovalBlocked(verified.userId, lookupAccountRole)) return next(new Error('Account pending approval'));
+        // Only reachable while pending for an admin (never gated): remember so packets are not re-checked against the DB.
+        socket.data.pendingApprovalExempt = multiAccountEnabled() && memberPolicyStore.isApprovalPending(verified.userId);
+
         if (verified.kind === 'session') {
             const scope = parseRuntimeScope(verified.extras);
             if (!scope || clientType !== 'session-scoped' || sessionId !== scope.sessionId) return next(new Error('Runtime scope rejected'));
@@ -166,6 +177,7 @@ export function startSocket(app: Fastify) {
         socket.use(async (packet, next) => {
             try {
                 if (!(await auth.verifyToken(token))) { socket.disconnect(true); return; }
+                if (!socket.data.pendingApprovalExempt && multiAccountEnabled() && memberPolicyStore.isApprovalPending(socket.data.userId)) { socket.disconnect(true); return; }
                 if (socket.data.runtimeScope && !allowsRuntimePacket(socket.data.runtimeScope, packet)) return next(new Error('Runtime event rejected'));
                 next();
             } catch { socket.disconnect(true); }

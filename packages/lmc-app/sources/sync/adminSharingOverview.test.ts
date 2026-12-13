@@ -179,4 +179,29 @@ describe('adminSharingOverview', () => {
         expect(snap.memberNameById['admin-1']).toBe('owner');
         expect(snap.memberNameById['member-1']).toMatch(/^maotiezhu[（(]小铁[）)]$/);
     });
+
+    it('flags a pending account and never asks for the directory; admins are never pending', async () => {
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'new-1', username: 'dt_new', role: 'member', enabled: true, accessVersion: 1, approvalPending: true, approvalRequestedAt: 1 },
+        });
+        refreshAdminSharingOverview(true);
+        await flushMicrotasks();
+        let snap = getAdminSharingOverviewSnapshot();
+        expect(snap.loaded).toBe(true);
+        expect(snap.approvalPending).toBe(true);
+        expect(accountDirectoryMock).not.toHaveBeenCalled();
+        expect(listManagedResourcesMock).not.toHaveBeenCalled();
+
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'admin-1', username: 'owner', role: 'admin', enabled: true, accessVersion: 1, approvalPending: true },
+        });
+        accountDirectoryMock.mockResolvedValueOnce({ accounts: [] });
+        listManagedResourcesMock.mockResolvedValueOnce({ resources: [] });
+        refreshAdminSharingOverview(true);
+        await flushMicrotasks();
+        snap = getAdminSharingOverviewSnapshot();
+        expect(snap.isAdmin).toBe(true);
+        expect(snap.approvalPending).toBe(false);
+    });
 });
+

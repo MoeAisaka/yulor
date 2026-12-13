@@ -3,6 +3,7 @@ import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from '@/components/lmc/ConcurrencySettingsDialog';
 import { openAdminMachineSessionsDialog } from '@/components/lmc/AdminMachineSessionsDialog';
 import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
+import { YulorTierCard } from '@/components/lmc/YulorTierCard';
 import { openHostNetworkEnvDialog } from '@/components/lmc/HostNetworkEnvDialog';
 import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
 import { openTrafficEgressManageDialog } from '@/components/lmc/settings/TrafficEgressManageDialog';
@@ -407,6 +408,9 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                     </ItemGroup>
                 </>
             )}
+
+            {/* Inset to line up with the grouped cards of the settings sheet. */}
+            <YulorTierCard style={{ marginHorizontal: 14, marginTop: 12 }} />
 
             <View testID="devices-lan-ssh-section" {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'settings-lan-ssh' } } : {})}>
                 <ItemGroup title={zh ? '连接与网络' : 'Connectivity & Network'}>

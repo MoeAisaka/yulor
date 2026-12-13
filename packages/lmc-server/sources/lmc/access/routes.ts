@@ -3,6 +3,17 @@ import { z } from 'zod';
 import type { accountsService } from './accounts';
 import { OnboardingMachineGrantPresetSchema, OnboardingPresetSchema } from './onboarding';
 import { MemberAdminNotePatchSchema, MemberGovernancePolicyPatchSchema } from './memberPolicies';
+
+/** Approve a pending member: every field optional, unknown keys refused. */
+export const ApproveMemberBodySchema = z.object({
+    useDefaultPreset: z.boolean().optional(),
+    grants: z.array(OnboardingMachineGrantPresetSchema).max(50).optional(),
+    policy: MemberGovernancePolicyPatchSchema.optional(),
+    extensions: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).max(32).optional(),
+    adminNote: z.string().max(128).nullable().optional(),
+}).strict()
+    .refine((body) => !body.grants || new Set(body.grants.map((g) => g.machineId)).size === body.grants.length, 'duplicate machine')
+    .refine((body) => !body.extensions || new Set(body.extensions).size === body.extensions.length, 'duplicate extension');
 import { AccessError } from './policy';
 
 type Dependencies = { enabled: () => boolean; origin: string; accounts: typeof accountsService;
@@ -82,6 +93,12 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             const { id } = parse(idParams, req.params);
             const body = parse(z.object({ grants: z.array(OnboardingMachineGrantPresetSchema).max(50) }).strict(), req.body);
             return deps.accounts.setMemberMachineGrants(actorId, id, body.grants);
+        });
+        scope.post('/v1/lmc/accounts/:id/approve', { bodyLimit: 32 * 1024 }, async req => {
+            const actorId = await user(req);
+            const { id } = parse(idParams, req.params);
+            const body = parse(ApproveMemberBodySchema, req.body ?? {});
+            return deps.accounts.approveMember(actorId, id, body);
         });
         scope.get('/v1/lmc/onboarding/defaults', async req => deps.accounts.getOnboardingDefaults(await user(req)));
         scope.put('/v1/lmc/onboarding/defaults', { bodyLimit: 32 * 1024 }, async req => {

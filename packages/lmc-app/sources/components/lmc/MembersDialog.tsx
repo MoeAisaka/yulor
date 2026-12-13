@@ -24,6 +24,7 @@ import {
 import {
     accountMe,
     accountList,
+    approveMemberAccount,
     accountRequest,
     accountUpdate,
     createInvitation,
@@ -33,6 +34,7 @@ import {
     putOnboardingDefaults,
     type LmcAccount,
     type AccountInvitation,
+    type ApproveMemberRequest,
     type EffortLevelName,
     type MachineDeviceRole,
     type OnboardingExtensionOption,
@@ -65,6 +67,7 @@ import {
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { MemberDingtalkControls, useDingtalkBindings } from './dingtalk/MemberDingtalkControls';
+import { PendingApprovalPanel } from './dingtalk/PendingApprovalPanel';
 
 export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
@@ -101,6 +104,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [expandedPolicyMemberId, setExpandedPolicyMemberId] = React.useState<string | null>(null);
     const [editingNoteMemberId, setEditingNoteMemberId] = React.useState<string | null>(null);
     const [noteDraft, setNoteDraft] = React.useState('');
+    const [approvingMemberId, setApprovingMemberId] = React.useState<string | null>(null);
+    const [savedDefaultPreset, setSavedDefaultPreset] = React.useState<OnboardingPreset | null>(null);
     const active = React.useRef(true);
     const working = React.useRef(false);
     // DingTalk binding status per member; stays null (and unrequested) while the feature is off.
@@ -152,6 +157,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             setInvites(invitations.invitations);
             if (defaults) {
                 setOnboardingSupported(true);
+                setSavedDefaultPreset(defaults.preset);
                 applyOnboardingPresetToState(defaults.preset);
                 setAvailableExtensions(defaults.availableExtensions);
             }
@@ -250,6 +256,33 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             active.current = false;
         };
     }, []);
+
+    // Members awaiting approval (DingTalk self-onboarding) float to the top.
+    const sortedMembers = React.useMemo(
+        () => [...members].sort((a, b) => Number(b.approvalPending === true) - Number(a.approvalPending === true)),
+        [members],
+    );
+    const pendingCount = React.useMemo(
+        () => members.filter((m) => m.approvalPending === true && m.enabled).length,
+        [members],
+    );
+
+    const approveMember = async (member: LmcAccount, request: ApproveMemberRequest) => {
+        await run(async () => {
+            await approveMemberAccount(member.id, request);
+            await load();
+            if (active.current) setApprovingMemberId(null);
+        });
+    };
+
+    const rejectMember = async (member: LmcAccount) => {
+        if (!await Modal.confirm(t('dingtalk.approval.rejectConfirmTitle'), t('dingtalk.approval.rejectConfirmBody'), { confirmText: t('dingtalk.approval.reject'), destructive: true })) return;
+        await run(async () => {
+            await accountUpdate(member, { role: member.role, enabled: false });
+            await load();
+            if (active.current) setApprovingMemberId(null);
+        });
+    };
 
     const enabledAdminCount = React.useMemo(
         () => members.filter((m) => m.role === 'admin' && m.enabled).length,
@@ -642,6 +675,17 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     </SettingsCard>
                 )}
 
+                {pendingCount > 0 && (
+                    <View testID="members-pending-banner">
+                        <SettingsBanner
+                            tone="warning"
+                            icon="hourglass-outline"
+                            title={t('dingtalk.approval.bannerTitle', { count: pendingCount })}
+                            message={t('dingtalk.approval.bannerBody')}
+                        />
+                    </View>
+                )}
+
                 {/* Members List */}
                 <View style={{ gap: 10 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -652,12 +696,14 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     </View>
 
                     <View style={{ gap: 10 }}>
-                        {members.map((member) => {
+                        {sortedMembers.map((member) => {
                             const rawUsername = member.username ?? member.id;
                             const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
                             const initial = [...rawUsername.trim()].slice(0, 1).join('').toUpperCase() || '?';
                             const isSelf = member.id === me?.id;
                             const isEditingNote = editingNoteMemberId === member.id;
+                            const isPending = member.approvalPending === true;
+                            const isApproving = approvingMemberId === member.id;
                             const isSoleEnabledAdmin = member.role === 'admin' && member.enabled && enabledAdminCount <= 1;
                             const avatarTone = !member.enabled
                                 ? tokens.tones.neutral
@@ -673,6 +719,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     style={{
                                         gap: 12,
                                         opacity: member.enabled ? 1 : 0.82,
+                                        ...(isPending && member.enabled ? { borderColor: tokens.tones.warning.border } : {}),
                                     }}
                                 >
                                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -708,6 +755,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                     }
                                                     tone={member.role === 'admin' ? 'accent' : member.role === 'co_admin' ? 'success' : 'neutral'}
                                                 />
+                                                {isPending ? <SettingsBadge label={t('dingtalk.approval.badge')} tone="warning" icon="hourglass-outline" /> : null}
                                                 {!member.enabled ? <SettingsBadge label={t('lmc.sharing.disabledBadge')} tone="danger" /> : null}
                                                 {member.effectivePolicy ? (
                                                     <SettingsBadge
@@ -725,6 +773,32 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             </View>
                                         </View>
                                     </View>
+
+                                    {isPending && member.enabled && !isApproving && (
+                                        <View style={{ flexDirection: 'row' }}>
+                                            <SettingsButton
+                                                testID={`member-approve-${member.id}`}
+                                                size="sm"
+                                                variant="primary"
+                                                icon="key-outline"
+                                                disabled={busy}
+                                                label={t('dingtalk.approval.approve')}
+                                                onPress={() => setApprovingMemberId(member.id)}
+                                            />
+                                        </View>
+                                    )}
+
+                                    {isPending && member.enabled && isApproving && (
+                                        <PendingApprovalPanel
+                                            member={member}
+                                            machines={sortedMachines}
+                                            defaultPreset={savedDefaultPreset}
+                                            busy={busy}
+                                            onApprove={(request) => void approveMember(member, request)}
+                                            onReject={() => void rejectMember(member)}
+                                            onCancel={() => setApprovingMemberId(null)}
+                                        />
+                                    )}
 
                                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                                         <SettingsButton

@@ -37,6 +37,7 @@ function flattenLeaves(obj: Record<string, any>, prefix = ''): Map<string, strin
 
 const SAMPLE_ARGS: Record<string, unknown> = {
     count: 2,
+    tool: 'Bash',
     n: 2,
     minutes: 5,
     hours: 2,

@@ -27,6 +27,9 @@ import {
 import { useAllMachines } from '@/sync/storage';
 import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
+import { LATEST_COMPANION_VERSION, isCompanionOutdated, resolveYulorTier } from '@/utils/lmc/yulorTier';
+import { invalidateYulorTier, useYulorTier } from '@/sync/useYulorTier';
+import { YulorTierSteps } from './YulorTierCard';
 import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from '@/utils/lmc/lanSshScript';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import {
@@ -72,23 +75,6 @@ interface LanSshDraftRow {
 }
 
 const MAX_DRAFT_ROWS = 10;
-const LATEST_COMPANION_VERSION = '1.4.1';
-
-function compareSemver(a: string, b: string): number {
-    const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
-    const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
-    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-        const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-        if (diff !== 0) return diff;
-    }
-    return 0;
-}
-
-function isCompanionOutdated(version: string | undefined): boolean {
-    if (!version || !version.trim()) return true;
-    return compareSemver(version.trim(), LATEST_COMPANION_VERSION) < 0;
-}
-
 function suggestNextLanAlias(
     devices: LanSshDeviceEntry[] | undefined,
     extraAliases: string[] = [],
@@ -126,7 +112,9 @@ function osIconName(os: LanSshDeviceOs): keyof typeof Ionicons.glyphMap {
     return 'terminal-outline';
 }
 
-export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
+export type LanSshGuideFocus = 'ssh' | 'companion' | 'devices';
+
+export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => void; initialFocus?: LanSshGuideFocus }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const locale = getDateLocale();
@@ -143,7 +131,10 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     const [statusError, setStatusError] = React.useState('');
 
     const [addSectionOpen, setAddSectionOpen] = React.useState(true);
-    const autoCollapseDoneRef = React.useRef(false);
+    // Arriving to bind a PC keeps the add form open even when PCs are already bound.
+    const autoCollapseDoneRef = React.useRef(initialFocus === 'ssh');
+    const devicesSectionYRef = React.useRef<number>(0);
+    const focusDoneRef = React.useRef(false);
     const [showKeyText, setShowKeyText] = React.useState(false);
 
     const [targetOs, setTargetOs] = React.useState<LanSshDeviceOs>('windows');
@@ -371,6 +362,13 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
         return sshStatus?.devices ?? [];
     }, [isPortableView, portableProfile, sshStatus]);
 
+    const tierStore = useYulorTier();
+    // The portable view holds the account's bindings itself and updates first;
+    // a personal host lists only its own, so there the account-wide tier applies.
+    const tierSummary = isPortableView && (portableProfile || sshStatus)
+        ? resolveYulorTier(activeDevices)
+        : tierStore.loaded ? tierStore.summary : null;
+
     const applyUpdatedDevices = React.useCallback((nextDevices: LanSshDeviceEntry[]) => {
         setSshStatus((prev) => (prev ? { ...prev, devices: nextDevices } : prev));
         if (isPortableView) {
@@ -497,6 +495,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 });
             } finally {
                 setTesting(false);
+                invalidateYulorTier();
             }
             return;
         }
@@ -659,6 +658,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             }
         } finally {
             setTesting(false);
+            invalidateYulorTier();
         }
     };
 
@@ -699,6 +699,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             });
         } finally {
             setCompanionBusy(null);
+            invalidateYulorTier();
         }
     };
 
@@ -784,6 +785,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             });
         } finally {
             setCompanionBusy(null);
+            invalidateYulorTier();
         }
     };
 
@@ -811,6 +813,7 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
             });
         } finally {
             setRemovingAlias(null);
+            invalidateYulorTier();
         }
     };
 
@@ -850,6 +853,17 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
     const hasIdentity = Boolean(activePublicKey);
 
+    // Once the sections exist, bring the one the user came for into view.
+    React.useEffect(() => {
+        if (!initialFocus || focusDoneRef.current || !hasIdentity || loadingHosts) return;
+        const timer = setTimeout(() => {
+            focusDoneRef.current = true;
+            const y = initialFocus === 'ssh' ? addSectionYRef.current : devicesSectionYRef.current;
+            scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [initialFocus, hasIdentity, loadingHosts]);
+
     return (
         <UtilityDialog
             title={t('lmc.lanSsh.title')}
@@ -862,6 +876,8 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                 contentContainerStyle={{ padding: 18, gap: 16 }}
                 showsVerticalScrollIndicator
             >
+                <YulorTierSteps summary={tierSummary} />
+
                 {/* 1. Account-level Portable SSH Identity & Synced Hosts Card */}
                 <SettingsCard testID="lan-ssh-identity-card" style={{ gap: 12 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
@@ -1039,7 +1055,12 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
 
                 {/* 2. Saved Personal PCs (shown FIRST when devices exist!) */}
                 {hasIdentity && (
-                    <View style={{ gap: 10 }}>
+                    <View
+                        style={{ gap: 10 }}
+                        onLayout={(e) => {
+                            devicesSectionYRef.current = e.nativeEvent.layout.y;
+                        }}
+                    >
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                 <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
@@ -1144,12 +1165,12 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
                                                     </View>
                                                 </View>
 
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flexShrink: 1, maxWidth: '100%' }}>
                                                     {!compInstalled ? (
                                                         <SettingsButton
                                                             testID={`lan-ssh-install-companion-${dev.alias}`}
                                                             size="sm"
-                                                            variant="secondary"
+                                                            variant={initialFocus === 'companion' ? 'primary' : 'secondary'}
                                                             icon="sparkles-outline"
                                                             loading={isCompBusy && companionBusy?.action === 'install'}
                                                             disabled={testing || Boolean(companionBusy)}
@@ -1584,5 +1605,10 @@ export function LanSshGuideDialog({ onClose }: { onClose?: () => void }) {
     );
 }
 
-export const openLanSshGuide = () =>
-    Modal.show({ component: LanSshGuideDialog, props: {}, blurBackdrop: true });
+/** Also used directly as an `onPress`, so a press event in place of options is ignored. */
+export const openLanSshGuide = (options?: { initialFocus?: LanSshGuideFocus }) =>
+    Modal.show({
+        component: LanSshGuideDialog,
+        props: options?.initialFocus ? { initialFocus: options.initialFocus } : {},
+        blurBackdrop: true,
+    });

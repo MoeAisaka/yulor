@@ -82,3 +82,37 @@ describe('registerAccountRoutes bodyless & malformed JSON handling', () => {
         }
     });
 });
+
+describe('POST /v1/lmc/accounts/:id/approve contract', () => {
+    it('passes only the strict body through and requires a web login', async () => {
+        const approveMember = vi.fn().mockResolvedValue({ accountId: 'u-2', approvalPending: false, machines: 0, extensions: 0, policyApplied: false });
+        const app = Fastify();
+        registerAccountRoutes(app, {
+            enabled: () => true,
+            origin: 'https://lmc.example',
+            accounts: { approveMember } as any,
+            verifyToken: async (token) => (token === 'valid' ? { userId: 'admin-1', kind: 'web' } : token === 'device' ? { userId: 'admin-1', kind: 'device' } : null),
+        });
+        await app.ready();
+        const post = (token: string | null, payload: string) => app.inject({
+            method: 'POST',
+            url: '/v1/lmc/accounts/u-2/approve',
+            headers: { origin: 'https://lmc.example', 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+            payload,
+        });
+        try {
+            expect((await post(null, '{}')).statusCode).toBe(401);
+            expect((await post('device', '{}')).statusCode).toBe(401);
+            expect((await post('valid', JSON.stringify({ useDefaultPreset: true, extra: 1 }))).statusCode).toBe(400);
+            expect((await post('valid', JSON.stringify({ extensions: ['a', 'a'] }))).statusCode).toBe(400);
+            expect(approveMember).not.toHaveBeenCalled();
+            const ok = await post('valid', JSON.stringify({ useDefaultPreset: true, adminNote: null }));
+            expect(ok.statusCode).toBe(200);
+            expect(approveMember).toHaveBeenCalledWith('admin-1', 'u-2', { useDefaultPreset: true, adminNote: null });
+            expect((await post('valid', '')).statusCode).toBe(200);
+            expect(approveMember).toHaveBeenLastCalledWith('admin-1', 'u-2', {});
+        } finally {
+            await app.close();
+        }
+    });
+});

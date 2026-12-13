@@ -47,6 +47,9 @@ export type LmcAccount = {
     enabled: boolean;
     accessVersion: number;
     effectivePolicy?: EffectiveMemberPolicy;
+    /** Self-onboarded (DingTalk scan) and still waiting for an administrator. Never true for admins. */
+    approvalPending?: boolean;
+    approvalRequestedAt?: number | null;
 };
 export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
@@ -110,6 +113,9 @@ export type AccountDirectoryItem = {
     displayName?: string | null;
     avatarUrl?: string | null;
     adminNote?: string | null;
+    /** Present (true) only for admin callers while the member awaits approval. */
+    approvalPending?: boolean;
+    approvalRequestedAt?: number | null;
 };
 export const accountMe = () => accountRequest<AccountCapabilities>('/v1/lmc/accounts/me');
 export const accountList = () => accountRequest<{ accounts: LmcAccount[] }>('/v1/lmc/accounts');
@@ -119,6 +125,28 @@ export const putMemberNote = async (accountId: string, note: string | null) => {
     const result = await accountRequest<{ accountId: string; adminNote: string | null }>(
         '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/note',
         { method: 'PUT', body: JSON.stringify({ note }) },
+    );
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+export type ApproveMemberRequest = {
+    useDefaultPreset?: boolean;
+    grants?: OnboardingMachineGrantPreset[];
+    policy?: MemberGovernancePolicyPatch;
+    extensions?: string[];
+    adminNote?: string | null;
+};
+export type ApproveMemberResponse = {
+    accountId: string;
+    approvalPending: false;
+    machines: number;
+    extensions: number;
+    policyApplied: boolean;
+};
+export const approveMemberAccount = async (accountId: string, request: ApproveMemberRequest) => {
+    const result = await accountRequest<ApproveMemberResponse>(
+        '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/approve',
+        { method: 'POST', body: JSON.stringify(request) },
     );
     void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
     return result;

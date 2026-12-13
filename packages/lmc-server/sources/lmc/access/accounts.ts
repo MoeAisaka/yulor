@@ -10,6 +10,7 @@ import { notifyAccountAccessChanged } from './sessionNotifications';
 import {
     applyOnboardingExtensions,
     hasCustomOnboardingPolicy,
+    type OnboardingMachineGrantPreset,
     isPresetEmpty,
     listAvailableOnboardingExtensions,
     normalizeOnboardingPreset,
@@ -61,6 +62,22 @@ export async function loadActor(id: string, tx: Pick<Prisma.TransactionClient, '
 export function requireAdmin(actor: Actor) {
     if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
 }
+
+/** Admins are never pending, whatever the stored JSON says. */
+function approvalView(accountId: string, role: string): { approvalPending: boolean; approvalRequestedAt: number | null } {
+    if (role === 'admin') return { approvalPending: false, approvalRequestedAt: null };
+    const state = memberPolicyStore.getApprovalState(accountId);
+    return { approvalPending: state.pending, approvalRequestedAt: state.requestedAt };
+}
+
+export type ApproveMemberInput = {
+    /** Start from the team onboarding default preset; explicit fields below override its parts. */
+    useDefaultPreset?: boolean;
+    grants?: OnboardingMachineGrantPreset[];
+    policy?: MemberGovernancePolicyPatch;
+    extensions?: string[];
+    adminNote?: string | null;
+};
 export const accountsService = {
     async me(id: string) {
         await loadActor(id);
@@ -68,6 +85,7 @@ export const accountsService = {
         return {
             ...account,
             effectivePolicy: resolveEffectiveMemberPolicy(account.id, account.role),
+            ...approvalView(account.id, account.role),
         };
     },
     async list(id: string) {
@@ -78,6 +96,7 @@ export const accountsService = {
             ...row,
             adminNote: stored[row.id]?.adminNote ?? null,
             effectivePolicy: resolveEffectiveMemberPolicy(row.id, row.role, stored[row.id] ?? null),
+            ...approvalView(row.id, row.role),
         }));
     },
     async setMemberNote(actorId: string, targetId: string, rawNote: string | null) {
@@ -286,6 +305,84 @@ export const accountsService = {
         }
         return this.getMemberMachineGrants(actorId, targetId);
     },
+    /**
+     * Approves a pending (self-onboarded) member: applies machine grants, governance policy,
+     * onboarding extensions and the admin note — optionally starting from the team default
+     * preset — then lifts the pending gate. Every grant step runs before the gate is lifted, so a
+     * failure leaves the account pending and the call can simply be retried (all steps idempotent).
+     */
+    async approveMember(actorId: string, targetId: string, input: ApproveMemberInput) {
+        const actor = await loadActor(actorId);
+        requireAdmin(actor);
+        const target = await db.account.findUnique({ where: { id: targetId }, select: publicAccount });
+        if (!target) throw new AccessError(404, 'not_found', '账号不存在');
+        if (!target.enabled) throw new AccessError(409, 'account_disabled', '账号已停用，请先启用后再分配权限');
+        if (target.role === 'admin' || !memberPolicyStore.isApprovalPending(target.id)) {
+            throw new AccessError(409, 'not_pending', '该账号已分配过权限');
+        }
+
+        let grants: OnboardingMachineGrantPreset[] = [];
+        let extensions: string[] = [];
+        let policy: MemberGovernancePolicyPatch | undefined;
+        if (input.useDefaultPreset) {
+            // Defaults may reference retired devices or extensions: keep only what is still valid.
+            const defaults = onboardingStore.getDefaultPreset();
+            const available = new Set(listAvailableOnboardingExtensions(actor.id).map((item) => item.id));
+            const live = defaults.machines.length
+                ? new Set((await db.machine.findMany({
+                    where: { id: { in: defaults.machines.map((m) => m.machineId) }, dataEncryptionKey: { not: null } },
+                    select: { id: true },
+                })).map((m) => m.id))
+                : new Set<string>();
+            grants = defaults.machines.filter((m) => live.has(m.machineId));
+            extensions = defaults.extensions.filter((extId) => available.has(extId));
+            policy = defaults.policy;
+        }
+        if (input.grants !== undefined) grants = input.grants;
+        if (input.extensions !== undefined) extensions = input.extensions;
+        if (input.policy !== undefined) policy = input.policy;
+        const preset = await validateOnboardingPreset(actor, {
+            machines: grants.filter((g) => g.machineId !== target.id),
+            extensions,
+            ...(policy ? { policy } : {}),
+        });
+
+        if (preset.machines.length > 0) await this.setMemberMachineGrants(actorId, target.id, preset.machines);
+        const policyApplied = Boolean(preset.policy && hasCustomOnboardingPolicy(preset.policy));
+        if (policyApplied) memberPolicyStore.set(target.id, preset.policy!, actorId);
+        if (preset.extensions.length > 0) {
+            await applyOnboardingExtensions({ actorId, targetAccountId: target.id, extensionIds: preset.extensions });
+        }
+        if (input.adminNote !== undefined) memberPolicyStore.setAdminNote(target.id, input.adminNote, actorId);
+
+        await db.lmcAccessAudit.create({
+            data: {
+                actorId,
+                targetId: target.id,
+                kind: 'account',
+                action: 'account.approval.grant',
+                before: { approvalPending: true },
+                after: {
+                    approvalPending: false,
+                    machines: preset.machines.map((m) => ({ machineId: m.machineId, actions: m.actions })),
+                    extensions: preset.extensions,
+                    policyApplied,
+                    fromDefaultPreset: input.useDefaultPreset === true,
+                } as unknown as Prisma.InputJsonValue,
+            },
+        });
+        memberPolicyStore.setApprovalPending(target.id, false, actorId);
+        await provisionMemberNmemSpaceBestEffort({ accountId: target.id, username: target.username ?? target.id });
+        sharingChanges.emit('change', { kind: 'account', resourceId: target.id, accountIds: [actorId, target.id] });
+        notifyAccountAccessChanged([actorId, target.id]);
+        return {
+            accountId: target.id,
+            approvalPending: false as const,
+            machines: preset.machines.length,
+            extensions: preset.extensions.length,
+            policyApplied,
+        };
+    },
     async directory(id: string) {
         const actor = await loadActor(id);
         // Shared directory deliberately excludes provider identity, email and activity;
@@ -294,11 +391,12 @@ export const accountsService = {
         // are included strictly for administrator callers and never exposed to regular members.
         const rows = await db.account.findMany({
             where: { enabled: true },
-            select: { id: true, username: true, firstName: true, lastName: true, avatar: true },
+            select: { id: true, username: true, firstName: true, lastName: true, avatar: true, role: true },
             orderBy: { username: 'asc' },
             take: 1000,
         });
-        const adminNotes = (actor.role === 'admin' || actor.role === 'co_admin')
+        const isAdminCaller = actor.role === 'admin' || actor.role === 'co_admin';
+        const adminNotes = isAdminCaller
             ? memberPolicyStore.listAdminNotes(rows.map((r) => r.id))
             : {};
         return rows.map((row) => {
@@ -313,12 +411,15 @@ export const accountsService = {
                 ? getPublicUrl(avatarObj.path.trim())
                 : (typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null);
             const note = adminNotes[row.id];
+            const pending = approvalView(row.id, row.role);
             return {
                 id: row.id,
                 username: row.username,
                 displayName,
                 avatarUrl,
                 ...(note ? { adminNote: note } : {}),
+                // Pending markers are an admin concern and only present while pending (otherwise byte-identical).
+                ...(isAdminCaller && pending.approvalPending ? pending : {}),
             };
         });
     },
@@ -373,13 +474,19 @@ export const accountsService = {
             if (target.accessVersion !== patch.version) throw new AccessError(409, 'account_conflict', '账号已更新，请刷新后重试');
             validateAccountChange(actor, target, patch, await tx.account.count({ where: { role: 'admin', enabled: true } }));
             const changed = target.role !== patch.role || target.enabled !== patch.enabled;
-            if (!changed) return { account: target, changed: false };
+            // Promoting to admin (or saving an admin) never leaves a pending gate behind; cleared after commit.
+            const clearPending = patch.role === 'admin' && memberPolicyStore.isApprovalPending(targetId);
+            if (clearPending) {
+                await tx.lmcAccessAudit.create({ data: { actorId, targetId, kind: 'account', action: 'account.approval.clear_admin', before: { approvalPending: true }, after: { approvalPending: false } } });
+            }
+            if (!changed) return { account: target, changed: false, clearPending };
             const account = await tx.account.update({ where: { id: targetId }, data: { role: patch.role, enabled: patch.enabled, accessVersion: { increment: 1 } }, select: publicAccount });
             await tx.lmcLogin.deleteMany({ where: { accountId: targetId } });
             await tx.terminalAuthRequest.updateMany({ where: { responseAccountId: targetId, consumedAt: null }, data: { consumedAt: new Date(), response: null } });
             await tx.lmcAccessAudit.create({ data: { actorId, targetId, kind: 'account', action: 'account.update', before: { role: target.role, enabled: target.enabled }, after: { role: patch.role, enabled: patch.enabled } } });
-            return { account, changed: true };
+            return { account, changed: true, clearPending };
         });
+        if (result.clearPending) memberPolicyStore.setApprovalPending(targetId, false, actorId);
         if (result.changed) authRevocations.emit('user', targetId);
         return result.account;
     },

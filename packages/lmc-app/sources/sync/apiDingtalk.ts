@@ -28,6 +28,8 @@ export type DingtalkConfig = {
     appSecret: { configured: boolean; source: 'stored' | 'env' | null; updatedAt: number | null };
     syncIntervalMinutes: number;
     syncIntervalSource: 'stored' | 'env' | 'default';
+    /** Unbound employees who scan in get a zero-permission account awaiting admin approval. */
+    autoProvisionPending: boolean;
     multiAccountEnabled: boolean;
     updatedAt: number | null;
 };
@@ -39,6 +41,7 @@ export type DingtalkConfigPatch = {
     corpId?: string | null;
     appSecret?: string;
     syncIntervalMinutes?: number | null;
+    autoProvisionPending?: boolean;
 };
 
 export type DingtalkBindingRow = {
@@ -65,6 +68,7 @@ export type DingtalkSyncReport = {
 const KNOWN_RESULT_CODES = new Set([
     'bound', 'cancelled', 'state_invalid', 'upstream_error', 'corp_mismatch', 'not_bound', 'account_unavailable',
     'status_unknown', 'not_member', 'identity_taken', 'already_bound', 'session_expired', 'not_enabled', 'rate_limited',
+    'pending_approval',
 ]);
 
 /** Localized message for a server error code or callback result code. */

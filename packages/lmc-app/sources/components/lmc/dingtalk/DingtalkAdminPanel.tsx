@@ -177,6 +177,20 @@ export function DingtalkAdminPanel() {
                         onValueChange={(value: boolean) => void save({ allowPasswordLogin: value })}
                     />}
                     showChevron={false}
+                />
+                <Item
+                    title={t('dingtalk.admin.autoProvisionPending')}
+                    subtitle={t('dingtalk.admin.autoProvisionPendingHint')}
+                    subtitleLines={0}
+                    icon={<SettingsRowIcon name="person-add-outline" tone={config.autoProvisionPending ? 'warning' : 'neutral'} />}
+                    rightElement={<Switch
+                        testID="dingtalk-admin-auto-provision"
+                        value={config.autoProvisionPending === true}
+                        disabled={busy}
+                        accessibilityLabel={t('dingtalk.admin.autoProvisionPending')}
+                        onValueChange={(value: boolean) => void save({ autoProvisionPending: value })}
+                    />}
+                    showChevron={false}
                     showDivider={false}
                 />
             </ItemGroup>

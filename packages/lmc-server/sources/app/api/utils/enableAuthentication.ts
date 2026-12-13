@@ -2,14 +2,33 @@ import { Fastify } from "../types";
 import { debug } from "@/utils/log";
 import { auth } from "@/app/auth/auth";
 import { parseRuntimeScope, allowsRuntimeHttp } from '@/lmc/access/runtimeScope';
+import { db } from '@/storage/db';
+import { PENDING_APPROVAL_BODY, extractAuthorizationToken, shouldRefusePendingRequest, type PendingGuardDeps } from '@/lmc/access/pendingApproval';
+
+const pendingGuardDeps: PendingGuardDeps = {
+    verifyToken: (token: string) => auth.verifyToken(token),
+    lookupRole: async (accountId: string) => (await db.account.findUnique({ where: { id: accountId }, select: { role: true } }))?.role ?? null,
+};
 
 export function enableAuthentication(app: Fastify) {
-    // Covers routes with custom authentication as well as app.authenticate.
+    // Covers routes with custom authentication (including routes accepting a bare Authorization token)
+    // as well as app.authenticate.
     app.addHook('preHandler', async (request: any, reply: any) => {
         const header = request.headers.authorization;
-        if (typeof header !== 'string' || !header.startsWith('Bearer ')) return;
-        const verified = await auth.verifyToken(header.slice(7));
-        request.verifiedAuth = verified;
+        const hasBearerPrefix = typeof header === 'string' && header.startsWith('Bearer ');
+        const rawToken = extractAuthorizationToken(header);
+        const hasAuthHeader = rawToken !== null;
+        const verified = hasAuthHeader ? await auth.verifyToken(rawToken) : null;
+        if (hasBearerPrefix) request.verifiedAuth = verified;
+        // Self-onboarded accounts waiting for an administrator: fail closed outside the allowlist.
+        if (await shouldRefusePendingRequest({
+            method: request.method,
+            url: request.url,
+            verifiedUserId: verified?.userId ?? null,
+            hasBearer: hasAuthHeader,
+            cookie: request.headers.cookie,
+        }, pendingGuardDeps)) return reply.code(403).send(PENDING_APPROVAL_BODY);
+        if (!hasAuthHeader) return;
         if (verified?.kind !== 'session') return;
         const scope = parseRuntimeScope(verified.extras);
         const parsedUrl = new URL(request.url, 'http://localhost');
