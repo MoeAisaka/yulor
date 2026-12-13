@@ -1,3 +1,35 @@
+/**
+ * Delayed session attention notifications.
+ *
+ * Emits a push event when a session remains waiting on a person past a delay
+ * (default 5000 ms), suppressing noise when the prompt is answered or cancelled
+ * in time.
+ *
+ * Runner event coverage:
+ * - Claude native (`src/claude/native/launcher.ts`):
+ *   - `permission` (`tool_permission`): pending Yulor tool approval via `PermissionHandler`.
+ *   - `question` (`owner_question`): pending `AskUserQuestion` via `PermissionHandler`
+ *     or independent native `PreToolUse`.
+ *   - `permission` (`desktop_approval`): `PreToolUse` matching
+ *     `/^mcp__.*computer-use.*__(request_access|request_full_control)$/`, settled on
+ *     matching `PostToolUse`, next hook event, turn end (`Stop`/`StopFailure`),
+ *     interrupt, or launcher exit.
+ * - Claude remote (`src/claude/claudeRemoteLauncher.ts`):
+ *   - `permission` (`tool_permission`) and `question` (`owner_question`) via
+ *     `PermissionHandler`.
+ * - Codex (`src/codex/runCodex.ts`):
+ *   - `permission` (`tool_permission`): pending exec/patch/MCP approvals via
+ *     `CodexPermissionHandler`.
+ *   - `question` (`owner_question`): pending MCP elicitation requests that require
+ *     owner input (`requiresInput`).
+ * - Runners with no pending owner-approval flow (not wired):
+ *   - Claude local (`src/claude/claudeLocalLauncher.ts`): interactive local terminal;
+ *     never creates Yulor permission requests.
+ *   - agy (`src/agy/runAgy.ts`, `AgyBackend.ts`, `AgyAcpSession.ts`): answers ACP
+ *     `session/request_permission` synchronously by policy and runs stream-json
+ *     non-interactively; never enters a pending owner-approval state.
+ */
+
 import axios from 'axios';
 import { logger } from '@/ui/logger';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
