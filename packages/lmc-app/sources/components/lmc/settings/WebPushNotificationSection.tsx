@@ -27,63 +27,12 @@ import {
     type WebPushState,
 } from '@/sync/webPush';
 import { getWebPushApiClient } from '@/sync/webPushClient';
-import { getDateLocale } from '@/text';
+import { getDateLocale, t } from '@/text';
 
 interface InlineFeedback {
     tone: SettingsTone;
     message: string;
 }
-
-const DEFAULT_STRINGS = {
-    sectionTitle: 'Notifications on this device',
-    sectionFooter: 'Delivers system notifications when a session finishes or needs approval, even while Yulor is closed.',
-    rowTitle: 'System push notifications',
-    loadingSentence: 'Checking notification availability on this device…',
-    badgeChecking: 'Checking',
-    badgeOn: 'On',
-    badgeOff: 'Off',
-    badgeNeedsInstall: 'Home Screen required',
-    badgeDenied: 'Blocked',
-    badgeUnavailable: 'Unavailable',
-    badgeUnsupported: 'Unsupported',
-    stateOn: 'System notifications are on for this device, even when Yulor is closed.',
-    stateOff: 'System notifications are off on this device. Turn them on to be alerted when a session needs you.',
-    stateNeedsInstall: 'Add Yulor to your Home Screen to turn on system notifications on iPhone or iPad.',
-    stateDenied: 'Notifications are blocked in your browser for this site.',
-    stateServerUnavailable: 'System push notifications are not configured on this server.',
-    stateUnsupported: 'This browser does not support background system notifications.',
-    actionEnable: 'Turn on notifications',
-    actionDisable: 'Turn off',
-    actionTest: 'Send a test notification',
-    actionRecheck: 'Check again',
-    actionRemove: 'Remove',
-    installStep1: '1. Tap the Share button in Safari.',
-    installStep2: '2. Choose “Add to Home Screen”.',
-    installStep3: '3. Open Yulor from your Home Screen and return here to turn on notifications.',
-    deniedHelp: 'Open your browser’s site settings for Yulor, allow notifications, then check again.',
-    devicesHeading: 'Registered devices',
-    thisDevice: 'This device',
-    unknownDevice: 'Web browser',
-    lastNotified: (date: string) => `Last notified ${date}`,
-    addedOn: (date: string) => `Added ${date}`,
-    feedbackEnabled: 'Notifications are now on for this device.',
-    feedbackDisabled: 'Notifications have been turned off for this device.',
-    feedbackRemoved: 'Device removed.',
-    feedbackTestSent: 'Test notification sent. You should receive it in a moment.',
-    feedbackTestGone: 'This device subscription expired. Turn notifications on again to re-register.',
-    feedbackTestFailed: 'Could not send a test notification. Please try again.',
-    errorTooMany: 'This account reached the maximum number of notification devices. Remove an unused device below and try again.',
-    errorDenied: 'Notification permission was blocked. Allow notifications in your browser’s site settings, then try again.',
-    errorDismissed: 'Notification permission was dismissed. Tap “Turn on notifications” whenever you are ready.',
-    errorUnavailable: 'System push notifications are not configured on this server.',
-    errorInvalid: 'The browser subscription could not be registered. Please try again.',
-    errorNeedsInstall: 'Open Yulor from your Home Screen to turn on system notifications.',
-    errorUnsupported: 'This browser does not support background system notifications.',
-    errorFailed: 'Could not update notification settings. Please try again.',
-    testNotificationTitle: 'Yulor',
-    testNotificationBody: 'System notifications are working on this device.',
-    removeDeviceLabel: (name: string) => `Remove ${name}`,
-};
 
 function formatTimestamp(timestamp: number): string {
     if (!timestamp || !Number.isFinite(timestamp)) {
@@ -121,52 +70,52 @@ function statusMeta(state: WebPushState | null): {
     switch (state) {
         case 'on':
             return {
-                badge: DEFAULT_STRINGS.badgeOn,
+                badge: t('localFeatures.webPushBadgeOn'),
                 tone: 'success',
                 icon: 'notifications',
-                sentence: DEFAULT_STRINGS.stateOn,
+                sentence: t('localFeatures.webPushStateOn'),
             };
         case 'off':
             return {
-                badge: DEFAULT_STRINGS.badgeOff,
+                badge: t('localFeatures.webPushBadgeOff'),
                 tone: 'neutral',
                 icon: 'notifications-outline',
-                sentence: DEFAULT_STRINGS.stateOff,
+                sentence: t('localFeatures.webPushStateOff'),
             };
         case 'needs-install':
             return {
-                badge: DEFAULT_STRINGS.badgeNeedsInstall,
+                badge: t('localFeatures.webPushBadgeNeedsInstall'),
                 tone: 'warning',
                 icon: 'phone-portrait-outline',
-                sentence: DEFAULT_STRINGS.stateNeedsInstall,
+                sentence: t('localFeatures.webPushStateNeedsInstall'),
             };
         case 'denied':
             return {
-                badge: DEFAULT_STRINGS.badgeDenied,
+                badge: t('localFeatures.webPushBadgeDenied'),
                 tone: 'danger',
                 icon: 'notifications-off-outline',
-                sentence: DEFAULT_STRINGS.stateDenied,
+                sentence: t('localFeatures.webPushStateDenied'),
             };
         case 'server-unavailable':
             return {
-                badge: DEFAULT_STRINGS.badgeUnavailable,
+                badge: t('localFeatures.webPushBadgeUnavailable'),
                 tone: 'neutral',
                 icon: 'cloud-offline-outline',
-                sentence: DEFAULT_STRINGS.stateServerUnavailable,
+                sentence: t('localFeatures.webPushStateServerUnavailable'),
             };
         case 'unsupported':
             return {
-                badge: DEFAULT_STRINGS.badgeUnsupported,
+                badge: t('localFeatures.webPushBadgeUnsupported'),
                 tone: 'neutral',
                 icon: 'notifications-off-outline',
-                sentence: DEFAULT_STRINGS.stateUnsupported,
+                sentence: t('localFeatures.webPushStateUnsupported'),
             };
         default:
             return {
-                badge: DEFAULT_STRINGS.badgeChecking,
+                badge: t('localFeatures.webPushBadgeChecking'),
                 tone: 'neutral',
                 icon: 'notifications-outline',
-                sentence: DEFAULT_STRINGS.loadingSentence,
+                sentence: t('localFeatures.webPushLoading'),
             };
     }
 }
@@ -174,22 +123,22 @@ function statusMeta(state: WebPushState | null): {
 function mapEnableErrorMessage(code: WebPushErrorCode): string {
     switch (code) {
         case 'too_many_subscriptions':
-            return DEFAULT_STRINGS.errorTooMany;
+            return t('localFeatures.webPushErrorTooMany');
         case 'permission_denied':
-            return DEFAULT_STRINGS.errorDenied;
+            return t('localFeatures.webPushErrorDenied');
         case 'permission_dismissed':
-            return DEFAULT_STRINGS.errorDismissed;
+            return t('localFeatures.webPushErrorDismissed');
         case 'server_unavailable':
-            return DEFAULT_STRINGS.errorUnavailable;
+            return t('localFeatures.webPushErrorUnavailable');
         case 'invalid_subscription':
         case 'missing_keys':
-            return DEFAULT_STRINGS.errorInvalid;
+            return t('localFeatures.webPushErrorInvalid');
         case 'needs_install':
-            return DEFAULT_STRINGS.errorNeedsInstall;
+            return t('localFeatures.webPushErrorNeedsInstall');
         case 'unsupported':
-            return DEFAULT_STRINGS.errorUnsupported;
+            return t('localFeatures.webPushErrorUnsupported');
         default:
-            return DEFAULT_STRINGS.errorFailed;
+            return t('localFeatures.webPushErrorFailed');
     }
 }
 
@@ -376,7 +325,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
         }).then(async (res) => {
             await refreshSnapshot(false);
             if (res.ok) {
-                setFeedback({ tone: 'success', message: DEFAULT_STRINGS.feedbackEnabled });
+                setFeedback({ tone: 'success', message: t('localFeatures.webPushFeedbackEnabled') });
             } else {
                 setFeedback({
                     tone: res.code === 'permission_dismissed' ? 'neutral' : 'danger',
@@ -397,9 +346,9 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
         }).then(async (res) => {
             await refreshSnapshot(false);
             if (res.ok) {
-                setFeedback({ tone: 'neutral', message: DEFAULT_STRINGS.feedbackDisabled });
+                setFeedback({ tone: 'neutral', message: t('localFeatures.webPushFeedbackDisabled') });
             } else {
-                setFeedback({ tone: 'danger', message: DEFAULT_STRINGS.errorFailed });
+                setFeedback({ tone: 'danger', message: t('localFeatures.webPushErrorFailed') });
             }
         }).finally(() => {
             setBusyAction(null);
@@ -414,18 +363,18 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
         setFeedback(null);
         setBusyAction('test');
         void sendTestWebPush(resolvedApi, targetId, {
-            title: DEFAULT_STRINGS.testNotificationTitle,
-            body: DEFAULT_STRINGS.testNotificationBody,
+            title: t('localFeatures.webPushTestNotificationTitle'),
+            body: t('localFeatures.webPushTestNotificationBody'),
         }).then(async (res) => {
             if (res.result === 'sent') {
-                setFeedback({ tone: 'success', message: DEFAULT_STRINGS.feedbackTestSent });
+                setFeedback({ tone: 'success', message: t('localFeatures.webPushFeedbackTestSent') });
                 await refreshSnapshot(false);
             } else if (res.result === 'gone') {
                 await disableWebPush(resolvedApi, { env: resolveEnv(), subscriptionId: targetId }).catch(() => {});
                 await refreshSnapshot(false);
-                setFeedback({ tone: 'warning', message: DEFAULT_STRINGS.feedbackTestGone });
+                setFeedback({ tone: 'warning', message: t('localFeatures.webPushFeedbackTestGone') });
             } else {
-                setFeedback({ tone: 'danger', message: DEFAULT_STRINGS.feedbackTestFailed });
+                setFeedback({ tone: 'danger', message: t('localFeatures.webPushFeedbackTestFailed') });
             }
         }).finally(() => {
             setBusyAction(null);
@@ -446,9 +395,9 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
         }).then(async (res) => {
             await refreshSnapshot(false);
             if (res.ok) {
-                setFeedback({ tone: 'neutral', message: DEFAULT_STRINGS.feedbackRemoved });
+                setFeedback({ tone: 'neutral', message: t('localFeatures.webPushFeedbackRemoved') });
             } else {
-                setFeedback({ tone: 'danger', message: DEFAULT_STRINGS.errorFailed });
+                setFeedback({ tone: 'danger', message: t('localFeatures.webPushErrorFailed') });
             }
         }).finally(() => {
             setRemovingId(null);
@@ -457,8 +406,8 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
 
     return (
         <ItemGroup
-            title={DEFAULT_STRINGS.sectionTitle}
-            footer={DEFAULT_STRINGS.sectionFooter}
+            title={t('localFeatures.webPushSectionTitle')}
+            footer={t('localFeatures.webPushSectionFooter')}
         >
             <View
                 testID="web-push-section"
@@ -476,7 +425,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                                     ...Typography.default('semiBold'),
                                 }}
                             >
-                                {DEFAULT_STRINGS.rowTitle}
+                                {t('localFeatures.webPushRowTitle')}
                             </Text>
                             <SettingsBadge label={meta.badge} tone={meta.tone} />
                         </View>
@@ -508,7 +457,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                     {state === 'off' && (
                         <TouchActionButton
                             testID="web-push-primary-action"
-                            label={DEFAULT_STRINGS.actionEnable}
+                            label={t('localFeatures.webPushActionEnable')}
                             variant="primary"
                             icon="notifications-outline"
                             loading={busyAction === 'enable'}
@@ -520,7 +469,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                         <>
                             <TouchActionButton
                                 testID="web-push-primary-action"
-                                label={DEFAULT_STRINGS.actionDisable}
+                                label={t('localFeatures.webPushActionDisable')}
                                 variant="secondary"
                                 icon="notifications-off-outline"
                                 loading={busyAction === 'disable'}
@@ -529,7 +478,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                             />
                             <TouchActionButton
                                 testID="web-push-test-action"
-                                label={DEFAULT_STRINGS.actionTest}
+                                label={t('localFeatures.webPushActionTest')}
                                 variant="secondary"
                                 icon="paper-plane-outline"
                                 loading={busyAction === 'test'}
@@ -541,7 +490,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                     {(state === 'needs-install' || state === 'denied' || state === 'server-unavailable' || state === 'unsupported') && (
                         <TouchActionButton
                             testID="web-push-primary-action"
-                            label={DEFAULT_STRINGS.actionRecheck}
+                            label={t('localFeatures.webPushActionRecheck')}
                             variant="secondary"
                             icon="refresh-outline"
                             loading={busyAction === 'refresh'}
@@ -552,7 +501,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                     {state === null && (
                         <TouchActionButton
                             testID="web-push-primary-action"
-                            label={DEFAULT_STRINGS.badgeChecking}
+                            label={t('localFeatures.webPushBadgeChecking')}
                             variant="secondary"
                             loading
                             disabled
@@ -575,13 +524,13 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                         }}
                     >
                         <Text style={{ fontSize: 12.5, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
-                            {DEFAULT_STRINGS.installStep1}
+                            {t('localFeatures.webPushInstallStep1')}
                         </Text>
                         <Text style={{ fontSize: 12.5, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
-                            {DEFAULT_STRINGS.installStep2}
+                            {t('localFeatures.webPushInstallStep2')}
                         </Text>
                         <Text style={{ fontSize: 12.5, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
-                            {DEFAULT_STRINGS.installStep3}
+                            {t('localFeatures.webPushInstallStep3')}
                         </Text>
                     </View>
                 )}
@@ -591,7 +540,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                         <SettingsBanner
                             tone="danger"
                             icon="settings-outline"
-                            message={DEFAULT_STRINGS.deniedHelp}
+                            message={t('localFeatures.webPushDeniedHelp')}
                         />
                     </View>
                 )}
@@ -635,14 +584,14 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                             ...Typography.default('semiBold'),
                         }}
                     >
-                        {DEFAULT_STRINGS.devicesHeading}
+                        {t('localFeatures.webPushDevicesHeading')}
                     </Text>
                     {devices.map((item, idx) => {
-                        const label = item.label || DEFAULT_STRINGS.unknownDevice;
+                        const label = item.label || t('localFeatures.webPushUnknownDevice');
                         const metaText = item.lastSuccessAt
-                            ? DEFAULT_STRINGS.lastNotified(formatTimestamp(item.lastSuccessAt))
+                            ? t('localFeatures.webPushLastNotified', { date: formatTimestamp(item.lastSuccessAt) })
                             : item.createdAt
-                                ? DEFAULT_STRINGS.addedOn(formatTimestamp(item.createdAt))
+                                ? t('localFeatures.webPushAddedOn', { date: formatTimestamp(item.createdAt) })
                                 : '';
                         const isRemoving = removingId === item.id;
                         return (
@@ -679,7 +628,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                                             {label}
                                         </Text>
                                         {item.isCurrentDevice && (
-                                            <SettingsBadge label={DEFAULT_STRINGS.thisDevice} tone="accent" />
+                                            <SettingsBadge label={t('localFeatures.webPushThisDevice')} tone="accent" />
                                         )}
                                     </View>
                                     {metaText ? (
@@ -698,8 +647,8 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                                 </View>
                                 <TouchActionButton
                                     testID={`web-push-remove-${item.id}`}
-                                    label={DEFAULT_STRINGS.actionRemove}
-                                    accessibilityLabel={DEFAULT_STRINGS.removeDeviceLabel(label)}
+                                    label={t('localFeatures.webPushActionRemove')}
+                                    accessibilityLabel={t('localFeatures.webPushRemoveDeviceLabel', { name: label })}
                                     variant="danger"
                                     loading={isRemoving}
                                     disabled={isMutating || removingId !== null}
