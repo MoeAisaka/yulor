@@ -4,7 +4,7 @@ import { View, ActivityIndicator, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useFriendRequests, useSocketStatus, useRealtimeStatus, useSettingMutable } from '@/sync/storage';
+import { useFriendRequests, useSocketStatus, useRealtimeStatus, useSettingMutable, useAllMachines, useSharedCluster } from '@/sync/storage';
 import { NativeSettingsMenu, type NativeSettingsMenuGroup } from './NativeSettingsMenu';
 import { useVisibleSessionListViewData } from '@/hooks/useVisibleSessionListViewData';
 import { useIsTablet } from '@/utils/responsive';
@@ -353,6 +353,8 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
     // NOTE: Zen tab removed - the feature never got to a useful state
     const [activeTab, setActiveTab] = React.useState<ActiveTabType>('sessions');
     const [homePrompt, setHomePrompt] = React.useState('');
+    const ownMachineCount = useAllMachines({ includeOffline: true }).length;
+    const clusterEnabled = Boolean(useSharedCluster()?.enabled);
     const showHeaderRight = activeTab !== 'settings' || isUsingCustomServer();
     const topChromeInset = Platform.OS === 'web'
         ? 0
@@ -371,12 +373,19 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
             return false;
         }
         useNewSessionDraft.getState().setInput(prompt);
+        // A cluster member owns no machine for the dock to start on: the New
+        // Session screen picks the cluster and sends the draft.
+        if (ownMachineCount === 0 && clusterEnabled) {
+            router.push('/new?autoSubmit=1');
+            setHomePrompt('');
+            return true;
+        }
         // The keyboard stays up: the dock reports what is happening above the
         // composer and closes itself once the session is open.
         const started = await startHomeSession();
         if (started) setHomePrompt('');
         return started;
-    }, [homePrompt, startHomeSession]);
+    }, [homePrompt, startHomeSession, ownMachineCount, clusterEnabled, router]);
 
     const handleTabPress = React.useCallback((tab: ActiveTabType) => {
         // This callback is intentionally independent of activeTab. Gesture

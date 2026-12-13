@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
     MemberGovernancePolicyPatchSchema,
     POLICY_ENGINES,
+    normalizeClusterAccess,
     normalizeModelPolicy,
     type MemberGovernancePolicyPatch,
 } from './memberPolicies';
@@ -113,12 +114,16 @@ function normalizeOnboardingPolicy(raw?: MemberGovernancePolicyPatch): MemberGov
     if (raw.modelPolicy !== undefined) {
         out.modelPolicy = normalizeModelPolicy(raw.modelPolicy);
     }
+    if (raw.clusterAccess !== undefined) {
+        out.clusterAccess = normalizeClusterAccess(raw.clusterAccess);
+    }
     return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function hasCustomOnboardingPolicy(policy: MemberGovernancePolicyPatch | null | undefined): boolean {
     if (!policy) return false;
     if (policy.promptReviewLevel === 'none') return true;
+    if (policy.clusterAccess?.enabled === true) return true;
     const mp = policy.modelPolicy;
     if (!mp) return false;
     if (mp.allowFastMode === false) return true;

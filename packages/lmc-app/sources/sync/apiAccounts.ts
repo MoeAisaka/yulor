@@ -14,6 +14,11 @@ export type MemberModelPolicy = {
     modelEffortLevels?: ModelEffortPolicyMap;
     allowFastMode?: boolean;
 };
+/** Access to the dynamic compute cluster; omitted by the server means disabled. */
+export type MemberClusterAccess = {
+    enabled: boolean;
+    engines: PolicyEngine[];
+};
 export type EffectiveMemberPolicy = {
     promptReviewLevel: PromptReviewLevel;
     modelPolicy: {
@@ -22,12 +27,14 @@ export type EffectiveMemberPolicy = {
         modelEffortLevels?: ModelEffortPolicyMap;
         allowFastMode: boolean;
     };
+    clusterAccess?: MemberClusterAccess;
     updatedAt: number | null;
     updatedBy: string | null;
 };
 export type MemberGovernancePolicyPatch = {
     promptReviewLevel?: PromptReviewLevel;
     modelPolicy?: MemberModelPolicy;
+    clusterAccess?: MemberClusterAccess;
 };
 export type AccountRole = 'admin' | 'co_admin' | 'member';
 export type MemberPolicyResponse = {
@@ -254,6 +261,17 @@ export type SharedMachineSummary = {
         memory: { totalBytes: number; availableBytes: number };
         sessions: Record<string, { rssBytes: number; processes: number }>;
     };
+    clusterMode?: 'pinned' | 'cluster';
+    /** Why the caller can see this machine: a pinned grant, the cluster, or both. */
+    accessSource?: 'grant' | 'cluster' | 'both';
+};
+export type SharedMachinesClusterSummary = {
+    enabled: boolean;
+    allowedEngines: SharedMachineEngine[];
+    onlineNodeCount: number;
+    totalNodeCount: number;
+    availableEngines: SharedMachineEngine[];
+    modelCatalogs?: Partial<Record<SharedMachineEngine, unknown>>;
 };
 export type SharedProjectEntry = { name: string; path: string; isDefault?: boolean };
 export type LanSshDeviceOs = 'windows' | 'macos' | 'linux';
@@ -365,7 +383,7 @@ export type MachineLanSshTestResponse = {
     syncedHostIds?: string[];
 };
 export const fetchSharedMachines = () =>
-    accountRequest<{ machines: SharedMachineSummary[] }>('/v1/lmc/shared-machines');
+    accountRequest<{ machines: SharedMachineSummary[]; cluster?: SharedMachinesClusterSummary }>('/v1/lmc/shared-machines');
 export const fetchMachineRoles = () =>
     accountRequest<{ roles: Record<string, MachineDeviceRole> }>('/v1/lmc/machines/roles');
 export const updateMachineRole = (machineId: string, role: MachineDeviceRole) =>

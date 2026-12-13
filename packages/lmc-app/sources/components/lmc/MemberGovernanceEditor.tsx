@@ -12,6 +12,7 @@ import {
     putMemberMachineGrants,
     putMemberPolicy,
     type EffortLevelName,
+    type MemberClusterAccess,
     type LmcAccount,
     type MachineDeviceRole,
     type MemberMachineMigrationResult,
@@ -48,6 +49,9 @@ import {
     type ModelEffortLevelsByEngine,
 } from './MemberPolicyFields';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { normalizeClusterAccess, sameClusterAccess } from '@/utils/lmc/clusterAccess';
+import { getV290Copy } from '@/utils/lmc/v290Copy';
+import { ClusterAccessSection } from './cluster/ClusterAccessSection';
 
 export function MemberGovernanceEditor({
     member,
@@ -73,6 +77,12 @@ export function MemberGovernanceEditor({
 
     // Machine & CLI grants state
     const [machineActions, setMachineActions] = React.useState<Record<string, OnboardingMachineAction[]>>({});
+    // Dynamic cluster access; only written back when the admin changes it.
+    const [clusterAccess, setClusterAccess] = React.useState<MemberClusterAccess>(
+        () => normalizeClusterAccess(member.effectivePolicy?.clusterAccess),
+    );
+    const savedClusterAccess = React.useRef(clusterAccess);
+    const showClusterAccess = !isSelf && member.role !== 'admin';
     // Prompt review level state
     const [promptReviewLevel, setPromptReviewLevel] = React.useState<PromptReviewLevel>(
         member.effectivePolicy?.promptReviewLevel ?? (member.role === 'admin' ? 'none' : 'strict'),
@@ -114,6 +124,9 @@ export function MemberGovernanceEditor({
         ])
             .then(([policyRes, grantsRes]) => {
                 if (!alive) return;
+                const loadedClusterAccess = normalizeClusterAccess(policyRes.policy.clusterAccess);
+                savedClusterAccess.current = loadedClusterAccess;
+                setClusterAccess(loadedClusterAccess);
                 setPromptReviewLevel(policyRes.policy.promptReviewLevel);
                 setAllowFastMode(policyRes.policy.modelPolicy.allowFastMode !== false);
                 setAllowedEffortLevels(policyRes.policy.modelPolicy.allowedEffortLevels ?? []);
@@ -237,6 +250,9 @@ export function MemberGovernanceEditor({
                         allowedEffortLevels,
                         allowedModelsByEngine,
                         modelEffortLevelsByEngine,
+                        ...(showClusterAccess && !sameClusterAccess(clusterAccess, savedClusterAccess.current)
+                            ? { clusterAccess }
+                            : {}),
                     }),
                 ),
             ];
@@ -248,6 +264,7 @@ export function MemberGovernanceEditor({
                 tasks.push(putMemberMachineGrants(member.id, grants));
             }
             await Promise.all(tasks);
+            savedClusterAccess.current = clusterAccess;
             await onSaved();
             void import('./Toast').then((m) => m.showToast(t('lmc.sharing.memberPolicySaved'), 'info')).catch(() => {});
         } catch (e) {
@@ -306,13 +323,24 @@ export function MemberGovernanceEditor({
                 <SettingsBanner tone="danger" icon="alert-circle-outline" message={error} />
             )}
 
+            {showClusterAccess && (
+                <ClusterAccessSection
+                    value={clusterAccess}
+                    onChange={setClusterAccess}
+                    disabled={saving}
+                    testIDPrefix={`member-cluster-${member.id}`}
+                />
+            )}
+
             {/* 1. Machine & CLI Access (for existing non-self members) */}
             {!isSelf && (
                 <View style={{ gap: 8 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Ionicons name="hardware-chip-outline" size={14} color={tokens.accentInk} />
                         <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {t('lmc.sharing.memberMachinesTitle')}
+                            {clusterAccess.enabled && showClusterAccess
+                                ? getV290Copy(getCurrentLanguage()).access.pinnedHeading
+                                : t('lmc.sharing.memberMachinesTitle')}
                         </Text>
                     </View>
                     {machines.length === 0 ? (

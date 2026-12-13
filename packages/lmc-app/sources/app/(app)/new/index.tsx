@@ -31,12 +31,24 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView, KeyboardStickyView } from 'react-native-keyboard-controller';
 import Constants from 'expo-constants';
 import { useHeaderHeight } from '@/utils/responsive';
-import { t } from '@/text';
-import { useAllMachines, useAllSessions, useSessions, useSetting, useSharedMachines, storage } from '@/sync/storage';
+import { getCurrentLanguage, t } from '@/text';
+import { useAllMachines, useAllSessions, useSessions, useSetting, useSharedCluster, useSharedMachines, storage } from '@/sync/storage';
+import { createClusterSession } from '@/sync/apiCluster';
+import { useClusterOverview } from '@/hooks/useClusterOverview';
+import {
+    CLUSTER_AUTO_MACHINE_ID,
+    buildClusterMachine,
+    clusterEngines,
+    resolveClusterAgentVersion,
+    resolveClusterSelection,
+    resolveClusterSummary,
+} from '@/utils/lmc/clusterNewSession';
+import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { createSharedDeviceSession } from '@/sync/apiAccounts';
 import { evaluateMachineConcurrency, parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
 import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDialog';
 import {
+    SHARED_ENGINE_LABELS,
     SHARED_MACHINE_ENGINES,
     formatAllowedMachineEnginesSummary,
 } from '@/utils/lmc/machineEngineGrants';
@@ -606,6 +618,30 @@ function NewSessionScreen() {
     const sharedMachines = useSharedMachines({ includeOffline: true, executableOnly: true });
     const sharedMachineIds = React.useMemo(() => new Set(sharedMachines.map((m) => m.id)), [sharedMachines]);
     const sharedMachineById = React.useMemo(() => new Map(sharedMachines.map((m) => [m.id, m])), [sharedMachines]);
+    const currentAccount = useCurrentLmcAccount();
+    const sharedCluster = useSharedCluster();
+    const clusterOverview = useClusterOverview(currentAccount.isAdmin);
+    const clusterCopy = getV290Copy(getCurrentLanguage()).picker;
+    const clusterSummary = React.useMemo(
+        () => resolveClusterSummary({
+            isAdmin: currentAccount.isAdmin,
+            sharedCluster,
+            overview: clusterOverview.view,
+            ownMachines,
+        }),
+        [currentAccount.isAdmin, sharedCluster, clusterOverview.view, ownMachines],
+    );
+    const clusterMachine = React.useMemo(() => {
+        if (!clusterSummary) return null;
+        const adminNodeIds = new Set(
+            (clusterOverview.view?.nodes ?? []).filter((node) => node.mode === 'cluster').map((node) => node.machineId),
+        );
+        const version = resolveClusterAgentVersion([
+            ...ownMachines.filter((m) => m.active && adminNodeIds.has(m.id)).map((m) => m.metadata?.happyCliVersion),
+            ...sharedMachines.filter((m) => m.active && m.clusterMode === 'cluster').map((m) => m.agentVersion),
+        ]);
+        return buildClusterMachine(clusterSummary, version, clusterCopy.title);
+    }, [clusterSummary, clusterOverview.view, ownMachines, sharedMachines, clusterCopy.title]);
     const allMachines = React.useMemo<Machine[]>(() => {
         const ownIds = new Set(ownMachines.map((m) => m.id));
         const syntheticShared: Machine[] = sharedMachines
@@ -653,8 +689,9 @@ function NewSessionScreen() {
                     daemonStateVersion: 0,
                 };
             });
-        return [...ownMachines, ...syntheticShared];
-    }, [ownMachines, sharedMachines]);
+        // Last, so that "first machine" defaults stay on a real computer.
+        return [...ownMachines, ...syntheticShared, ...(clusterMachine ? [clusterMachine] : [])];
+    }, [ownMachines, sharedMachines, clusterMachine]);
     // The draft and the send path have always carried attachments; only the
     // composer never offered a way to add any.
     const { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker();
@@ -666,7 +703,6 @@ function NewSessionScreen() {
     React.useEffect(() => { setDraftAttachments(selectedImages); }, [selectedImages, setDraftAttachments]);
     const sessions = useSessions();
     const allSessionsList = useAllSessions();
-    const currentAccount = useCurrentLmcAccount();
     const accountQuota = useAccountQuota({ enabled: currentAccount.showQuota });
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
@@ -765,6 +801,20 @@ function NewSessionScreen() {
             renameSelectedMachineId(selectedChoice.id);
             return;
         }
+        const clusterSelection = resolveClusterSelection({
+            selectedMachineId,
+            selectionIsValid: Boolean(selectedChoice),
+            clusterOffered: Boolean(clusterMachine),
+            clusterResolved: currentAccount.loaded && clusterOverview.settled,
+            isAdmin: currentAccount.isAdmin,
+            ownMachineCount: ownMachines.length,
+        });
+        if (clusterSelection === 'cluster') {
+            setSelectedMachineId(CLUSTER_AUTO_MACHINE_ID);
+            return;
+        }
+        // The cluster feed may still be loading: keep the stored Auto choice.
+        if (selectedMachineId === CLUSTER_AUTO_MACHINE_ID && clusterSelection === 'keep') return;
         if (!selectedMachineId && machineChoices.length > 0) {
             setSelectedMachineId(machineChoices[0].id);
             return;
@@ -772,7 +822,7 @@ function NewSessionScreen() {
         if (selectedMachineId && !selectedChoice && machineChoices.length > 0) {
             setSelectedMachineId(machineChoices[0].id);
         }
-    }, [machineChoices, renameSelectedMachineId, selectedChoice, selectedMachineId, setSelectedMachineId]);
+    }, [machineChoices, renameSelectedMachineId, selectedChoice, selectedMachineId, setSelectedMachineId, clusterMachine, clusterOverview.settled, currentAccount.loaded, currentAccount.isAdmin, ownMachines.length]);
 
     // Keep a stale harness selection from sending to the wrong daemon when the selected computer
     // reports a different CLI catalog or no longer has Happy Agent registered.
@@ -800,6 +850,8 @@ function NewSessionScreen() {
     // Build machine picker items: online first, then offline; enrich with per-device CLI slot & quota for session routing
     const machineItems = React.useMemo<PickerItem[]>(() => {
         const sorted = [...machineChoices].sort((a, b) => {
+            if (a.id === CLUSTER_AUTO_MACHINE_ID) return -1;
+            if (b.id === CLUSTER_AUTO_MACHINE_ID) return 1;
             const aOnline = a.online ? 0 : 1;
             const bOnline = b.online ? 0 : 1;
             return aOnline - bOnline;
@@ -809,6 +861,19 @@ function NewSessionScreen() {
                 ? selectedAgent
                 : null;
         return sorted.map(choice => {
+            if (choice.id === CLUSTER_AUTO_MACHINE_ID) {
+                const engines = clusterEngines(clusterSummary);
+                const nodes = clusterSummary?.onlineNodeCount ?? 0;
+                return {
+                    key: choice.id,
+                    label: choice.name,
+                    subtitle: [
+                        nodes > 0 ? clusterCopy.onlineNodes(nodes) : clusterCopy.noOnlineNodes,
+                        engines.length > 0 ? engines.map((engine) => SHARED_ENGINE_LABELS[engine]).join(' / ') : clusterCopy.noEngines,
+                    ].join(' · '),
+                    dimmed: !choice.online,
+                };
+            }
             const baseStatus = choice.online
                 ? t('status.online')
                 : t('status.lastSeen', { time: formatLastSeen(choice.activeAt, false) });
@@ -837,7 +902,7 @@ function NewSessionScreen() {
                 dimmed: !choice.online,
             };
         });
-    }, [machineChoices, selectedAgent, accountQuota.byMachine, accountQuota.now, ownMachineIds, sharedMachineById, sharedMachineIds]);
+    }, [machineChoices, selectedAgent, accountQuota.byMachine, accountQuota.now, ownMachineIds, sharedMachineById, sharedMachineIds, clusterSummary, clusterCopy]);
 
     // Both daemons on the computer contribute places, so choosing Happy Agent does not hide the
     // projects that LMC CLI sessions already established (or vice versa).
@@ -869,7 +934,9 @@ function NewSessionScreen() {
         }),
         [placeMachineIds, selectedProjectId, sessionList],
     );
-    const isSelectedSharedMachine = Boolean(selectedChoice && !ownMachineIds.has(selectedChoice.id) && sharedMachineIds.has(selectedChoice.id));
+    const isClusterSelected = selectedChoice?.id === CLUSTER_AUTO_MACHINE_ID;
+    const isSelectedSharedMachine = isClusterSelected
+        || Boolean(selectedChoice && !ownMachineIds.has(selectedChoice.id) && sharedMachineIds.has(selectedChoice.id));
     const selectedSharedMachine = isSelectedSharedMachine && selectedChoice
         ? (sharedMachineById.get(selectedChoice.id) ?? null)
         : null;
@@ -956,7 +1023,7 @@ function NewSessionScreen() {
     // Installed is not the same as usable: ask the computer which of its CLIs
     // are signed in. Only the account's own machines can be asked; a shared
     // device is governed by what its owner allowed, below.
-    const ownEngineMachine = selectedSharedMachine ? null : selectedChoice?.lmcMachine ?? null;
+    const ownEngineMachine = selectedSharedMachine || isClusterSelected ? null : selectedChoice?.lmcMachine ?? null;
     const deviceEngineStatuses = useDeviceEngineStatuses(
         ownEngineMachine?.id,
         Boolean(ownEngineMachine && isMachineOnline(ownEngineMachine) && ownEngineMachine.metadata?.engineLogin),
@@ -964,13 +1031,15 @@ function NewSessionScreen() {
     );
     const availableAgents = React.useMemo(() => {
         const base = ALL_AGENTS.filter((agent) => machineChoiceAgentAvailable(selectedChoice, agent.key));
+        // The cluster machine already publishes exactly the engines this account may use.
+        if (isClusterSelected) return base.filter((agent) => agent.key !== 'rig');
         if (!selectedSharedMachine) return filterAgentsBySignIn(base, deviceEngineStatuses);
         const allowed = Array.isArray(selectedSharedMachine.allowedEngines)
             ? selectedSharedMachine.allowedEngines
             : SHARED_MACHINE_ENGINES;
         const allowedSet = new Set<string>(allowed);
         return base.filter((agent) => allowedSet.has(agent.key));
-    }, [selectedChoice, selectedSharedMachine, deviceEngineStatuses]);
+    }, [selectedChoice, selectedSharedMachine, deviceEngineStatuses, isClusterSelected]);
 
     // If current agent not available on this machine, switch to first available
     React.useEffect(() => {
@@ -1399,8 +1468,9 @@ function NewSessionScreen() {
             );
             return;
         }
+        const isClusterTarget = machine.id === CLUSTER_AUTO_MACHINE_ID;
         if (!isMachineOnline(machine)) {
-            Modal.alert(t('common.error'), 'Machine is offline');
+            Modal.alert(t('common.error'), isClusterTarget ? clusterCopy.offlineTitle : 'Machine is offline');
             return;
         }
         const spawnRigCreation = agentType === 'rig'
@@ -1448,7 +1518,8 @@ function NewSessionScreen() {
             || sharedMachineById.get(machine.id)?.name
             || undefined;
 
-        if (!spawnRigCreation) {
+        // The server picks a cluster node with free slots, so there is nothing to preflight.
+        if (!spawnRigCreation && !isClusterTarget) {
             const liveSessions = Object.values(storage.getState().sessions);
             const preflightConcurrency = evaluateMachineConcurrency({
                 machineId: machine.id,
@@ -1511,7 +1582,25 @@ function NewSessionScreen() {
             }
 
             let result: Awaited<ReturnType<typeof machineSpawnNewSession>>;
-            if (isSharedTarget) {
+            if (isClusterTarget) {
+                if (
+                    (agentType !== 'claude' && agentType !== 'codex' && agentType !== 'agy')
+                    || !clusterEngines(clusterSummary).includes(agentType)
+                ) {
+                    Modal.alert(t('common.error'), t('lmc.sharing.cliForbidden'));
+                    return;
+                }
+                const created = await createClusterSession({
+                    requestId: clientRequestId,
+                    engine: agentType,
+                    project: 'default',
+                    modelMode: currentModelKey !== 'default' ? currentModelKey : undefined,
+                    effortLevel: currentEffort?.key,
+                    permissionMode: permissionKey && (agentType === 'codex' || permissionKey !== 'default') ? permissionKey : undefined,
+                    ...(creationFastActive ? { fastMode: true } : {}),
+                });
+                result = { type: 'success', sessionId: created.sessionId };
+            } else if (isSharedTarget) {
                 if (agentType !== 'claude' && agentType !== 'codex' && agentType !== 'agy') {
                     Modal.alert(t('common.error'), t('lmc.sharing.cliForbidden'));
                     return;
@@ -1663,7 +1752,8 @@ function NewSessionScreen() {
                 ? (error as { concurrency: { scope?: 'account' | 'owner' | 'machine'; current?: number; limit?: number } }).concurrency
                 : undefined;
             const limitHit = parseConcurrencyLimitError(errorMessage, errorCode, rawError, structuredConcurrency);
-            if (limitHit) {
+            // The limit dialog manages one device; a cluster refusal is only reported.
+            if (limitHit && !isClusterTarget) {
                 openConcurrencyLimitDialog({
                     machineId: machine.id,
                     machineName: targetMachineDisplayName,
@@ -1681,9 +1771,10 @@ function NewSessionScreen() {
                 setIsSpawning(false);
             }
         }
-    }, [agentWorkspaces, clearImages, allMachines, ownMachineIds, sharedMachineById, sharedMachineIds, selectedChoice, canPickWorktree, creationFastActive, currentEffort?.key, currentModelKey, currentPermission?.key, effectiveAgentDefaults.effortLevel, effectiveAgentDefaults.modelMode, effectiveAgentDefaults.permissionMode, navigateToSession, picksWorkspaces, router, selectedAgent, selectedMachineId, selectedPath, selectedProjectId, worktreeKey]);
+    }, [agentWorkspaces, clearImages, allMachines, ownMachineIds, sharedMachineById, sharedMachineIds, selectedChoice, canPickWorktree, creationFastActive, currentEffort?.key, currentModelKey, currentPermission?.key, effectiveAgentDefaults.effortLevel, effectiveAgentDefaults.modelMode, effectiveAgentDefaults.permissionMode, navigateToSession, picksWorkspaces, router, selectedAgent, selectedMachineId, selectedPath, selectedProjectId, worktreeKey, clusterSummary, clusterCopy]);
 
-    const canSend = selectedMachineId && selectedMachine && isMachineOnline(selectedMachine) && !isSpawning;
+    const canSend = selectedMachineId && selectedMachine && isMachineOnline(selectedMachine) && !isSpawning
+        && (!isClusterSelected || availableAgents.length > 0);
     React.useEffect(() => {
         if (
             autoSubmit !== '1'
@@ -1989,7 +2080,9 @@ function NewSessionScreen() {
 
     // Stable order for the top device capsule: online machines first, then offline.
     const sortedMachineChoices = React.useMemo(() => {
-        return [...machineChoices].sort((a, b) => (a.online ? 0 : 1) - (b.online ? 0 : 1));
+        const rank = (choice: (typeof machineChoices)[number]) =>
+            choice.id === CLUSTER_AUTO_MACHINE_ID ? -1 : choice.online ? 0 : 1;
+        return [...machineChoices].sort((a, b) => rank(a) - rank(b));
     }, [machineChoices]);
 
     const engineTabLabel = React.useCallback((key: AgentKey, fallback: string) => {
@@ -2095,12 +2188,12 @@ function NewSessionScreen() {
             const isSharedChoice = !ownMachineIds.has(choice.id) && sharedMachineIds.has(choice.id);
             return {
                 id: choice.id,
-                name: choice.name,
+                name: choice.id === CLUSTER_AUTO_MACHINE_ID ? clusterCopy.shortTitle : choice.name,
                 online: choice.online,
                 accessibilityLabel: `${choice.name}${isSharedChoice ? ` · ${t('lmc.sharing.sharedDevice')}` : ''}`,
             };
         }),
-        [ownMachineIds, sharedMachineIds, sortedMachineChoices],
+        [ownMachineIds, sharedMachineIds, sortedMachineChoices, clusterCopy],
     );
 
     const deviceCapsuleNode = React.useMemo(() => {
@@ -2118,7 +2211,7 @@ function NewSessionScreen() {
         selectedMachine && !ownMachineIds.has(selectedMachine.id) && sharedMachineIds.has(selectedMachine.id),
     );
     const selectedMachineConcurrency = React.useMemo(() => {
-        if (!selectedMachine || selectedAgent === 'rig') return null;
+        if (!selectedMachine || selectedAgent === 'rig' || selectedMachine.id === CLUSTER_AUTO_MACHINE_ID) return null;
         return evaluateMachineConcurrency({
             machineId: selectedMachine.id,
             sessions: allSessionsList,
@@ -2176,15 +2269,20 @@ function NewSessionScreen() {
         </View>
     ) : null;
 
+    const offlineTitle = isClusterSelected ? clusterCopy.offlineTitle : t('newSession.machineOffline');
+    const offlineHint = isClusterSelected
+        ? clusterCopy.offlineHint
+        : `${t('machine.offlineHelp')}\n${t('newSession.switchMachinesHint')}`;
+
     const offlineBannerNode = isOffline ? (
         <View style={styles.offlineHelp}>
             <Ionicons name="cloud-offline-outline" size={14} color={theme.colors.status.disconnected} />
             <View style={{ flex: 1 }}>
                 <Text style={[styles.offlineHelpTitle, { color: theme.colors.status.disconnected }]}>
-                    {t('newSession.machineOffline')}
+                    {offlineTitle}
                 </Text>
                 <Text style={[styles.offlineHelpText, { color: theme.colors.textSecondary }]}>
-                    {t('machine.offlineHelp')}
+                    {isClusterSelected ? clusterCopy.offlineHint : t('machine.offlineHelp')}
                 </Text>
             </View>
         </View>
@@ -2233,11 +2331,10 @@ function NewSessionScreen() {
                                 <Ionicons name="cloud-offline-outline" size={14} color={theme.colors.status.disconnected} />
                                 <View style={{ flex: 1 }}>
                                     <Text style={[styles.offlineHelpTitle, { color: theme.colors.status.disconnected }]}>
-                                        {t('newSession.machineOffline')}
+                                        {offlineTitle}
                                     </Text>
                                     <Text style={[styles.offlineHelpText, { color: theme.colors.textSecondary }]}>
-                                        {t('machine.offlineHelp')}
-                                        {'\n'}{t('newSession.switchMachinesHint')}
+                                        {offlineHint}
                                     </Text>
                                 </View>
                             </View>
@@ -2408,11 +2505,10 @@ function NewSessionScreen() {
                                 <Ionicons name="cloud-offline-outline" size={14} color={theme.colors.status.disconnected} />
                                 <View style={{ flex: 1 }}>
                                     <Text style={[styles.offlineHelpTitle, { color: theme.colors.status.disconnected }]}>
-                                        {t('newSession.machineOffline')}
+                                        {offlineTitle}
                                     </Text>
                                     <Text style={[styles.offlineHelpText, { color: theme.colors.textSecondary }]}>
-                                        {t('machine.offlineHelp')}
-                                        {'\n'}{t('newSession.switchMachinesHint')}
+                                        {offlineHint}
                                     </Text>
                                 </View>
                             </View>

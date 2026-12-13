@@ -25,6 +25,7 @@ import { NewVersionNotice } from '@/components/lmc/NewVersionNotice';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { openPlanReviewDialog } from '@/components/lmc/PlanReviewPane';
 import { WorktreeStatusBanner } from '@/components/lmc/WorktreeStatusBanner';
+import { ClusterSessionPill } from '@/components/lmc/cluster/ClusterSessionPill';
 import { fetchInteractivePanelHtml } from '@/sync/workspaceFeatures';
 import { isRefreshPending } from '@/sync/sessionRefreshProgress';
 import { resolveMessageModeMeta, UnsupportedPermissionModeError } from '@/sync/messageMeta';
@@ -1084,6 +1085,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         minHeight={paneHasGutter ? sidebarCardHeight : undefined}
                     />
                     <EngineDiagnosticBanner sessionId={sessionId} visible={isFocused} maxWidth={paneHasGutter ? statusCardWidth : chatColumnWidth} />
+                    <ClusterSessionPill metadata={session.metadata} />
                     <WorktreeStatusBanner
                         sessionId={sessionId}
                         active={Boolean(session.active)}

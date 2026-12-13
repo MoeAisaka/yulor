@@ -34,6 +34,7 @@ import {
     putOnboardingDefaults,
     type LmcAccount,
     type AccountInvitation,
+    type MemberClusterAccess,
     type ApproveMemberRequest,
     type EffortLevelName,
     type MachineDeviceRole,
@@ -57,6 +58,9 @@ import { t, getDateLocale, getCurrentLanguage, isChineseLanguage } from '@/text'
 import { openResourceSharingList } from './ResourceSharingDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from './ConcurrencySettingsDialog';
 import { MemberGovernanceEditor } from './MemberGovernanceEditor';
+import { ClusterAccessSection } from './cluster/ClusterAccessSection';
+import { DISABLED_CLUSTER_ACCESS, normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
+import { getV290Copy } from '@/utils/lmc/v290Copy';
 import {
     MemberPolicyFields,
     buildMemberGovernancePolicyPatch,
@@ -81,6 +85,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [members, setMembers] = React.useState<LmcAccount[]>([]);
     const [invites, setInvites] = React.useState<AccountInvitation[]>([]);
     const [machinePresetActions, setMachinePresetActions] = React.useState<Record<string, OnboardingMachineAction[]>>({});
+    const [presetClusterAccess, setPresetClusterAccess] = React.useState<MemberClusterAccess>(DISABLED_CLUSTER_ACCESS);
     const [selectedExtensionIds, setSelectedExtensionIds] = React.useState<string[]>([]);
     const [availableExtensions, setAvailableExtensions] = React.useState<OnboardingExtensionOption[]>([]);
     const [presetPromptReviewLevel, setPresetPromptReviewLevel] = React.useState<PromptReviewLevel>('strict');
@@ -129,6 +134,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         }
         setMachinePresetActions(nextActions);
         setSelectedExtensionIds(preset.extensions);
+        setPresetClusterAccess(normalizeClusterAccess(preset.policy?.clusterAccess));
         setPresetPromptReviewLevel(preset.policy?.promptReviewLevel ?? 'strict');
         setPresetAllowFastMode(preset.policy?.modelPolicy?.allowFastMode !== false);
         setPresetAllowedEffortLevels(preset.policy?.modelPolicy?.allowedEffortLevels ?? []);
@@ -177,10 +183,13 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                 allowedEffortLevels: presetAllowedEffortLevels,
                 allowedModelsByEngine: presetAllowedModelsByEngine,
                 modelEffortLevelsByEngine: presetModelEffortLevelsByEngine,
+                // A preset is saved whole, so absence already means no cluster access.
+                ...(presetClusterAccess.enabled ? { clusterAccess: presetClusterAccess } : {}),
             }),
         }),
         [
             machinePresetActions,
+            presetClusterAccess,
             selectedExtensionIds,
             presetPromptReviewLevel,
             presetAllowFastMode,
@@ -433,6 +442,15 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
                                         {t('lmc.sharing.onboardingHint')}
                                     </Text>
+
+                                    <ClusterAccessSection
+                                        value={presetClusterAccess}
+                                        onChange={(next) => {
+                                            setPresetClusterAccess(next);
+                                            setDefaultsSavedNotice(false);
+                                        }}
+                                        testIDPrefix="onboarding-cluster"
+                                    />
 
                                     {/* Machines preset */}
                                     <View style={{ gap: 6 }}>
@@ -766,6 +784,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                         }
                                                         tone={member.effectivePolicy.promptReviewLevel === 'strict' ? 'success' : 'neutral'}
                                                     />
+                                                ) : null}
+                                                {member.role !== 'admin' && member.effectivePolicy?.clusterAccess?.enabled ? (
+                                                    <SettingsBadge label={getV290Copy(getCurrentLanguage()).access.badge} tone="accent" icon="git-merge-outline" />
                                                 ) : null}
                                                 {hasModelRestrictions(member.effectivePolicy) ? (
                                                     <SettingsBadge label={t('lmc.sharing.modelRestrictedBadge')} tone="accent" />

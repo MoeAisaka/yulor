@@ -1,4 +1,5 @@
 import { compareDisplayMessages } from './messageDisplayOrder';
+import type { SharedMachinesClusterSummary } from './apiAccounts';
 import { normalizePermissionModeForEngine } from 'lmc-wire';
 import { isSessionArchived } from './sessionArchive';
 import { resolveWorkerPermissionMode } from './workerPermission';
@@ -295,7 +296,11 @@ interface StorageState {
             memory: { totalBytes: number; availableBytes: number };
             sessions: Record<string, { rssBytes: number; processes: number }>;
         };
+        clusterMode?: 'pinned' | 'cluster';
+        accessSource?: 'grant' | 'cluster' | 'both';
     }>;
+    /** Dynamic compute-cluster summary from the shared-machines feed; null when not offered. */
+    sharedCluster: SharedMachinesClusterSummary | null;
     projects: Record<string, Project>;
     artifacts: Record<string, DecryptedArtifact>;  // New artifacts storage
     friends: Record<string, UserProfile>;  // All relationships (friends, pending, requested, etc.)
@@ -317,6 +322,7 @@ interface StorageState {
     applySessions: (sessions: (Omit<Session, 'presence'> & { presence?: "online" | number })[]) => void;
     applyMachines: (machines: Machine[], replace?: boolean) => void;
     applySharedMachines: (machines: StorageState['sharedMachines']) => void;
+    applySharedCluster: (cluster: SharedMachinesClusterSummary | null) => void;
     applyProjects: (projects: Project[], replace?: boolean) => void;
     applyProjectAvatar: (projectId: string, avatar: Project['avatar']) => void;
     deleteMachine: (machineId: string) => void;
@@ -500,6 +506,7 @@ export const storage = create<StorageState>()((set, get) => {
         sessions: {},
         machines: {},
         sharedMachines: [],
+        sharedCluster: null,
         projects: {},
         artifacts: {},  // Initialize artifacts
         friends: {},  // Initialize relationships cache
@@ -1456,6 +1463,10 @@ export const storage = create<StorageState>()((set, get) => {
             ...state,
             sharedMachines,
         })),
+        applySharedCluster: (sharedCluster) => set((state) => ({
+            ...state,
+            sharedCluster,
+        })),
         applyProjects: (projects: Project[], replace: boolean = false) => set((state) => {
             const mergedProjects: Record<string, Project> = replace ? {} : { ...state.projects };
             projects.forEach((project) => {
@@ -1864,6 +1875,10 @@ export function useSharedMachines(options?: { includeOffline?: boolean; executab
         if (!state.isDataReady) return [];
         return state.sharedMachines.filter((m) => (includeOffline || m.active) && (!executableOnly || m.canExecute));
     }));
+}
+
+export function useSharedCluster(): SharedMachinesClusterSummary | null {
+    return storage(useShallow((state) => state.isDataReady ? state.sharedCluster : null));
 }
 
 export function useMachine(machineId: string): Machine | null {

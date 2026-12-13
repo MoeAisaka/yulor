@@ -201,6 +201,13 @@ export const MetadataSchema = z.object({
         insertions: z.number().int().nonnegative(),
     }).passthrough().optional(),
     machineId: z.string().optional(),
+    // Cluster-managed runtime state stamped by the server. A malformed value must
+    // never invalidate the rest of the session metadata.
+    clusterManaged: z.boolean().optional().catch(undefined),
+    clusterLeaseEpoch: z.number().int().nonnegative().optional().catch(undefined),
+    clusterRebalancedFrom: z.string().optional().catch(undefined),
+    clusterRebalancedAt: z.union([z.number(), z.string()]).optional().catch(undefined),
+    clusterRebalanceReason: z.string().optional().catch(undefined),
     claudeSessionId: z.string().optional(), // Claude Code session ID
     codexThreadId: z.string().optional(), // Codex app-server thread ID
     agyConversationId: z.string().optional(),

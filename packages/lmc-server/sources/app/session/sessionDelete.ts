@@ -7,6 +7,7 @@ import { log } from "@/utils/log";
 import { deleteSessionAttachments } from "@/storage/files";
 import { multiAccountEnabled } from '@/lmc/access/features';
 import { notifySessionAccessChanged } from '@/lmc/access/sessionNotifications';
+import { deleteClusterVault } from '@/lmc/access/clusterSessionSync';
 
 /**
  * Delete a session and all its related data.
@@ -115,6 +116,13 @@ export async function sessionDelete(ctx: Context, sessionId: string): Promise<bo
                 log({ module: 'session-delete', userId: ctx.uid, sessionId }, `Attachment blobs deleted`);
             } catch (err) {
                 log({ module: 'session-delete', userId: ctx.uid, sessionId, err }, `Failed to delete attachment blobs (non-fatal)`);
+            }
+
+            // Delete encrypted cluster sync vault if present
+            try {
+                deleteClusterVault(sessionId);
+            } catch {
+                // Best-effort cleanup (non-fatal)
             }
         });
 

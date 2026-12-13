@@ -2,12 +2,22 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { logger } from '@/ui/logger';
 
 export interface EnsureClaudeTrustOptions {
     claudeConfigPath?: string;
     resolveGitCommonDir?: (cwd: string) => string | null;
+    /** Injectable for tests; defaults to `process.platform`. */
+    platform?: NodeJS.Platform;
+}
+
+/**
+ * Claude Code 2.1.346+ on Windows stores `~/.claude.json` `projects` keys with
+ * forward slashes (`C:/Users/...`). Normalize backslashes so trust keys match.
+ */
+export function normalizeClaudeTrustPath(path: string, platform: NodeJS.Platform = process.platform): string {
+    return platform === 'win32' ? path.replace(/\\/g, '/') : path;
 }
 
 export interface EnsureClaudeTrustResult {
@@ -42,7 +52,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export function resolveClaudeTrustPaths(
     cwd: string,
     resolveGitCommonDir: (cwd: string) => string | null = defaultResolveGitCommonDir,
+    platform: NodeJS.Platform = process.platform,
 ): string[] {
+    const pathApi = platform === 'win32' ? win32 : posix;
+    const { basename, dirname, resolve } = pathApi;
     const normalizedCwd = resolve(cwd);
     const out: string[] = [];
     const commonDir = resolveGitCommonDir(normalizedCwd);
@@ -56,7 +69,7 @@ export function resolveClaudeTrustPaths(
         }
     }
     out.push(normalizedCwd);
-    return out;
+    return Array.from(new Set(out.map((p) => normalizeClaudeTrustPath(p, platform))));
 }
 
 /**
@@ -95,7 +108,7 @@ export function ensureClaudeOwnerWorkspaceTrusted(
             return { updated: false, trustedPaths: [] };
         }
 
-        const targetPaths = resolveClaudeTrustPaths(cwd, opts.resolveGitCommonDir);
+        const targetPaths = resolveClaudeTrustPaths(cwd, opts.resolveGitCommonDir ?? defaultResolveGitCommonDir, opts.platform);
         const existingProjects = isPlainObject(parsed.projects) ? parsed.projects : {};
         const pathsToTrust = targetPaths.filter((p) => {
             const entry = existingProjects[p];

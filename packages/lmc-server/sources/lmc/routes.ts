@@ -16,6 +16,7 @@ import { accountsService } from './access/accounts';
 import { registerResourceRoutes } from './access/resourceRoutes';
 import { registerCommandRoutes } from './access/commandRoutes';
 import { createAndDispatchSharedWorkerRun, registerDeviceRunRoutes, resumeSharedWorkerRun } from './access/deviceRuns';
+import { registerClusterRoutes } from './access/clusterRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged } from './access/sessionNotifications';
 import { memberPolicyStore } from './access/memberPolicies';
@@ -107,6 +108,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerResourceRoutes(app, { ...accessDeps, resources: resourcesService });
     registerCommandRoutes(app, accessDeps);
     registerDeviceRunRoutes(app, accessDeps);
+    registerClusterRoutes(app, accessDeps);
     registerMarketplaceRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),

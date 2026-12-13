@@ -873,6 +873,7 @@ export const AgentInputUsageRow = React.memo(function AgentInputUsageRow(p: Usag
             void fetchSharedMachines()
                 .then((res) => {
                     if (!cancelled && Array.isArray(res?.machines)) {
+                        storage.getState().applySharedCluster(res.cluster ?? null);
                         storage.getState().applySharedMachines(res.machines);
                     }
                 })

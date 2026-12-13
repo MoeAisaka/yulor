@@ -2,7 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ensureClaudeOwnerWorkspaceTrusted, resolveClaudeTrustPaths } from './claudeTrust';
+import { ensureClaudeOwnerWorkspaceTrusted, normalizeClaudeTrustPath, resolveClaudeTrustPaths } from './claudeTrust';
 
 const tempDirs: string[] = [];
 
@@ -149,5 +149,30 @@ describe('ensureClaudeOwnerWorkspaceTrusted', () => {
         expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
         const saved = JSON.parse(readFileSync(targetPath, 'utf8'));
         expect(saved.projects[ws]).toEqual({ hasTrustDialogAccepted: true });
+    });
+
+    it('normalizes Windows backslash trust keys to forward slashes on win32', () => {
+        expect(normalizeClaudeTrustPath('C:\\Users\\dev\\repo', 'win32')).toBe('C:/Users/dev/repo');
+        expect(normalizeClaudeTrustPath('/home/dev/a\\b', 'linux')).toBe('/home/dev/a\\b');
+        const paths = resolveClaudeTrustPaths(
+            'C:\\Users\\dev\\repo\\wt',
+            () => 'C:\\Users\\dev\\repo\\.git',
+            'win32',
+        );
+        expect(paths).toEqual(['C:/Users/dev/repo', 'C:/Users/dev/repo/wt']);
+    });
+
+    it('writes forward-slash project keys into ~/.claude.json on win32', () => {
+        const dir = makeTempDir();
+        const configPath = join(dir, '.claude.json');
+        writeFileSync(configPath, JSON.stringify({ projects: {} }), 'utf8');
+        const result = ensureClaudeOwnerWorkspaceTrusted('D:\\work\\proj', {
+            claudeConfigPath: configPath,
+            resolveGitCommonDir: () => null,
+            platform: 'win32',
+        });
+        expect(result).toEqual({ updated: true, trustedPaths: ['D:/work/proj'] });
+        const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+        expect(Object.keys(saved.projects)).toEqual(['D:/work/proj']);
     });
 });

@@ -46,6 +46,11 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && new RegExp(`^/v1/sessions/${sid}/file-deliveries/[\\w-]+/ack$`).test(pathname)) return true;
     if (['GET', 'PUT', 'POST'].includes(method) && pathname.startsWith(`/v1/sessions/${sid}/attachments/`)) return true;
     if (method === 'GET' && pathname === `/v1/lmc/runtime/${sid}/published-files`) return true;
+    // v2.9.0 compute cluster: own-session encrypted turn-delta vault + same-host health signals.
+    if (method === 'POST' && pathname === `/v1/lmc/cluster/sync/${sid}/push`) return true;
+    if (method === 'GET' && pathname === `/v1/lmc/cluster/sync/${sid}/pull`) return true;
+    if (method === 'POST' && pathname === '/v1/lmc/cluster/health-signal') return body?.machineId === scope.machineId;
+    if (method === 'POST' && pathname === '/v1/lmc/cluster/runs') return body?.hubSessionId === scope.sessionId;
 
     // Strictly whitelisted own-account KV keys (scheduled routines, review queue, read-only quota cache).
     if (method === 'GET' && pathname.startsWith('/v1/kv/')) {

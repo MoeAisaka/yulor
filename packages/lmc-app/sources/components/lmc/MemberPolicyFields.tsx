@@ -10,12 +10,15 @@ import type {
     ModelEffortPolicyMap,
     PolicyEngine,
     PromptReviewLevel,
+    MemberClusterAccess,
 } from '@/sync/apiAccounts';
+import { normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
 import type { Machine } from '@/sync/storageTypes';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { collectCatalogModelsForEngine, type CatalogModelPolicyOption } from '@/utils/lmc/memberModelPolicy';
 import { SettingsSegmentedControl, useSettingsTokens } from './settings/settingsPrimitives';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
+import { getV290Copy } from '@/utils/lmc/v290Copy';
 
 export const POLICY_EFFORT_LEVELS: readonly EffortLevelName[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 export const POLICY_ENGINES: readonly PolicyEngine[] = ['agy', 'codex', 'claude'];
@@ -46,6 +49,8 @@ export function buildMemberGovernancePolicyPatch(input: {
     allowedEffortLevels: readonly EffortLevelName[];
     allowedModelsByEngine: Record<PolicyEngine, readonly string[]>;
     modelEffortLevelsByEngine?: ModelEffortLevelsByEngine;
+    /** Omit to leave the stored cluster access untouched. */
+    clusterAccess?: MemberClusterAccess;
 }): MemberGovernancePolicyPatch {
     const allowedModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
     for (const eng of POLICY_ENGINES) {
@@ -78,6 +83,7 @@ export function buildMemberGovernancePolicyPatch(input: {
             ...(Object.keys(modelEffortPayload).length > 0 ? { modelEffortLevels: modelEffortPayload } : {}),
             allowFastMode: input.allowFastMode,
         },
+        ...(input.clusterAccess ? { clusterAccess: normalizeClusterAccess(input.clusterAccess) } : {}),
     };
 }
 
@@ -87,6 +93,9 @@ export function summarizeOnboardingPolicyBadges(
 ): string[] {
     if (!policy) return [];
     const badges: string[] = [];
+    if (policy.clusterAccess?.enabled) {
+        badges.push(getV290Copy(getCurrentLanguage()).access.badge);
+    }
     if (policy.promptReviewLevel === 'none') {
         badges.push(zh ? '免审查' : 'No review');
     }

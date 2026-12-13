@@ -535,4 +535,74 @@ describe('accountRequest & MembersDialog', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('grants dynamic cluster access from the onboarding preset and from the approval panel', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const approveBodies: unknown[] = [];
+        const savedPresets: any[] = [];
+        const preset = { machines: [], extensions: [], policy: { promptReviewLevel: 'strict', modelPolicy: { allowFastMode: false } } };
+        const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = url.replace('https://yulor.example.com/', '');
+            const method = init?.method ?? 'GET';
+            if (path === '/v1/lmc/accounts/me') {
+                return { ok: true, json: async () => ({ account: { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 }, capabilities: { version: 3 } }) };
+            }
+            if (path === '/v1/lmc/accounts') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        accounts: [
+                            { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 },
+                            { id: 'u-new', username: 'dt_wangwu', role: 'member', enabled: true, accessVersion: 1, approvalPending: true, approvalRequestedAt: 1 },
+                        ],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/accounts/u-new/approve' && method === 'POST') {
+                approveBodies.push(JSON.parse(String(init?.body ?? '{}')));
+                return { ok: true, json: async () => ({ accountId: 'u-new', approvalPending: false, machines: 0, extensions: 0, policyApplied: true }) };
+            }
+            if (path === '/v1/lmc/onboarding/defaults' && method === 'PUT') {
+                const saved = JSON.parse(String(init?.body ?? '{}')).preset;
+                savedPresets.push(saved);
+                return { ok: true, json: async () => ({ preset: saved, availableExtensions: [] }) };
+            }
+            if (path === '/v1/lmc/onboarding/defaults') return { ok: true, json: async () => ({ preset, availableExtensions: [] }) };
+            if (path === '/v1/lmc/machines/roles') return { ok: true, json: async () => ({ roles: {} }) };
+            if (path === '/v1/lmc/invitations') return { ok: true, json: async () => ({ invitations: [] }) };
+            throw new Error(`Unexpected request: ${method} ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        let tree: any;
+        const press = async (testID: string) => {
+            const node = tree.root.find((n: any) => n.props?.testID === testID && typeof n.props?.onPress === 'function');
+            await act(async () => { node.props.onPress(); });
+        };
+        const flip = async (testID: string, value: boolean) => {
+            const node = tree.root.find((n: any) => n.props?.testID === testID && typeof n.props?.onValueChange === 'function');
+            await act(async () => { node.props.onValueChange(value); });
+        };
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+
+            await press('member-approve-u-new');
+            await flip('member-approval-cluster-u-new-toggle', true);
+            await press('member-approval-cluster-u-new-engine-codex');
+            await press('member-approval-confirm-u-new');
+            await act(async () => { await Promise.resolve(); });
+
+            // The changed cluster choice travels with the preset's other rules.
+            expect(approveBodies).toEqual([{
+                useDefaultPreset: true,
+                policy: { ...preset.policy, clusterAccess: { enabled: true, engines: ['claude', 'agy'] } },
+                grants: [],
+                adminNote: null,
+            }]);
+        } finally {
+            await act(async () => tree?.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
 });

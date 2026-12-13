@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, lstatSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { mkdir, writeFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
+import { restoreClusterNativeThreadForRun } from './clusterTurnDeltaSync';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
@@ -561,6 +562,16 @@ export function sharedRuntimeHandler(
                         throw new Error('指定的隔离工作树目录不存在或超出成员隔离工作区边界');
                     }
                     spawnDirectory = realpathSync(candidateDir);
+                }
+                // v2.9.0: rebuild or incrementally update the encrypted cluster vault's native thread inside the member's isolated profile before resuming.
+                if (run.clusterManaged === true && run.clusterSync?.hasVault) {
+                    await restoreClusterNativeThreadForRun({
+                        serverUrl: configuration.serverUrl,
+                        run,
+                        workspaceDir: spawnDirectory,
+                        homeDir: os.homedir(),
+                        lmcHomeDir: configuration.lmcHomeDir,
+                    }).catch(() => false);
                 }
                 const folder = join(configuration.lmcHomeDir, 'shared-runtimes');
                 await mkdir(folder, { recursive: true, mode: 0o700 });

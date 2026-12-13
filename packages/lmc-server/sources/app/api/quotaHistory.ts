@@ -30,6 +30,33 @@ export function __resetTeamQuotaCacheForTest() {
     inFlightTeamQuota = null;
 }
 
+/**
+ * Returns the latest cached live quota snapshot per machine for cluster balancing,
+ * triggering a non-blocking background refresh when stale so host selection stays fast.
+ */
+export function getCachedTeamQuotaByMachine(maxAgeMs = 10 * 60_000): Map<string, AccountQuotaSnapshot> {
+    const now = Date.now();
+    const out = new Map<string, AccountQuotaSnapshot>();
+    if (cachedTeamQuota && now - cachedTeamQuota.fetchedAt <= maxAgeMs) {
+        for (const entry of cachedTeamQuota.machines) {
+            out.set(entry.id, entry.snapshot);
+        }
+    }
+    const age = cachedTeamQuota ? now - cachedTeamQuota.fetchedAt : Infinity;
+    if (age >= TEAM_QUOTA_CACHE_TTL_MS && !inFlightTeamQuota) {
+        inFlightTeamQuota = fetchLiveTeamQuotaMachines(false)
+            .then((machines) => {
+                cachedTeamQuota = { fetchedAt: Date.now(), machines };
+                return machines;
+            })
+            .catch(() => cachedTeamQuota?.machines ?? [])
+            .finally(() => {
+                inFlightTeamQuota = null;
+            });
+    }
+    return out;
+}
+
 async function fetchLiveTeamQuotaMachines(force: boolean): Promise<TeamQuotaMachineEntry[]> {
     const adminMachines = await db.machine.findMany({
         where: {

@@ -10,7 +10,10 @@ import type { ApproveMemberRequest, LmcAccount, OnboardingMachineGrantPreset, On
 import type { OnboardingMachineAction } from '@/utils/lmc/machineEngineGrants';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import type { Machine } from '@/sync/storageTypes';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
+import { buildApprovalClusterPolicy, normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
+import { getV290Copy } from '@/utils/lmc/v290Copy';
+import { ClusterAccessSection } from '../cluster/ClusterAccessSection';
 
 const DEFAULT_ACTIONS: OnboardingMachineAction[] = ['read', 'execute'];
 
@@ -54,6 +57,10 @@ export function PendingApprovalPanel({
         return out;
     });
 
+    const [clusterAccess, setClusterAccess] = React.useState(
+        () => normalizeClusterAccess(defaultPreset?.policy?.clusterAccess),
+    );
+
     const toggle = (machineId: string) => {
         setSelected((prev) => {
             const next = { ...prev };
@@ -69,8 +76,14 @@ export function PendingApprovalPanel({
             .filter(([machineId]) => visible.has(machineId))
             .map(([machineId, actions]) => ({ machineId, actions }));
         const trimmed = note.trim();
+        const policy = buildApprovalClusterPolicy({
+            useDefaultPreset: useDefault && hasPreset,
+            presetPolicy: defaultPreset?.policy,
+            access: clusterAccess,
+        });
         onApprove({
             ...(useDefault && hasPreset ? { useDefaultPreset: true } : {}),
+            ...(policy ? { policy } : {}),
             grants,
             adminNote: trimmed ? trimmed.slice(0, 64) : null,
         });
@@ -116,9 +129,16 @@ export function PendingApprovalPanel({
                 />
             </View>
 
+            <ClusterAccessSection
+                value={clusterAccess}
+                onChange={setClusterAccess}
+                disabled={busy}
+                testIDPrefix={`member-approval-cluster-${member.id}`}
+            />
+
             <View style={{ gap: 6 }}>
                 <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                    {t('dingtalk.approval.machines')}
+                    {clusterAccess.enabled ? getV290Copy(getCurrentLanguage()).access.pinnedHeading : t('dingtalk.approval.machines')}
                 </Text>
                 {shareable.length === 0 ? (
                     <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>{t('dingtalk.approval.noMachines')}</Text>

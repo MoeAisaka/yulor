@@ -26,7 +26,11 @@ import { sharingChanges } from './resources';
 import { allocateUserSeq } from '@/storage/seq';
 import { buildUpdateSessionUpdate, eventRouter } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
-import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from './memberPolicies';
+import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy } from './memberPolicies';
+import { clusterStore } from './clusterStore';
+import { readVaultMeta } from './clusterSessionSync';
+import { rebalanceClusterRun } from './clusterRuntime';
+import type { AccountRole } from './policy';
 import { transferProvenanceStore } from './transferProvenance';
 import { parseRuntimeScope } from './runtimeScope';
 import {
@@ -121,17 +125,30 @@ export async function requireMachineExecution(
 ) {
     if (!multiAccountEnabled()) throw new AccessError(404, 'not_enabled', '多账号功能尚未启用');
     const [actor, machine, policy] = await Promise.all([
-        tx.account.findUnique({ where: { id: actorId }, select: { enabled: true } }),
+        tx.account.findUnique({ where: { id: actorId }, select: { enabled: true, role: true } }),
         tx.machine.findUnique({ where: { id: machineId } }),
         tx.lmcResourcePolicy.findUnique({ where: { kind_resourceId: { kind: 'machine', resourceId: machineId } }, include: { grants: { where: { accountId: actorId } } } }),
     ]);
     const rawActions = Array.isArray(policy?.grants[0]?.actions) ? (policy.grants[0].actions as string[]) : [];
     const isOwner = Boolean(machine && machine.accountId === actorId);
-    if (
-        !actor?.enabled
-        || !machine
-        || (!isOwner && (policy?.ownerAccountId !== machine.accountId || !rawActions.includes('read') || !canExecuteMachine(rawActions)))
-    ) {
+    const hasExplicitGrant = Boolean(
+        machine
+        && policy?.ownerAccountId === machine.accountId
+        && rawActions.includes('read')
+        && canExecuteMachine(rawActions),
+    );
+    if (actor?.enabled && machine && !isOwner && !hasExplicitGrant) {
+        // v2.9.0 cluster fallback: admin-owned `cluster` machines serve cluster-enabled members.
+        const clusterEngines = await resolveClusterMachineEngines(tx, { id: actorId, enabled: actor.enabled, role: actor.role }, machine);
+        if (clusterEngines) {
+            if (engine && !clusterEngines.includes(engine as SharedMachineEngine)) {
+                throw new AccessError(403, 'engine_forbidden', '你没有在动态算力集群上使用该 CLI 引擎的权限');
+            }
+            if (!machine.dataEncryptionKey) throw new AccessError(409, 'legacy_machine', '设备密钥版本不支持共享，请升级并重新连接');
+            return { machine, version: policy?.version ?? 0, allowedEngines: clusterEngines, accessSource: 'cluster' as const };
+        }
+    }
+    if (!actor?.enabled || !machine || (!isOwner && !hasExplicitGrant)) {
         throw new AccessError(403, 'device_forbidden', '设备使用权限已撤销或尚未授予');
     }
     const allowedEngines: SharedMachineEngine[] = isOwner
@@ -141,7 +158,30 @@ export async function requireMachineExecution(
         throw new AccessError(403, 'engine_forbidden', '你没有在此设备上使用该 CLI 引擎的权限');
     }
     if (!machine.dataEncryptionKey) throw new AccessError(409, 'legacy_machine', '设备密钥版本不支持共享，请升级并重新连接');
-    return { machine, version: policy?.version ?? 0, allowedEngines };
+    return { machine, version: policy?.version ?? 0, allowedEngines, accessSource: (isOwner ? 'owner' : 'grant') as 'owner' | 'grant' | 'cluster' };
+}
+
+/**
+ * Returns the engines an actor may run on `machine` through dynamic compute-cluster access,
+ * or null when cluster access does not apply (fail-closed). Requirements: machine mode is
+ * `cluster`, has a data key, is owned by an enabled admin other than the actor, and the actor
+ * is an enabled admin or has `clusterAccess.enabled`.
+ */
+export async function resolveClusterMachineEngines(
+    tx: Prisma.TransactionClient,
+    actor: { id: string; enabled: boolean; role: string },
+    machine: { id: string; accountId: string; dataEncryptionKey: unknown },
+): Promise<SharedMachineEngine[] | null> {
+    if (!actor.enabled) return null;
+    if (machine.accountId === actor.id || machine.dataEncryptionKey == null) return null;
+    if (clusterStore.getMachineMode(machine.id) !== 'cluster') return null;
+    const owner = await tx.account.findUnique({ where: { id: machine.accountId }, select: { enabled: true, role: true } });
+    if (!owner || owner.role !== 'admin' || owner.enabled !== true) return null;
+    if (actor.role === 'admin') return [...SHARED_MACHINE_ENGINES];
+    if (memberPolicyStore.isApprovalPending(actor.id)) return null;
+    const access = resolveEffectiveMemberPolicy(actor.id, actor.role as AccountRole).clusterAccess;
+    if (!access.enabled || access.engines.length === 0) return null;
+    return SHARED_MACHINE_ENGINES.filter((eng) => access.engines.includes(eng));
 }
 
 export async function authorizeDeviceRun(tx: Prisma.TransactionClient, sessionId: string) {
@@ -195,7 +235,7 @@ export function extractConcurrencyLimitError(raw: unknown): ExtractedConcurrency
  * (`queued` -> `preflight` -> `refreshing` -> `verifying` -> `applied`/`error`)
  * as direct host owners, without briefly flipping into Archived.
  */
-async function patchSharedSessionRefreshMetadata(
+export async function patchSharedSessionRefreshMetadata(
     sessionId: string,
     accountId: string,
     patch: Record<string, unknown>,
@@ -324,6 +364,62 @@ async function cleanupFailedFreshSharedSession(sessionId: string): Promise<boole
  * multi-machine shared members follow the exact same ACL, model policy,
  * auto-admin read grants, and cleanup-on-failure invariants as `/machines/:id/runs`.
  */
+/**
+ * Best-effort synchronization of a member's portable SSH keypair, personal PC
+ * bindings, and Companion metadata onto a target host right before spawning or
+ * rebalancing a session. Idempotent no-op when the host already has the latest version.
+ */
+export async function ensurePortableSshProfileOnHost(
+    actorUserId: string,
+    machineId: string,
+    timeoutMs = 8_000,
+): Promise<void> {
+    const profile = portableSshStore.getProfile(actorUserId);
+    if (!profile) return;
+    if ((profile.syncedHostVersions[machineId] ?? 0) >= profile.version) return;
+    // Never push portable SSH keys onto a non-portable pinned personal host.
+    const isClusterHost = clusterStore.getMachineMode(machineId) === 'cluster';
+    const explicitRole = machineRoleStore.getExplicitRole(machineId);
+    if (!isClusterHost && explicitRole !== null && !isPortableSshHostRole(explicitRole)) {
+        return;
+    }
+    try {
+        const access = await accessTransaction(tx => requireMachineExecution(tx, actorUserId, machineId));
+        const effectiveRole = resolveEffectiveMachineRole(explicitRole, access.machine.accountId !== actorUserId);
+        if (!isClusterHost && !isPortableSshHostRole(effectiveRole)) {
+            return;
+        }
+        const memberAccount = await db.account.findUnique({ where: { id: actorUserId }, select: { username: true } });
+        const target = await sharedMachineTarget(access.machine.accountId, machineId);
+        const params = await db.$transaction(tx => lmcAuth.withResourceKey(
+            tx,
+            { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey!, keyMode: 'sealed' },
+            key => encryptResourceJson(key, {
+                action: 'sync-profile',
+                accountId: actorUserId,
+                ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                version: profile.version,
+                privateKeyPem: profile.privateKeyPem,
+                publicKey: profile.publicKey,
+                fingerprint: profile.fingerprint,
+                devices: profile.devices,
+            }),
+        ));
+        const raw = await target.timeout(timeoutMs).emitWithAck('rpc-request', { method: `${machineId}:shared-ssh`, params });
+        if (typeof raw !== 'string') return;
+        const res = await db.$transaction(tx => lmcAuth.withResourceKey(
+            tx,
+            { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey!, keyMode: 'sealed' },
+            key => decryptResourceJson(key, raw),
+        )) as Record<string, unknown> | null;
+        if (res && res.ok === true) {
+            portableSshStore.markHostSynced(actorUserId, machineId, profile.version);
+        }
+    } catch {
+        // Best-effort sync for offline or legacy agents.
+    }
+}
+
 export async function createAndDispatchSharedWorkerRun(input: {
     actorId: string;
     machineId: string;
@@ -333,8 +429,12 @@ export async function createAndDispatchSharedWorkerRun(input: {
     modelMode?: string;
     effortLevel?: string;
     permissionMode?: string;
-    hubSessionId: string;
+    /** Orchestration hub; omitted for standalone (e.g. compute-cluster) sessions. */
+    hubSessionId?: string;
     requestId: string;
+    /** v2.9.0: stamp the session as compute-cluster managed. */
+    cluster?: { leaseEpoch: number };
+    fastMode?: boolean;
 }): Promise<{ sessionId: string }> {
     const safePermissionMode = input.permissionMode && SHARED_PERMISSION_MODE_SET.has(input.permissionMode)
         ? input.permissionMode
@@ -348,20 +448,23 @@ export async function createAndDispatchSharedWorkerRun(input: {
         engine: input.engine,
         modelMode: input.modelMode ?? null,
         effortLevel: input.effortLevel ?? null,
-        fastMode: null,
+        fastMode: input.fastMode ?? null,
     });
     await sharedMachineTarget(access.machine.accountId, input.machineId);
+    await ensurePortableSshProfileOnHost(input.actorId, input.machineId).catch(() => {});
     const created = await accessTransaction(async tx => {
         const current = await requireMachineExecution(tx, input.actorId, input.machineId, input.engine);
-        const parentSession = await tx.session.findFirst({
-            where: { id: input.hubSessionId, accountId: input.actorId },
-            select: { id: true, metadata: true, dataEncryptionKey: true },
-        });
-        if (!parentSession) {
+        const parentSession = input.hubSessionId
+            ? await tx.session.findFirst({
+                where: { id: input.hubSessionId, accountId: input.actorId },
+                select: { id: true, metadata: true, dataEncryptionKey: true },
+            })
+            : null;
+        if (input.hubSessionId && !parentSession) {
             throw new AccessError(404, 'hub_not_found', '指定的中枢会话不存在或不属于当前账号');
         }
         let inheritedProject = input.project?.trim() || undefined;
-        if (parentSession.dataEncryptionKey) {
+        if (parentSession?.dataEncryptionKey) {
             const parentMeta = await lmcAuth.withResourceKey(
                 tx,
                 { accountId: input.actorId, ownerKey: parentSession.dataEncryptionKey, keyMode: 'sealed' },
@@ -394,6 +497,7 @@ export async function createAndDispatchSharedWorkerRun(input: {
                 ...(input.modelMode?.trim() ? { modelMode: input.modelMode.trim() } : {}),
                 ...(input.effortLevel?.trim() ? { effortLevel: input.effortLevel.trim() } : {}),
                 ...(safePermissionMode ? { permissionMode: safePermissionMode } : {}),
+                ...(input.fastMode === true ? { fastMode: true } : {}),
             };
             const now = Date.now();
             const trimmedTitle = input.title?.trim();
@@ -403,10 +507,13 @@ export async function createAndDispatchSharedWorkerRun(input: {
                 flavor: input.engine,
                 machineId: input.machineId,
                 sharedDevice: true,
-                orchestration: {
-                    role: 'worker',
-                    hub: { sessionId: input.hubSessionId, boundAt: now, by: 'auto' },
-                },
+                ...(input.hubSessionId ? {
+                    orchestration: {
+                        role: 'worker',
+                        hub: { sessionId: input.hubSessionId, boundAt: now, by: 'auto' },
+                    },
+                } : {}),
+                ...(input.cluster ? { clusterManaged: true, clusterLeaseEpoch: input.cluster.leaseEpoch } : {}),
                 ...(Object.keys(sharedLaunch).length > 0 ? { sharedLaunch } : {}),
             };
             const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, input.actorId, key));
@@ -441,8 +548,8 @@ export async function createAndDispatchSharedWorkerRun(input: {
                     after: {
                         sessionId: session.id,
                         engine: input.engine,
-                        hubSessionId: input.hubSessionId,
-                        crossMachine: true,
+                        ...(input.hubSessionId ? { hubSessionId: input.hubSessionId, crossMachine: true } : {}),
+                        ...(input.cluster ? { clusterManaged: true } : {}),
                         ...(sharedLaunch.project ? { project: sharedLaunch.project } : {}),
                     },
                 },
@@ -667,12 +774,48 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 modelCatalogs?: unknown;
                 concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
                 resources?: SharedMachineResources;
+                clusterMode?: 'pinned' | 'cluster';
+                accessSource?: 'grant' | 'cluster' | 'both';
             }> = [];
+            // v2.9.0: merge explicit pinned grants with admin-owned cluster machines for cluster-enabled actors.
+            const actorAccount = await db.account.findUnique({ where: { id: actor.userId }, select: { id: true, enabled: true, role: true } });
+            const clusterEntries = new Map<string, string[]>();
+            if (actorAccount?.enabled) {
+                const clusterIds = clusterStore.listClusterMachineIds();
+                if (clusterIds.length > 0) {
+                    const clusterMachines = await db.machine.findMany({ where: { id: { in: clusterIds }, accountId: { not: actor.userId } }, select: { id: true, accountId: true, dataEncryptionKey: true } });
+                    for (const cm of clusterMachines) {
+                        const engines = await db.$transaction(tx => resolveClusterMachineEngines(tx, actorAccount, cm)).catch(() => null);
+                        if (engines && engines.length > 0) clusterEntries.set(cm.id, ['read', ...engines.map((e) => `execute:${e}`)]);
+                    }
+                }
+            }
+            const entries: Array<{ machineId: string; ownerAccountId: string | null; rawActions: string[]; source: 'grant' | 'cluster' | 'both' }> = [];
             for (const policy of policies) {
-                const rawActions = Array.isArray(policy.grants[0]?.actions) ? (policy.grants[0].actions as string[]) : [];
+                const grantActions = Array.isArray(policy.grants[0]?.actions) ? (policy.grants[0].actions as string[]) : [];
+                const cluster = clusterEntries.get(policy.resourceId);
+                if (cluster) {
+                    clusterEntries.delete(policy.resourceId);
+                    const merged = grantActions.includes('read') ? Array.from(new Set([...grantActions, ...cluster])) : cluster;
+                    entries.push({ machineId: policy.resourceId, ownerAccountId: null, rawActions: merged, source: grantActions.includes('read') ? 'both' : 'cluster' });
+                } else {
+                    entries.push({ machineId: policy.resourceId, ownerAccountId: policy.ownerAccountId, rawActions: grantActions, source: 'grant' });
+                }
+            }
+            for (const [machineId, rawActions] of clusterEntries) {
+                entries.push({ machineId, ownerAccountId: null, rawActions, source: 'cluster' });
+            }
+            const allowedClusterEngines = new Set<SharedMachineEngine>();
+            let clusterOnline = 0;
+            let clusterTotal = 0;
+            const clusterAvailable = new Set<SharedMachineEngine>();
+            const clusterCatalogs: Partial<Record<SharedMachineEngine, unknown>> = {};
+            for (const entry of entries) {
+                const rawActions = entry.rawActions;
                 if (!rawActions.includes('read')) continue;
-                const machine = await db.machine.findUnique({ where: { id: policy.resourceId } });
-                if (!machine?.dataEncryptionKey || machine.accountId !== policy.ownerAccountId) continue;
+                const machine = await db.machine.findUnique({ where: { id: entry.machineId } });
+                if (!machine?.dataEncryptionKey) continue;
+                if (entry.ownerAccountId !== null && machine.accountId !== entry.ownerAccountId) continue;
                 const { metadata, daemonState } = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => {
                     const meta = decryptResourceJson(key, machine.metadata) as Record<string, unknown>;
                     let state: unknown = null;
@@ -739,9 +882,39 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(filteredModelCatalogs !== undefined ? { modelCatalogs: filteredModelCatalogs } : {}),
                     ...(concurrencyLimits ? { concurrencyLimits } : {}),
                     ...(resources ? { resources } : {}),
+                    clusterMode: clusterStore.getMachineMode(machine.id),
+                    accessSource: entry.source,
                 });
+                if (entry.source !== 'grant') {
+                    clusterTotal += 1;
+                    if (isMachineActive) clusterOnline += 1;
+                    for (const eng of allowedEngines) {
+                        allowedClusterEngines.add(eng);
+                        if (isMachineActive && filteredCliAvailability?.[eng]) {
+                            clusterAvailable.add(eng);
+                            if (clusterCatalogs[eng] === undefined && rawCatalogs?.[eng] !== undefined) clusterCatalogs[eng] = rawCatalogs[eng];
+                        }
+                    }
+                }
             }
-            return { machines: result };
+            const clusterAllowed = actorAccount?.enabled
+                ? (actorAccount.role === 'admin'
+                    ? [...SHARED_MACHINE_ENGINES]
+                    : memberPolicyStore.isApprovalPending(actorAccount.id)
+                        ? []
+                        : resolveEffectiveMemberPolicy(actorAccount.id, actorAccount.role as AccountRole).clusterAccess.engines)
+                : [];
+            const cluster = clusterAllowed.length > 0 || clusterTotal > 0
+                ? {
+                    enabled: clusterAllowed.length > 0,
+                    allowedEngines: SHARED_MACHINE_ENGINES.filter((e) => clusterAllowed.includes(e) || allowedClusterEngines.has(e)),
+                    onlineNodeCount: clusterOnline,
+                    totalNodeCount: clusterTotal,
+                    availableEngines: SHARED_MACHINE_ENGINES.filter((e) => clusterAvailable.has(e)),
+                    ...(Object.keys(clusterCatalogs).length > 0 ? { modelCatalogs: clusterCatalogs } : {}),
+                }
+                : undefined;
+            return { machines: result, ...(cluster ? { cluster } : {}) };
         });
 
         scope.get('/v1/lmc/machines/roles', async req => {
@@ -922,6 +1095,21 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     grantedMachineIds.push(pol.resourceId);
                 }
             }
+            const portableActor = await db.account.findUnique({ where: { id: actorUserId }, select: { id: true, enabled: true, role: true } });
+            const clusterPortableIds = new Set<string>();
+            if (portableActor?.enabled) {
+                const ids = clusterStore.listClusterMachineIds();
+                if (ids.length > 0) {
+                    const rows = await db.machine.findMany({ where: { id: { in: ids }, accountId: { not: actorUserId } }, select: { id: true, accountId: true, dataEncryptionKey: true } });
+                    for (const row of rows) {
+                        const engines = await db.$transaction(tx => resolveClusterMachineEngines(tx, portableActor, row)).catch(() => null);
+                        if (engines && engines.length > 0) {
+                            clusterPortableIds.add(row.id);
+                            if (!grantedMachineIds.includes(row.id)) grantedMachineIds.push(row.id);
+                        }
+                    }
+                }
+            }
             const grantedMachines = grantedMachineIds.length > 0
                 ? await db.machine.findMany({
                     where: { id: { in: grantedMachineIds } },
@@ -960,7 +1148,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     active: machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000,
                     isOwner: machine.accountId === actorUserId,
                     deviceRole,
-                    portable: isPortableSshHostRole(deviceRole),
+                    portable: isPortableSshHostRole(deviceRole) || clusterPortableIds.has(machine.id),
                 });
             }
             return Array.from(byId.values()).sort((a, b) =>
@@ -1591,14 +1779,39 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
                 if (!run || run.hostOwnerId !== host.userId || run.launchId !== launchId || run.state !== 'pending') throw new AccessError(409, 'launch_unavailable', '启动请求已领取或已失效');
                 await authorizeDeviceRun(tx, sessionId);
-                const [session, memberAccount] = await Promise.all([
+                const [session, memberAccount, hostMachine] = await Promise.all([
                     tx.session.findUniqueOrThrow({ where: { id: sessionId } }),
                     tx.account.findUnique({ where: { id: run.accountId }, select: { username: true } }),
+                    tx.machine.findUnique({ where: { id: run.machineId }, select: { accountId: true, metadata: true, dataEncryptionKey: true } }),
                 ]);
+                let hostPoolId: string | undefined;
+                if (hostMachine?.dataEncryptionKey) {
+                    try {
+                        const hostMeta = await lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: hostMachine.accountId, ownerKey: hostMachine.dataEncryptionKey, keyMode: 'sealed' },
+                            (hostKey) => decryptResourceJson(hostKey, hostMachine.metadata),
+                        ) as Record<string, unknown> | null;
+                        const cliAccts = hostMeta?.cliAccounts && typeof hostMeta.cliAccounts === 'object' && !Array.isArray(hostMeta.cliAccounts)
+                            ? hostMeta.cliAccounts as Record<string, unknown>
+                            : null;
+                        const slot = cliAccts?.[run.engine] && typeof cliAccts[run.engine] === 'object' && !Array.isArray(cliAccts[run.engine])
+                            ? cliAccts[run.engine] as Record<string, unknown>
+                            : null;
+                        if (typeof slot?.poolId === 'string' && /^[A-Za-z0-9._-]{1,191}$/.test(slot.poolId)) {
+                            hostPoolId = slot.poolId;
+                        }
+                    } catch {
+                        // Best-effort poolId resolution for 3D cluster health telemetry.
+                    }
+                }
                 const token = await lmcAuth.createSessionToken(tx, run.accountId, sessionId, run.machineId);
                 await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'claimed' } });
                 return lmcAuth.withResourceKey(tx, { accountId: run.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' }, async key => {
-                    const decryptedMeta = decryptResourceJson(key, session.metadata) as Record<string, unknown>;
+                    const rawDecryptedMeta = decryptResourceJson(key, session.metadata) as Record<string, unknown>;
+                    const decryptedMeta = hostPoolId
+                        ? { ...rawDecryptedMeta, clusterPoolId: hostPoolId }
+                        : rawDecryptedMeta;
                     const launch = (decryptedMeta && typeof decryptedMeta.sharedLaunch === 'object' && decryptedMeta.sharedLaunch && !Array.isArray(decryptedMeta.sharedLaunch))
                         ? decryptedMeta.sharedLaunch as Record<string, unknown>
                         : {};
@@ -1616,6 +1829,29 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         : undefined;
                     const resolvedFastMode = launch.fastMode === true || decryptedMeta.fastMode === true;
                     const provenance = transferProvenanceStore.getForTarget(sessionId, run.accountId);
+                    const clusterManaged = decryptedMeta?.clusterManaged === true || clusterStore.getMachineMode(run.machineId) === 'cluster';
+                    let clusterSyncHint: { hasVault: boolean; headSeq: number; nativeSessionId?: string; codexRelPath?: string } | undefined;
+                    let clusterLeaseEpoch = typeof decryptedMeta?.clusterLeaseEpoch === 'number' && Number.isInteger(decryptedMeta.clusterLeaseEpoch) && decryptedMeta.clusterLeaseEpoch >= 0
+                        ? decryptedMeta.clusterLeaseEpoch
+                        : undefined;
+                    if (clusterManaged) {
+                        try {
+                            const vault = readVaultMeta(sessionId);
+                            if (vault) {
+                                clusterLeaseEpoch = Math.max(clusterLeaseEpoch ?? 0, vault.leaseEpoch);
+                                clusterSyncHint = {
+                                    hasVault: true,
+                                    headSeq: vault.headSeq,
+                                    ...(/^[a-zA-Z0-9._-]{1,128}$/.test(vault.nativeSessionId) ? { nativeSessionId: vault.nativeSessionId } : {}),
+                                    ...(vault.codexRelPath ? { codexRelPath: vault.codexRelPath } : {}),
+                                };
+                            } else {
+                                clusterSyncHint = { hasVault: false, headSeq: 0 };
+                            }
+                        } catch {
+                            clusterSyncHint = { hasVault: false, headSeq: 0 };
+                        }
+                    }
                     const hasNativeResumeId = (
                         (run.engine === 'agy' && typeof decryptedMeta.agyConversationId === 'string' && decryptedMeta.agyConversationId.trim().length > 0)
                         || (run.engine === 'codex' && typeof decryptedMeta.codexThreadId === 'string' && decryptedMeta.codexThreadId.trim().length > 0)
@@ -1638,6 +1874,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         resume: session.seq > 0 || hasNativeResumeId,
                         seq: session.seq,
                         metadata: decryptedMeta,
+                        ...(clusterManaged ? { clusterManaged: true, clusterLeaseEpoch: clusterLeaseEpoch ?? 1 } : {}),
+                        ...(clusterSyncHint ? { clusterSync: clusterSyncHint } : {}),
                         ...(provenance ? {
                             transferProvenance: {
                                 sourceAccountId: provenance.sourceAccountId,
@@ -1695,6 +1933,22 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     throw new AccessError(409, 'resume_failed', hostError ?? '设备未能恢复此会话，请检查设备状态');
                 }
                 return { type: 'success', sessionId };
+            }
+            // v2.9.0: cluster sessions fail over / rebalance to the optimal healthy node on resume.
+            await accessTransaction(tx => requireSessionAction(tx, actor.userId, sessionId, 'send'));
+            const rebalanced = await rebalanceClusterRun({
+                actorId: actor.userId,
+                sessionId,
+                dispatch: (id) => dispatchSharedDeviceRun(id),
+                patchMetadata: patchSharedSessionRefreshMetadata,
+                syncPortableSsh: ensurePortableSshProfileOnHost,
+            }).catch((error) => {
+                // Rebalance is best-effort: fall back to the same-host resume path.
+                if (error instanceof AccessError && error.status === 403) throw error;
+                return null;
+            });
+            if (rebalanced) {
+                return { type: 'success', sessionId, machineId: rebalanced.machineId, previousMachineId: rebalanced.previousMachineId, leaseEpoch: rebalanced.leaseEpoch, reason: rebalanced.reason };
             }
             const resumePlan = await accessTransaction(async tx => {
                 await requireSessionAction(tx, actor.userId, sessionId, 'send');

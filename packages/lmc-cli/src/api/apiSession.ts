@@ -37,6 +37,15 @@ import {
 import { InvalidateSync } from '@/utils/sync';
 import axios from 'axios';
 import { UsageOutbox, claudeUsageRecord, agyUsageRecord } from './usageAnalytics';
+import {
+    classifyClusterHealthError,
+    createClusterTurnSyncer,
+    locateClusterNativeSourceFile,
+    reportClusterHealthSignal,
+    resolveClusterEnginePaths,
+    type ClusterTurnSyncer,
+} from '@/daemon/clusterTurnDeltaSync';
+import os from 'node:os';
 
 /**
  * ACP (Agent Communication Protocol) message data types.
@@ -273,6 +282,67 @@ export class ApiSessionClient extends EventEmitter {
     private readonly token: string;
     readonly sessionId: string;
     private metadata: Metadata | null;
+    private lastKeepAliveThinking = false;
+    private clusterSyncer: ClusterTurnSyncer | null | undefined;
+    /** Trips the 3D pool breaker on auth/quota/rate-limit errors surfaced by a cluster-managed engine (non-blocking). */
+    private reportClusterHealth(message: string): void {
+        const run = getSharedRuntime();
+        if (!run || run.sessionId !== this.sessionId || run.clusterManaged !== true) return;
+        const kind = classifyClusterHealthError(message);
+        if (!kind) return;
+        const poolId = typeof run.metadata.clusterPoolId === 'string' ? run.metadata.clusterPoolId : undefined;
+        reportClusterHealthSignal({
+            serverUrl: configuration.serverUrl,
+            token: run.token,
+            kind,
+            machineId: run.machineId,
+            engine: run.engine,
+            ...(poolId ? { poolId } : {}),
+        });
+    }
+    /** Lazily builds the cluster turn syncer for cluster-managed shared runtimes (null otherwise). */
+    private clusterTurnSyncer(): ClusterTurnSyncer | null {
+        if (this.clusterSyncer !== undefined) return this.clusterSyncer;
+        const run = getSharedRuntime();
+        if (!run || run.sessionId !== this.sessionId || !(run.clusterManaged === true || (run.clusterLeaseEpoch ?? 0) > 0)) {
+            this.clusterSyncer = null;
+            return null;
+        }
+        const engine = run.engine;
+        const workspaceDir = process.cwd();
+        const enginePaths = resolveClusterEnginePaths({
+            engine,
+            workspaceDir,
+            homeDir: os.homedir(),
+            accountId: run.accountId,
+            lmcHomeDir: configuration.lmcHomeDir,
+        });
+        this.clusterSyncer = createClusterTurnSyncer({
+            serverUrl: configuration.serverUrl,
+            token: run.token,
+            sessionId: this.sessionId,
+            keyBase64: run.key,
+            leaseEpoch: run.clusterLeaseEpoch ?? 1,
+            engine,
+            cursorDir: enginePaths.cursorDir,
+            tempDir: enginePaths.tempDir,
+            resolveNative: () => {
+                const meta = (this.metadata ?? {}) as Record<string, unknown>;
+                const rawId = engine === 'claude' ? meta.claudeSessionId : engine === 'codex' ? meta.codexThreadId : meta.agyConversationId;
+                if (typeof rawId !== 'string' || !rawId) return null;
+                const located = locateClusterNativeSourceFile({
+                    engine,
+                    nativeSessionId: rawId,
+                    workspaceDir,
+                    homeDir: os.homedir(),
+                    accountId: run.accountId,
+                    lmcHomeDir: configuration.lmcHomeDir,
+                });
+                return located ? { nativeSessionId: rawId, filePath: located.absPath, ...(located.codexRelPath ? { codexRelPath: located.codexRelPath } : {}) } : null;
+            },
+        });
+        return this.clusterSyncer;
+    }
     private metadataVersion: number;
     private metadataSyncedFromServer: boolean;
     private agentState: AgentState | null;
@@ -1413,6 +1483,7 @@ export class ApiSessionClient extends EventEmitter {
         /** A queued switch was called off before the relaunch; the session stays where it was. */
         type: 'engine-switch-cancelled', target: 'claude' | 'codex' | 'agy'
     }, id?: string, delivery?: SessionMessageDelivery) {
+        if (event.type === 'message') this.reportClusterHealth(event.message);
         let content = {
             role: 'agent',
             content: {
@@ -1430,6 +1501,9 @@ export class ApiSessionClient extends EventEmitter {
     keepAlive(thinking: boolean, mode: 'local' | 'remote') {
         void this.usageOutbox.flush();
         this.reportActivity(thinking);
+        // v2.9.0: millisecond turn-end encrypted delta push for compute-cluster sessions (non-blocking).
+        if (this.lastKeepAliveThinking && !thinking) this.clusterTurnSyncer()?.onTurnEnd();
+        this.lastKeepAliveThinking = thinking;
         this.desiredWorking = thinking;
         if (!this.runtimeWrite && this.persistedWorking !== thinking) {
             this.runtimeWrite = (async () => {
@@ -1745,6 +1819,7 @@ export class ApiSessionClient extends EventEmitter {
         if (this.closed) return;
         // Set this before awaiting I/O: concurrent close calls must be idempotent.
         this.closed = true;
+        await this.clusterSyncer?.flush(3_000).catch(() => {});
         await this.fileAssetInbox?.stop();
         await this.filePublications?.stop();
         this.fileShares?.clear();

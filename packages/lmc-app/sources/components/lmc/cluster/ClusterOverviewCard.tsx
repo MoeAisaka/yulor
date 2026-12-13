@@ -1,0 +1,154 @@
+import * as React from 'react';
+import { Platform, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { Text } from '@/components/StyledText';
+import { Switch } from '@/components/Switch';
+import { Typography } from '@/constants/Typography';
+import type { ClusterOverviewState } from '@/hooks/useClusterOverview';
+import { Modal } from '@/modal';
+import { resetClusterBreakers, updateClusterSettings } from '@/sync/apiCluster';
+import { getCurrentLanguage, t } from '@/text';
+import { describeClusterBreaker, summarizeClusterNodes } from '@/utils/lmc/clusterOverview';
+import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
+import { getV290Copy } from '@/utils/lmc/v290Copy';
+import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from '../settings/settingsPrimitives';
+
+/** Cluster health at the top of the Devices pane. Only administrators can change it. */
+export function ClusterOverviewCard({
+    overview,
+    canEdit,
+    machineName,
+}: {
+    overview: ClusterOverviewState;
+    canEdit: boolean;
+    machineName: (machineId: string) => string;
+}) {
+    const tokens = useSettingsTokens();
+    const { theme } = tokens;
+    const copy = getV290Copy(getCurrentLanguage());
+    const [saving, setSaving] = React.useState(false);
+    const [resetting, setResetting] = React.useState(false);
+    const [pendingRebalance, setPendingRebalance] = React.useState<boolean | null>(null);
+
+    if (overview.unavailable || (!overview.view && !overview.failed)) return null;
+
+    const view = overview.view;
+    const summary = summarizeClusterNodes(view?.nodes ?? []);
+    const breakers = view?.breakers ?? [];
+    const rebalance = pendingRebalance ?? view?.settings?.rebalanceIdleSessions ?? false;
+
+    const fail = (fallback: string, error: unknown) =>
+        Modal.alert(t('common.error'), error instanceof Error ? error.message : fallback);
+
+    const changeRebalance = async (next: boolean) => {
+        setSaving(true);
+        setPendingRebalance(next);
+        try {
+            await updateClusterSettings({ rebalanceIdleSessions: next });
+            await overview.refresh();
+        } catch (error) {
+            fail(copy.overview.settingsFailed, error);
+        } finally {
+            setPendingRebalance(null);
+            setSaving(false);
+        }
+    };
+
+    const resetBreakers = async () => {
+        setResetting(true);
+        try {
+            await resetClusterBreakers();
+            await overview.refresh();
+            void import('../Toast').then((m) => m.showToast(copy.overview.resetDone, 'info')).catch(() => {});
+        } catch (error) {
+            fail(copy.overview.resetFailed, error);
+        } finally {
+            setResetting(false);
+        }
+    };
+
+    return (
+        <SettingsCard
+            testID="devices-cluster-overview"
+            style={{ marginHorizontal: Platform.select({ ios: 16, default: 14 }), marginTop: 6, marginBottom: 4, paddingVertical: 12, paddingHorizontal: 14, gap: 10 }}
+        >
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <Ionicons name="git-merge-outline" size={15} color={tokens.accentInk} />
+                <Text style={{ flexGrow: 1, flexShrink: 1, fontSize: 13.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                    {copy.overview.title}
+                </Text>
+                {view && (
+                    <SettingsBadge
+                        label={copy.overview.nodes(summary.online, summary.total)}
+                        tone={summary.online > 0 ? 'success' : 'neutral'}
+                    />
+                )}
+            </View>
+
+            {!view ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <Text style={{ flexShrink: 1, fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                        {copy.overview.loadFailed}
+                    </Text>
+                    <SettingsButton size="sm" label={copy.overview.retry} icon="refresh-outline" onPress={() => void overview.refresh()} />
+                </View>
+            ) : (
+                <>
+                    <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                        {summary.total === 0
+                            ? copy.overview.empty
+                            : `${copy.overview.activeSessions(summary.activeSessions)} · ${copy.overview.busyRequests(summary.busyRequests)}`}
+                    </Text>
+
+                    {view.settings && (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                <Text style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {copy.overview.rebalanceTitle}
+                                </Text>
+                                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                    {canEdit ? copy.overview.rebalanceHint : copy.overview.adminOnly}
+                                </Text>
+                            </View>
+                            <Switch
+                                testID="cluster-rebalance-toggle"
+                                value={rebalance}
+                                disabled={!canEdit || saving}
+                                accessibilityLabel={copy.overview.rebalanceTitle}
+                                onValueChange={(next: boolean) => void changeRebalance(next)}
+                            />
+                        </View>
+                    )}
+
+                    <View style={{ gap: 6, borderTopWidth: 1, borderTopColor: tokens.divider, paddingTop: 10 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                            <Text style={{ flexShrink: 1, fontSize: 12, lineHeight: 17, color: breakers.length ? tokens.tones.warning.fg : theme.colors.textSecondary, ...Typography.default(breakers.length ? 'semiBold' : 'regular') }}>
+                                {breakers.length ? copy.overview.breakersTitle(breakers.length) : copy.overview.breakersNone}
+                            </Text>
+                            {breakers.length > 0 && canEdit && (
+                                <SettingsButton
+                                    testID="cluster-reset-breakers"
+                                    size="sm"
+                                    label={copy.overview.reset}
+                                    icon="refresh-outline"
+                                    loading={resetting}
+                                    disabled={resetting}
+                                    onPress={() => void resetBreakers()}
+                                />
+                            )}
+                        </View>
+                        {breakers.map((breaker) => (
+                            <Text key={breaker.key} style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                {describeClusterBreaker(breaker, copy, {
+                                    machineName,
+                                    engineLabel: (engine) => SHARED_ENGINE_LABELS[engine],
+                                    now: Date.now(),
+                                })}
+                            </Text>
+                        ))}
+                    </View>
+                </>
+            )}
+        </SettingsCard>
+    );
+}

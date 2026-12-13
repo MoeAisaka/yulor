@@ -367,6 +367,7 @@ export const accountsService = {
                     machines: preset.machines.map((m) => ({ machineId: m.machineId, actions: m.actions })),
                     extensions: preset.extensions,
                     policyApplied,
+                    clusterAccess: preset.policy?.clusterAccess?.enabled === true ? preset.policy.clusterAccess : null,
                     fromDefaultPreset: input.useDefaultPreset === true,
                 } as unknown as Prisma.InputJsonValue,
             },

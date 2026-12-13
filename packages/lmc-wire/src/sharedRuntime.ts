@@ -13,6 +13,15 @@ export const TransferProvenanceSchema = z.object({
 });
 export type TransferProvenance = z.infer<typeof TransferProvenanceSchema>;
 
+/** Encrypted cluster vault hint stamped on cluster-managed shared runtimes. */
+export const ClusterSyncHintSchema = z.object({
+    hasVault: z.boolean(),
+    headSeq: z.number().int().nonnegative(),
+    nativeSessionId: z.string().regex(SAFE_NATIVE_ID).optional(),
+    codexRelPath: z.string().max(256).optional(),
+});
+export type ClusterSyncHint = z.infer<typeof ClusterSyncHintSchema>;
+
 /** Short-lived runtime lease claimed by the host daemon for one shared session. */
 export const SharedRuntimeSchema = z.object({
     sessionId: z.string().min(1).max(191), accountId: z.string().regex(/^[a-zA-Z0-9_-]{1,191}$/),
@@ -28,5 +37,8 @@ export const SharedRuntimeSchema = z.object({
     resume: z.boolean(), seq: z.number().int().nonnegative(),
     metadata: z.record(z.string(), z.unknown()),
     transferProvenance: TransferProvenanceSchema.nullable().optional(),
+    clusterManaged: z.boolean().optional(),
+    clusterLeaseEpoch: z.number().int().nonnegative().optional(),
+    clusterSync: ClusterSyncHintSchema.optional(),
 });
 export type SharedRuntime = z.infer<typeof SharedRuntimeSchema>;

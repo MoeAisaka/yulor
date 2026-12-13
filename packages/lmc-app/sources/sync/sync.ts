@@ -2078,8 +2078,13 @@ class Sync {
                 signal: AbortSignal.timeout(10_000),
             });
             if (sharedRes.ok) {
-                const sharedData = await sharedRes.json() as { machines?: ReturnType<typeof storage.getState>['sharedMachines'] };
+                const sharedData = await sharedRes.json() as {
+                    machines?: ReturnType<typeof storage.getState>['sharedMachines'];
+                    cluster?: ReturnType<typeof storage.getState>['sharedCluster'];
+                };
                 if (Array.isArray(sharedData?.machines)) {
+                    // Cluster first: screens that see the new machine list must see its cluster too.
+                    storage.getState().applySharedCluster(sharedData.cluster ?? null);
                     storage.getState().applySharedMachines(sharedData.machines);
                 }
             }

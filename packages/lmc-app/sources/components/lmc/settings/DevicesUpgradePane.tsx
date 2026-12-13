@@ -40,6 +40,10 @@ import {
 } from '@/sync/apiTrafficEgress';
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import { useAllMachines } from '@/sync/storage';
+import { updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiCluster';
+import { useClusterOverview } from '@/hooks/useClusterOverview';
+import { ClusterOverviewCard } from '@/components/lmc/cluster/ClusterOverviewCard';
+import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { machineStopDaemon } from '@/sync/ops';
 import { sync } from '@/sync/sync';
 import { getServerUrl } from '@/sync/serverConfig';
@@ -106,6 +110,36 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         egressById,
         refresh: refreshEgresses,
     } = useTrafficEgresses(canManageDevices);
+
+    // Co-administrators cannot manage devices here but may read cluster health.
+    const clusterOverview = useClusterOverview(canManageDevices || currentAccount.isCoAdmin, 20_000);
+    const [modeOverrides, setModeOverrides] = React.useState<Record<string, MachineClusterMode>>({});
+    const [savingModeId, setSavingModeId] = React.useState<string | null>(null);
+    const clusterModes = React.useMemo(() => {
+        const modes: Record<string, MachineClusterMode> = {};
+        for (const node of clusterOverview.view?.nodes ?? []) modes[node.machineId] = node.mode;
+        return { ...modes, ...modeOverrides };
+    }, [clusterOverview.view, modeOverrides]);
+    const refreshClusterOverview = clusterOverview.refresh;
+
+    const handleClusterModeChange = React.useCallback(async (machineId: string, mode: MachineClusterMode) => {
+        setSavingModeId(machineId);
+        setModeOverrides((current) => ({ ...current, [machineId]: mode }));
+        try {
+            await updateMachineClusterMode(machineId, mode);
+            await refreshClusterOverview();
+            await sync.refreshMachines().catch(() => {});
+            setModeOverrides(({ [machineId]: _saved, ...rest }) => ({ ...rest, [machineId]: mode }));
+        } catch (err) {
+            setModeOverrides(({ [machineId]: _failed, ...rest }) => rest);
+            Modal.alert(
+                t('common.error'),
+                err instanceof Error ? err.message : getV290Copy(getCurrentLanguage()).mode.saveFailed,
+            );
+        } finally {
+            setSavingModeId((cur) => (cur === machineId ? null : cur));
+        }
+    }, [refreshClusterOverview]);
 
     const boundCountByEgressId = React.useMemo(() => {
         const counts: Record<string, number> = {};
@@ -206,8 +240,23 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         });
     }, [settingsNav, theme.colors.surface, zh]);
 
+    const clusterCard = (
+        <ClusterOverviewCard
+            overview={clusterOverview}
+            canEdit={currentAccount.isAdmin}
+            machineName={(machineId) => {
+                const found = machines.find((m) => m.id === machineId);
+                return found
+                    ? machineDisplayName(found, machineId.slice(0, 8))
+                    : clusterOverview.view?.nodes.find((node) => node.machineId === machineId)?.name ?? machineId.slice(0, 8);
+            }}
+        />
+    );
+
     return (
         <View>
+            {!canManageDevices && currentAccount.isCoAdmin && clusterOverview.view?.nodes.some((node) => node.mode === 'cluster') && clusterCard}
+
             {canManageDevices && (
                 <>
                     <SettingsCard
@@ -277,6 +326,8 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                         </View>
                     </SettingsCard>
 
+                    {machines.length > 0 && clusterCard}
+
                     {machines.length === 0 ? (
                         <ItemGroup title={t('lmc.devices.section')}>
                             <Item
@@ -305,6 +356,9 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                         role={rolesMap[machine.id] ?? 'personal'}
                                         savingRole={savingRoleId === machine.id}
                                         onChangeRole={(nextRole) => void handleRoleChange(machine.id, nextRole)}
+                                        clusterMode={clusterOverview.unavailable || !clusterOverview.view ? null : (clusterModes[machine.id] ?? 'pinned')}
+                                        savingClusterMode={savingModeId === machine.id}
+                                        onChangeClusterMode={(mode) => void handleClusterModeChange(machine.id, mode)}
                                         egresses={trafficEgresses}
                                         egressBinding={binding}
                                         boundEgress={boundEgress}
@@ -719,6 +773,9 @@ function DeviceCard({
     role,
     savingRole,
     onChangeRole,
+    clusterMode,
+    savingClusterMode,
+    onChangeClusterMode,
     egresses,
     egressBinding,
     boundEgress,
@@ -735,6 +792,10 @@ function DeviceCard({
     role: MachineDeviceRole;
     savingRole: boolean;
     onChangeRole: (next: MachineDeviceRole) => void;
+    /** Null while the cluster API is unavailable or still loading. */
+    clusterMode: MachineClusterMode | null;
+    savingClusterMode: boolean;
+    onChangeClusterMode: (next: MachineClusterMode) => void;
     egresses: TrafficEgressProfile[];
     egressBinding: MachineTrafficEgressBinding | null;
     boundEgress: TrafficEgressProfile | null;
@@ -751,6 +812,7 @@ function DeviceCard({
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const zh = isChineseLanguage(getCurrentLanguage());
+    const modeCopy = getV290Copy(getCurrentLanguage()).mode;
     const [stopping, setStopping] = React.useState(false);
 
     const name = machineDisplayName(machine, machine.id.slice(0, 8));
@@ -841,6 +903,9 @@ function DeviceCard({
                                         : 'pricetag-outline'}
                             />
                         )}
+                        {clusterMode === 'cluster' && (
+                            <SettingsBadge label={modeCopy.badge} tone="accent" icon="git-merge-outline" />
+                        )}
                         <SettingsBadge
                             label={formatMachineRoleLabel(role, zh)}
                             tone={machineRoleTone(role)}
@@ -903,6 +968,42 @@ function DeviceCard({
                                     : 'Personal host only; excluded from automatic cross-host member SSH syncing.')}
                         </Text>
                     </View>
+
+                    {clusterMode && (
+                        <View
+                            testID={`device-cluster-row-${machine.id}`}
+                            style={{
+                                paddingHorizontal: 16,
+                                paddingVertical: 12,
+                                gap: 8,
+                                borderBottomWidth: 1,
+                                borderBottomColor: tokens.divider,
+                            }}
+                        >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                    <SettingsRowIcon name="git-merge-outline" tone={clusterMode === 'cluster' ? 'accent' : 'neutral'} size={15} />
+                                    <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {modeCopy.title}
+                                    </Text>
+                                </View>
+                                <SettingsSegmentedControl
+                                    value={clusterMode}
+                                    options={[
+                                        { value: 'pinned', label: modeCopy.pinned },
+                                        { value: 'cluster', label: modeCopy.cluster },
+                                    ]}
+                                    onChange={onChangeClusterMode}
+                                    disabled={savingClusterMode}
+                                    size="sm"
+                                    testIDPrefix={`machine-cluster-mode-${machine.id}`}
+                                />
+                            </View>
+                            <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, paddingLeft: 36 }}>
+                                {clusterMode === 'cluster' ? modeCopy.clusterHint : modeCopy.pinnedHint}
+                            </Text>
+                        </View>
+                    )}
 
                     {/* Custom Traffic Egress Binding selector */}
                     <View

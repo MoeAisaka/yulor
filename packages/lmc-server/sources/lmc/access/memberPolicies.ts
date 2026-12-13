@@ -50,10 +50,31 @@ export const MemberModelPolicySchema = z
     })
     .strict();
 
+/**
+ * Dynamic compute-cluster access (v2.9.0). Fail-closed: omitted means disabled.
+ * When enabled, the member may run on every admin-owned `cluster` machine for the listed engines.
+ */
+export const MemberClusterAccessSchema = z
+    .object({
+        enabled: z.boolean(),
+        engines: z.array(z.enum(POLICY_ENGINES)).max(3),
+    })
+    .strict();
+export type MemberClusterAccess = z.infer<typeof MemberClusterAccessSchema>;
+
+export const DISABLED_CLUSTER_ACCESS: Readonly<MemberClusterAccess> = Object.freeze({ enabled: false, engines: [] });
+
+export function normalizeClusterAccess(raw?: MemberClusterAccess | null): MemberClusterAccess {
+    if (!raw || raw.enabled !== true) return { enabled: false, engines: [] };
+    const engines = POLICY_ENGINES.filter((eng) => Array.isArray(raw.engines) && raw.engines.includes(eng));
+    return { enabled: true, engines };
+}
+
 export const MemberGovernancePolicySchema = z
     .object({
         promptReviewLevel: z.enum(PROMPT_REVIEW_LEVELS).optional(),
         modelPolicy: MemberModelPolicySchema.optional(),
+        clusterAccess: MemberClusterAccessSchema.optional(),
         adminNote: z.string().max(64).optional(),
         /**
          * Self-onboarded (e.g. DingTalk scan) accounts wait here with zero permissions until an
@@ -86,6 +107,7 @@ export const MemberGovernancePolicyPatchSchema = z
     .object({
         promptReviewLevel: z.enum(PROMPT_REVIEW_LEVELS).optional(),
         modelPolicy: MemberModelPolicySchema.optional(),
+        clusterAccess: MemberClusterAccessSchema.optional(),
     })
     .strict();
 
@@ -101,6 +123,7 @@ export interface EffectiveMemberPolicy {
         modelEffortLevels: Partial<Record<PolicyEngine, Record<string, EffortLevelName[]>>>;
         allowFastMode: boolean;
     };
+    clusterAccess: MemberClusterAccess;
     updatedAt: number | null;
     updatedBy: string | null;
 }
@@ -279,6 +302,7 @@ export function resolveEffectiveMemberPolicy(
             modelEffortLevels: normalizedModel.modelEffortLevels ?? {},
             allowFastMode: normalizedModel.allowFastMode !== false,
         },
+        clusterAccess: normalizeClusterAccess(record?.clusterAccess),
         updatedAt: record?.updatedAt ?? null,
         updatedBy: record?.updatedBy ?? null,
     };
@@ -541,6 +565,7 @@ export const memberPolicyStore = {
             ...prev,
             ...(parsed.promptReviewLevel !== undefined ? { promptReviewLevel: parsed.promptReviewLevel } : {}),
             ...(parsed.modelPolicy !== undefined ? { modelPolicy: normalizeModelPolicy(parsed.modelPolicy) } : {}),
+            ...(parsed.clusterAccess !== undefined ? { clusterAccess: normalizeClusterAccess(parsed.clusterAccess) } : {}),
             updatedAt: Date.now(),
             updatedBy: actorId,
         };
