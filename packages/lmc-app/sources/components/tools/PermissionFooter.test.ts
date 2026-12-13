@@ -122,4 +122,14 @@ describe('PermissionFooter', () => {
         expect(source).not.toMatch(/#0060F0|#6DA8FF|#2B62CF/i);
         expect(source).not.toMatch(/\p{Extended_Pictographic}/u);
     });
+
+    it('shows a pending reason (e.g. agy autoReview escalation) in a neutral banner above the buttons', () => {
+        const tree = render({ permission: { id: 'p1', status: 'pending', reason: '  Writes outside the workspace  ' } as any });
+        const banner = tree.root.findAll((node: any) => node.type === 'View' && node.props.testID === 'permission-reason');
+        expect(banner).toHaveLength(1);
+        const text = banner[0].findAll((node: any) => node.type === 'Text')[0];
+        expect(text.props.children).toBe('Writes outside the workspace');
+        expect(render({ permission: { id: 'p1', status: 'pending', reason: '   ' } as any }).root.findAll((n: any) => n.props.testID === 'permission-reason')).toHaveLength(0);
+        expect(render({ permission: { id: 'p1', status: 'approved', reason: 'done' } as any }).root.findAll((n: any) => n.props.testID === 'permission-reason')).toHaveLength(0);
+    });
 });

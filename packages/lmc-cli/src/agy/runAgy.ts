@@ -714,6 +714,19 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (reconciled) sendEnvelopes([reconciled]);
       return;
     }
+    if (msg.type === 'event' && (msg.name === 'agy-auto-review' || msg.name === 'agy-media-fallback')) {
+      const payload =
+        msg.payload && typeof msg.payload === 'object'
+          ? (msg.payload as Record<string, unknown>)
+          : null;
+      const text = msg.name === 'agy-auto-review'
+        ? (typeof payload?.reason === 'string' && payload.reason.trim()
+          ? `Antigravity 自动审查${payload.denied ? '拦截了' : '升级了'}一次工具调用：${payload.reason.trim()}`
+          : '')
+        : (typeof payload?.message === 'string' ? payload.message.trim() : '');
+      if (text) session.sendSessionEvent({ type: 'message', message: text });
+      return;
+    }
     if (msg.type === 'event' && msg.name === 'upstream-retry-error') {
       const payload =
         msg.payload && typeof msg.payload === 'object'

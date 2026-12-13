@@ -300,6 +300,19 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     // Neutral surface + hairline for every option; only the pending primary
     // answer carries the user's accent. No translucent Web variant.
     const styles = StyleSheet.create({
+        reasonBanner: {
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            borderRadius: 8,
+            borderWidth: StyleSheet.hairlineWidth || 1,
+            borderColor: theme.colors.divider,
+            backgroundColor: theme.colors.surfaceHigh,
+        },
+        reasonText: {
+            fontSize: 12,
+            lineHeight: 16,
+            color: theme.colors.textSecondary,
+        },
         container: {
             paddingHorizontal: 6,
             paddingTop: 4,
@@ -443,6 +456,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         />
     );
 
+    const pendingReason = isPending && typeof permission.reason === 'string' ? permission.reason.trim() : '';
+    const reasonBanner = pendingReason ? (
+        <View style={styles.reasonBanner} testID="permission-reason" accessibilityRole="text">
+            <Text style={styles.reasonText} numberOfLines={4}>{pendingReason}</Text>
+        </View>
+    ) : null;
+
     if (isPending && !canApprove) {
         return (
             <View style={styles.container}>
@@ -457,6 +477,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     if (isCodex) {
         return (
             <View style={styles.container}>
+                {reasonBanner}
                 <ScrollView
                     style={styles.optionsScroll}
                     contentContainerStyle={styles.buttonContainer}
@@ -526,6 +547,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     // Render Claude buttons (existing behavior)
     return (
         <View style={styles.container}>
+            {reasonBanner}
             <ScrollView
                 style={styles.optionsScroll}
                 contentContainerStyle={styles.buttonContainer}

@@ -343,8 +343,6 @@ const AGY_STEP_TYPE_USER_INPUT = 14;
 const MAX_REWIND_STEPS_SCANNED = 20_000;
 const MAX_REWIND_POINTS = 500;
 const MAX_PREVIEW_CHARS = 280;
-const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HEX_TOKEN = /^[0-9a-f]{16,}$/i;
 
 export interface AgyRewindPoint {
   /** `step-N`: the last completed step of this user turn; fork keeps steps 0..N. */
@@ -371,46 +369,80 @@ function readVarint(buf: Uint8Array, pos: number): [number, number] | null {
   return null;
 }
 
-/** Bounded, schema-less protobuf walk collecting the first human-looking UTF-8 string. */
-export function extractAgyUserText(payload: Uint8Array | null | undefined, depth = 0): string {
-  if (!payload || depth > 6) return '';
+type ProtoField = { field: number; bytes: Uint8Array };
+
+/** Parse one protobuf message level; returns null when the bytes are not a clean message. */
+function parseProtoLengthDelimited(buf: Uint8Array): ProtoField[] | null {
+  const out: ProtoField[] = [];
   let pos = 0;
-  while (pos < payload.length) {
-    const key = readVarint(payload, pos);
-    if (!key) return '';
+  while (pos < buf.length) {
+    const key = readVarint(buf, pos);
+    if (!key) return null;
     pos = key[1];
+    const field = Math.floor(key[0] / 8);
     const wire = key[0] % 8;
+    if (field <= 0) return null;
     if (wire === 0) {
-      const v = readVarint(payload, pos);
-      if (!v) return '';
+      const v = readVarint(buf, pos);
+      if (!v) return null;
       pos = v[1];
     } else if (wire === 1) {
       pos += 8;
     } else if (wire === 5) {
       pos += 4;
     } else if (wire === 2) {
-      const len = readVarint(payload, pos);
-      if (!len) return '';
+      const len = readVarint(buf, pos);
+      if (!len) return null;
       pos = len[1];
       const end = pos + len[0];
-      if (end > payload.length) return '';
-      const slice = payload.subarray(pos, end);
+      if (end > buf.length) return null;
+      out.push({ field, bytes: buf.subarray(pos, end) });
       pos = end;
-      const nested = extractAgyUserText(slice, depth + 1);
-      if (nested) return nested;
-      let text = '';
-      try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(slice);
-      } catch {
-        continue;
-      }
-      const trimmed = text.trim();
-      if (!trimmed || /[\u0000-\u0008\u000e-\u001f]/.test(trimmed)) continue;
-      if (UUID_LIKE.test(trimmed) || HEX_TOKEN.test(trimmed)) continue;
-      if (/^(file|https?):\/\//i.test(trimmed) || trimmed.startsWith('/')) continue;
-      return trimmed.length > MAX_PREVIEW_CHARS ? trimmed.slice(0, MAX_PREVIEW_CHARS) : trimmed;
     } else {
-      return '';
+      return null;
+    }
+  }
+  return pos === buf.length ? out : null;
+}
+
+function decodeUtf8(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** Strip LMC/Yulor-injected system preambles so the preview shows what the user typed. */
+export function cleanAgyUserPreview(raw: string): string {
+  const stripped = raw
+    .replace(/<yulor-system>[\s\S]*?<\/yulor-system>/gi, ' ')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.length > MAX_PREVIEW_CHARS ? stripped.slice(0, MAX_PREVIEW_CHARS) : stripped;
+}
+
+/**
+ * Extract the user's prompt text from an agy USER_INPUT step payload (step_type 14).
+ * Verified on agy 1.5.30 conversation DBs: the user-input submessage is top-level field 19 whose
+ * field 2 holds the full prompt text (field 3.1 mirrors it). Unknown shapes return ''.
+ */
+export function extractAgyUserText(payload: Uint8Array | null | undefined): string {
+  if (!payload || payload.length === 0) return '';
+  const top = parseProtoLengthDelimited(payload);
+  if (!top) return '';
+  for (const userInput of top.filter((f) => f.field === 19)) {
+    const inner = parseProtoLengthDelimited(userInput.bytes);
+    if (!inner) continue;
+    const direct = inner.find((f) => f.field === 2);
+    const directText = direct ? decodeUtf8(direct.bytes) : null;
+    if (directText && directText.trim()) return cleanAgyUserPreview(directText);
+    for (const item of inner.filter((f) => f.field === 3)) {
+      const itemFields = parseProtoLengthDelimited(item.bytes);
+      const textField = itemFields?.find((f) => f.field === 1);
+      const text = textField ? decodeUtf8(textField.bytes) : null;
+      if (text && text.trim()) return cleanAgyUserPreview(text);
     }
   }
   return '';
