@@ -1,12 +1,17 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import packageJson from '../../package.json';
 import { findAgyBin } from './constants';
 import { buildAgyAcpArgs } from './cliArgs';
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 
 const VALID_CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const VALID_FORK_MESSAGE_ID = /^step-\d{1,9}$/;
 const DEFAULT_FORK_TIMEOUT_MS = 20_000;
+const ACP_INVALID_PARAMS_CODE = -32602;
 const CLOSE_GRACE_MS = 1_500;
 const ACP_SESSION_NOT_FOUND_CODE = -32002;
 const ACP_METHOD_NOT_FOUND_CODE = -32601;
@@ -45,6 +50,18 @@ export interface ForkAgySessionOptions {
   spawnFn?: AgyForkSpawnFn;
   binaryPath?: string | null;
   timeoutMs?: number;
+  /**
+   * Optional agy 1.5.28+ per-turn cut point (`step-N`). The fork keeps steps 0..N inclusive
+   * (live-verified against agy 1.5.30 via `_meta.jetbrains.air.fork.messageId`).
+   */
+  messageId?: string;
+}
+
+export class AgyForkRewindPointNotFoundError extends Error {
+  constructor(message = 'The chosen rewind point is no longer present in the source Antigravity conversation') {
+    super(message);
+    this.name = 'AgyForkRewindPointNotFoundError';
+  }
 }
 
 export interface ForkAgySessionResult {
@@ -125,6 +142,10 @@ export async function forkAgySession(options: ForkAgySessionOptions): Promise<Fo
   }
   if (!agyConversationId || !VALID_CONVERSATION_ID.test(agyConversationId)) {
     throw new Error('agyConversationId is invalid');
+  }
+  const messageId = typeof options.messageId === 'string' ? options.messageId.trim() : '';
+  if (options.messageId !== undefined && !VALID_FORK_MESSAGE_ID.test(messageId)) {
+    throw new Error('messageId is invalid');
   }
   if (!options.spawnFn && !existsSync(cwd)) {
     throw new Error(`Working directory does not exist: ${cwd}`);
@@ -267,8 +288,12 @@ export async function forkAgySession(options: ForkAgySessionOptions): Promise<Fo
         sessionId: agyConversationId,
         cwd,
         mcpServers: [],
+        ...(messageId ? { _meta: { jetbrains: { air: { fork: { messageId } } } } } : {}),
       });
     } catch (error: any) {
+      if (messageId && error?.rpcCode === ACP_INVALID_PARAMS_CODE && /no step|step \d+/i.test(String(error?.message ?? ''))) {
+        throw new AgyForkRewindPointNotFoundError();
+      }
       if (error?.rpcCode === ACP_SESSION_NOT_FOUND_CODE) {
         throw new AgyForkSourceMissingError();
       }
@@ -306,5 +331,144 @@ export async function forkAgySession(options: ForkAgySessionOptions): Promise<Fo
   } finally {
     rejectAll(new Error('Antigravity ACP fork client closed'));
     await terminateChildGracefully(child);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Per-turn rewind points (agy 1.5.28+ `_meta.jetbrains.air.fork.messageId`).
+// ---------------------------------------------------------------------------
+
+const requireFromHere = createRequire(import.meta.url);
+const AGY_STEP_TYPE_USER_INPUT = 14;
+const MAX_REWIND_STEPS_SCANNED = 20_000;
+const MAX_REWIND_POINTS = 500;
+const MAX_PREVIEW_CHARS = 280;
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX_TOKEN = /^[0-9a-f]{16,}$/i;
+
+export interface AgyRewindPoint {
+  /** `step-N`: the last completed step of this user turn; fork keeps steps 0..N. */
+  messageId: string;
+  text: string;
+  timestamp: number;
+  stepIdx: number;
+}
+
+export interface ListAgyRewindPointsOptions {
+  agyConversationId: string;
+  agyHomeDir?: string;
+}
+
+function readVarint(buf: Uint8Array, pos: number): [number, number] | null {
+  let result = 0;
+  let shift = 0;
+  while (pos < buf.length && shift <= 49) {
+    const byte = buf[pos++];
+    result += (byte & 0x7f) * 2 ** shift;
+    if ((byte & 0x80) === 0) return [result, pos];
+    shift += 7;
+  }
+  return null;
+}
+
+/** Bounded, schema-less protobuf walk collecting the first human-looking UTF-8 string. */
+export function extractAgyUserText(payload: Uint8Array | null | undefined, depth = 0): string {
+  if (!payload || depth > 6) return '';
+  let pos = 0;
+  while (pos < payload.length) {
+    const key = readVarint(payload, pos);
+    if (!key) return '';
+    pos = key[1];
+    const wire = key[0] % 8;
+    if (wire === 0) {
+      const v = readVarint(payload, pos);
+      if (!v) return '';
+      pos = v[1];
+    } else if (wire === 1) {
+      pos += 8;
+    } else if (wire === 5) {
+      pos += 4;
+    } else if (wire === 2) {
+      const len = readVarint(payload, pos);
+      if (!len) return '';
+      pos = len[1];
+      const end = pos + len[0];
+      if (end > payload.length) return '';
+      const slice = payload.subarray(pos, end);
+      pos = end;
+      const nested = extractAgyUserText(slice, depth + 1);
+      if (nested) return nested;
+      let text = '';
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(slice);
+      } catch {
+        continue;
+      }
+      const trimmed = text.trim();
+      if (!trimmed || /[\u0000-\u0008\u000e-\u001f]/.test(trimmed)) continue;
+      if (UUID_LIKE.test(trimmed) || HEX_TOKEN.test(trimmed)) continue;
+      if (/^(file|https?):\/\//i.test(trimmed) || trimmed.startsWith('/')) continue;
+      return trimmed.length > MAX_PREVIEW_CHARS ? trimmed.slice(0, MAX_PREVIEW_CHARS) : trimmed;
+    } else {
+      return '';
+    }
+  }
+  return '';
+}
+
+/**
+ * Read Antigravity's local conversation SQLite DB (read-only) and return one rewind point per
+ * user turn, mapped to the last step completed before the next user input. Turns that never
+ * produced a reply step are skipped because forking at the bare user step would replay it.
+ */
+export function listAgyRewindPoints(options: ListAgyRewindPointsOptions): AgyRewindPoint[] {
+  const agyConversationId = typeof options.agyConversationId === 'string' ? options.agyConversationId.trim() : '';
+  if (!agyConversationId || !VALID_CONVERSATION_ID.test(agyConversationId)) {
+    throw new Error('agyConversationId is invalid');
+  }
+  const agyHomeDir = options.agyHomeDir ?? join(homedir(), '.gemini', 'antigravity-cli');
+  const dbPath = join(agyHomeDir, 'conversations', `${agyConversationId}.db`);
+  let mtimeMs = Date.now();
+  try {
+    const st = statSync(dbPath);
+    if (!st.isFile()) throw new AgyForkSourceMissingError();
+    mtimeMs = st.mtimeMs;
+  } catch (error) {
+    if (error instanceof AgyForkSourceMissingError) throw error;
+    throw new AgyForkSourceMissingError();
+  }
+
+  const { DatabaseSync } = requireFromHere('node:sqlite');
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const rows = db
+      .prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx ASC LIMIT ?')
+      .all(MAX_REWIND_STEPS_SCANNED) as Array<{ idx: unknown; step_type: unknown; status: unknown; step_payload: unknown }>;
+    const points: AgyRewindPoint[] = [];
+    let current: { userIdx: number; text: string; lastIdx: number } | null = null;
+    const flush = () => {
+      if (current && current.lastIdx > current.userIdx) {
+        points.push({
+          messageId: `step-${current.lastIdx}`,
+          text: current.text,
+          timestamp: mtimeMs,
+          stepIdx: current.lastIdx,
+        });
+      }
+    };
+    for (const row of rows) {
+      if (typeof row.idx !== 'number' || !Number.isSafeInteger(row.idx) || row.idx < 0) continue;
+      if (row.step_type === AGY_STEP_TYPE_USER_INPUT) {
+        flush();
+        const payload = row.step_payload instanceof Uint8Array ? row.step_payload : null;
+        current = { userIdx: row.idx, text: extractAgyUserText(payload) || `Turn ${points.length + 1}`, lastIdx: row.idx };
+      } else if (current) {
+        current.lastIdx = row.idx;
+      }
+    }
+    flush();
+    return points.length > MAX_REWIND_POINTS ? points.slice(-MAX_REWIND_POINTS) : points;
+  } finally {
+    db.close();
   }
 }

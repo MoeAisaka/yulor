@@ -13,6 +13,7 @@ import {
     forkAndSpawn,
     claudeListRewindPoints,
     codexListRewindPoints,
+    agyListRewindPoints,
     type ForkSource,
 } from '@/sync/ops';
 import { getSessionForkSource } from '@/utils/sessionFork';
@@ -64,7 +65,7 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
         session?.metadata?.codexThreadId,
         session?.metadata?.agyConversationId,
     ]);
-    const canFork = Boolean(source && source.kind !== 'agy');
+    const canFork = Boolean(source);
 
     const [points, setPoints] = React.useState<RewindPoint[] | null>(null);
     const [pointsError, setPointsError] = React.useState<string | null>(null);
@@ -74,10 +75,31 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
     React.useEffect(() => {
         let cancelled = false;
         async function load() {
-            if (!source || source.kind === 'agy') {
+            if (!source) {
                 if (!cancelled) {
                     setPointsError(t('session.forkErrorMissingMetadata'));
                     setPoints([]);
+                }
+                return;
+            }
+            if (source.kind === 'agy') {
+                const agyResult = await agyListRewindPoints({
+                    machineId: source.machineId,
+                    directory: source.directory,
+                    agyConversationId: source.agyConversationId,
+                });
+                if (cancelled) return;
+                if (agyResult.type === 'success') {
+                    const normalized = agyResult.points.map((point) => ({
+                        id: point.messageId,
+                        text: point.text,
+                        timestamp: point.timestamp,
+                    }));
+                    setPoints([...normalized].reverse());
+                    setPointsError(null);
+                } else {
+                    setPoints([]);
+                    setPointsError(agyResult.errorMessage);
                 }
                 return;
             }
@@ -133,7 +155,7 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
         : null;
 
     const [loading, doDuplicate] = useLmcAction(async () => {
-        if (!source || source.kind === 'agy') {
+        if (!source) {
             Modal.alert(t('common.error'), t('session.forkErrorMissingMetadata'));
             return;
         }
@@ -145,7 +167,12 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
         const forkedFromMessageId = matchesInitialSelection(selected, initialSelectedId, initialMessageText)
             ? initialForkedFromMessageId
             : undefined;
-        const result = source.kind === 'codex'
+        const result = source.kind === 'agy'
+            ? await forkAndSpawn(source as ForkSource, {
+                cutAfterMessageId: selected.id,
+                forkedFromMessageId,
+            })
+            : source.kind === 'codex'
             ? await forkAndSpawn(source as ForkSource, {
                 cutAfterItemId: selected.id,
                 forkedFromMessageId,

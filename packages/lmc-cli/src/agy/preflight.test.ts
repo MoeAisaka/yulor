@@ -12,3 +12,16 @@ describe('Antigravity local preflight', () => {
     expect(inspectAgyCli()).toMatchObject({ installed: true, version: '1.4.2', readyForSignIn: true, authentication: 'not_checked' });
   });
 });
+
+describe('checkAgyLoginStatus', () => {
+  it('maps login --status output without leaking the account', async () => {
+    const { checkAgyLoginStatus } = await import('./preflight');
+    const mk = (stdout: string, status = 0) => (() => ({ stdout, stderr: '', status, error: undefined })) as any;
+    const ok = checkAgyLoginStatus({ binary: 'agy', spawn: mk('Signed in as someone@example.com (Google OAuth).') });
+    expect(ok).toEqual({ status: 'signed_in', detail: 'Signed in (Google OAuth)' });
+    expect(JSON.stringify(ok)).not.toContain('@');
+    expect(checkAgyLoginStatus({ binary: 'agy', spawn: mk('Error: unknown flag: --status', 1) }).status).toBe('unsupported');
+    expect(checkAgyLoginStatus({ binary: 'agy', spawn: mk('Not signed in.', 1) }).status).toBe('signed_out');
+    expect(checkAgyLoginStatus({ binary: null }).status).toBe('unknown');
+  });
+});

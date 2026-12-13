@@ -23,3 +23,40 @@ export function inspectAgyCli() {
     return { ...missing, installed: true, reason: 'The CLI could not be inspected. Run agy --version and agy --help locally; no login or model request was started.' };
   }
 }
+
+export type AgyLoginStatus =
+  | { status: 'signed_in'; detail: string }
+  | { status: 'signed_out'; detail: string }
+  | { status: 'unsupported' | 'unknown'; detail: string };
+
+/**
+ * Local `agy login --status` probe (agy 1.5.28+). Never starts an OAuth flow; older CLIs that
+ * do not know `--status` are reported as `unsupported` instead of failing the caller.
+ * The account e-mail printed by agy is never returned to callers.
+ */
+export function checkAgyLoginStatus(opts: { binary?: string | null; timeoutMs?: number; spawn?: typeof spawnSync } = {}): AgyLoginStatus {
+  const binary = opts.binary !== undefined ? opts.binary : findAgyBin();
+  if (!binary) return { status: 'unknown', detail: 'Antigravity CLI is not installed' };
+  const run = opts.spawn ?? spawnSync;
+  try {
+    const result = run(binary, ['login', '--status'], {
+      encoding: 'utf8', timeout: opts.timeoutMs ?? 8_000, maxBuffer: 64 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    if (result.error) return { status: 'unknown', detail: 'agy login --status did not complete' };
+    if (/unknown flag|flag provided but not defined|unrecognized/i.test(output)) {
+      return { status: 'unsupported', detail: 'Installed agy does not support login --status (needs 1.5.28+)' };
+    }
+    if (result.status === 0 && /signed in/i.test(output) && !/not signed in/i.test(output)) {
+      const method = /\(([^)]{1,60})\)/.exec(output)?.[1];
+      return { status: 'signed_in', detail: method ? `Signed in (${method})` : 'Signed in' };
+    }
+    if (/not signed in|not logged in|signed out|no credentials/i.test(output)) {
+      return { status: 'signed_out', detail: 'Not signed in' };
+    }
+    return { status: 'unknown', detail: 'Unrecognized agy login --status output' };
+  } catch {
+    return { status: 'unknown', detail: 'agy login --status did not complete' };
+  }
+}

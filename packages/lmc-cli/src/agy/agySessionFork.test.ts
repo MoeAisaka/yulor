@@ -171,3 +171,42 @@ describe('forkAgySession (ACP session/fork)', () => {
     ).rejects.toThrow(/unchanged/i);
   });
 });
+
+describe('agy per-turn rewind (1.5.28+)', () => {
+  it('lists user-turn rewind points mapped to the last completed step', async () => {
+    const { listAgyRewindPoints } = await import('./agySessionFork');
+    const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createRequire } = await import('node:module');
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+    const home = mkdtempSync(join(tmpdir(), 'agy-rewind-'));
+    try {
+      mkdirSync(join(home, 'conversations'));
+      const db = new DatabaseSync(join(home, 'conversations', 'conv-1.db'));
+      db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)');
+      const text = Buffer.from('hello world', 'utf8');
+      const payload = Buffer.concat([Buffer.from([0x0a, text.length]), text]);
+      const ins = db.prepare('INSERT INTO steps VALUES (?, ?, 3, ?)');
+      ins.run(0, 14, payload); ins.run(1, 15, null); ins.run(2, 132, null);
+      ins.run(3, 14, payload); ins.run(4, 15, null);
+      ins.run(5, 14, payload);
+      db.close();
+      const points = listAgyRewindPoints({ agyConversationId: 'conv-1', agyHomeDir: home });
+      expect(points.map((p) => p.messageId)).toEqual(['step-2', 'step-4']);
+      expect(points[0].text).toBe('hello world');
+      expect(() => listAgyRewindPoints({ agyConversationId: '../x', agyHomeDir: home })).toThrow(/invalid/);
+      expect(() => listAgyRewindPoints({ agyConversationId: 'missing', agyHomeDir: home })).toThrow(/not found/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed fork messageIds before spawning', async () => {
+    const { forkAgySession } = await import('./agySessionFork');
+    const spawnFn = vi.fn();
+    await expect(forkAgySession({ cwd: '/tmp', agyConversationId: 'conv-1', messageId: 'step-1; rm', spawnFn: spawnFn as any, binaryPath: 'agy' }))
+      .rejects.toThrow(/messageId is invalid/);
+    expect(spawnFn).not.toHaveBeenCalled();
+  });
+});

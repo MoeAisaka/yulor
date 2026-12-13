@@ -43,7 +43,7 @@ describe('getSessionForkSource', () => {
         expect(supportsRewindDuplicate(source)).toBe(true);
     });
 
-    it('returns an Antigravity fork source when the session has an agyConversationId (without rewind duplicate)', () => {
+    it('returns an Antigravity fork source when the session has an agyConversationId (with per-turn rewind duplicate, agy 1.5.28+)', () => {
         const source = getSessionForkSource({
             id: 'happy-agy',
             metadata: {
@@ -60,7 +60,7 @@ describe('getSessionForkSource', () => {
             directory: '/tmp/project',
             agyConversationId: '559066af-90dd-4c18-b2f9-9fb39d48957c',
         });
-        expect(supportsRewindDuplicate(source)).toBe(false);
+        expect(supportsRewindDuplicate(source)).toBe(true);
     });
 
     it('returns null when required fork metadata is missing', () => {
