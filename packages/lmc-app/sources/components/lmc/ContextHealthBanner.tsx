@@ -1,12 +1,12 @@
 import * as React from 'react';
-import { ActivityIndicator, Platform, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { Modal } from '@/modal';
 import { sync } from '@/sync/sync';
 import { storage, useSession, useSessionMessages } from '@/sync/storage';
@@ -14,9 +14,15 @@ import { machineSpawnNewSession } from '@/sync/ops';
 import { isMachineOnline } from '@/utils/machineUtils';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
-import { buildHandoffSummaryPrompt, evaluateContextHealth } from '@/utils/lmc/contextHealth';
+import {
+    analyzeContextAnatomy,
+    buildHandoffSummaryPrompt,
+    evaluateContextHealth,
+    type ContextAnatomySegmentKey,
+} from '@/utils/lmc/contextHealth';
+import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { UtilityDialog } from './UtilityDialog';
-import { lmcColors } from './lmcColors';
+import { lmcColors, withAlpha } from './lmcColors';
 import { useWorkspaceBus } from './workspaceBusStore';
 import { parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
 import { openConcurrencyLimitDialog } from './ConcurrencyLimitDialog';
@@ -61,6 +67,42 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
     const percent = evaluation?.percent ?? Math.min(100, Math.round((props.contextSize / Math.max(1, props.contextWindow)) * 100));
     const level = evaluation?.level ?? 'healthy';
     const remainingTokens = Math.max(0, props.contextWindow - props.contextSize);
+    const copy = getV280CopyB(getCurrentLanguage()).anatomy;
+
+    const anatomy = React.useMemo(
+        () => analyzeContextAnatomy({
+            contextSize: props.contextSize,
+            contextWindow: props.contextWindow,
+            cacheRead: props.cacheRead,
+            messages,
+            metadata: session?.metadata,
+        }),
+        [props.contextSize, props.contextWindow, props.cacheRead, messages, session?.metadata],
+    );
+    const segmentStyle: Record<ContextAnatomySegmentKey, { label: string; color: string }> = {
+        cached: { label: copy.cached, color: withAlpha(colors.brandInk, 0.42) },
+        conversation: { label: copy.conversation, color: colors.brandInk },
+        tools: { label: copy.tools, color: withAlpha(colors.brandInk, 0.68) },
+        other: { label: copy.other, color: colors.tertiary },
+        headroom: { label: copy.headroom, color: theme.colors.divider },
+    };
+    const usageMetrics = [
+        { label: copy.input, value: props.inputTokens },
+        { label: copy.output, value: props.outputTokens },
+        { label: copy.cacheRead, value: props.cacheRead },
+        { label: copy.cacheWrite, value: props.cacheCreation },
+    ].filter((metric): metric is { label: string; value: number } => metric.value !== undefined);
+    const inventory = anatomy?.inventory;
+    const inventoryPills = inventory ? [
+        inventory.pinnedContexts !== null
+            ? copy.pinnedContexts(inventory.pinnedContexts)
+                + (inventory.pinnedContextTokens ? ` (~${formatCompactTokens(inventory.pinnedContextTokens)})` : '')
+            : null,
+        inventory.skills !== null ? copy.skills(inventory.skills) : null,
+        inventory.workflows !== null ? copy.workflows(inventory.workflows) : null,
+        inventory.mcpServers !== null ? copy.mcpServers(inventory.mcpServers) : null,
+        inventory.mcpTools !== null ? copy.mcpTools(inventory.mcpTools) : null,
+    ].filter((pill): pill is string => pill !== null) : [];
 
     const accent = level === 'critical'
         ? theme.colors.warningCritical
@@ -149,26 +191,76 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
     });
 
     return (
-        <UtilityDialog title={title} onClose={props.onClose} maxWidth={420} fitContent testID="context-health-dialog">
-            <View style={{ padding: 18, gap: 14 }}>
+        <UtilityDialog title={title} onClose={props.onClose} maxWidth={440} fitContent testID="context-health-dialog">
+            <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ padding: 18, gap: 14 }}>
                 <View style={{ gap: 8 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
                         <Text testID="context-health-detail-text" style={{ ...Typography.mono('semiBold'), fontSize: 13.5, color: theme.colors.text }}>
                             {detailLabel}
                         </Text>
                         <Text style={{ ...Typography.mono(), fontSize: 12, color: theme.colors.textSecondary }}>
-                            {`${100 - percent}% · ${formatCompactTokens(remainingTokens)} left`}
+                            {copy.remaining(100 - percent, formatCompactTokens(remainingTokens))}
                         </Text>
                     </View>
-                    <View style={{ height: 7, borderRadius: 999, backgroundColor: theme.colors.divider, overflow: 'hidden' }}>
-                        <View style={{ width: `${Math.max(2, Math.min(100, percent))}%`, height: '100%', borderRadius: 999, backgroundColor: accent }} />
+                    <View
+                        testID="context-anatomy-bar"
+                        accessibilityLabel={copy.title}
+                        style={{ flexDirection: 'row', height: 9, borderRadius: 999, backgroundColor: theme.colors.divider, overflow: 'hidden' }}
+                    >
+                        {anatomy?.segments.filter((s) => s.key !== 'headroom' && s.tokens > 0).map((segment) => (
+                            <View
+                                key={segment.key}
+                                testID={`context-anatomy-bar-${segment.key}`}
+                                style={{ width: `${segment.share * 100}%`, height: '100%', backgroundColor: segmentStyle[segment.key].color }}
+                            />
+                        ))}
                     </View>
-                    {(props.inputTokens !== undefined || props.outputTokens !== undefined) && (
-                        <Text style={{ ...Typography.mono(), fontSize: 11.5, color: theme.colors.textSecondary }}>
-                            {`In ${formatCompactTokens(props.inputTokens ?? 0)} · Out ${formatCompactTokens(props.outputTokens ?? 0)} · Read ${formatCompactTokens(props.cacheRead ?? 0)} · Write ${formatCompactTokens(props.cacheCreation ?? 0)}`}
-                        </Text>
-                    )}
                 </View>
+
+                {anatomy && (
+                    <View testID="context-anatomy" style={{ gap: 8 }}>
+                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{copy.title}</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 8 }}>
+                            {anatomy.segments.filter((s) => s.key === 'headroom' || s.tokens > 0).map((segment) => (
+                                <View key={segment.key} testID={`context-anatomy-${segment.key}`} style={{ width: '50%', flexDirection: 'row', gap: 7, paddingRight: 8 }}>
+                                    <View style={{ width: 8, height: 8, borderRadius: 2, marginTop: 4, backgroundColor: segmentStyle[segment.key].color }} />
+                                    <View style={{ flex: 1, minWidth: 0 }}>
+                                        <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                            {segmentStyle[segment.key].label}
+                                        </Text>
+                                        <Text style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.text, ...Typography.mono('semiBold') }}>
+                                            {`${segment.source === 'estimated' ? '~' : ''}${formatCompactTokens(segment.tokens)} · ${Math.round(segment.share * 100)}%`}
+                                        </Text>
+                                    </View>
+                                </View>
+                            ))}
+                        </View>
+                        {usageMetrics.length > 0 && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 4, borderTopWidth: 1, borderTopColor: theme.colors.divider, paddingTop: 8 }}>
+                                {usageMetrics.map((metric) => (
+                                    <View key={metric.label} style={{ width: '50%', flexDirection: 'row', justifyContent: 'space-between', gap: 6, paddingRight: 12 }}>
+                                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>{metric.label}</Text>
+                                        <Text style={{ fontSize: 11.5, color: theme.colors.text, ...Typography.mono() }}>{formatCompactTokens(metric.value)}</Text>
+                                    </View>
+                                ))}
+                            </View>
+                        )}
+                        <Text style={{ fontSize: 11, lineHeight: 16, color: colors.tertiary, ...Typography.default() }}>{copy.note}</Text>
+                    </View>
+                )}
+
+                {inventoryPills.length > 0 && (
+                    <View testID="context-inventory" style={{ gap: 6 }}>
+                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{copy.inventory}</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {inventoryPills.map((pill) => (
+                                <View key={pill} style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: colors.border }}>
+                                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>{pill}</Text>
+                                </View>
+                            ))}
+                        </View>
+                    </View>
+                )}
 
                 {level !== 'healthy' && (
                     <View
@@ -209,14 +301,14 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                                     height: 38,
                                     paddingHorizontal: 16,
                                     borderRadius: 10,
-                                    backgroundColor: lmcColors(theme).brand,
+                                    backgroundColor: colors.brand,
                                     opacity: pressed || busy !== null ? 0.8 : 1,
                                 })}
                             >
                                 {busy === 'compact'
-                                    ? <ActivityIndicator size="small" color="#FFFFFF" />
-                                    : <Ionicons name="contract-outline" size={15} color="#FFFFFF" />}
-                                <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 13.5, color: '#FFFFFF', ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                    ? <ActivityIndicator size="small" color={colors.onBrand} />
+                                    : <Ionicons name="contract-outline" size={15} color={colors.onBrand} />}
+                                <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 13.5, color: colors.onBrand, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                     {t('lmc.workspace.contextCompactNow')}
                                 </Text>
                             </Pressable>
@@ -250,7 +342,7 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                         )}
                     </View>
                 )}
-            </View>
+            </ScrollView>
         </UtilityDialog>
     );
 });

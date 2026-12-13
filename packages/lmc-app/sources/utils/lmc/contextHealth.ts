@@ -1,4 +1,5 @@
 import type { Message } from '@/sync/typesMessage';
+import type { Metadata } from '@/sync/storageTypes';
 
 export type ContextHealthLevel = 'healthy' | 'warn' | 'critical';
 
@@ -80,4 +81,138 @@ export function buildHandoffSummaryPrompt(
         return `${header}\n（原会话暂无可提取的文本记录，请说明接下来的目标。）`;
     }
     return `${header}\n${recent.join('\n\n')}`;
+}
+
+export type ContextAnatomySegmentKey = 'cached' | 'conversation' | 'tools' | 'other' | 'headroom';
+
+export interface ContextAnatomySegment {
+    key: ContextAnatomySegmentKey;
+    tokens: number;
+    /** Fraction of the whole bar (0..1). */
+    share: number;
+    /** Reported by the engine, estimated from the transcript, or the arithmetic remainder. */
+    source: 'reported' | 'estimated' | 'remainder';
+}
+
+/** Null means the session does not report that inventory, which is not the same as zero. */
+export interface ContextInventory {
+    pinnedContexts: number | null;
+    pinnedContextTokens: number | null;
+    skills: number | null;
+    workflows: number | null;
+    mcpServers: number | null;
+    mcpTools: number | null;
+}
+
+export interface ContextAnatomy {
+    contextSize: number;
+    contextWindow: number;
+    segments: ContextAnatomySegment[];
+    inventory: ContextInventory;
+}
+
+const WIDE_CHAR_RE = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/g;
+
+/** Rough tokenizer-free estimate: one token per CJK character, four other characters per token. */
+function estimateTokens(text: string): number {
+    if (!text) return 0;
+    const wide = text.match(WIDE_CHAR_RE)?.length ?? 0;
+    return Math.ceil(wide + (text.length - wide) / 4);
+}
+
+function serialize(value: unknown): string {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'string') return value;
+    try {
+        return JSON.stringify(value) ?? '';
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * Estimates transcript content in the uncached tail, newest first, never
+ * exceeding `budget`. Stops at a compaction: older messages left the context.
+ */
+function attributeTranscript(messages: readonly Message[], budget: number) {
+    let conversation = 0;
+    let tools = 0;
+    const ordered = normalizeChronologicalMessages(messages);
+    for (let i = ordered.length - 1; i >= 0 && conversation + tools < budget; i--) {
+        const message = ordered[i];
+        const room = budget - conversation - tools;
+        if (message.kind === 'agent-event') {
+            if (message.event.type === 'message' && message.event.message === 'Compaction completed') break;
+        } else if (message.kind === 'tool-call') {
+            // Nested sub-agent messages never enter this context; only the call and its result do.
+            const size = estimateTokens(serialize(message.tool.input)) + estimateTokens(serialize(message.tool.result));
+            tools += Math.min(room, size);
+        } else if (message.kind === 'user-text') {
+            conversation += Math.min(room, estimateTokens(message.text));
+        } else if (!message.isThinking) {
+            conversation += Math.min(room, estimateTokens(message.text));
+        }
+    }
+    return { conversation, tools };
+}
+
+function readInventory(metadata: Metadata | null | undefined): ContextInventory {
+    const summary = metadata?.marketplaceSummary;
+    const contexts = summary?.activeContexts;
+    const estimated = contexts?.filter((c) => typeof c.estimatedTokens === 'number') ?? [];
+    return {
+        pinnedContexts: contexts ? contexts.length : summary?.contextCount ?? null,
+        pinnedContextTokens: estimated.length
+            ? estimated.reduce((sum, c) => sum + (c.estimatedTokens ?? 0), 0)
+            : summary?.contextEstimatedTokens ?? null,
+        skills: summary?.activeSkills ? summary.activeSkills.length : metadata?.skills?.length ?? null,
+        workflows: summary?.activeWorkflows ? summary.activeWorkflows.length : null,
+        mcpServers: metadata?.mcpServers ? metadata.mcpServers.length : summary?.activeMcps?.length ?? null,
+        mcpTools: metadata?.tools ? metadata.tools.filter((name) => name.startsWith('mcp__')).length : null,
+    };
+}
+
+const tokenCount = (value: unknown): number => (
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0
+);
+
+/**
+ * Splits the engine-reported context size into evidence-based segments. The
+ * used segments always add up to `contextSize`: the cached prefix is what the
+ * engine read from cache, the rest is attributed to transcript content where it
+ * can be estimated, and the remainder is left unattributed rather than guessed.
+ */
+export function analyzeContextAnatomy(input: {
+    contextSize: number;
+    contextWindow: number;
+    cacheRead?: number;
+    messages: readonly Message[];
+    metadata?: Metadata | null;
+}): ContextAnatomy | null {
+    const contextSize = tokenCount(input.contextSize);
+    const contextWindow = tokenCount(input.contextWindow);
+    if (!contextSize || !contextWindow) return null;
+
+    const cached = Math.min(contextSize, tokenCount(input.cacheRead));
+    const uncached = contextSize - cached;
+    const { conversation, tools } = attributeTranscript(input.messages, uncached);
+    const total = Math.max(contextWindow, contextSize);
+    const segment = (
+        key: ContextAnatomySegmentKey,
+        tokens: number,
+        source: ContextAnatomySegment['source'],
+    ): ContextAnatomySegment => ({ key, tokens, source, share: tokens / total });
+
+    return {
+        contextSize,
+        contextWindow,
+        segments: [
+            segment('cached', cached, 'reported'),
+            segment('conversation', conversation, 'estimated'),
+            segment('tools', tools, 'estimated'),
+            segment('other', uncached - conversation - tools, 'remainder'),
+            segment('headroom', Math.max(0, contextWindow - contextSize), 'remainder'),
+        ],
+        inventory: readInventory(input.metadata),
+    };
 }

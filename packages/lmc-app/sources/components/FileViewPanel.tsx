@@ -13,11 +13,13 @@ import * as Clipboard from 'expo-clipboard';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { MarkdownReviewView } from '@/components/lmc/MarkdownReviewView';
+import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { DiffChunk } from '@/components/diff/DiffChunk';
 import { sessionReadFile, sessionWriteFile } from '@/sync/ops';
 import { Modal } from '@/modal';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { layout } from '@/components/layout';
 import { useSession } from '@/sync/storage';
 import { rigCanWriteFiles } from '@/sync/rig';
@@ -70,7 +72,15 @@ interface FileViewPanelProps {
     onAfterAskAgent?: () => void;
     /** Reports unsaved edit state for tab indicators. */
     onDirtyChange?: (dirty: boolean) => void;
+    /**
+     * Keeps unsaved edits in memory under this key when the panel unmounts, for
+     * hosts that navigation can tear down without asking.
+     */
+    draftKey?: string;
 }
+
+/** Unsaved edits of unmounted panels; `baseHash` lets the conflict check catch later disk changes. */
+const fileDrafts = new Map<string, { content: string; baseHash: string | null }>();
 
 type FileState =
     | { kind: 'loading' }
@@ -161,6 +171,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     onOpenSplit,
     onAfterAskAgent,
     onDirtyChange,
+    draftKey,
 }: FileViewPanelProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -181,6 +192,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         hasRichPreview && !targetLine ? 'preview' : 'code',
     );
     const [wordWrap, setWordWrap] = React.useState(false);
+    const [reviewMode, setReviewMode] = React.useState(false);
     const [outlineOpen, setOutlineOpen] = React.useState(false);
     const [selection, setSelection] = React.useState<CodeSelectionInfo | null>(null);
     const [localJump, setLocalJump] = React.useState<{ line: number; seq: number } | null>(null);
@@ -215,6 +227,18 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         onDirtyChange?.(hasChanges);
     }, [hasChanges, onDirtyChange]);
 
+    const draftRef = React.useRef<{ content: string; baseHash: string | null } | null>(null);
+    draftRef.current = fileState.kind === 'loaded' && hasChanges
+        ? { content: editContent, baseHash: fileState.originalHash }
+        : null;
+
+    React.useEffect(() => {
+        if (!draftKey) return;
+        return () => {
+            if (draftRef.current) fileDrafts.set(draftKey, draftRef.current);
+        };
+    }, [draftKey]);
+
     // When targetLine arrives from search / Quick Open / symbol jump, switch to code view
     React.useEffect(() => {
         if (targetLine && targetLine > 0) {
@@ -238,6 +262,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         setShowConflictDiff(false);
         setSelection(null);
         setSymbolLookup(null);
+        setReviewMode(false);
 
         const isMedia = previewKind === 'pdf' || previewKind === 'image';
         if (!isMedia && isBinaryExtension(filePath)) {
@@ -293,6 +318,14 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
                 const hash = await computeSHA256(decodedContent);
                 if (cancelled) return;
+                const draft = draftKey ? fileDrafts.get(draftKey) : undefined;
+                if (draftKey && draft) {
+                    fileDrafts.delete(draftKey);
+                    setFileState({ kind: 'loaded', content: decodedContent, originalHash: draft.baseHash });
+                    setEditContent(draft.content);
+                    setDisplayMode('edit');
+                    return;
+                }
                 setFileState({ kind: 'loaded', content: decodedContent, originalHash: hash });
                 setEditContent(decodedContent);
             } catch {
@@ -542,6 +575,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         isCodeView,
     ]);
 
+    const reviewCopy = getV280CopyB(getCurrentLanguage()).review;
+
     const effectiveTargetLine = localJump ? localJump.line : targetLine;
     const effectiveTargetSeq = localJump ? localJump.seq + 100000 : targetLineSeq;
 
@@ -647,20 +682,49 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             ) : displayMode === 'history' ? (
                 <GitHistoryView sessionId={sessionId} filePath={filePath} />
             ) : isMarkdown && displayMode === 'preview' ? (
-                <View style={styles.bodySplit}>
-                    <ScrollView
-                        style={{ flex: 1 }}
-                        contentContainerStyle={{ padding: 20, maxWidth: Math.max(layout.maxWidth, 960), alignSelf: 'center', width: '100%' }}
-                    >
-                        <MarkdownView markdown={editContent} sessionId={sessionId} presentation="prose" inferOptions={false} />
-                    </ScrollView>
-                    {outlineOpen && (
-                        <CodeOutlinePanel
-                            symbols={symbols}
-                            onSelectLine={jumpToLineLocal}
-                            onClose={() => setOutlineOpen(false)}
-                        />
-                    )}
+                <View style={{ flex: 1, minHeight: 0 }}>
+                    <View style={styles.reviewToggleRow}>
+                        <Pressable
+                            testID="markdown-review-toggle"
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: reviewMode }}
+                            onPress={() => setReviewMode((value) => !value)}
+                            style={[styles.toolPillBtn, reviewMode && { backgroundColor: `${colors.brand}1F` }]}
+                        >
+                            <Ionicons
+                                name={reviewMode ? 'book-outline' : 'chatbox-ellipses-outline'}
+                                size={14}
+                                color={reviewMode ? colors.brandInk : theme.colors.textSecondary}
+                            />
+                            <Text style={[styles.toolPillText, { color: reviewMode ? colors.brandInk : theme.colors.textSecondary }]}>
+                                {reviewMode ? reviewCopy.done : reviewCopy.annotate}
+                            </Text>
+                        </Pressable>
+                    </View>
+                    <View style={styles.bodySplit}>
+                        {reviewMode ? (
+                            <MarkdownReviewView
+                                sessionId={sessionId}
+                                filePath={filePath}
+                                source={editContent}
+                                onAfterSend={onAfterAskAgent}
+                            />
+                        ) : (
+                            <ScrollView
+                                style={{ flex: 1 }}
+                                contentContainerStyle={{ padding: 20, maxWidth: Math.max(layout.maxWidth, 960), alignSelf: 'center', width: '100%' }}
+                            >
+                                <MarkdownView markdown={editContent} sessionId={sessionId} presentation="prose" inferOptions={false} />
+                            </ScrollView>
+                        )}
+                        {outlineOpen && (
+                            <CodeOutlinePanel
+                                symbols={symbols}
+                                onSelectLine={jumpToLineLocal}
+                                onClose={() => setOutlineOpen(false)}
+                            />
+                        )}
+                    </View>
                 </View>
             ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv') ? (
                 <SessionTextPreview kind={previewKind} text={editContent} name={fileName} />
@@ -1019,6 +1083,12 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
         flexDirection: 'row',
+    },
+    reviewToggleRow: {
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        paddingHorizontal: 12,
+        paddingTop: 6,
     },
     selectionBar: {
         position: 'absolute',

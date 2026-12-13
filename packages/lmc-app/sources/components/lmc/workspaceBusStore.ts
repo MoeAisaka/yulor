@@ -21,6 +21,37 @@ export interface PendingComposerFocus {
     seq: number;
 }
 
+/** Every tab the desktop workspace stage (right pane) can host. */
+export type StageTabKey =
+    | 'session'
+    | 'artifact'
+    | 'plan'
+    | 'preview'
+    | 'terminal'
+    | 'browser'
+    | 'files'
+    | 'diff'
+    | 'workers';
+
+/** Which tab takes over when the selected one goes away; most urgent surfaces first. */
+export const STAGE_TAB_FALLBACK_ORDER: readonly StageTabKey[] = [
+    'browser', 'terminal', 'preview', 'plan', 'artifact', 'session', 'files', 'diff', 'workers',
+];
+
+/** Keeps the selected tab while it is available, otherwise falls back; null when the stage is empty. */
+export function resolveStageTab(
+    requested: StageTabKey,
+    available: Readonly<Record<StageTabKey, boolean>>,
+): StageTabKey | null {
+    if (available[requested]) return requested;
+    return STAGE_TAB_FALLBACK_ORDER.find((tab) => available[tab]) ?? null;
+}
+
+export interface PendingStageFocus {
+    tab: StageTabKey;
+    seq: number;
+}
+
 interface WorkspaceBusState {
     pendingInsert: PendingComposerInsert | null;
     pendingSideAsk: PendingComposerInsert | null;
@@ -31,6 +62,11 @@ interface WorkspaceBusState {
     openPreviewSessionId: string | null;
     openTerminalSessionId: string | null;
     openBrowserSessionId: string | null;
+    openFilesSessionId: string | null;
+    openStageFilePath: string | null;
+    openDiffSessionId: string | null;
+    openWorkersSessionId: string | null;
+    pendingStageFocus: PendingStageFocus | null;
     inChatSearchSessionId: string | null;
     insertIntoComposer: (sessionId: string, text: string) => void;
     consumeInsert: (sessionId: string, seq: number) => void;
@@ -55,6 +91,14 @@ interface WorkspaceBusState {
     closeTerminalPane: () => void;
     openBrowserPane: (sessionId: string) => void;
     closeBrowserPane: () => void;
+    openFilesStage: (sessionId: string, filePath?: string) => void;
+    closeFilesStage: () => void;
+    openDiffStage: (sessionId: string) => void;
+    closeDiffStage: () => void;
+    openWorkersStage: (sessionId: string) => void;
+    closeWorkersStage: () => void;
+    focusStageTab: (tab: StageTabKey) => void;
+    consumeStageFocus: (seq: number) => void;
     openInChatSearch: (sessionId: string) => void;
     closeInChatSearch: () => void;
 }
@@ -67,6 +111,7 @@ let nextSeq = 1;
  * - Structured Codex-style composer quote/annotation chips per session
  * - Side-chat quote-ask handoff from main transcript
  * - Pinned interactive HTML artifact in the right split panel
+ * - Desktop workspace stage tabs (files, diff, hub workers) beside the panes above
  * - In-chat search bar visibility per session
  */
 export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
@@ -79,6 +124,11 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
     openPreviewSessionId: null,
     openTerminalSessionId: null,
     openBrowserSessionId: null,
+    openFilesSessionId: null,
+    openStageFilePath: null,
+    openDiffSessionId: null,
+    openWorkersSessionId: null,
+    pendingStageFocus: null,
     inChatSearchSessionId: null,
     insertIntoComposer: (sessionId, text) => set({ pendingInsert: { sessionId, text, seq: nextSeq++ } }),
     consumeInsert: (sessionId, seq) => set((state) => (
@@ -157,6 +207,21 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
     closeTerminalPane: () => set({ openTerminalSessionId: null }),
     openBrowserPane: (sessionId) => set({ openBrowserSessionId: sessionId }),
     closeBrowserPane: () => set({ openBrowserSessionId: null }),
+    openFilesStage: (sessionId, filePath) => set((state) => ({
+        openFilesSessionId: sessionId,
+        // A path only carries over within the same session.
+        openStageFilePath: filePath ?? (state.openFilesSessionId === sessionId ? state.openStageFilePath : null),
+        pendingStageFocus: { tab: 'files', seq: nextSeq++ },
+    })),
+    closeFilesStage: () => set({ openFilesSessionId: null, openStageFilePath: null }),
+    openDiffStage: (sessionId) => set({ openDiffSessionId: sessionId, pendingStageFocus: { tab: 'diff', seq: nextSeq++ } }),
+    closeDiffStage: () => set({ openDiffSessionId: null }),
+    openWorkersStage: (sessionId) => set({ openWorkersSessionId: sessionId, pendingStageFocus: { tab: 'workers', seq: nextSeq++ } }),
+    closeWorkersStage: () => set({ openWorkersSessionId: null }),
+    focusStageTab: (tab) => set({ pendingStageFocus: { tab, seq: nextSeq++ } }),
+    consumeStageFocus: (seq) => set((state) => (
+        state.pendingStageFocus?.seq === seq ? { pendingStageFocus: null } : state
+    )),
     openInChatSearch: (sessionId) => set({ inChatSearchSessionId: sessionId }),
     closeInChatSearch: () => set({ inChatSearchSessionId: null }),
 }));

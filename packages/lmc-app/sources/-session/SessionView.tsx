@@ -80,7 +80,7 @@ import { LmcError } from '@/utils/errors';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
 import { supportsImageAttachmentsForFlavor } from '@/sync/attachmentSupport';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { tracking } from '@/track';
 import { getVoiceMessageCount, getVoiceOnboardingPromptLoadCount } from '@/sync/persistence';
 import { isRunningOnMac } from '@/utils/platform';
@@ -138,6 +138,7 @@ import { openSharedTerminalDialog } from '@/components/lmc/SharedTerminalPane';
 import { openRemoteBrowserDialog } from '@/components/lmc/RemoteBrowserPane';
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
+import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { composeMessageWithQuotes, mergeInsertedComposerText } from '@/utils/lmc/quoteReply';
 import { resolveVisibleSplitSessionId } from '@/utils/lmc/splitPane';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
@@ -214,6 +215,13 @@ export const SessionView = React.memo((props: { id: string }) => {
     const openBrowserPane = useWorkspaceBus((state) => state.openBrowserPane);
     const closeBrowserPane = useWorkspaceBus((state) => state.closeBrowserPane);
     const pendingSideAsk = useWorkspaceBus((state) => state.pendingSideAsk);
+    const openFilesSessionId = useWorkspaceBus((state) => state.openFilesSessionId);
+    const openStageFilePath = useWorkspaceBus((state) => state.openStageFilePath);
+    const closeFilesStage = useWorkspaceBus((state) => state.closeFilesStage);
+    const openDiffSessionId = useWorkspaceBus((state) => state.openDiffSessionId);
+    const closeDiffStage = useWorkspaceBus((state) => state.closeDiffStage);
+    const openWorkersSessionId = useWorkspaceBus((state) => state.openWorkersSessionId);
+    const closeWorkersStage = useWorkspaceBus((state) => state.closeWorkersStage);
     const visibleSplitSessionId = resolveVisibleSplitSessionId(
         sessionId,
         splitSessionIdRaw,
@@ -229,9 +237,17 @@ export const SessionView = React.memo((props: { id: string }) => {
     const showPreviewInSplit = Boolean(!isSharedRestricted && openPreviewSessionId === sessionId);
     const showTerminalInSplit = Boolean(!isSharedRestricted && openTerminalSessionId === sessionId);
     const showBrowserInSplit = Boolean(!isSharedRestricted && openBrowserSessionId === sessionId);
+    // The files / changes / workers stage tabs are desktop-only; files and changes need the same access as browsing the repo.
+    const canUseStage = Platform.OS === 'web' && windowWidth >= STAGE_MIN_WINDOW_WIDTH && Boolean(session) && !isCurrentSessionLocked;
+    const canStageRepo = canUseStage && !isSharedRestricted
+        && rigCanBrowseFiles(session?.metadata) && rigCanUseShell(session?.metadata);
+    const showFilesInSplit = canStageRepo && openFilesSessionId === sessionId;
+    const showDiffInSplit = canStageRepo && openDiffSessionId === sessionId;
+    const showWorkersInSplit = canUseStage && openWorkersSessionId === sessionId;
+    const stageOpen = showFilesInSplit || showDiffInSplit || showWorkersInSplit;
     const showRightSplitPane = Platform.OS === 'web'
         && windowWidth >= 960
-        && (Boolean(visibleSplitSessionId) || Boolean(pinnedArtifact) || showPlanInSplit || showPreviewInSplit || showTerminalInSplit || showBrowserInSplit);
+        && (Boolean(visibleSplitSessionId) || Boolean(pinnedArtifact) || showPlanInSplit || showPreviewInSplit || showTerminalInSplit || showBrowserInSplit || stageOpen);
 
     // Auto-sync live interactive panels pushed via present_interactive_panel into the desktop split pane
     const lastSyncedPanelKeyRef = React.useRef<string>('');
@@ -695,6 +711,19 @@ export const SessionView = React.memo((props: { id: string }) => {
         setSidebarExpanded((value) => !value);
     }, []);
     const useMobileHeaderToolbox = Boolean(session && showsSessionHeader && (!isTablet || windowWidth < 680));
+    const stageToggleLabel = getV280CopyB(getCurrentLanguage()).stage.toggle;
+    const handleToggleStage = React.useCallback(() => {
+        const bus = useWorkspaceBus.getState();
+        if (stageOpen) {
+            bus.closeFilesStage();
+            bus.closeDiffStage();
+            bus.closeWorkersStage();
+        } else if (canStageRepo && session?.metadata?.orchestration?.role !== 'hub') {
+            bus.openFilesStage(sessionId);
+        } else {
+            bus.openWorkersStage(sessionId);
+        }
+    }, [stageOpen, canStageRepo, session?.metadata?.orchestration?.role, sessionId]);
     const paneActions = (
         <>
             {session && (
@@ -760,6 +789,19 @@ export const SessionView = React.memo((props: { id: string }) => {
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
                     <SidebarIcon name={chatWideMode ? 'contract-outline' : 'expand-outline'} size={20} color={theme.colors.header.tint} />
+                </Pressable>
+            )}
+            {canUseStage && (
+                <Pressable
+                    testID="session-stage-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={stageToggleLabel}
+                    accessibilityState={{ expanded: stageOpen }}
+                    onPress={handleToggleStage}
+                    {...({ title: stageToggleLabel } as object)}
+                    style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
+                >
+                    <SidebarIcon name="albums-outline" size={19} color={stageOpen ? theme.colors.radio.active : theme.colors.header.tint} />
                 </Pressable>
             )}
             {canShowSidebar && (
@@ -1198,6 +1240,15 @@ export const SessionView = React.memo((props: { id: string }) => {
                     onCloseTerminalPane={closeTerminalPane}
                     showBrowserPane={showBrowserInSplit}
                     onCloseBrowserPane={closeBrowserPane}
+                    showFilesPane={showFilesInSplit}
+                    filesPath={openStageFilePath}
+                    onCloseFilesPane={closeFilesStage}
+                    showDiffPane={showDiffInSplit}
+                    onCloseDiffPane={closeDiffStage}
+                    showWorkersPane={showWorkersInSplit}
+                    onCloseWorkersPane={closeWorkersStage}
+                    canOpenRepoTabs={canStageRepo}
+                    canOpenWorkersTab={canUseStage}
                 />
             )}
             {canShowSidebar && (
@@ -1242,6 +1293,8 @@ export const SessionView = React.memo((props: { id: string }) => {
 });
 
 const SIDEBAR_MIN_WINDOW_WIDTH = 320;
+/** Narrower windows keep files and changes in their dialogs instead of the stage. */
+const STAGE_MIN_WINDOW_WIDTH = 1024;
 
 // Hoisted so AgentInput's React.memo doesn't see a new array ref on every keystroke
 const AGENT_INPUT_AUTOCOMPLETE_PREFIXES = ['@', '/'];
