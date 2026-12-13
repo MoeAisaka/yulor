@@ -24,8 +24,13 @@ function isUsageSubcommandUnsupported(error: any): boolean {
     return /unknown\s+(?:sub)?command|unrecognized\s+(?:command|arguments?)|invalid\s+choice|unexpected\s+argument|usage:\s+agy/i.test(combined);
 }
 
+const TRANSIENT_NETWORK_ERROR_RE = /tls:|x509:|certificate|handshake|timed?\s*out|deadline exceeded|econnreset|econnrefused|enotfound|network is unreachable|\beof\b/i;
+
 function classifyAgyCliFailure(error: any): { status: 'ERROR'; error: string } {
     const combined = `${String(error?.stderr ?? '')}\n${String(error?.message ?? '')}`;
+    if (TRANSIENT_NETWORK_ERROR_RE.test(combined)) {
+        return { status: 'ERROR', error: '' };
+    }
     if (/not.*available.*location|region|eligibility/i.test(combined)) {
         return { status: 'ERROR', error: 'region restricted' };
     }
@@ -55,7 +60,7 @@ export async function invokeAgyQuotaCommand(
     binary: string | null | undefined = findAgyBin(),
 ): Promise<unknown> {
     if (!binary) return { status: 'NOT_INSTALLED' };
-    const options = { cwd: tmpdir(), timeout: 20_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
+    const options = { cwd: tmpdir(), timeout: 45_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
 
     try {
         const { stdout } = await exec(binary, ['usage', '--json'], options);
@@ -90,6 +95,9 @@ export function projectAgyQuota(raw: unknown, now = Date.now()): AccountQuotaPro
     const root = obj(raw), command = obj(root.command), data = obj(command.data);
     if (root.status !== 'SUCCESS') {
         const error = typeof root.error === 'string' ? root.error.toLowerCase() : '';
+        if (TRANSIENT_NETWORK_ERROR_RE.test(error)) {
+            return unavailableAgy('unavailable', now);
+        }
         return unavailableAgy(/not.*available.*location|region|eligibility/.test(error) ? 'region_restricted' : /sign in|not authenticated|unauthenticated/.test(error) ? 'sign_in_required' : 'unavailable', now);
     }
     if (!['usage', 'quota'].includes(command.name) || root.num_turns !== 0 || !Array.isArray(data.groups)) return unavailableAgy('unavailable', now);

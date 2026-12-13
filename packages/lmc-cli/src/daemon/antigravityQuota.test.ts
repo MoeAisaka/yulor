@@ -129,4 +129,15 @@ describe('invokeAgyQuotaCommand (agy 1.5.22+ direct usage --json + legacy fallba
         expect(exec).toHaveBeenCalledTimes(1);
         expect(projectAgyQuota(result).status).toBe('sign_in_required');
     });
+
+    it('uses a 45s timeout for relayed or cellular links and keeps TLS/timeout failures as unavailable rather than region_restricted', async () => {
+        const exec = vi.fn().mockRejectedValue({
+            stdout: '',
+            stderr: 'Eligibility check failed: tls: failed to verify certificate: x509: certificate is valid for mediarouter.home',
+        });
+        const result = await invokeAgyQuotaCommand(exec, '/usr/local/bin/agy');
+        expect(exec).toHaveBeenCalledWith('/usr/local/bin/agy', ['usage', '--json'], expect.objectContaining({ timeout: 45_000 }));
+        expect(projectAgyQuota(result).status).toBe('unavailable');
+        expect(projectAgyQuota({ status: 'ERROR', error: 'Eligibility check failed: net/http: TLS handshake timeout' }).status).toBe('unavailable');
+    });
 });
