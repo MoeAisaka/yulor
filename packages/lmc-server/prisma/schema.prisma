@@ -49,8 +49,9 @@ model Account {
   /// [ImageRef]
   avatar    Json?
 
-  Session             Session[]
-  AccountPushToken    AccountPushToken[]
+  Session                    Session[]
+  AccountPushToken           AccountPushToken[]
+  AccountWebPushSubscription AccountWebPushSubscription[]
   TerminalAuthRequest TerminalAuthRequest[]
   AccountAuthRequest  AccountAuthRequest[]
   UsageReport         UsageReport[]
@@ -219,6 +220,23 @@ model AccountPushToken {
   updatedAt DateTime @updatedAt
 
   @@unique([accountId, token])
+}
+
+model AccountWebPushSubscription {
+  id            String    @id @default(cuid())
+  accountId     String
+  account       Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  endpointHash  String    @db.Char(64)
+  endpoint      String    @db.Text
+  p256dh        String    @db.VarChar(128)
+  auth          String    @db.VarChar(64)
+  label         String    @db.VarChar(80)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  lastSuccessAt DateTime?
+  failureCount  Int       @default(0)
+
+  @@unique([accountId, endpointHash])
 }
 
 //

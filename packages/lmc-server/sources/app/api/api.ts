@@ -34,6 +34,7 @@ import { fileShareRoutes } from "./routes/fileShareRoutes";
 import { projectRoutes } from "./routes/projectRoutes";
 import { externalQuotaRoutes } from "./routes/externalQuotaRoutes";
 import { pushRoutes } from "./routes/pushRoutes";
+import { webPushRoutes } from "./routes/webPushRoutes";
 import { isLocalStorage, getLocalFilesDir, readLocalFile } from "@/storage/files";
 import * as path from "path";
 import * as fs from "fs";
@@ -175,6 +176,7 @@ export async function startApi(opts: StartApiOptions = {}) {
     externalQuotaRoutes(typed);
     // Session attention events and push tokens: what send_notification and routine alerts post to.
     pushRoutes(typed);
+    webPushRoutes(typed);
 
     // Static webapp (self-host mode)
     if (opts.staticDir) {
