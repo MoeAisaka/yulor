@@ -330,6 +330,23 @@ describe('deliverWebPush and dispatchSessionEventPush', () => {
         })).toEqual({ result: 'suppressed', reason: 'active-ui-client' });
         expect(suppressedFetch).not.toHaveBeenCalled();
 
+        // 2b. A request that blocks the session is delivered even while a client is active
+        for (const kind of ['permission', 'question']) {
+            const blockingFetch = vi.fn(async () => new Response(null, { status: 201 })) as unknown as typeof fetch;
+            expect(await dispatchSessionEventPush({
+                userId: 'acct-1',
+                sessionId: 's_1',
+                title: 'Needs you',
+                body: 'Waiting for approval',
+                data: { kind },
+            }, {
+                ...baseDeps,
+                isActive: async () => true,
+                webPushDeps: { keys: vapid, subject, fetchImpl: blockingFetch },
+            })).toEqual({ result: 'sent', tokens: 1 });
+            expect(blockingFetch).toHaveBeenCalledTimes(1);
+        }
+
         // 3. All Web Push delivered -> sent with count
         await subscribeWebPush(repo, 'acct-1', { endpoint: 'https://fcm.googleapis.com/fcm/send/sub-b', keys: createReceiver().keys }, { loadKeys: () => vapid });
         expect(await dispatchSessionEventPush({

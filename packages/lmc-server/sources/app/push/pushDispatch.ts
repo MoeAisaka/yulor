@@ -148,8 +148,13 @@ export async function dispatchSessionEventPush(params: {
     const checkActive = deps.isActive ?? isUserActive;
 
     try {
+        // A request that blocks a session until the owner answers is always sent: an active tab on
+        // another device (a desktop left open at home) must not swallow it. Everything else is
+        // skipped while the owner is provably looking at a client.
+        const kind = typeof data?.kind === 'string' ? data.kind : '';
+        const blocking = kind === 'permission' || kind === 'question';
         try {
-            if (await checkActive(userId)) {
+            if (!blocking && await checkActive(userId)) {
                 log({ module: 'push' }, `Suppressed session-event push for user ${userId} session ${sessionId}: user active`);
                 return { result: 'suppressed', reason: 'active-ui-client' };
             }
