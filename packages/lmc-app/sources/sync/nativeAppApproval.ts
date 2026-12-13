@@ -6,8 +6,13 @@ export type NativeApprovalScreen = {
 };
 export type NativeAppApproval = {
     epoch: string; raw: string; apps: string[]; reason: string; hiddenApps: number | null;
+    /** What Claude itself says about this grant (access level, duration), verbatim. */
+    notes: string[];
     choices: { allow: number; deny: number } | null;
 };
+
+const LEGACY_HEADING = 'Computer Use wants to control these apps';
+const HIDDEN_APPS = /^\d+ other apps? will be hidden while Claude works\.$/;
 
 export function supportsNativeAppApproval(session: Session | null | undefined): boolean {
     return session?.metadata?.flavor === 'claude' && session.metadata.claudeNativeActive === true
@@ -20,24 +25,38 @@ export function nativeAppApproval(screen: NativeApprovalScreen): NativeAppApprov
     if (screen.active === false || screen.exited || screen.composer || screen.phase !== 'busy'
         || !screen.epoch || !Number.isInteger(screen.revision) || !Array.isArray(screen.lines)) return null;
     const lines = screen.lines.map(line => line.trim()).filter(Boolean);
-    const start = lines.lastIndexOf('Computer Use wants to control these apps');
+    // Two known headings: the older "Computer Use wants to control these apps",
+    // and "Claude wants to use <app>" from Claude Code 2.1.3xx on.
+    let start = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i] === LEGACY_HEADING || /^Claude wants to use \S/.test(lines[i])) { start = i; break; }
+    }
     if (start < 0) return null;
     const menu = lines.slice(start);
+    const legacy = menu[0] === LEGACY_HEADING;
     // After a selection Claude can leave the old menu in the visible history.
-    if (menu.at(-1) !== 'Enter to confirm · Esc to cancel') return null;
+    if (!/^enter to confirm · esc to cancel$/i.test(menu.at(-1) ?? '')) return null;
     const rows = menu.filter(line => /^[◉○]\s+/.test(line));
     const apps = rows.filter(line => line.startsWith('◉')).map(line => line.replace(/^◉\s+/, ''));
     const firstApp = menu.findIndex(line => /^[◉○]\s+/.test(line));
     const reasonLines = firstApp > 1 ? menu.slice(1, firstApp) : [];
-    const hidden = menu.find(line => /^\d+ other apps? will be hidden while Claude works\.$/.test(line));
+    const hidden = menu.find(line => HIDDEN_APPS.test(line));
     const allowIndex = menu.findIndex(line => /^[1-9]\. Allow for this session \(\d+ apps?\)$/.test(line));
-    const denyIndex = menu.findIndex(line => /^[1-9]\. Deny, and tell Claude what to do differently \(esc\)$/.test(line));
+    const denyIndex = menu.findIndex(line => /^[1-9]\. Deny, and tell Claude what to do differently(?: \(esc\))?$/.test(line));
     const allow = menu[allowIndex]?.match(/^([1-9])\. Allow for this session \((\d+) apps?\)$/);
     const deny = menu[denyIndex]?.match(/^([1-9])\./);
     const optionStart = Math.min(allowIndex, denyIndex);
     const scopes = firstApp >= 0 ? menu.slice(firstApp, optionStart) : [];
-    const knownScope = scopes.length > 0 && scopes.every(line => /^◉\s+\S/.test(line)
-        || /^\d+ other apps? will be hidden while Claude works\.$/.test(line));
+    // Newer menus list the apps first and then explain the grant in Claude's own
+    // sentences. Those are shown to the person word for word; none may look like
+    // another app row, a reason or an option.
+    let lastRow = -1;
+    scopes.forEach((line, index) => { if (/^[◉○]\s+/.test(line)) lastRow = index; });
+    const notes = legacy ? [] : scopes.slice(lastRow + 1).filter(line => !HIDDEN_APPS.test(line));
+    const knownScope = scopes.length > 0 && (legacy
+        ? scopes.every(line => /^◉\s+\S/.test(line) || HIDDEN_APPS.test(line))
+        : lastRow >= 0 && scopes.slice(0, lastRow + 1).every(line => /^◉\s+\S/.test(line))
+            && notes.length > 0 && notes.every(line => !/^(?:[◉○>]|[1-9]\.\s)/.test(line)));
     const knownMenu = allow && deny && allow[1] !== deny[1] && Math.abs(allowIndex - denyIndex) === 1
         && menu.length === optionStart + 4
         && menu[optionStart + 2] === `Select with numbers [${Math.min(+allow[1], +deny[1])}-${Math.max(+allow[1], +deny[1])}]. Then Enter to submit or Escape to cancel:`;
@@ -48,6 +67,7 @@ export function nativeAppApproval(screen: NativeApprovalScreen): NativeAppApprov
         epoch: screen.epoch, raw: menu.join('\n'), apps,
         reason: reasonLines.join('\n').replace(/^>\s*/, ''),
         hiddenApps: hidden ? Number(hidden.split(' ')[0]) : null,
+        notes,
         choices: complete ? { allow: Number(allow[1]), deny: Number(deny[1]) } : null,
     };
 }

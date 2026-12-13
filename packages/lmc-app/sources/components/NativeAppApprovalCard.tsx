@@ -41,6 +41,7 @@ export function NativeAppApprovalCard({ sessionId, state, respond, maxWidth }: {
         <ScrollView testID="native-approval-details" style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 6, paddingRight: 8 }}>
             {!!prompt.apps.length && <Text testID="native-approval-apps" style={[text, { fontWeight: '600' }]}>{prompt.apps.join('、')}</Text>}
             {!!prompt.reason && <Text style={text} numberOfLines={expanded ? undefined : 2}>{prompt.reason}</Text>}
+            {!!prompt.notes?.length && <Text testID="native-approval-notes" style={[text, { color: theme.colors.textSecondary }]}>{prompt.notes.join(' ')}</Text>}
             {prompt.choices ? <>
                 <Text style={[text, { color: theme.colors.textSecondary }]}>{t('localFeatures.nativeApprovalScope')}</Text>
                 {prompt.hiddenApps !== null && prompt.hiddenApps > 0 && <Text style={[text, { color: theme.colors.textSecondary }]}>{t('localFeatures.nativeApprovalHidden', { count: prompt.hiddenApps })}</Text>}

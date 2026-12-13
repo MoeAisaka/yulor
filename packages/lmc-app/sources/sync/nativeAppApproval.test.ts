@@ -55,6 +55,45 @@ describe('native app authorization screen', () => {
         expect(result).not.toBeNull(); expect(result?.choices).toBeNull();
         expect(result?.raw).toContain(altered[5]);
     });
+    describe('menu of Claude Code 2.1.3xx', () => {
+        const current = [
+            'tool: Calling computer-use… (ctrl+o to expand)',
+            'Claude wants to use DingTalk',
+            '> Confirm the developer console sign-in.',
+            '  ◉ DingTalk (full access)',
+            'Claude works in these apps in the background while you use your Mac.',
+            'With full access, Claude can change or delete files on your computer without asking first.',
+            'This approval lasts up to 24 hours.',
+            '1. Deny, and tell Claude what to do differently',
+            '2. Allow for this session (1 app)',
+            'Select with numbers [1-2]. Then Enter to submit or Escape to cancel:',
+            'enter to confirm · esc to cancel',
+        ];
+        it('offers one-click choices and keeps Claude\'s own explanation word for word', () => {
+            const result = nativeAppApproval(screen({ lines: current }));
+            expect(result?.choices).toEqual({ allow: 2, deny: 1 });
+            expect(result?.apps).toEqual(['DingTalk (full access)']);
+            expect(result?.reason).toBe('Confirm the developer console sign-in.');
+            expect(result?.notes).toEqual(current.slice(4, 7));
+        });
+        it('sends the number of the Allow line it actually read', async () => {
+            const f = fixture(); f.setScreen(screen({ lines: current }));
+            await f.monitor.poll(); await f.monitor.respond('allow');
+            expect(f.inputs()[0]?.input).toEqual({ type: 'choice', choice: 2 });
+        });
+        it.each([
+            ['an unchecked app', current.map(line => line.replace('◉ DingTalk', '○ DingTalk'))],
+            ['no explanation', [...current.slice(0, 4), ...current.slice(7)]],
+            ['a second option list', [...current.slice(0, 6), '3. Always allow', ...current.slice(6)]],
+            ['a count that differs from the list', current.map(line => line.replace('(1 app)', '(2 apps)'))],
+        ])('stays inspectable without one-click choices: %s', (_name, altered) => {
+            const result = nativeAppApproval(screen({ lines: altered }));
+            expect(result).not.toBeNull(); expect(result?.choices).toBeNull();
+        });
+        it('ignores the menu once Claude has moved on', () => {
+            expect(nativeAppApproval(screen({ lines: [...current, 'claude: Now working'] }))).toBeNull();
+        });
+    });
     it('covers multiple selected apps without dropping reason or scope', () => {
         const result = nativeAppApproval(screen({ lines: [...lines.slice(0, 4), '◉ Calendar', ...lines.slice(4)].map(line => line.replace('(1 app)', '(2 apps)')) }));
         expect(result?.apps).toEqual(['钉钉', 'Calendar']); expect(result?.choices?.allow).toBe(2);

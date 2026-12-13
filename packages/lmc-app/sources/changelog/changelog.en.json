@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.4.2 — Quiet-turn notices say what is actually happening, guidance accepts attachments, refusals show inside the queue (Agent 1.2.259)",
+  "latestTitle": "Yulor 2.4.3 — Desktop-control approval card understands the newer Claude Code prompt and can be answered from the web",
   "entries": [
+    {
+      "title": "Yulor 2.4.3 — Desktop-control approval card understands the newer Claude Code prompt and can be answered from the web",
+      "summary": "2026-12-13 · Claude Code 2.1.3xx changed the heading, option order and footer of its desktop-control approval prompt. The web approval card did not recognise it, so only the quiet-turn notice appeared. Both the newer and the older prompt are now recognised; the card shows the apps, the reason and Claude's own explanation of the grant, and can be allowed or denied directly. Web only; the Agent version is unchanged.",
+      "markdown": "- **Approval card (`nativeAppApproval.ts` + `NativeAppApprovalCard.tsx`)**:\n  - Recognises the newer prompt that starts with \"Claude wants to use …\" and keeps supporting the older one. The lower-case footer and the Deny option without `(esc)` are covered.\n  - The explanation Claude prints after the app rows (access level, duration) is shown on the card word for word.\n  - One-click choices are still offered only when a complete, known menu was read, and the number sent is the one actually read. With an unchecked app, a missing explanation, a mismatched count or an extra option, the card only shows the content and points to the native window.\n- **Verification**: the parser was checked against a prompt captured from a live engine; all 36 approval card tests pass, and type checks pass."
+    },
     {
       "title": "Yulor 2.4.2 — Quiet-turn notices say what is actually happening, guidance accepts attachments, refusals show inside the queue (Agent 1.2.259)",
       "summary": "2026-12-13 · When a turn has produced no new output for a while, the in-session card no longer always reads \"no progress\". It says whether a tool is still running, a result is being awaited, your approval for desktop control is pending, or the turn may really be stuck. Queued messages with attachments can now be steered into Claude's running turn. When steering, inserting or withdrawing does not take effect, the reason appears as one line inside the queue instead of a dialog. Requires Agent `1.2.259`.",
