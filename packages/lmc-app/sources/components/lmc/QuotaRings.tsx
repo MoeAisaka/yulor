@@ -7,7 +7,7 @@ import { Text } from '@/components/StyledText';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { Typography } from '@/constants/Typography';
 import {
-    QUOTA_RING_SIZE, filterVisibleQuotaProviders, weeklyRemaining, antigravityPoolRemaining, quotaProviderLowestRemaining,
+    QUOTA_RING_SIZE, filterVisibleQuotaProviders, primaryWeeklyRemaining, antigravityPoolRemaining, quotaProviderLowestRemaining,
     formatQuotaPercent, quotaConcurrencyOverLimit, quotaRingsDensity, quotaTone, quotaToneColor,
 } from '@/sync/quotaDisplay';
 import { t } from '@/text';
@@ -31,42 +31,14 @@ function Ring({ remaining, color, track }: { remaining: number | null; color: st
     );
 }
 
-/** Degrees left open at the top and bottom, where the two halves meet. */
-const SPLIT_GAP = 26;
-const SPLIT_SPAN = 180 - SPLIT_GAP;
-
-/**
- * Two independent pools on one ring: the left half is the first, the right
- * half the second, each filling upward from the bottom. Antigravity's Gemini
- * and Claude / GPT allowances cannot be added into one percentage, and two
- * lines of figures do not fit beside a name.
- */
-function SplitRing({ left, right, leftColor, rightColor, track }: {
-    left: number | null; right: number | null; leftColor: string; rightColor: string; track: string;
-}) {
-    const degrees = (remaining: number | null) => remaining == null ? 0 : (Math.max(0, Math.min(100, remaining)) / 100) * SPLIT_SPAN;
-    // Zero degrees is three o'clock and angles run clockwise.
-    const arc = (key: string, start: number, sweep: number, stroke: string) => sweep > 0 && <Circle
-        key={key} cx={SIZE / 2} cy={SIZE / 2} r={RADIUS} stroke={stroke} strokeWidth={STROKE} fill="none" strokeLinecap="round"
-        strokeDasharray={`${(sweep / 360) * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
-        rotation={String(start)} originX={SIZE / 2} originY={SIZE / 2}
-    />;
-    return (
-        <Svg width={SIZE} height={SIZE} style={{ position: 'absolute' }}>
-            {arc('left-track', 90 + SPLIT_GAP / 2, SPLIT_SPAN, track)}
-            {arc('right-track', -90 + SPLIT_GAP / 2, SPLIT_SPAN, track)}
-            {arc('left', 90 + SPLIT_GAP / 2, degrees(left), leftColor)}
-            {arc('right', 90 - SPLIT_GAP / 2 - degrees(right), degrees(right), rightColor)}
-        </Svg>
-    );
-}
-
 /**
  * Every engine at a glance in the avatar row (Figma D23): one ring each, the
- * weekly window coloured by urgency, grey when there is no fresh reading.
- * Antigravity's two pools share a ring. The figures beside the rings appear
- * only when `availableWidth` (what the row can spare after the name) holds
- * them; the rings alone otherwise. Tapping belongs to the row.
+ * primary weekly window coloured by urgency, grey when there is no fresh
+ * reading. Secondary/bonus pools (Claude Fable, Antigravity Claude / GPT) stay
+ * in the tooltip and quota cards instead of distorting the mini ring. The
+ * figures beside the rings appear only when `availableWidth` (what the row can
+ * spare after the name) holds them; the rings alone otherwise. Tapping belongs
+ * to the row.
  */
 export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availableWidth, hiddenProviders }: {
     snapshot: AccountQuotaSnapshot | null; now: number; availableWidth: number; hiddenProviders?: readonly string[];
@@ -76,14 +48,11 @@ export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availa
     const allProviders = filterVisibleQuotaProviders(snapshot.providers, hiddenProviders);
     if (allProviders.length === 0) return null;
     // One entry per engine however many accounts there are: the healthiest
-    // account drives the ring, and a dot says another one is running low.
+    // primary weekly account drives the ring, and a dot says another one is running low.
     const grouped = new Map<string, { best: (typeof allProviders)[number]; items: (typeof allProviders)[number][]; count: number; minRemaining: number | null }>();
     for (const provider of allProviders) {
         const current = grouped.get(provider.engine);
-        const score = (item: (typeof allProviders)[number]) =>
-            item.engine === 'agy'
-                ? Math.max(antigravityPoolRemaining(item, 'gemini', now) ?? -1, antigravityPoolRemaining(item, 'claude_gpt', now) ?? -1)
-                : (weeklyRemaining(item, now) ?? -1);
+        const score = (item: (typeof allProviders)[number]) => primaryWeeklyRemaining(item, now) ?? -1;
         const lowRem = quotaProviderLowestRemaining(provider, now);
         if (!current) {
             grouped.set(provider.engine, { best: provider, items: [provider], count: 1, minRemaining: lowRem });
@@ -103,7 +72,7 @@ export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availa
         <View testID="avatar-quota-rings" style={{ flexDirection: 'row', alignItems: 'center', gap: full ? 10 : 6, flexShrink: 0 }}>
             {entries.map(({ best: provider, items, count: poolCount, minRemaining }) => {
                 const engine = provider.engine;
-                const remaining = weeklyRemaining(provider, now);
+                const remaining = primaryWeeklyRemaining(provider, now);
                 const tone = quotaTone(remaining);
                 const color = quotaToneColor(tone, theme.dark);
                 const value = formatQuotaPercent(remaining);
@@ -115,41 +84,22 @@ export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availa
                     ? <View testID={`avatar-quota-low-${engine}`} style={{ position: 'absolute', top: -2, right: -2, width: 6, height: 6, borderRadius: 3, backgroundColor: quotaToneColor(dotTone, theme.dark) }} />
                     : null;
                 const overNote = overConcurrency ? ` · ${t('localFeatures.quotaConcurrencyOver')}` : '';
+                const engineLabel = engine === 'claude' ? 'Claude' : engine === 'agy' ? 'Antigravity' : 'Codex';
                 const poolSummaryTooltip = poolCount > 1
                     ? items.map((item, idx) => {
                         const slot = item.accountLabel || item.machineNames?.[0] || `#${idx + 1}`;
                         if (item.engine === 'agy') {
                             return `${slot}: G ${formatQuotaPercent(antigravityPoolRemaining(item, 'gemini', now))} / C ${formatQuotaPercent(antigravityPoolRemaining(item, 'claude_gpt', now))}`;
                         }
-                        return `${slot}: ${formatQuotaPercent(weeklyRemaining(item, now))}`;
+                        return `${slot}: ${formatQuotaPercent(primaryWeeklyRemaining(item, now))}`;
                     }).join(' | ')
                     : undefined;
-                if (engine === 'agy') {
-                    const pools = (['gemini', 'claude_gpt'] as const).map(id => ({
-                        id, name: id === 'gemini' ? 'Gemini' : 'Claude / GPT',
-                        short: id === 'gemini' ? 'G' : 'C/G', remaining: antigravityPoolRemaining(provider, id, now),
-                    }));
-                    const a11yLabel = (poolSummaryTooltip
-                        ? `Antigravity ×${poolCount} · ${poolSummaryTooltip}`
-                        : `Antigravity · ${pools.map(p => `${p.name} ${formatQuotaPercent(p.remaining)}`).join(' · ')}`) + overNote;
-                    const poolColor = (value: number | null) => quotaToneColor(quotaTone(value), theme.dark);
-                    return <View key={engine} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                        {...({ title: a11yLabel } as any)}
-                        accessibilityLabel={a11yLabel}>
-                        <View style={{ width: SIZE, height: SIZE, alignItems: 'center', justifyContent: 'center' }}>
-                            <SplitRing left={pools[0].remaining} right={pools[1].remaining} leftColor={poolColor(pools[0].remaining)} rightColor={poolColor(pools[1].remaining)} track={track} />
-                            <ProviderIcon kind="agy" size={11} />
-                            {lowDot}
-                        </View>
-                        {full && <View style={{ gap: 1 }}>{pools.map(p => <Text key={p.id} numberOfLines={1} style={{
-                            fontSize: 10, lineHeight: 12, ...Typography.default('semiBold'),
-                            color: p.remaining === null ? theme.colors.textSecondary : poolColor(p.remaining),
-                        }}>{p.short} {formatQuotaPercent(p.remaining)}</Text>)}</View>}
-                    </View>;
-                }
+                const singleAgyLabel = engine === 'agy'
+                    ? `Antigravity · Gemini ${formatQuotaPercent(remaining)} · Claude / GPT ${formatQuotaPercent(antigravityPoolRemaining(provider, 'claude_gpt', now))}`
+                    : t('localFeatures.quotaRing', { engine: engineLabel, value });
                 const ringA11y = (poolSummaryTooltip
-                    ? `${engine === 'claude' ? 'Claude' : 'Codex'} ×${poolCount} · ${poolSummaryTooltip}`
-                    : t('localFeatures.quotaRing', { engine: engine === 'claude' ? 'Claude' : 'Codex', value })) + overNote;
+                    ? `${engineLabel} ×${poolCount} · ${poolSummaryTooltip}`
+                    : singleAgyLabel) + overNote;
                 return (
                     <View key={engine} {...({ title: ringA11y } as any)} accessibilityLabel={ringA11y}
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>

@@ -386,9 +386,61 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
             Array.isArray(node.props.children) ? node.props.children.join('') : String(node.props.children ?? ''),
         );
         // The count is not spelled out in the row; the label read on hover and by assistive tech carries it.
+        // Mini ring follows primary Gemini weekly quota only (no attached C/G split or warning dot).
         expect(ringTexts).not.toContain('×2');
-        expect(ringTexts).toContain('G 95.0%');
+        expect(ringTexts).toContain('95.0%');
+        expect(ringsTree.root.findAllByProps({ testID: 'avatar-quota-low-agy' })).toHaveLength(0);
         expect(ringsTree.root.findAllByProps({ accessibilityLabel: 'Antigravity ×2 · Gemini #1: G 62.0% / C — | Gemini #2: G 95.0% / C —' }).length).toBeGreaterThan(0);
+
+        // A low bonus Claude/GPT sub-pool must not turn the Antigravity mini ring amber/red or trigger a warning dot.
+        const lowBonusAgySnapshot: AccountQuotaSnapshot = {
+            refreshing: false,
+            providers: [
+                {
+                    engine: 'agy',
+                    poolId: 'gemini-main',
+                    accountLabel: 'Gemini #1',
+                    status: 'ready',
+                    plan: null,
+                    capturedAt: now - 30_000,
+                    refreshFailed: false,
+                    stale: false,
+                    windows: [],
+                    resetCredits: null,
+                    groups: [
+                        { id: 'gemini', windows: [
+                            { id: 'five_hour', remaining: 10, resetsAt: now + 3_600_000, durationMins: 300, pending: false },
+                            { id: 'seven_day', remaining: 98.3, resetsAt: now + 86_400_000, durationMins: 10080, pending: false },
+                        ] },
+                        { id: 'claude_gpt', windows: [{ id: 'seven_day', remaining: 5, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] },
+                    ],
+                },
+                {
+                    engine: 'agy',
+                    poolId: 'gemini-work',
+                    accountLabel: 'Gemini #2',
+                    status: 'ready',
+                    plan: null,
+                    capturedAt: now - 30_000,
+                    refreshFailed: false,
+                    stale: false,
+                    windows: [],
+                    resetCredits: null,
+                    groups: [
+                        { id: 'gemini', windows: [{ id: 'seven_day', remaining: 92, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] },
+                        { id: 'claude_gpt', windows: [{ id: 'seven_day', remaining: 0, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] },
+                    ],
+                },
+            ],
+        };
+        await act(async () => {
+            ringsTree.update(React.createElement(QuotaRings, { snapshot: lowBonusAgySnapshot, now, availableWidth: 400 }));
+        });
+        expect(ringsTree.root.findAllByProps({ testID: 'avatar-quota-low-agy' })).toHaveLength(0);
+        const lowBonusRingTexts = ringsTree.root.findAllByType('Text').map((node: any) =>
+            Array.isArray(node.props.children) ? node.props.children.join('') : String(node.props.children ?? ''),
+        );
+        expect(lowBonusRingTexts).toEqual(['98.3%']);
 
         // Short of room, the rings stay and the figures go; the name beside them keeps its space.
         await act(async () => {
@@ -423,8 +475,8 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
 
         // Open cards: one more meter under the windows, in the window's anatomy.
         await act(async () => { tree = render({}); });
-        expect(text(tree.root.findByProps({ testID: 'quota-claude-concurrency-value' }))).toBe('2 / 5');
-        expect(tree.root.findByProps({ testID: 'quota-claude-concurrency-bar' }).props.style).toMatchObject({ width: '40%', backgroundColor: '#3DBE8B' });
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-concurrency-value' }))).toBe('2 / 15');
+        expect(tree.root.findByProps({ testID: 'quota-claude-concurrency-bar' }).props.style).toMatchObject({ width: `${(2 / 15) * 100}%`, backgroundColor: '#3DBE8B' });
         const claudeNotes = text(tree.root.findByProps({ testID: 'quota-claude-concurrency' }));
         expect(claudeNotes).toContain('localFeatures.quotaConcurrencySessions');
         expect(text(tree.root.findByProps({ testID: 'quota-claude-concurrency-sessions' }))).toContain(' 3 ');

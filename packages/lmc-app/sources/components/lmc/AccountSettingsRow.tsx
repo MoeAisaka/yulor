@@ -17,6 +17,7 @@ import { t } from '@/text';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { QuotaRings } from './QuotaRings';
+import { measureUntransformedElementRect } from './PopoverPresence';
 
 /** What the row spends before the name and the rings: its padding, the avatar, the chevron and three gaps. */
 const ROW_CHROME = 20 + 30 + 16 + 3 * 10;
@@ -91,7 +92,39 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
             onPress={() => {
                 // The same quota menu is available from the phone drawer and desktop sidebar.
                 if (Platform.OS === 'web') {
-                    (menuCardRef?.current ?? rowRef.current)?.measureInWindow((x, y, width) => {
+                    const anchorNode = menuCardRef?.current ?? rowRef.current;
+                    if (menuPanelRef?.current) {
+                        // Use the phone drawer's settled (untransformed) horizontal bounds so
+                        // tapping during its slide-in animation never clamps left to 8px.
+                        const panelBounds = measureUntransformedElementRect(menuPanelRef.current);
+                        if (panelBounds) {
+                            const rowEl = anchorNode as unknown as Partial<HTMLElement> | null;
+                            if (rowEl && typeof rowEl.getBoundingClientRect === 'function') {
+                                const rowRect = rowEl.getBoundingClientRect();
+                                openAccountMenu({
+                                    x: panelBounds.x,
+                                    y: rowRect.top,
+                                    width: panelBounds.width,
+                                    panelTop: panelBounds.y,
+                                    cardRadius: 24,
+                                    onNavigate,
+                                });
+                                return;
+                            }
+                            anchorNode?.measureInWindow((_x, y) => {
+                                openAccountMenu({
+                                    x: panelBounds.x,
+                                    y,
+                                    width: panelBounds.width,
+                                    panelTop: panelBounds.y,
+                                    cardRadius: 24,
+                                    onNavigate,
+                                });
+                            });
+                            return;
+                        }
+                    }
+                    anchorNode?.measureInWindow((x, y, width) => {
                         if (menuPanelRef?.current) {
                             // Match the phone drawer's top and horizontal bounds,
                             // keeping the original account entry visible below it.

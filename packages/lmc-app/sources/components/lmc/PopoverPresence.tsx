@@ -18,6 +18,48 @@ export interface AnchorRect {
     height: number;
 }
 
+export interface UntransformedElementRect {
+    x: number;
+    y: number;
+    width: number;
+}
+
+/**
+ * Read a Web element's settled viewport rect ignoring its own CSS transform
+ * (for example FloatingSessionDrawer's slide-in translateX), so popovers
+ * anchored to an animating drawer still align flush with its resting edges.
+ */
+export function measureUntransformedElementRect(node: unknown): UntransformedElementRect | null {
+    if (!node || typeof node !== 'object') return null;
+    const el = node as Partial<HTMLElement>;
+    if (
+        typeof el.offsetLeft !== 'number'
+        || typeof el.offsetTop !== 'number'
+        || typeof el.offsetWidth !== 'number'
+        || el.offsetWidth <= 0
+    ) {
+        return null;
+    }
+    const offsetParent = el.offsetParent as HTMLElement | null | undefined;
+    if (offsetParent && typeof offsetParent.getBoundingClientRect === 'function') {
+        const parentRect = offsetParent.getBoundingClientRect();
+        const isDocRoot = typeof document !== 'undefined'
+            && (offsetParent === document.body || offsetParent === document.documentElement);
+        const scrollLeft = isDocRoot ? 0 : (offsetParent.scrollLeft || 0);
+        const scrollTop = isDocRoot ? 0 : (offsetParent.scrollTop || 0);
+        return {
+            x: parentRect.left + (offsetParent.clientLeft || 0) - scrollLeft + el.offsetLeft,
+            y: parentRect.top + (offsetParent.clientTop || 0) - scrollTop + el.offsetTop,
+            width: el.offsetWidth,
+        };
+    }
+    return {
+        x: el.offsetLeft,
+        y: el.offsetTop,
+        width: el.offsetWidth,
+    };
+}
+
 export interface VisualViewportBounds {
     width: number;
     height: number;

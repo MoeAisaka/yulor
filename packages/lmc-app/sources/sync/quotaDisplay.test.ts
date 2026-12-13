@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountQuotaProvider } from 'lmc-wire';
-import { DEFAULT_QUOTA_CONCURRENCY_LIMITS, parseConcurrencyLimitInput, quotaConcurrency, quotaConcurrencyOverLimit, quotaConcurrencySummary, antigravityPoolRemaining, exhaustedSlot, formatQuotaPercent, quotaCardsCollapsedByDefault, quotaMeterGroups, quotaRingsDensity, quotaRingsWidth, quotaSummaryFigures, weeklyRemaining, exhaustedWindow, quotaTone, resetCountdown, weeklyResetLabel } from './quotaDisplay';
+import { DEFAULT_QUOTA_CONCURRENCY_LIMITS, parseConcurrencyLimitInput, primaryWeeklyRemaining, quotaConcurrency, quotaConcurrencyOverLimit, quotaConcurrencySummary, quotaProviderLowestRemaining, antigravityPoolRemaining, exhaustedSlot, formatQuotaPercent, quotaCardsCollapsedByDefault, quotaMeterGroups, quotaRingsDensity, quotaRingsWidth, quotaSummaryFigures, weeklyRemaining, exhaustedWindow, quotaTone, resetCountdown, weeklyResetLabel } from './quotaDisplay';
 
 const now = Date.UTC(2026, 8, 28, 4, 0);
 const provider = (five: number | null, week: number | null, extra: Partial<AccountQuotaProvider> = {}): AccountQuotaProvider => ({
@@ -88,6 +88,18 @@ describe('Antigravity independent weekly pools', () => {
         expect(antigravityPoolRemaining(p, 'gemini', now)).toBe(0);
         expect(antigravityPoolRemaining(p, 'claude_gpt', now)).toBe(100);
         expect(weeklyRemaining(p, now)).toBeNull();
+        expect(primaryWeeklyRemaining(p, now)).toBe(0);
+        expect(quotaProviderLowestRemaining(p, now)).toBe(0);
+        // Secondary claude_gpt bonus pool must never drag down Antigravity's primary weekly ring reading.
+        const healthyGeminiLowBonus = provider(null, null, { engine: 'agy', status: 'ready', groups: [
+            { id: 'gemini', windows: [
+                { id: 'five_hour', remaining: 10, resetsAt: now + 60000, durationMins: 300, pending: false },
+                { id: 'seven_day', remaining: 98.3, resetsAt: now + 60000, durationMins: 10080, pending: false },
+            ] },
+            { id: 'claude_gpt', windows: [{ id: 'seven_day', remaining: 5, resetsAt: now + 60000, durationMins: 10080, pending: false }] },
+        ] });
+        expect(primaryWeeklyRemaining(healthyGeminiLowBonus, now)).toBe(98.3);
+        expect(quotaProviderLowestRemaining(healthyGeminiLowBonus, now)).toBe(98.3);
         expect(antigravityPoolRemaining(p, 'gemini', now + 60001)).toBeNull();
         expect(antigravityPoolRemaining({ ...p, stale: true }, 'claude_gpt', now)).toBeNull();
         expect(antigravityPoolRemaining({ ...p, status: 'sign_in_required' }, 'claude_gpt', now)).toBeNull();
@@ -220,9 +232,9 @@ describe('one card shape for every engine', () => {
 describe('avatar-row rings give way to the name', () => {
     it('shows figures only when they fit in the room left over', () => {
         expect(quotaRingsWidth(['claude', 'agy'], 'rings')).toBe(50);
-        expect(quotaRingsWidth(['claude', 'agy'], 'full')).toBe(168);
-        expect(quotaRingsDensity(['claude', 'agy'], 168)).toBe('full');
-        expect(quotaRingsDensity(['claude', 'agy'], 167)).toBe('rings');
+        expect(quotaRingsWidth(['claude', 'agy'], 'full')).toBe(154);
+        expect(quotaRingsDensity(['claude', 'agy'], 154)).toBe('full');
+        expect(quotaRingsDensity(['claude', 'agy'], 153)).toBe('rings');
         expect(quotaRingsDensity(['claude'], 72)).toBe('full');
         expect(quotaRingsWidth([], 'full')).toBe(0);
     });
@@ -235,10 +247,10 @@ describe('avatar-row rings give way to the name', () => {
 
 describe('concurrency against the recommended limit', () => {
     it('reads busy against the owner limit, else the per-engine default suggestion', () => {
-        expect(DEFAULT_QUOTA_CONCURRENCY_LIMITS).toEqual({ claude: 5, codex: 5, agy: 3 });
+        expect(DEFAULT_QUOTA_CONCURRENCY_LIMITS).toEqual({ claude: 15, codex: 15, agy: 10 });
         expect(quotaConcurrency(provider(50, 50, { concurrency: { busy: 2, live: 3 } })))
-            .toEqual({ busy: 2, live: 3, limit: 5, defaultLimit: true, tone: 'good' });
-        expect(quotaConcurrency(provider(50, 50, { engine: 'agy', concurrency: { busy: 1, live: 1 } }))?.limit).toBe(3);
+            .toEqual({ busy: 2, live: 3, limit: 15, defaultLimit: true, tone: 'good' });
+        expect(quotaConcurrency(provider(50, 50, { engine: 'agy', concurrency: { busy: 1, live: 1 } }))?.limit).toBe(10);
         expect(quotaConcurrency(provider(50, 50, { concurrency: { busy: 1, live: 1 }, concurrencyLimit: 2 })))
             .toMatchObject({ limit: 2, defaultLimit: false });
     });
@@ -250,10 +262,10 @@ describe('concurrency against the recommended limit', () => {
     });
     it('folds into the summary only above 80 % and marks the ring only over the limit', () => {
         const at = (busy: number) => provider(50, 50, { concurrency: { busy, live: busy } });
-        expect(quotaConcurrencySummary(at(4))).toBeNull();
-        expect(quotaConcurrencySummary(at(5))?.busy).toBe(5);
-        expect(quotaConcurrencyOverLimit(at(5))).toBe(false);
-        expect(quotaConcurrencyOverLimit(at(6))).toBe(true);
+        expect(quotaConcurrencySummary(at(12))).toBeNull();
+        expect(quotaConcurrencySummary(at(13))?.busy).toBe(13);
+        expect(quotaConcurrencyOverLimit(at(15))).toBe(false);
+        expect(quotaConcurrencyOverLimit(at(16))).toBe(true);
     });
     it('adds nothing for agents that do not report concurrency', () => {
         expect(quotaConcurrency(provider(50, 50, { concurrencyLimit: 2 }))).toBeNull();

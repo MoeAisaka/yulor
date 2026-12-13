@@ -56,6 +56,17 @@ export function weeklyRemaining(provider: AccountQuotaProvider | undefined, now:
 }
 
 /**
+ * The avatar-row ring's primary weekly figure: seven-day main pool only, never
+ * the 5-hour window and never secondary/bonus pools (Fable on Claude, or the
+ * attached Claude/GPT sub-pool on Antigravity).
+ */
+export function primaryWeeklyRemaining(provider: AccountQuotaProvider | undefined, now: number): number | null {
+    if (!provider) return null;
+    if (provider.engine === 'agy') return antigravityPoolRemaining(provider, 'gemini', now);
+    return weeklyRemaining(provider, now);
+}
+
+/**
  * The window that makes the other one moot: when one is used up, the other's
  * headroom cannot be spent, so the card greys it and says why.
  */
@@ -126,9 +137,9 @@ export function quotaSummaryFigures(provider: AccountQuotaProvider, now: number)
  * provider rule: the card labels it as a default suggestion.
  */
 export const DEFAULT_QUOTA_CONCURRENCY_LIMITS: Readonly<Record<AccountQuotaProvider['engine'], number>> = {
-    claude: 5,
-    codex: 5,
-    agy: 3,
+    claude: 15,
+    codex: 15,
+    agy: 10,
 };
 
 /** Above this share of the limit the meter turns amber and the folded line shows it. */
@@ -193,7 +204,7 @@ export const QUOTA_RING_SIZE = 22;
 export function quotaRingsWidth(engines: readonly AccountQuotaProvider['engine'][], density: QuotaRingsDensity): number {
     if (engines.length === 0) return 0;
     if (density === 'rings') return engines.length * QUOTA_RING_SIZE + (engines.length - 1) * 6;
-    return engines.reduce((sum, engine) => sum + QUOTA_RING_SIZE + 4 + (engine === 'agy' ? 60 : 46), 0) + (engines.length - 1) * 10;
+    return engines.length * (QUOTA_RING_SIZE + 4 + 46) + (engines.length - 1) * 10;
 }
 
 export function quotaRingsDensity(engines: readonly AccountQuotaProvider['engine'][], availableWidth: number): QuotaRingsDensity {
@@ -288,15 +299,7 @@ export function filterVisibleQuotaProviders(
 }
 
 export function quotaProviderLowestRemaining(provider: AccountQuotaProvider, now: number): number | null {
-    if (provider.engine === 'agy') {
-        const g = antigravityPoolRemaining(provider, 'gemini', now);
-        const cg = antigravityPoolRemaining(provider, 'claude_gpt', now);
-        if (g === null && cg === null) return null;
-        if (g === null) return cg;
-        if (cg === null) return g;
-        return Math.min(g, cg);
-    }
-    return weeklyRemaining(provider, now);
+    return primaryWeeklyRemaining(provider, now);
 }
 
 export function configurableQuotaEngines(

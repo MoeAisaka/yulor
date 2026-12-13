@@ -164,6 +164,7 @@ vi.mock('@/text', () => ({
 }));
 
 import { AccountMenu, AccountMenuLayer, useAccountMenu } from './AccountMenu';
+import { measureUntransformedElementRect } from './PopoverPresence';
 import AccountSettings from '@/app/(app)/settings/account';
 import { AboutPane } from './settings/AboutPane';
 import { Switch } from '@/components/Switch';
@@ -312,6 +313,46 @@ describe('AccountMenu and Settings consolidation', () => {
             tree.unmount();
         });
         vi.unstubAllGlobals();
+    });
+
+    it('reads settled phone drawer bounds ignoring in-flight slide-in translateX', () => {
+        // Simulates FloatingSessionDrawer mid-animation (getBoundingClientRect().left = -154
+        // while resting layout is offsetLeft = 12, offsetWidth = 326 inside its layer).
+        const layer = {
+            clientLeft: 0,
+            clientTop: 0,
+            scrollLeft: 0,
+            scrollTop: 0,
+            getBoundingClientRect: () => ({ left: 0, top: 0 }),
+        };
+        const animatedDrawer = {
+            offsetLeft: 12,
+            offsetTop: 52,
+            offsetWidth: 326,
+            offsetParent: layer,
+            getBoundingClientRect: () => ({ left: -154, top: 52, width: 326 }),
+        };
+        expect(measureUntransformedElementRect(animatedDrawer)).toEqual({ x: 12, y: 52, width: 326 });
+
+        // Landscape horizontal safe-area padding shifts offsetParent right without breaking alignment.
+        const landscapeLayer = {
+            clientLeft: 1,
+            clientTop: 2,
+            scrollLeft: 4,
+            scrollTop: 6,
+            getBoundingClientRect: () => ({ left: 47, top: 10 }),
+        };
+        expect(measureUntransformedElementRect({
+            offsetLeft: 12,
+            offsetTop: 52,
+            offsetWidth: 326,
+            offsetParent: landscapeLayer,
+        })).toEqual({ x: 56, y: 58, width: 326 });
+
+        // Non-DOM or zero-width refs fall back cleanly to measureInWindow.
+        expect(measureUntransformedElementRect(null)).toBeNull();
+        expect(measureUntransformedElementRect({ measureInWindow: vi.fn() })).toBeNull();
+        expect(measureUntransformedElementRect({ offsetLeft: 12, offsetTop: 52, offsetWidth: 0 })).toBeNull();
     });
 });
 

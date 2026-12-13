@@ -73,7 +73,7 @@ window.accountCount=Number(new URLSearchParams(location.search).get('accounts')|
 // Sessions generating at once travel beside each machine's reading, attributed by its slot pool ids.
 // The quota machine counts 1 Claude, 6 Codex and 2 Antigravity (Work #2) sessions. A second machine has
 // no reading at all (its reply is an error) and no Claude provider, yet runs 1 more busy Claude session
-// on the same subscription and 1 on Work #2: Claude reads 2/5 only if that machine is counted, Work #2 3/3
+// on the same subscription and 1 on Work #2: Claude reads 2/15 only if that machine is counted, Work #2 3/3
 // against its own limit, Codex 6/4 over its limit. Home #3 has no counts and must show nothing new; the
 // second machine's Codex count names no pool and matches no card, so it is dropped.
 const counts={'quota-fixture':[{engine:'claude',poolId:'claude-main',busy:1,live:1},{engine:'codex',poolId:'codex-main',busy:6,live:6},{engine:'agy',poolId:'agy-work',busy:2,live:3}],
@@ -152,10 +152,12 @@ const server=http.createServer((req,res)=>{
      const rings=node.querySelector('[data-testid=avatar-quota-rings]');
      const texts=[...node.querySelectorAll('div[dir=auto]')].filter(t=>!rings.contains(t));
      const r=node.getBoundingClientRect(),g=rings.getBoundingClientRect();
-     return {row:r.width,rings:g.width,ringCount:[...rings.querySelectorAll('svg')].filter(svg=>svg.getAttribute('width')==='22').length,ringText:rings.innerText.trim(),
+     const ringSvgs=[...rings.querySelectorAll('svg')].filter(svg=>svg.getAttribute('width')==='22');
+     return {row:r.width,rings:g.width,ringCount:ringSvgs.length,ringCircleCounts:ringSvgs.map(svg=>svg.querySelectorAll('circle').length),ringText:rings.innerText.trim(),
       texts:texts.map(t=>({text:t.innerText,clipped:t.scrollWidth>t.clientWidth+0.5,width:t.getBoundingClientRect().width}))};
     });
     assert.equal(rowFit.ringCount,3,'one ring per engine, however many accounts: '+JSON.stringify(rowFit));
+    assert.deepEqual(rowFit.ringCircleCounts,[2,2,2],'all three engines render a single primary-weekly ring (no split ring): '+JSON.stringify(rowFit));
     // The ring's dot also marks an account generating above its recommended concurrency.
     assert.equal(await row.getByTestId('avatar-quota-low-codex').count(),1,'Codex is over its concurrency limit');
     assert.equal(await row.getByTestId('avatar-quota-low-claude').count(),0,'Claude is within its limit and its only account is healthy');
@@ -207,6 +209,14 @@ const server=http.createServer((req,res)=>{
     assert.match(await page.getByTestId('quota-agy-agy-work-summary').innerText(),/96%[\s\S]*100%/);
     assert.equal(await page.getByTestId('quota-claude-summary-concurrency').count(),0,'within 80 % of the limit the line has no mark');
     await page.waitForTimeout(450); // the popover's entrance
+    if(width<768){
+     const align=await page.evaluate(()=>{
+      const d=document.querySelector('[data-testid=floating-session-drawer]').getBoundingClientRect();
+      const m=document.querySelector('[data-testid=account-menu-card]').getBoundingClientRect();
+      return {dLeft:d.left,dRight:d.right,dWidth:d.width,mLeft:m.left,mRight:m.right,mWidth:m.width};
+     });
+     assert.ok(Math.abs(align.mLeft-align.dLeft)<=0.5&&Math.abs(align.mRight-align.dRight)<=0.5,'settled phone account menu aligns flush with drawer edges: '+JSON.stringify(align));
+    }
     await page.screenshot({path:path.join(out,`menu-folded-${tag}.png`)});
 
     // 3. Opening a card: the same anatomy for Claude and Antigravity, 5-hour window on the left.
@@ -220,7 +230,7 @@ const server=http.createServer((req,res)=>{
     // One more meter under the windows, in the same anatomy, as wide as both columns.
     assert.ok(concurrencyMeter&&concurrencyMeter.y>claude[0].y&&concurrencyMeter.x===claude[0].x&&concurrencyMeter.w>=claude[0].w+claude[1].w,'the concurrency meter sits under the windows: '+JSON.stringify(claudeAll));
     // 2 busy: one on the quota machine and one on the machine without a reading or a Claude provider.
-    assert.equal(await page.getByTestId('quota-claude-concurrency-value').innerText(),'2 / 5');
+    assert.equal(await page.getByTestId('quota-claude-concurrency-value').innerText(),'2 / 15');
     assert.doesNotMatch(await page.getByTestId('quota-claude').innerText(),/Runner/,'counting a machine does not add it to the card as a quota source');
     assert.equal(await page.getByTestId('quota-claude-concurrency-bar').evaluate(n=>getComputedStyle(n).backgroundColor),toneRgb.good,'within 80 % of the limit reads green');
     assert.match(await page.getByTestId('quota-claude-concurrency').innerText(),/3/,'the meter says how many sessions are live');
@@ -371,6 +381,14 @@ const server=http.createServer((req,res)=>{
     assert.deepEqual(planFold.clipped,[],'folded figures are whole at '+width+'px');
     assert.equal(planFold.filter,0);assert.equal(planFold.overflowX,false);
     await tp.waitForTimeout(450);
+    if(width<768){
+     const midAlign=await tp.evaluate(()=>{
+      const d=document.querySelector('[data-testid=floating-session-drawer]').getBoundingClientRect();
+      const m=document.querySelector('[data-testid=account-menu-card]').getBoundingClientRect();
+      return {dLeft:d.left,dRight:d.right,dWidth:d.width,mLeft:m.left,mRight:m.right,mWidth:m.width};
+     });
+     assert.ok(Math.abs(midAlign.mLeft-midAlign.dLeft)<=0.5&&Math.abs(midAlign.mRight-midAlign.dRight)<=0.5,'phone account menu tapped during drawer slide-in still aligns flush with settled drawer edges: '+JSON.stringify(midAlign));
+    }
     await tp.screenshot({path:path.join(out,`plans-folded-${tag}.png`)});
     await tp.getByTestId('external-quota-toggle-sim-2').click();
     const openPlan=tp.getByTestId('external-quota-card-sim-2');
