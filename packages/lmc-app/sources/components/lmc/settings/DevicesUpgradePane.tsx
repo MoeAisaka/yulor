@@ -41,6 +41,7 @@ import {
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import { useAllMachines } from '@/sync/storage';
 import { updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiCluster';
+import { formatMachineRevocationDrainNotice } from '@/utils/lmc/sessionDrainCopy';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
 import { ClusterOverviewCard } from '@/components/lmc/cluster/ClusterOverviewCard';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
@@ -128,10 +129,14 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         setSavingModeId(machineId);
         setModeOverrides((current) => ({ ...current, [machineId]: mode }));
         try {
-            await updateMachineClusterMode(machineId, mode);
+            const modeRes = await updateMachineClusterMode(machineId, mode);
             await refreshClusterOverview();
             await sync.refreshMachines().catch(() => {});
             setModeOverrides(({ [machineId]: _saved, ...rest }) => ({ ...rest, [machineId]: mode }));
+            const drainToast = formatMachineRevocationDrainNotice(modeRes?.drainSummary);
+            if (drainToast) {
+                void import('../Toast').then((m) => m.showToast(drainToast, 'info')).catch(() => {});
+            }
         } catch (err) {
             setModeOverrides(({ [machineId]: _failed, ...rest }) => rest);
             Modal.alert(

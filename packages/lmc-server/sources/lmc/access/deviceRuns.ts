@@ -37,6 +37,11 @@ import type { AccountRole } from './policy';
 import { transferProvenanceStore } from './transferProvenance';
 import { parseRuntimeScope } from './runtimeScope';
 import {
+    getRevokedResumeDrainHandler,
+    hasPendingDrainMatch,
+    isActiveGraceDrain,
+} from './sessionDrainGrace';
+import {
     isPortableSshHostRole,
     MachineDeviceRoleSchema,
     machineRoleStore,
@@ -187,14 +192,57 @@ export async function resolveClusterMachineEngines(
     return SHARED_MACHINE_ENGINES.filter((eng) => access.engines.includes(eng));
 }
 
-export async function authorizeDeviceRun(tx: Prisma.TransactionClient, sessionId: string) {
+export type AuthorizeDeviceRunOptions = {
+    expectedMachineId?: string;
+    allowGraceDrain?: boolean;
+};
+
+export async function authorizeDeviceRun(
+    tx: Prisma.TransactionClient,
+    sessionId: string,
+    opts?: AuthorizeDeviceRunOptions,
+) {
     const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
     if (!run) return;
+    if (opts?.expectedMachineId && run.machineId !== opts.expectedMachineId) {
+        throw new AccessError(403, 'device_changed', '会话已迁移至其他设备');
+    }
     // requireMachineExecution validates live account status, machine read+execute
     // grants, and exact engine permission on every call, so an unrelated machine
     // policy version bump (e.g. granting another member) must not brick existing
     // authorized member sessions.
-    const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+    let access;
+    try {
+        access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+    } catch (error) {
+        if (
+            error instanceof AccessError
+            && error.status === 403
+            && (error.code === 'device_forbidden' || error.code === 'engine_forbidden')
+        ) {
+            const match = { accountId: run.accountId, machineId: run.machineId, engine: run.engine };
+            if (hasPendingDrainMatch(sessionId, match)) {
+                // Fail-closed re-check: disabled/pending accounts or changed host ownership
+                // immediately terminate even an in-flight grace turn or draining state.
+                const [account, machine] = await Promise.all([
+                    tx.account.findUnique({ where: { id: run.accountId }, select: { enabled: true, role: true } }),
+                    tx.machine.findUnique({ where: { id: run.machineId }, select: { accountId: true } }),
+                ]);
+                const stillEligibleForDrain = Boolean(
+                    account?.enabled
+                    && (account.role === 'admin' || !memberPolicyStore.isApprovalPending(run.accountId))
+                    && machine?.accountId === run.hostOwnerId,
+                );
+                if (stillEligibleForDrain) {
+                    if (opts?.allowGraceDrain && isActiveGraceDrain(sessionId, match)) {
+                        return;
+                    }
+                    throw new AccessError(409, 'session_draining', '会话正在完成当前回合，完成后将自动切换至其他已授权设备，请稍候重试');
+                }
+            }
+        }
+        throw error;
+    }
     if (access.machine.accountId !== run.hostOwnerId) {
         throw new AccessError(403, 'device_changed', '设备共享范围已变化，请重新打开此会话');
     }
@@ -2189,18 +2237,40 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             if (rebalanced) {
                 return { type: 'success', sessionId, machineId: rebalanced.machineId, previousMachineId: rebalanced.previousMachineId, leaseEpoch: rebalanced.leaseEpoch, reason: rebalanced.reason };
             }
-            const resumePlan = await accessTransaction(async tx => {
-                await requireSessionAction(tx, actor.userId, sessionId, 'send');
-                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
-                if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
-                const sessionRow = await tx.session.findUnique({ where: { id: sessionId }, select: { active: true } });
-                const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
-                if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
-                if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
-                await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version } });
-                await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.resume' } });
-                return { replaceZombie: sessionRow ? !sessionRow.active : false };
-            });
+            let resumePlan: { replaceZombie: boolean };
+            try {
+                resumePlan = await accessTransaction(async tx => {
+                    await requireSessionAction(tx, actor.userId, sessionId, 'send');
+                    const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+                    if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                    const sessionRow = await tx.session.findUnique({ where: { id: sessionId }, select: { active: true } });
+                    const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+                    if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
+                    if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
+                    await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version } });
+                    await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.resume' } });
+                    return { replaceZombie: sessionRow ? !sessionRow.active : false };
+                });
+            } catch (error) {
+                if (
+                    error instanceof AccessError
+                    && error.status === 403
+                    && (error.code === 'device_forbidden' || error.code === 'engine_forbidden')
+                ) {
+                    const drainHandler = getRevokedResumeDrainHandler();
+                    if (drainHandler) {
+                        const drained = await drainHandler({
+                            actorId: actor.userId,
+                            sessionId,
+                            dispatch: (id, opts) => dispatchSharedDeviceRun(id, opts),
+                        });
+                        if (drained) {
+                            return { type: 'success', ...drained };
+                        }
+                    }
+                }
+                throw error;
+            }
             await dispatchSharedDeviceRun(sessionId, { replaceZombie: resumePlan.replaceZombie });
             return { type: 'success', sessionId };
         });
@@ -2910,9 +2980,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const runtime = await identity(req.headers.authorization, 'session');
             const { id: sessionId } = idSchema.parse(req.params);
             if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
+            const expectedMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : undefined;
             const input = z.object({ metadata: z.string().max(1024 * 1024), agentState: z.string().nullable() }).strict().parse(req.body);
             await accessTransaction(async tx => {
-                await authorizeDeviceRun(tx, sessionId);
+                await authorizeDeviceRun(tx, sessionId, { expectedMachineId });
                 await tx.session.update({ where: { id: sessionId }, data: { metadata: input.metadata, metadataVersion: { increment: 1 }, agentState: input.agentState, agentStateVersion: { increment: 1 }, active: true, lastActiveAt: new Date() } });
                 await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'active' } });
             });
@@ -2924,7 +2995,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const runtime = await identity(req.headers.authorization, 'session');
             const { id: sessionId } = idSchema.parse(req.params);
             if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
-            await accessTransaction(tx => authorizeDeviceRun(tx, sessionId));
+            const expectedMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : undefined;
+            await accessTransaction(tx => authorizeDeviceRun(tx, sessionId, { expectedMachineId, allowGraceDrain: true }));
             return { allowed: true };
         });
         // Authoritative server-side transfer provenance for Member -> Host return resumes.

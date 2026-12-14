@@ -33,6 +33,12 @@ import { accessTransaction } from './transaction';
 import { memberPolicyStore } from './memberPolicies';
 import { parseRuntimeScope } from './runtimeScope';
 import { notifyAccountAccessChanged } from './sessionNotifications';
+import {
+    drainRevokedMachineSessions,
+    hasNonEmptyDrainSummary,
+    type MachineRevocationDrainSummary,
+    type MachineRevocationScope,
+} from './sessionDrain';
 
 /**
  * v2.9.0 compute-cluster HTTP API. Fail-closed: every route re-derives identity and role from the
@@ -207,7 +213,52 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             }).catch(() => {});
             const accounts = await db.account.findMany({ where: { enabled: true }, select: { id: true } }).catch(() => [] as Array<{ id: string }>);
             notifyAccountAccessChanged(accounts.map((a) => a.id));
-            return { machineId, mode: config.mode, updatedAt: config.updatedAt };
+            let drainSummary: MachineRevocationDrainSummary | undefined;
+            if (before === 'cluster' && mode === 'pinned') {
+                const liveSessions = await db.session.findMany({
+                    where: { active: true, accountId: { not: machine.accountId } },
+                    select: { id: true },
+                }).catch(() => [] as Array<{ id: string }>);
+                const liveSessionIds = liveSessions.map((s) => s.id);
+                const runsOnMachine = await db.lmcDeviceRun.findMany({
+                    where: {
+                        machineId,
+                        accountId: { not: machine.accountId },
+                        OR: [
+                            { state: { in: ['pending', 'claimed'] } },
+                            ...(liveSessionIds.length > 0 ? [{ sessionId: { in: liveSessionIds } }] : []),
+                        ],
+                    },
+                    select: { accountId: true, engine: true },
+                }).catch(() => [] as Array<{ accountId: string; engine: string }>);
+                const enginesByAccount = new Map<string, Set<'claude' | 'codex' | 'agy'>>();
+                for (const run of runsOnMachine) {
+                    if (run.engine !== 'claude' && run.engine !== 'codex' && run.engine !== 'agy') continue;
+                    let set = enginesByAccount.get(run.accountId);
+                    if (!set) {
+                        set = new Set();
+                        enginesByAccount.set(run.accountId, set);
+                    }
+                    set.add(run.engine);
+                }
+                if (enginesByAccount.size > 0) {
+                    const scopes: MachineRevocationScope[] = Array.from(enginesByAccount.entries()).map(([accountId, set]) => ({
+                        accountId,
+                        machineId,
+                        engines: Array.from(set),
+                    }));
+                    const summary = await drainRevokedMachineSessions(actor.userId, scopes).catch(() => null);
+                    if (hasNonEmptyDrainSummary(summary)) {
+                        drainSummary = summary!;
+                    }
+                }
+            }
+            return {
+                machineId,
+                mode: config.mode,
+                updatedAt: config.updatedAt,
+                ...(drainSummary ? { drainSummary } : {}),
+            };
         });
 
         scope.patch('/v1/lmc/cluster/settings', { bodyLimit: 2048 }, async req => {

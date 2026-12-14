@@ -1,5 +1,6 @@
 import { readableSession } from '@/lmc/access/sessions';
 import { authorizeDeviceRun } from '@/lmc/access/deviceRuns';
+import { getMessageRouteDrainHandler } from '@/lmc/access/sessionDrainGrace';
 import { accessTransaction } from '@/lmc/access/transaction';
 import { requireCollaborationAgent } from '@/lmc/access/execution';
 import { AccessError } from '@/lmc/access/policy';
@@ -141,7 +142,28 @@ export function v3SessionRoutes(app: Fastify) {
 
         if (request.authKind === 'web' && multiAccountEnabled() && await db.lmcDeviceRun.findUnique({ where: { sessionId } })) {
             try {
-                await accessTransaction(tx => authorizeDeviceRun(tx, sessionId));
+                try {
+                    await accessTransaction(tx => authorizeDeviceRun(tx, sessionId));
+                } catch (error) {
+                    if (
+                        error instanceof AccessError
+                        && error.status === 403
+                        && (error.code === 'device_forbidden' || error.code === 'engine_forbidden')
+                    ) {
+                        const drainHandler = getMessageRouteDrainHandler();
+                        const outcome = drainHandler
+                            ? await drainHandler({ actorId: userId, sessionId }).catch(() => 'none' as const)
+                            : 'none';
+                        if (outcome === 'draining') {
+                            throw new AccessError(409, 'session_draining', '会话正在完成当前回合，完成后将自动切换至其他已授权设备，请稍候重试');
+                        }
+                        if (outcome !== 'drained') {
+                            throw error;
+                        }
+                    } else {
+                        throw error;
+                    }
+                }
                 await requireCollaborationAgent(userId, sessionId);
             } catch (error) {
                 if (error instanceof AccessError) return reply.code(error.status).send({ error: error.message, code: error.code });

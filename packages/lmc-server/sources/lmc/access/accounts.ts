@@ -4,7 +4,14 @@ import { getPublicUrl } from '@/storage/files';
 import { Prisma } from '@/generated/client';
 import { authRevocations, prepareLmcAccount } from '../auth';
 import { accessTransaction } from './transaction';
-import { AccessError, validateAccountChange, type Actor, type AccountRole } from './policy';
+import { AccessError, resolveAllowedMachineEngines, validateAccountChange, type Actor, type AccountRole } from './policy';
+import { clusterStore } from './clusterStore';
+import {
+    drainRevokedMachineSessions,
+    hasNonEmptyDrainSummary,
+    type MachineRevocationDrainSummary,
+    type MachineRevocationScope,
+} from './sessionDrain';
 import { sharingChanges } from './resources';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import {
@@ -152,10 +159,29 @@ export const accountsService = {
         });
         sharingChanges.emit('change', { kind: 'account', resourceId: target.id, accountIds: [actorId, target.id] });
         notifyAccountAccessChanged([actorId, target.id]);
+        const beforeClusterEngines = before.clusterAccess.enabled ? before.clusterAccess.engines : [];
+        const afterClusterEngines = after.clusterAccess.enabled ? after.clusterAccess.engines : [];
+        const lostClusterEngines = beforeClusterEngines.filter((eng) => !afterClusterEngines.includes(eng));
+        let drainSummary: MachineRevocationDrainSummary | undefined;
+        if (lostClusterEngines.length > 0) {
+            const clusterMachineIds = clusterStore.listClusterMachineIds();
+            if (clusterMachineIds.length > 0) {
+                const scopes: MachineRevocationScope[] = clusterMachineIds.map((machineId) => ({
+                    accountId: target.id,
+                    machineId,
+                    engines: lostClusterEngines,
+                }));
+                const summary = await drainRevokedMachineSessions(actorId, scopes).catch(() => null);
+                if (hasNonEmptyDrainSummary(summary)) {
+                    drainSummary = summary!;
+                }
+            }
+        }
         return {
             accountId: target.id,
             role: target.role,
             policy: after,
+            ...(drainSummary ? { drainSummary } : {}),
         };
     },
     async getMemberMachineGrants(actorId: string, targetId: string) {
@@ -194,6 +220,7 @@ export const accountsService = {
         desiredGrants: Array<{ machineId: string; actions: string[] }>,
     ) {
         const affectedMachines: Array<{ machineId: string; affected: string[] }> = [];
+        const revokedScopes: MachineRevocationScope[] = [];
         await accessTransaction(async (tx) => {
             const actor = await loadActor(actorId, tx);
             requireAdmin(actor);
@@ -245,6 +272,13 @@ export const accountsService = {
                 const prevKey = existingActions ? [...existingActions].sort().join(',') : '';
                 const nextKey = nextActions ? [...nextActions].sort().join(',') : '';
                 if (prevKey === nextKey) continue;
+
+                const prevEngines = existingActions?.includes('read') ? resolveAllowedMachineEngines(existingActions) : [];
+                const nextEngines = nextActions?.includes('read') ? resolveAllowedMachineEngines(nextActions) : [];
+                const lostEngines = prevEngines.filter((eng) => !nextEngines.includes(eng));
+                if (lostEngines.length > 0) {
+                    revokedScopes.push({ accountId: targetId, machineId: machine.id, engines: lostEngines });
+                }
 
                 const updatedPolicy = await tx.lmcResourcePolicy.upsert({
                     where: { kind_resourceId: { kind: 'machine', resourceId: machine.id } },
@@ -303,7 +337,18 @@ export const accountsService = {
             sharingChanges.emit('change', { kind: 'machine', resourceId: item.machineId, accountIds: item.affected });
             notifyAccountAccessChanged(item.affected);
         }
-        return this.getMemberMachineGrants(actorId, targetId);
+        let drainSummary: MachineRevocationDrainSummary | undefined;
+        if (revokedScopes.length > 0) {
+            const summary = await drainRevokedMachineSessions(actorId, revokedScopes).catch(() => null);
+            if (hasNonEmptyDrainSummary(summary)) {
+                drainSummary = summary!;
+            }
+        }
+        const current = await this.getMemberMachineGrants(actorId, targetId);
+        return {
+            ...current,
+            ...(drainSummary ? { drainSummary } : {}),
+        };
     },
     /**
      * Approves a pending (self-onboarded) member: applies machine grants, governance policy,

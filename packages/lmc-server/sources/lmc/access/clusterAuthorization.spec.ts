@@ -5,17 +5,25 @@ import { join } from 'node:path';
 
 vi.mock('@/storage/db', () => ({ db: {} }));
 
-import { requireMachineExecution, resolveClusterMachineEngines } from './deviceRuns';
+import { authorizeDeviceRun, requireMachineExecution, resolveClusterMachineEngines } from './deviceRuns';
 import { clusterStore } from './clusterStore';
 import { memberPolicyStore } from './memberPolicies';
+import {
+    clearDrainInFlight,
+    markDrainInFlight,
+    registerPendingDrain,
+    resetPendingDrainsForTest,
+} from './sessionDrainGrace';
+import { clearSessionTelemetrySample, recordSessionActivitySample } from './userTelemetry';
 
 const accounts: Record<string, { enabled: boolean; role: string }> = {};
 const machine = { id: 'node1', accountId: 'admin', dataEncryptionKey: new Uint8Array([1]) as unknown };
-function tx(policy: unknown = null) {
+function tx(policy: unknown = null, run: unknown = null) {
     return {
         account: { findUnique: async ({ where }: any) => accounts[where.id] ?? null },
         machine: { findUnique: async ({ where }: any) => (where.id === machine.id ? machine : null) },
         lmcResourcePolicy: { findUnique: async () => policy },
+        lmcDeviceRun: { findUnique: async () => run },
     } as any;
 }
 
@@ -29,7 +37,11 @@ beforeEach(() => {
     accounts.coadmin = { enabled: true, role: 'co_admin' };
     machine.accountId = 'admin';
 });
-afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+afterEach(() => {
+    resetPendingDrainsForTest();
+    clearSessionTelemetrySample('s-drain');
+    rmSync(dataDir, { recursive: true, force: true });
+});
 
 describe('cluster fallback authorization', () => {
     it('is fail-closed for pinned machines, missing clusterAccess, disabled owners and pending members', async () => {
@@ -60,5 +72,61 @@ describe('cluster fallback authorization', () => {
         await expect(requireMachineExecution(tx(), 'member', 'node1', 'codex')).rejects.toMatchObject({ status: 403, code: 'engine_forbidden' });
         clusterStore.setMachineMode('node1', 'pinned', 'admin');
         await expect(requireMachineExecution(tx(), 'member', 'node1', 'claude')).rejects.toMatchObject({ code: 'device_forbidden' });
+    });
+
+    it('authorizeDeviceRun enforces expectedMachineId fencing and fail-closed grace drain semantics', async () => {
+        const run = {
+            sessionId: 's-drain',
+            accountId: 'member',
+            machineId: 'node1',
+            hostOwnerId: 'admin',
+            engine: 'claude',
+        };
+        // Stale runner bound to a different machine is rejected immediately.
+        await expect(
+            authorizeDeviceRun(tx(null, run), 's-drain', { expectedMachineId: 'old-node', allowGraceDrain: true }),
+        ).rejects.toMatchObject({ status: 403, code: 'device_changed' });
+
+        // Without grace registration, revoked machine fails closed with 403 device_forbidden.
+        await expect(
+            authorizeDeviceRun(tx(null, run), 's-drain', { expectedMachineId: 'node1', allowGraceDrain: true }),
+        ).rejects.toMatchObject({ status: 403, code: 'device_forbidden' });
+
+        // Register in-flight grace while thinking === true:
+        // - runner authorize (allowGraceDrain: true) is permitted to finish the current turn
+        // - new user message (allowGraceDrain: false) gets 409 session_draining instead of starting a new turn
+        const now = Date.now();
+        recordSessionActivitySample({ sessionId: 's-drain', accountId: 'member', thinking: true, now });
+        const entry = registerPendingDrain({
+            sessionId: 's-drain',
+            accountId: 'member',
+            sourceMachineId: 'node1',
+            engine: 'claude',
+            actorId: 'admin',
+            excludedMachineIds: ['node1'],
+            now,
+        });
+        await expect(
+            authorizeDeviceRun(tx(null, run), 's-drain', { expectedMachineId: 'node1', allowGraceDrain: true }),
+        ).resolves.toBeUndefined();
+        await expect(
+            authorizeDeviceRun(tx(null, run), 's-drain'),
+        ).rejects.toMatchObject({ status: 409, code: 'session_draining' });
+
+        // Disabling the account immediately terminates grace fail-closed (403).
+        accounts.member.enabled = false;
+        await expect(
+            authorizeDeviceRun(tx(null, run), 's-drain', { expectedMachineId: 'node1', allowGraceDrain: true }),
+        ).rejects.toMatchObject({ status: 403, code: 'device_forbidden' });
+        accounts.member.enabled = true;
+
+        // While drain is in-flight after turn ends, new sends still get 409 session_draining
+        // while old runner authorize no longer gets grace pass.
+        markDrainInFlight(entry);
+        recordSessionActivitySample({ sessionId: 's-drain', accountId: 'member', thinking: false, now: now + 500 });
+        await expect(
+            authorizeDeviceRun(tx(null, run), 's-drain', { expectedMachineId: 'node1', allowGraceDrain: true }),
+        ).rejects.toMatchObject({ status: 409, code: 'session_draining' });
+        clearDrainInFlight('s-drain');
     });
 });

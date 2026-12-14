@@ -21,6 +21,12 @@ import {
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
 import { sharedActionTarget } from './execution';
 import { dispatchSharedDeviceRun } from './deviceRuns';
+import {
+    drainRevokedMachineSessions,
+    hasNonEmptyDrainSummary,
+    type MachineRevocationDrainSummary,
+    type MachineRevocationScope,
+} from './sessionDrain';
 import { transferProvenanceStore } from './transferProvenance';
 
 export const sharingChanges = new EventEmitter();
@@ -142,15 +148,47 @@ export const resourcesService = {
                     });
                 }
             }
+            const revokedScopes: MachineRevocationScope[] = [];
+            if (kind === 'machine') {
+                const nextGrantByAccount = new Map(input.grants.map((g) => [g.accountId, g.actions]));
+                for (const prevGrant of policy.grants) {
+                    const prevEngines = prevGrant.actions.includes('read')
+                        ? resolveAllowedMachineEngines(prevGrant.actions)
+                        : [];
+                    if (prevEngines.length === 0) continue;
+                    const nextActions = nextGrantByAccount.get(prevGrant.accountId) ?? null;
+                    const nextEngines = nextActions?.includes('read')
+                        ? resolveAllowedMachineEngines(nextActions)
+                        : [];
+                    const lostEngines = prevEngines.filter((eng) => !nextEngines.includes(eng));
+                    if (lostEngines.length > 0) {
+                        revokedScopes.push({
+                            accountId: prevGrant.accountId,
+                            machineId: resourceId,
+                            engines: lostEngines,
+                        });
+                    }
+                }
+            }
             await tx.lmcAccessAudit.create({ data: { actorId, targetId: resourceId, kind, action: 'sharing.update',
                 before: { grants: policy.grants, adminManaged: policy.adminManaged, version: policy.version },
                 after: { grants: input.grants, adminManaged: input.adminManaged, version: updated.version } } });
-            return { ...input, ownerAccountId: owner, version: updated.version, affected: Array.from(new Set([owner, ...policy.grants.map(g => g.accountId), ...input.grants.map(g => g.accountId)])) };
+            return { ...input, ownerAccountId: owner, version: updated.version, revokedScopes, affected: Array.from(new Set([owner, ...policy.grants.map(g => g.accountId), ...input.grants.map(g => g.accountId)])) };
         });
         sharingChanges.emit('change', { kind, resourceId, accountIds: result.affected });
         if (kind === 'session') notifySessionAccessChanged(resourceId, result.affected);
         else if (kind === 'machine') notifyAccountAccessChanged(result.affected);
-        return { version: result.version };
+        let drainSummary: MachineRevocationDrainSummary | undefined;
+        if (kind === 'machine' && result.revokedScopes.length > 0) {
+            const summary = await drainRevokedMachineSessions(actorId, result.revokedScopes).catch(() => null);
+            if (hasNonEmptyDrainSummary(summary)) {
+                drainSummary = summary!;
+            }
+        }
+        return {
+            version: result.version,
+            ...(drainSummary ? { drainSummary } : {}),
+        };
     },
     async audit(actorId: string, kind: ResourceKind, resourceId: string) {
         await this.get(actorId, kind, resourceId);

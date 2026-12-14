@@ -16,6 +16,12 @@ export function classifyOutboxHttpError(params: {
         return canAutoResumeSharedDevice ? 'auto_resume' : 'drop_permanent';
     }
 
+    // 409 session_draining: an in-flight turn on a revoked host is finishing before automatic drain;
+    // keep retrying until drain completes and routes onto the new authorized device.
+    if (status === 409 && code === 'session_draining') {
+        return 'retry';
+    }
+
     // Transient / auth-refreshable / rate-limited / server errors stay retryable.
     if (status === 401 || status === 408 || status === 429 || status >= 500) {
         return 'retry';

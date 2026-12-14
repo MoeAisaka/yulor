@@ -284,6 +284,43 @@ function pruneStaleMemory(now: number): void {
     }
 }
 
+type SessionIdleEvent = {
+    sessionId: string;
+    accountId?: string;
+    reason: 'idle' | 'cleared';
+};
+type SessionIdleListener = (event: SessionIdleEvent) => void;
+const sessionIdleListeners = new Set<SessionIdleListener>();
+
+export function onSessionIdle(listener: SessionIdleListener): () => void {
+    sessionIdleListeners.add(listener);
+    return () => {
+        sessionIdleListeners.delete(listener);
+    };
+}
+
+function emitSessionIdle(event: SessionIdleEvent): void {
+    if (sessionIdleListeners.size === 0) return;
+    for (const listener of sessionIdleListeners) {
+        try {
+            listener(event);
+        } catch {
+            // Never let a telemetry listener disrupt socket heartbeats or cleanup.
+        }
+    }
+}
+
+export function isSessionCurrentlyThinking(sessionId: string, now = Date.now()): boolean {
+    if (!sessionId) return false;
+    const sample = sessionActivity.get(sessionId);
+    if (!sample) return false;
+    if (now - sample.updatedAt > SESSION_MEMORY_TTL_MS) {
+        sessionActivity.delete(sessionId);
+        return false;
+    }
+    return sample.thinking === true;
+}
+
 export function recordSessionActivitySample(input: {
     sessionId: string;
     accountId: string;
@@ -292,19 +329,25 @@ export function recordSessionActivitySample(input: {
 }): void {
     if (!input.sessionId || !input.accountId) return;
     const now = input.now ?? Date.now();
+    const thinking = Boolean(input.thinking);
     sessionActivity.set(input.sessionId, {
         sessionId: input.sessionId,
         accountId: input.accountId,
-        thinking: Boolean(input.thinking),
+        thinking,
         updatedAt: now,
     });
     pruneStaleMemory(now);
+    if (!thinking) {
+        emitSessionIdle({ sessionId: input.sessionId, accountId: input.accountId, reason: 'idle' });
+    }
 }
 
 export function clearSessionTelemetrySample(sessionId: string): void {
     if (!sessionId) return;
+    const prior = sessionActivity.get(sessionId);
     sessionMemory.delete(sessionId);
     sessionActivity.delete(sessionId);
+    emitSessionIdle({ sessionId, accountId: prior?.accountId, reason: 'cleared' });
 }
 
 /**

@@ -37,14 +37,23 @@ export type MemberGovernancePolicyPatch = {
     clusterAccess?: MemberClusterAccess;
 };
 export type AccountRole = 'admin' | 'co_admin' | 'member';
+export type MachineRevocationDrainSummary = {
+    drained: number;
+    deferredBusy: number;
+    stranded: number;
+    stoppedRunners: number;
+    targetMachineIds: string[];
+};
 export type MemberPolicyResponse = {
     accountId: string;
     role: AccountRole;
     policy: EffectiveMemberPolicy;
+    drainSummary?: MachineRevocationDrainSummary;
 };
 export type MemberMachineGrantsResponse = {
     accountId: string;
     grants: OnboardingMachineGrantPreset[];
+    drainSummary?: MachineRevocationDrainSummary;
 };
 export type LmcAccount = {
     id: string;
@@ -163,7 +172,7 @@ export const getMemberPolicy = (accountId: string) =>
 export const putMemberPolicy = async (accountId: string, patch: MemberGovernancePolicyPatch) => {
     const result = await accountRequest<MemberPolicyResponse>(
         '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/policy',
-        { method: 'PUT', body: JSON.stringify(patch) },
+        { method: 'PUT', signal: AbortSignal.timeout(30_000), body: JSON.stringify(patch) },
     );
     void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
     return result;
@@ -173,7 +182,7 @@ export const getMemberMachineGrants = (accountId: string) =>
 export const putMemberMachineGrants = async (accountId: string, grants: OnboardingMachineGrantPreset[]) => {
     const result = await accountRequest<MemberMachineGrantsResponse>(
         '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/machine-grants',
-        { method: 'PUT', body: JSON.stringify({ grants }) },
+        { method: 'PUT', signal: AbortSignal.timeout(30_000), body: JSON.stringify({ grants }) },
     );
     void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
     return result;
@@ -222,7 +231,14 @@ export const migrateMemberMachine = async (
 };
 export const getSharing = (kind: string, id: string) => accountRequest<SharingPolicy>('/v1/lmc/sharing/' + kind + '/' + encodeURIComponent(id));
 export const putSharing = async (policy: SharingPolicy) => {
-    const result = await accountRequest('/v1/lmc/sharing/' + policy.kind + '/' + encodeURIComponent(policy.resourceId), { method: 'PUT', body: JSON.stringify({ version: policy.version, adminManaged: policy.adminManaged, grants: policy.grants }) });
+    const result = await accountRequest<{ version: number; drainSummary?: MachineRevocationDrainSummary }>(
+        '/v1/lmc/sharing/' + policy.kind + '/' + encodeURIComponent(policy.resourceId),
+        {
+            method: 'PUT',
+            signal: AbortSignal.timeout(policy.kind === 'machine' ? 30_000 : 15_000),
+            body: JSON.stringify({ version: policy.version, adminManaged: policy.adminManaged, grants: policy.grants }),
+        },
+    );
     void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
     return result;
 };

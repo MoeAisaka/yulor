@@ -32,6 +32,7 @@ const CODE_MESSAGES_EN: Record<string, string> = {
     scope: 'Session identity mismatch',
     agent_upgrade_required: 'Connect an updated Agent that supports multi-account sharing first',
     session_offline: 'Session disconnected; resume the session and try again',
+    session_draining: 'Current turn is finishing before moving to another authorized device; try again shortly',
     agent_unavailable: 'Agent is offline, unsupported, or running duplicate instances',
     action_forbidden: 'You do not have permission for this action, or access was revoked',
     sharing_forbidden: 'You do not have permission to change sharing for this resource',

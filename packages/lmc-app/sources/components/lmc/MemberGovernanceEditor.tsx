@@ -34,6 +34,10 @@ import {
     type SharedMachineEngine,
 } from '@/utils/lmc/machineEngineGrants';
 import {
+    formatMachineRevocationDrainNotice,
+    mergeClientDrainSummaries,
+} from '@/utils/lmc/sessionDrainCopy';
+import {
     SettingsBadge,
     SettingsBanner,
     SettingsButton,
@@ -246,7 +250,12 @@ export function MemberGovernanceEditor({
         setSaving(true);
         setError('');
         try {
-            const tasks: Array<Promise<unknown>> = [
+            const clusterChanged = showClusterAccess && !sameClusterAccess(clusterAccess, savedClusterAccess.current);
+            const prevClusterEngines = savedClusterAccess.current.enabled ? savedClusterAccess.current.engines : [];
+            const nextClusterEngines = clusterAccess.enabled ? clusterAccess.engines : [];
+            const expandingCluster = clusterChanged && nextClusterEngines.some((eng) => !prevClusterEngines.includes(eng));
+
+            const savePolicy = () =>
                 putMemberPolicy(
                     member.id,
                     buildMemberGovernancePolicyPatch({
@@ -255,23 +264,39 @@ export function MemberGovernanceEditor({
                         allowedEffortLevels,
                         allowedModelsByEngine,
                         modelEffortLevelsByEngine,
-                        ...(showClusterAccess && !sameClusterAccess(clusterAccess, savedClusterAccess.current)
-                            ? { clusterAccess }
-                            : {}),
+                        ...(clusterChanged ? { clusterAccess } : {}),
                     }),
-                ),
-            ];
-            if (!isSelf) {
+                );
+            const saveGrants = () => {
                 const grants = Object.entries(machineActions).map(([machineId, actions]) => ({
                     machineId,
                     actions,
                 }));
-                tasks.push(putMemberMachineGrants(member.id, grants));
+                return putMemberMachineGrants(member.id, grants);
+            };
+
+            let policyRes: Awaited<ReturnType<typeof putMemberPolicy>> | null = null;
+            let grantsRes: Awaited<ReturnType<typeof putMemberMachineGrants>> | null = null;
+            if (!isSelf && expandingCluster) {
+                // Save newly expanded cluster access first so revoking pinned machine grants immediately drains onto cluster nodes.
+                policyRes = await savePolicy();
+                grantsRes = await saveGrants();
+            } else if (!isSelf) {
+                // Save pinned machine grants first so narrowing cluster access can immediately drain onto newly granted pinned machines.
+                grantsRes = await saveGrants();
+                policyRes = await savePolicy();
+            } else {
+                policyRes = await savePolicy();
             }
-            await Promise.all(tasks);
             savedClusterAccess.current = clusterAccess;
             await onSaved();
-            void import('./Toast').then((m) => m.showToast(t('lmc.sharing.memberPolicySaved'), 'info')).catch(() => {});
+            const mergedDrain = mergeClientDrainSummaries(policyRes?.drainSummary, grantsRes?.drainSummary);
+            const drainToast = formatMachineRevocationDrainNotice(mergedDrain);
+            const toastText = drainToast || t('lmc.sharing.memberPolicySaved');
+            const toastTone = mergedDrain && mergedDrain.stranded > 0 && mergedDrain.drained === 0 && mergedDrain.deferredBusy === 0
+                ? 'error'
+                : 'info';
+            void import('./Toast').then((m) => m.showToast(toastText, toastTone)).catch(() => {});
         } catch (e) {
             setError(e instanceof Error ? e.message : t('lmc.sharing.actionFailed'));
         } finally {

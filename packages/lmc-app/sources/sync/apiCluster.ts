@@ -2,7 +2,11 @@
  * Typed client for the dynamic compute-cluster API
  * (docs/specs/compute-cluster-rebalance.md, section 4.2).
  */
-import { accountRequest, type SharedMachinesClusterSummary } from './apiAccounts';
+import {
+    accountRequest,
+    type MachineRevocationDrainSummary,
+    type SharedMachinesClusterSummary,
+} from './apiAccounts';
 import type { SharedMachineEngine } from '@/utils/lmc/machineEngineGrants';
 
 export type MachineClusterMode = 'pinned' | 'cluster';
@@ -59,9 +63,9 @@ export const fetchClusterOverview = () =>
     accountRequest<ClusterOverviewResponse>('/v1/lmc/cluster/overview');
 
 export const updateMachineClusterMode = (machineId: string, mode: MachineClusterMode) =>
-    accountRequest<{ machineId?: string; mode?: MachineClusterMode }>(
+    accountRequest<{ machineId?: string; mode?: MachineClusterMode; drainSummary?: MachineRevocationDrainSummary }>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/cluster-mode',
-        { method: 'PUT', body: JSON.stringify({ mode }) },
+        { method: 'PUT', signal: AbortSignal.timeout(30_000), body: JSON.stringify({ mode }) },
     );
 
 export const updateClusterSettings = (patch: Partial<ClusterSettings>) =>

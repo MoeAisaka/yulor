@@ -34,6 +34,7 @@ import { formatPathRelativeToHome, getSessionName } from '@/utils/sessionUtils';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { t, getDateLocale } from '@/text';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
+import { formatMachineRevocationDrainNotice } from '@/utils/lmc/sessionDrainCopy';
 import {
     SHARED_ENGINE_LABELS,
     SHARED_MACHINE_ENGINES,
@@ -903,10 +904,19 @@ export function ResourceSharingDialog({
                                 disabled={disabled}
                                 onPress={() =>
                                     void run(async () => {
-                                        await putSharing(policy);
+                                        const savedRes = await putSharing(policy);
                                         const refreshed = await load();
                                         if (refreshed) onSaved?.(refreshed);
-                                        if (active.current) setNotice(t('lmc.sharing.savedNotice'));
+                                        const drainNotice = formatMachineRevocationDrainNotice(savedRes?.drainSummary);
+                                        if (active.current) setNotice(drainNotice || t('lmc.sharing.savedNotice'));
+                                        if (drainNotice) {
+                                            const tone = savedRes?.drainSummary && savedRes.drainSummary.stranded > 0
+                                                && savedRes.drainSummary.drained === 0
+                                                && savedRes.drainSummary.deferredBusy === 0
+                                                ? 'error'
+                                                : 'info';
+                                            void import('./Toast').then((m) => m.showToast(drainNotice, tone)).catch(() => {});
+                                        }
                                     })
                                 }
                                 style={({ pressed }) => ({
