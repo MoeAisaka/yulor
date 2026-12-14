@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type { AccountQuotaSnapshot } from 'lmc-wire';
+import {
+    AccountQuotaExternalHostConcurrencyListSchema,
+    HostConcurrencyKeySchema,
+    type AccountQuotaExternalHostConcurrency,
+    type AccountQuotaSnapshot,
+} from 'lmc-wire';
 import { db } from '@/storage/db';
 import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
 import { lmcAuth } from '../auth';
+import { computeHostKey } from '../hostPoolPeers';
 import { accessTransaction } from './transaction';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole, type SharedMachineEngine } from './policy';
 import { decryptResourceJson } from './resourceCrypto';
@@ -51,6 +57,7 @@ export interface ClusterNode {
     ownerId: string;
     name: string;
     host?: string;
+    hostKey?: string;
     platform: string;
     active: boolean;
     lastActiveAt: number;
@@ -59,6 +66,7 @@ export interface ClusterNode {
     concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
     memory?: { totalBytes: number; availableBytes: number };
     pools: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; fiveHourRemainingPct?: number; activeSessions?: number; busyRequests?: number }>>;
+    externalHosts?: AccountQuotaExternalHostConcurrency[];
     egress?: ClusterNodeEgress;
     activeRuns: number;
 }
@@ -158,6 +166,38 @@ export function parseClusterPools(
         }
     }
     return pools;
+}
+
+/** Extracts physical hostKey, cross-center host active total, and sibling-center remote pool hosts from daemonState. */
+export function parseClusterHostLoad(daemonState: unknown, metadata?: unknown): {
+    hostKey?: string;
+    hostActiveTotal?: number;
+    externalHosts?: AccountQuotaExternalHostConcurrency[];
+} {
+    const state = rec(daemonState);
+    const meta = rec(metadata);
+    const cluster = rec(state?.clusterPools);
+
+    let hostKey: string | undefined;
+    if (typeof cluster?.hostKey === 'string' && HostConcurrencyKeySchema.safeParse(cluster.hostKey).success) {
+        hostKey = cluster.hostKey;
+    } else if (typeof meta?.platform === 'string' && meta.platform.trim() && typeof meta?.host === 'string' && meta.host.trim()) {
+        hostKey = computeHostKey(meta.platform, meta.host);
+    }
+
+    const rawTotal = num(cluster?.hostActiveTotal);
+    const hostActiveTotal = rawTotal !== undefined && Number.isInteger(rawTotal) && rawTotal >= 0
+        ? Math.min(10_000, rawTotal)
+        : undefined;
+
+    const parsedExternal = AccountQuotaExternalHostConcurrencyListSchema.safeParse(cluster?.externalHosts);
+    const externalHosts = parsedExternal.success && parsedExternal.data.length > 0 ? parsedExternal.data : undefined;
+
+    return {
+        ...(hostKey ? { hostKey } : {}),
+        ...(hostActiveTotal !== undefined ? { hostActiveTotal } : {}),
+        ...(externalHosts ? { externalHosts } : {}),
+    };
 }
 
 const SAFE_EGRESS_ERROR_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -349,11 +389,20 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
                 }
             }
         }
+        const parsedPools = parseClusterPools(daemonState, metadata, liveQuota);
+        const hostLoad = parseClusterHostLoad(daemonState, metadata);
+        const poolLiveSum = SHARED_MACHINE_ENGINES.reduce((sum, eng) => sum + (parsedPools[eng]?.activeSessions ?? 0), 0);
+        const activeRuns = Math.max(
+            runsByMachine.get(machine.id) ?? 0,
+            hostLoad.hostActiveTotal ?? 0,
+            poolLiveSum,
+        );
         nodes.push({
             machineId: machine.id,
             ownerId: machine.accountId,
             name: displayName ?? host ?? machine.id.slice(0, 8),
             ...(host ? { host } : {}),
+            ...(hostLoad.hostKey ? { hostKey: hostLoad.hostKey } : {}),
             platform: typeof metadata.platform === 'string' ? metadata.platform : '',
             active: machine.active && Date.now() - machine.lastActiveAt.getTime() < HEARTBEAT_FRESH_MS,
             lastActiveAt: machine.lastActiveAt.getTime(),
@@ -363,28 +412,18 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
                 ? { concurrencyLimits: { accountLimit: limits.sharedAccount, machineTotalLimit: limits.machineTotal } }
                 : {}),
             ...(totalBytes > 0 && availableBytes >= 0 ? { memory: { totalBytes, availableBytes } } : {}),
-            pools: parseClusterPools(daemonState, metadata, liveQuota),
+            pools: parsedPools,
+            ...(hostLoad.externalHosts ? { externalHosts: hostLoad.externalHosts } : {}),
             egress: parsedEgress,
-            activeRuns: runsByMachine.get(machine.id) ?? 0,
+            activeRuns,
         });
     }
-    // Aggregate live active sessions across every cluster node sharing the same (engine, poolId)
-    // so multi-host subscription pools balance load accurately even before hosts publish clusterPools.
-    const poolTotals = new Map<string, number>();
-    for (const node of nodes) {
-        for (const eng of SHARED_MACHINE_ENGINES) {
-            const poolId = node.pools[eng]?.poolId;
-            if (!poolId) continue;
-            const key = `${eng}:${poolId}`;
-            poolTotals.set(key, (poolTotals.get(key) ?? 0) + (runsByMachineEngine.get(`${node.machineId}:${eng}`) ?? 0));
-        }
-    }
+    // Backfill per-host activeSessions from center DB runs for legacy agents that do not publish clusterPools.
     for (const node of nodes) {
         for (const eng of SHARED_MACHINE_ENGINES) {
             const pool = node.pools[eng];
-            if (!pool?.poolId || pool.activeSessions !== undefined) continue;
-            const total = poolTotals.get(`${eng}:${pool.poolId}`) ?? 0;
-            pool.activeSessions = total;
+            if (!pool || pool.activeSessions !== undefined) continue;
+            pool.activeSessions = runsByMachineEngine.get(`${node.machineId}:${eng}`) ?? 0;
         }
     }
     return nodes.sort((a, b) => a.machineId.localeCompare(b.machineId));
@@ -399,6 +438,50 @@ function catalogIds(raw: unknown): string[] | null {
     return ids.length > 0 ? ids : null;
 }
 
+/** Aggregates pool-wide concurrency across direct cluster nodes and deduplicated sibling-center external hosts. */
+export function aggregateClusterPoolLoad(
+    nodes: readonly ClusterNode[],
+    engine: ClusterEngine,
+): Map<string, { activeSessions: number; busyRequests: number }> {
+    const directHostKeys = new Set<string>();
+    const totals = new Map<string, { activeSessions: number; busyRequests: number; seenExternal: Set<string> }>();
+
+    for (const n of nodes) {
+        if (!n.active) continue;
+        if (n.hostKey) directHostKeys.add(n.hostKey);
+        const pool = n.pools[engine];
+        if (!pool?.poolId) continue;
+        const acc = totals.get(pool.poolId) ?? { activeSessions: 0, busyRequests: 0, seenExternal: new Set<string>() };
+        acc.activeSessions += pool.activeSessions ?? 0;
+        acc.busyRequests += pool.busyRequests ?? 0;
+        totals.set(pool.poolId, acc);
+    }
+
+    for (const n of nodes) {
+        if (!n.active || !n.externalHosts?.length) continue;
+        for (const ext of n.externalHosts) {
+            if (directHostKeys.has(ext.hostKey)) continue;
+            for (const c of ext.counts) {
+                if (c.engine !== engine || !c.poolId) continue;
+                const acc = totals.get(c.poolId);
+                if (!acc || acc.seenExternal.has(ext.hostKey)) continue;
+                acc.seenExternal.add(ext.hostKey);
+                acc.activeSessions += c.live;
+                acc.busyRequests += c.busy;
+            }
+        }
+    }
+
+    const out = new Map<string, { activeSessions: number; busyRequests: number }>();
+    for (const [poolId, acc] of totals.entries()) {
+        out.set(poolId, {
+            activeSessions: Math.min(10_000, acc.activeSessions),
+            busyRequests: Math.min(10_000, acc.busyRequests),
+        });
+    }
+    return out;
+}
+
 /** Converts nodes into scheduler candidates for `engine` from the perspective of `accountId`. */
 export async function buildClusterCandidates(nodes: readonly ClusterNode[], engine: ClusterEngine, accountId: string): Promise<ClusterCandidate[]> {
     const accountRuns = await db.lmcDeviceRun.groupBy({
@@ -407,8 +490,10 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
         _count: { _all: true },
     }).catch(() => [] as Array<{ machineId: string; _count: { _all: number } }>);
     const byMachine = new Map(accountRuns.map((r) => [r.machineId, r._count._all]));
+    const poolTotals = aggregateClusterPoolLoad(nodes, engine);
     return nodes.map((n) => {
         const pool = n.pools[engine];
+        const poolAgg = pool?.poolId ? poolTotals.get(pool.poolId) : undefined;
         return {
             machineId: n.machineId,
             mode: 'cluster' as const,
@@ -416,8 +501,8 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
             cliAvailability: n.cliAvailability,
             poolId: pool?.poolId ?? null,
             quota: { sevenDayRemainingPct: pool?.sevenDayRemainingPct ?? null, fiveHourRemainingPct: pool?.fiveHourRemainingPct ?? null },
-            poolActiveSessions: pool?.activeSessions ?? 0,
-            poolBusyRequests: pool?.busyRequests ?? 0,
+            poolActiveSessions: poolAgg?.activeSessions ?? pool?.activeSessions ?? 0,
+            poolBusyRequests: poolAgg?.busyRequests ?? pool?.busyRequests ?? 0,
             machineActiveSessions: n.activeRuns,
             activeMachineTotal: n.activeRuns,
             maxMachineTotal: n.concurrencyLimits?.machineTotalLimit ?? 0,

@@ -1,9 +1,13 @@
 import * as React from 'react';
 import { AppState, Platform } from 'react-native';
 import {
+    AccountQuotaExternalHostConcurrencyListSchema,
+    AccountQuotaMachineConcurrencyListSchema,
     AccountQuotaSnapshotSchema,
+    HostConcurrencyKeySchema,
     mergeMachineQuotaSnapshots,
     type AccountQuotaSnapshot,
+    type MachineConcurrencySource,
     type MachineQuotaSourceEntry,
 } from 'lmc-wire';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
@@ -11,7 +15,7 @@ import { storage, useAllMachines, useAllSessions } from './storage';
 import { overlaySessionUsage } from './accountQuotaOverlay';
 import { apiSocket } from './apiSocket';
 import { createAccountQuotaCache, type AccountQuotaCacheStorage } from './accountQuotaCache';
-import { createMachineCountsStore } from './machineConcurrencyCounts';
+import { createMachineCountsStore, type MachineQuotaRpcReply } from './machineConcurrencyCounts';
 
 const QUOTA_SESSION_PREFIX = 'yulor.accountQuota.v1:';
 const QUOTA_SESSION_TTL_MS = 15 * 60 * 1000;
@@ -66,23 +70,32 @@ const webQuotaSessionStorage: AccountQuotaCacheStorage | undefined = Platform.OS
 // Sessions per engine travel beside the reading; a machine without a reading still counts.
 const machineCounts = createMachineCountsStore();
 const cache = createAccountQuotaCache(async (id, force) => {
-    const reply = await apiSocket.machineRPC<{ snapshot?: unknown; machineConcurrency?: unknown }, { force?: boolean }>(id, 'account-quota', force ? { force: true } : {});
+    const reply = await apiSocket.machineRPC<MachineQuotaRpcReply, { force?: boolean }>(id, 'account-quota', force ? { force: true } : {});
     return machineCounts.accept(id, reply);
 }, Date.now, webQuotaSessionStorage);
 
 const TEAM_QUOTA_REFRESH_MS = 30_000;
-let cachedTeamQuotaEntries: { scope: string; entries: MachineQuotaSourceEntry[] } | null = null;
+type TeamQuotaResult = { entries: MachineQuotaSourceEntry[]; counts: MachineConcurrencySource[] };
+let cachedTeamQuotaEntries: { scope: string; entries: MachineQuotaSourceEntry[]; counts: MachineConcurrencySource[] } | null = null;
 
-async function fetchTeamQuotaSnapshot(force: boolean): Promise<MachineQuotaSourceEntry[]> {
+async function fetchTeamQuotaSnapshot(force: boolean): Promise<TeamQuotaResult> {
     const res = await apiSocket.request(`/v2/usage/quota/team-snapshot${force ? '?force=1' : ''}`, {
         method: 'GET',
         signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) throw new Error(`team-snapshot ${res.status}`);
     const body = await res.json().catch(() => ({})) as {
-        machines?: Array<{ id?: unknown; name?: unknown; snapshot?: unknown }>;
+        machines?: Array<{
+            id?: unknown;
+            name?: unknown;
+            snapshot?: unknown;
+            hostKey?: unknown;
+            machineConcurrency?: unknown;
+            externalHostConcurrency?: unknown;
+        }>;
     };
     const entries: MachineQuotaSourceEntry[] = [];
+    const counts: MachineConcurrencySource[] = [];
     for (const item of Array.isArray(body.machines) ? body.machines : []) {
         if (typeof item?.id !== 'string' || !item.id) continue;
         const parsed = AccountQuotaSnapshotSchema.safeParse(item.snapshot);
@@ -92,8 +105,21 @@ async function fetchTeamQuotaSnapshot(force: boolean): Promise<MachineQuotaSourc
             machineName: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id.slice(0, 8),
             snapshot: parsed.data,
         });
+        const parsedCounts = AccountQuotaMachineConcurrencyListSchema.safeParse(item.machineConcurrency);
+        if (parsedCounts.success) {
+            const parsedHostKey = HostConcurrencyKeySchema.safeParse(item.hostKey);
+            const parsedExternal = AccountQuotaExternalHostConcurrencyListSchema.safeParse(item.externalHostConcurrency);
+            counts.push({
+                machineId: item.id,
+                ...(parsedHostKey.success ? { hostKey: parsedHostKey.data } : {}),
+                counts: parsedCounts.data,
+                ...(parsedExternal.success && parsedExternal.data.length > 0
+                    ? { externalHosts: parsedExternal.data }
+                    : {}),
+            });
+        }
     }
-    return entries;
+    return { entries, counts };
 }
 
 export function useAccountQuota(options?: { enabled?: boolean }) {
@@ -125,16 +151,18 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
         key: string;
         byMachine: Record<string, AccountQuotaSnapshot | null>;
         teamEntries: MachineQuotaSourceEntry[];
+        teamCounts: MachineConcurrencySource[];
         failed: boolean;
     }>(() => {
         const scope = readQuotaAccountScope();
         const cachedTeam = useTeamFallback && scope && cachedTeamQuotaEntries?.scope === scope
-            ? cachedTeamQuotaEntries.entries
-            : [];
+            ? cachedTeamQuotaEntries
+            : null;
         return {
             key: sourceKey,
             byMachine: readCachedMap(sources),
-            teamEntries: cachedTeam,
+            teamEntries: cachedTeam?.entries ?? [],
+            teamCounts: cachedTeam?.counts ?? [],
             failed: !useTeamFallback && sources.length === 0,
         };
     });
@@ -148,12 +176,13 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
         const currentSources = sourceMetaRef.current;
         const scope = readQuotaAccountScope();
         const cachedTeam = useTeamFallback && scope && cachedTeamQuotaEntries?.scope === scope
-            ? cachedTeamQuotaEntries.entries
-            : [];
+            ? cachedTeamQuotaEntries
+            : null;
         setState({
             key: sourceKey,
             byMachine: readCachedMap(currentSources),
-            teamEntries: cachedTeam,
+            teamEntries: cachedTeam?.entries ?? [],
+            teamCounts: cachedTeam?.counts ?? [],
             failed: !useTeamFallback && currentSources.length === 0,
         });
         setLoading(false);
@@ -166,17 +195,17 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
             if (useTeamFallback) {
                 setLoading(force || !cachedTeamQuotaEntries || cachedTeamQuotaEntries.scope !== readQuotaAccountScope());
                 try {
-                    const entries = await fetchTeamQuotaSnapshot(force);
+                    const { entries, counts } = await fetchTeamQuotaSnapshot(force);
                     if (!disposed) {
                         const curScope = readQuotaAccountScope();
-                        if (curScope) cachedTeamQuotaEntries = { scope: curScope, entries };
+                        if (curScope) cachedTeamQuotaEntries = { scope: curScope, entries, counts };
                         const byMachineMap: Record<string, AccountQuotaSnapshot | null> = {};
                         let anyRefreshing = false;
                         for (const entry of entries) {
                             byMachineMap[entry.machineId] = entry.snapshot;
                             if (entry.snapshot.refreshing) anyRefreshing = true;
                         }
-                        setState({ key: sourceKey, byMachine: byMachineMap, teamEntries: entries, failed: entries.length === 0 });
+                        setState({ key: sourceKey, byMachine: byMachineMap, teamEntries: entries, teamCounts: counts, failed: entries.length === 0 });
                         if (anyRefreshing) retry = setTimeout(() => { void refresh(); }, 2_000);
                     }
                 } catch {
@@ -210,7 +239,7 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
                             nextMap[machineId] = cache.peek(machineId);
                         }
                     });
-                    setState({ key: sourceKey, byMachine: nextMap, teamEntries: [], failed: !anyOk });
+                    setState({ key: sourceKey, byMachine: nextMap, teamEntries: [], teamCounts: [], failed: !anyOk });
                     if (anyRefreshing) retry = setTimeout(() => { void refresh(); }, 2_000);
                 }
             } finally {
@@ -239,7 +268,8 @@ export function useAccountQuota(options?: { enabled?: boolean }) {
     const merged = React.useMemo(() => {
         if (useTeamFallback) {
             const entries = state.key === sourceKey ? state.teamEntries : [];
-            return entries.length > 0 ? mergeMachineQuotaSnapshots(entries) : null;
+            const teamCounts = state.key === sourceKey ? state.teamCounts : [];
+            return entries.length > 0 ? mergeMachineQuotaSnapshots(entries, teamCounts) : null;
         }
         const entries: MachineQuotaSourceEntry[] = [];
         for (const machine of sources) {

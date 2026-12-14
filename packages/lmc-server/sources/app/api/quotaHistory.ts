@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
+    AccountQuotaExternalHostConcurrencyListSchema,
+    AccountQuotaMachineConcurrencyListSchema,
     AccountQuotaSnapshotSchema,
+    HostConcurrencyKeySchema,
     QuotaObservationSchema,
     QUOTA_SAMPLE_MS,
+    type AccountQuotaExternalHostConcurrency,
+    type AccountQuotaMachineConcurrency,
     type AccountQuotaSnapshot,
     type QuotaObservation,
 } from 'lmc-wire';
@@ -18,6 +23,9 @@ export interface TeamQuotaMachineEntry {
     id: string;
     name: string;
     snapshot: AccountQuotaSnapshot;
+    hostKey?: string;
+    machineConcurrency?: AccountQuotaMachineConcurrency[];
+    externalHostConcurrency?: AccountQuotaExternalHostConcurrency[];
 }
 
 const TEAM_QUOTA_CACHE_TTL_MS = 25_000;
@@ -114,10 +122,20 @@ async function fetchLiveTeamQuotaMachines(force: boolean): Promise<TeamQuotaMach
                     { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
                     (key) => decryptResourceJson(key, raw),
                 ),
-            ) as { snapshot?: unknown } | null;
+            ) as { snapshot?: unknown; hostKey?: unknown; machineConcurrency?: unknown; externalHostConcurrency?: unknown } | null;
             const parsed = AccountQuotaSnapshotSchema.safeParse(decoded?.snapshot);
             if (!parsed.success) return null;
-            return { id: m.id, name, snapshot: parsed.data };
+            const parsedHostKey = HostConcurrencyKeySchema.safeParse(decoded?.hostKey);
+            const parsedCounts = AccountQuotaMachineConcurrencyListSchema.safeParse(decoded?.machineConcurrency);
+            const parsedExternal = AccountQuotaExternalHostConcurrencyListSchema.safeParse(decoded?.externalHostConcurrency);
+            return {
+                id: m.id,
+                name,
+                snapshot: parsed.data,
+                ...(parsedHostKey.success ? { hostKey: parsedHostKey.data } : {}),
+                ...(parsedCounts.success ? { machineConcurrency: parsedCounts.data } : {}),
+                ...(parsedExternal.success && parsedExternal.data.length > 0 ? { externalHostConcurrency: parsedExternal.data } : {}),
+            };
         }),
     );
 

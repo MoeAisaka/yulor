@@ -100,7 +100,7 @@ import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
 import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
 import { createEngineConcurrencyTracker, engineFromFlavor, type EngineConcurrency } from './engineConcurrency';
-import { createHostConcurrencyBridge } from './hostConcurrency';
+import { computeHostKey, createHostConcurrencyBridge, fetchCenterPoolPeersHttp } from './hostConcurrency';
 import { createDeviceMetricsHandler } from './deviceMetrics';
 import { saveAndOpenLocalFile } from './localFileOpen';
 import { createPoeBalanceReader } from './poeBalance';
@@ -400,9 +400,6 @@ export async function startDaemon(): Promise<void> {
         pid: tracked.pid,
         engine: engineFromFlavor(tracked.happySessionMetadataFromLocalWebhook?.flavor),
       })));
-    };
-    const getEngineConcurrency = (): EngineConcurrency => {
-      return hostConcurrencyBridge ? hostConcurrencyBridge.syncAndRead().engines : getLocalEngineConcurrency();
     };
     // A runner's turn state counts only for a live session this daemon tracks at that pid.
     const onSessionActivity = ({ sessionId, pid, thinking }: { sessionId: string; pid: number; thinking: boolean }): boolean => {
@@ -1603,7 +1600,21 @@ export async function startDaemon(): Promise<void> {
       concurrencyWriteChain = task;
       return task;
     });
-    apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler(undefined, () => machineConcurrencyCounts(getEngineConcurrency(), readCliAccountSlots())));
+    apiMachine.registerDeviceHandler('account-quota', createAccountQuotaHandler(undefined, () => {
+      const slots = readCliAccountSlots();
+      if (hostConcurrencyBridge) {
+        const agg = hostConcurrencyBridge.syncAndRead();
+        return {
+          counts: machineConcurrencyCounts(agg.engines, slots),
+          hostKey: hostConcurrencyBridge.hostKey,
+          externalHosts: agg.externalHosts,
+        };
+      }
+      return {
+        counts: machineConcurrencyCounts(getLocalEngineConcurrency(), slots),
+        hostKey: computeHostKey(),
+      };
+    }));
     apiMachine.registerDeviceHandler('set-quota-slot', createSetQuotaSlotHandler(() => notifyCapabilitiesChanged()));
     apiMachine.registerDeviceHandler('device-metrics', createDeviceMetricsHandler());
     apiMachine.registerDeviceHandler('open-local-file', async (params: unknown) => {
@@ -2042,6 +2053,10 @@ export async function startDaemon(): Promise<void> {
         totalLive: pruneAndCountLiveSessions().totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount(),
       }),
       readSlots: () => readCliAccountSlots(),
+      fetchCenterPoolPeers: () => fetchCenterPoolPeersHttp({
+        serverUrl: configuration.serverUrl,
+        token: credentials.token,
+      }),
       publishClusterPools: clusterPools => apiMachine.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), clusterPools })),
     });
     const stopHostConcurrency = () => hostConcurrencyBridge?.stop();

@@ -54,4 +54,19 @@ describe('per-machine counts beside the quota reading', () => {
         expect(merged.providers.find(p => p.engine === 'claude')!.concurrency).toEqual({ busy: 2, live: 2 });
         expect(merged.providers.find(p => p.engine === 'codex')).not.toHaveProperty('concurrency');
     });
+
+    it('preserves hostKey and externalHostConcurrency so sibling-center hosts merge without double-counting', () => {
+        const store = createMachineCountsStore(() => now);
+        const reading = store.accept('m-work1', {
+            snapshot: { providers: [claude()] },
+            hostKey: '1111111111111111',
+            machineConcurrency: counts(1, 2, 'max'),
+            externalHostConcurrency: [
+                { hostKey: '2222222222222222', counts: [{ engine: 'claude', poolId: 'max', busy: 1, live: 3 }] },
+                { hostKey: '1111111111111111', counts: [{ engine: 'claude', poolId: 'max', busy: 9, live: 9 }] },
+            ],
+        });
+        const merged = mergeMachineQuotaSnapshots([{ machineId: 'm-work1', snapshot: reading }], store.sources(['m-work1']));
+        expect(merged.providers[0].concurrency).toEqual({ busy: 2, live: 5 });
+    });
 });

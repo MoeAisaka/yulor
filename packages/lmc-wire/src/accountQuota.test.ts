@@ -226,4 +226,42 @@ describe('pool concurrency from per-machine counts', () => {
             [count('claude', 0, 0), count('codex', 0, 0), count('agy', 0, 0), count('claude', 0, 0)],
         ]) expect(AccountQuotaMachineConcurrencyListSchema.safeParse(bad).success).toBe(false);
     });
+
+    it('merges cross-center externalHosts once per hostKey while skipping hosts directly connected to this center', () => {
+        const hostA = 'aaaaaaaaaaaaaaaa';
+        const hostB = 'bbbbbbbbbbbbbbbb';
+        const hostC = 'cccccccccccccccc';
+        const merged = mergeMachineQuotaSnapshots(
+            [
+                { machineId: 'm-a', snapshot: { providers: [base({ engine: 'agy', poolId: 'agy-main' })] } },
+                { machineId: 'm-b', snapshot: { providers: [base({ engine: 'agy', poolId: 'agy-secondary' })] } },
+            ],
+            [
+                {
+                    machineId: 'm-a',
+                    hostKey: hostA,
+                    counts: [count('agy', 0, 4, 'agy-main')],
+                    externalHosts: [
+                        // hostC only on sibling center -> should be added once
+                        { hostKey: hostC, counts: [count('agy', 1, 3, 'agy-main'), count('agy', 5, 5)] },
+                        // hostB is directly connected here -> must be skipped
+                        { hostKey: hostB, counts: [count('agy', 2, 2, 'agy-secondary')] },
+                    ],
+                },
+                {
+                    machineId: 'm-b',
+                    hostKey: hostB,
+                    counts: [count('agy', 0, 1, 'agy-secondary')],
+                    externalHosts: [
+                        // Duplicate report of hostC from a second bridge host -> must NOT double-count
+                        { hostKey: hostC, counts: [count('agy', 1, 3, 'agy-main')] },
+                    ],
+                },
+            ],
+        );
+        const agyMain = merged.providers.find(p => p.poolId === 'agy-main');
+        const agySecondary = merged.providers.find(p => p.poolId === 'agy-secondary');
+        expect(agyMain?.concurrency).toEqual({ busy: 1, live: 7 });
+        expect(agySecondary?.concurrency).toEqual({ busy: 0, live: 1 });
+    });
 });

@@ -10,6 +10,7 @@ import { configuration } from '@/configuration';
 import type { EngineConcurrency } from './engineConcurrency';
 import {
     AccountQuotaSnapshotSchema,
+    type AccountQuotaExternalHostConcurrency,
     type AccountQuotaProvider,
     type AccountQuotaSnapshot,
     type AccountQuotaWindow,
@@ -359,15 +360,44 @@ export function machineConcurrencyCounts(counts: EngineConcurrency, slots: CliAc
     });
 }
 
-export function createAccountQuotaHandler(read = readDashboardQuota, readConcurrency?: () => AccountQuotaMachineConcurrency[]) {
-    type Reply = { snapshot?: AccountQuotaSnapshot; error?: 'unavailable'; machineConcurrency?: AccountQuotaMachineConcurrency[] };
+export type AccountQuotaConcurrencyPayload =
+    | AccountQuotaMachineConcurrency[]
+    | {
+        counts: AccountQuotaMachineConcurrency[];
+        hostKey?: string;
+        externalHosts?: AccountQuotaExternalHostConcurrency[];
+    };
+
+export function createAccountQuotaHandler(read = readDashboardQuota, readConcurrency?: () => AccountQuotaConcurrencyPayload) {
+    type Reply = {
+        snapshot?: AccountQuotaSnapshot;
+        error?: 'unavailable';
+        hostKey?: string;
+        machineConcurrency?: AccountQuotaMachineConcurrency[];
+        externalHostConcurrency?: AccountQuotaExternalHostConcurrency[];
+    };
     let pending: Promise<Reply> | null = null;
     let last: Reply | null = null;
     let at = 0;
     // Counted at reply time, on a reading and on a failure alike, and never cached with the reading.
     const fresh = (reply: Reply): Reply => {
         if (!readConcurrency) return reply;
-        try { return { ...reply, machineConcurrency: readConcurrency() }; } catch { return reply; }
+        try {
+            const payload = readConcurrency();
+            if (Array.isArray(payload)) {
+                return { ...reply, machineConcurrency: payload };
+            }
+            return {
+                ...reply,
+                machineConcurrency: payload.counts,
+                ...(payload.hostKey ? { hostKey: payload.hostKey } : {}),
+                ...(payload.externalHosts && payload.externalHosts.length > 0
+                    ? { externalHostConcurrency: payload.externalHosts }
+                    : {}),
+            };
+        } catch {
+            return reply;
+        }
     };
     return (options?: { force?: boolean }): Promise<Reply> => {
         const force = options?.force === true;

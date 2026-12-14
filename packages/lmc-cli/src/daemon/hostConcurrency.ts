@@ -11,7 +11,13 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import { join, resolve } from 'node:path';
-import type { CliAccountsMetadata } from 'lmc-wire';
+import {
+    AccountQuotaExternalHostConcurrencyListSchema,
+    HostConcurrencyKeySchema,
+    type AccountQuotaExternalHostConcurrency,
+    type AccountQuotaMachineConcurrency,
+    type CliAccountsMetadata,
+} from 'lmc-wire';
 import type { DaemonClusterPools } from '@/api/types';
 import { QUOTA_ENGINES, type EngineConcurrency, type QuotaEngine } from './engineConcurrency';
 
@@ -24,23 +30,34 @@ export const CLUSTER_POOLS_DEBOUNCE_MS = 2_000;
 /** Orphaned dead-PID record files older than this are pruned lazily on read. */
 const ORPHAN_PRUNE_AGE_MS = 5 * 60_000;
 const MAX_PEER_FILES = 32;
-const MAX_RECORD_BYTES = 8 * 1024;
+const MAX_RECORD_BYTES = 32 * 1024;
 const MAX_COUNT = 1_000;
+const MAX_REMOTE_PEERS = 32;
 
 export interface HostConcurrencyRecord {
     schemaVersion: 1;
     daemonPid: number;
     /** SHA-256 prefix of normalized Yulor center origin; only distinct centers aggregate. */
     serverHash: string;
+    /** Non-secret 16-hex physical host fingerprint shared across CLI & server. */
+    hostKey?: string;
     updatedAt: number;
     totalLive: number;
     counts: EngineConcurrency;
+    /** Strictly center-local counts of OTHER physical hosts on this daemon's center. */
+    centerPeers?: AccountQuotaExternalHostConcurrency[];
+}
+
+export interface CenterPoolPeersSnapshot {
+    presentHostKeys: string[];
+    peers: AccountQuotaExternalHostConcurrency[];
 }
 
 export interface AggregatedHostConcurrency {
     engines: EngineConcurrency;
     otherCentersTotalLive: number;
     peerCount: number;
+    externalHosts: AccountQuotaExternalHostConcurrency[];
 }
 
 function clampCount(value: unknown): number {
@@ -54,6 +71,13 @@ function cloneCounts(counts: EngineConcurrency): EngineConcurrency {
         codex: { busy: clampCount(counts.codex.busy), live: clampCount(counts.codex.live) },
         agy: { busy: clampCount(counts.agy.busy), live: clampCount(counts.agy.live) },
     };
+}
+
+/** Deterministic non-secret 16-hex physical host fingerprint shared across CLI & server. */
+export function computeHostKey(platform: string = process.platform, hostname: string = os.hostname()): string {
+    const p = platform.trim().toLowerCase();
+    const h = hostname.trim().toLowerCase();
+    return createHash('sha256').update(`${p}:${h}`).digest('hex').slice(0, 16);
 }
 
 export function resolveHostConcurrencyDir(overrideDir?: string): string {
@@ -89,6 +113,31 @@ export function defaultIsPidAlive(pid: number): boolean {
     }
 }
 
+function sanitizeCenterPeers(raw: unknown, excludeHostKey?: string): AccountQuotaExternalHostConcurrency[] {
+    const parsed = AccountQuotaExternalHostConcurrencyListSchema.safeParse(raw);
+    if (!parsed.success) return [];
+    const seen = new Set<string>();
+    const out: AccountQuotaExternalHostConcurrency[] = [];
+    for (const item of parsed.data) {
+        if (excludeHostKey && item.hostKey === excludeHostKey) continue;
+        if (seen.has(item.hostKey)) continue;
+        const pooledCounts = item.counts.filter((c) => Boolean(c.poolId));
+        if (pooledCounts.length === 0) continue;
+        seen.add(item.hostKey);
+        out.push({
+            hostKey: item.hostKey,
+            counts: pooledCounts.map((c) => ({
+                engine: c.engine,
+                poolId: c.poolId,
+                busy: clampCount(c.busy),
+                live: clampCount(c.live),
+            })),
+        });
+        if (out.length >= MAX_REMOTE_PEERS) break;
+    }
+    return out;
+}
+
 function parsePeerRecord(raw: unknown): HostConcurrencyRecord | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const obj = raw as Record<string, unknown>;
@@ -115,13 +164,17 @@ function parsePeerRecord(raw: unknown): HostConcurrencyRecord | null {
     }
     const engineSum = counts.claude.live + counts.codex.live + counts.agy.live;
     const totalLive = Math.max(clampCount(obj.totalLive), engineSum);
+    const parsedHostKey = HostConcurrencyKeySchema.safeParse(obj.hostKey);
+    const centerPeers = obj.centerPeers !== undefined ? sanitizeCenterPeers(obj.centerPeers) : undefined;
     return {
         schemaVersion: 1,
         daemonPid: obj.daemonPid,
         serverHash: obj.serverHash,
+        ...(parsedHostKey.success ? { hostKey: parsedHostKey.data } : {}),
         updatedAt: obj.updatedAt,
         totalLive,
         counts,
+        ...(centerPeers && centerPeers.length > 0 ? { centerPeers } : {}),
     };
 }
 
@@ -174,6 +227,8 @@ export function readAggregatedHostConcurrency(opts: {
     selfFileName: string;
     selfPid: number;
     selfServerHash: string;
+    selfHostKey?: string;
+    presentHostKeys?: ReadonlySet<string>;
     localCounts: EngineConcurrency;
     now?: number;
     isPidAlive?: (pid: number) => boolean;
@@ -183,18 +238,20 @@ export function readAggregatedHostConcurrency(opts: {
     const isPidAlive = opts.isPidAlive ?? defaultIsPidAlive;
     let otherCentersTotalLive = 0;
     let peerCount = 0;
+    const externalByHost = new Map<string, Map<string, AccountQuotaMachineConcurrency>>();
+    const seenServerHost = new Set<string>();
 
     let entries: string[];
     try {
-        if (!existsSync(opts.dir)) return { engines, otherCentersTotalLive, peerCount };
+        if (!existsSync(opts.dir)) return { engines, otherCentersTotalLive, peerCount, externalHosts: [] };
         const dirStat = lstatSync(opts.dir);
-        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { engines, otherCentersTotalLive, peerCount };
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { engines, otherCentersTotalLive, peerCount, externalHosts: [] };
         entries = readdirSync(opts.dir)
             .filter(name => name.endsWith('.json') && !name.startsWith('.'))
             .sort()
             .slice(0, MAX_PEER_FILES);
     } catch {
-        return { engines, otherCentersTotalLive, peerCount };
+        return { engines, otherCentersTotalLive, peerCount, externalHosts: [] };
     }
 
     for (const name of entries) {
@@ -234,25 +291,105 @@ export function readAggregatedHostConcurrency(opts: {
             engines[eng].busy = Math.min(MAX_COUNT, engines[eng].busy + parsed.counts[eng].busy);
             engines[eng].live = Math.min(MAX_COUNT, engines[eng].live + parsed.counts[eng].live);
         }
+
+        if (parsed.centerPeers?.length) {
+            for (const remote of parsed.centerPeers) {
+                if (opts.selfHostKey && remote.hostKey === opts.selfHostKey) continue;
+                if (opts.presentHostKeys?.has(remote.hostKey)) continue;
+                const dedupKey = `${parsed.serverHash}:${remote.hostKey}`;
+                if (seenServerHost.has(dedupKey)) continue;
+                seenServerHost.add(dedupKey);
+                let engMap = externalByHost.get(remote.hostKey);
+                if (!engMap) {
+                    if (externalByHost.size >= MAX_REMOTE_PEERS) continue;
+                    engMap = new Map();
+                    externalByHost.set(remote.hostKey, engMap);
+                }
+                for (const c of remote.counts) {
+                    if (!c.poolId) continue;
+                    const existing = engMap.get(c.engine);
+                    if (!existing) {
+                        engMap.set(c.engine, { ...c });
+                    } else if (existing.poolId === c.poolId) {
+                        existing.busy = Math.min(MAX_COUNT, existing.busy + c.busy);
+                        existing.live = Math.min(MAX_COUNT, existing.live + c.live);
+                    }
+                }
+            }
+        }
     }
 
-    return { engines, otherCentersTotalLive, peerCount };
+    const externalHosts: AccountQuotaExternalHostConcurrency[] = [];
+    for (const [hostKey, engMap] of externalByHost.entries()) {
+        const counts = Array.from(engMap.values());
+        if (counts.length > 0) externalHosts.push({ hostKey, counts });
+    }
+    externalHosts.sort((a, b) => a.hostKey.localeCompare(b.hostKey));
+
+    return { engines, otherCentersTotalLive, peerCount, externalHosts };
 }
 
 export function buildDaemonClusterPools(
     engines: EngineConcurrency,
     slots: CliAccountsMetadata | undefined,
+    extra?: {
+        hostKey?: string;
+        hostActiveTotal?: number;
+        localCounts?: EngineConcurrency;
+        externalHosts?: readonly AccountQuotaExternalHostConcurrency[];
+    },
 ): DaemonClusterPools {
-    const out: DaemonClusterPools = {};
+    const out: DaemonClusterPools = {
+        ...(extra?.hostKey ? { hostKey: extra.hostKey } : {}),
+        ...(extra?.hostActiveTotal !== undefined ? { hostActiveTotal: clampCount(extra.hostActiveTotal) } : {}),
+    };
     for (const eng of QUOTA_ENGINES) {
         const poolId = slots?.[eng]?.poolId;
+        const local = extra?.localCounts?.[eng];
         out[eng as QuotaEngine] = {
             ...(poolId ? { poolId } : {}),
             activeSessions: clampCount(engines[eng].live),
             busyRequests: clampCount(engines[eng].busy),
+            ...(local ? {
+                localActiveSessions: clampCount(local.live),
+                localBusyRequests: clampCount(local.busy),
+            } : {}),
         };
     }
+    if (extra?.externalHosts && extra.externalHosts.length > 0) {
+        out.externalHosts = extra.externalHosts.slice(0, MAX_REMOTE_PEERS);
+    }
     return out;
+}
+
+/** Fetches strictly center-local counts of other hosts on the same Yulor center for cross-center pool bridging. */
+export async function fetchCenterPoolPeersHttp(opts: {
+    serverUrl: string;
+    token: string;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+}): Promise<CenterPoolPeersSnapshot | null> {
+    const fn = opts.fetchImpl ?? fetch;
+    const base = opts.serverUrl.trim().replace(/\/+$/, '');
+    if (!base || !opts.token) return null;
+    try {
+        const res = await fn(`${base}/v1/lmc/host-pool-peers`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${opts.token}` },
+            signal: AbortSignal.timeout(opts.timeoutMs ?? 5_000),
+        });
+        if (!res.ok) return null;
+        const body = await res.json().catch(() => null) as { presentHostKeys?: unknown; peers?: unknown } | null;
+        if (!body || typeof body !== 'object') return null;
+        const rawKeys = Array.isArray(body.presentHostKeys) ? body.presentHostKeys : [];
+        const presentHostKeys = rawKeys
+            .filter((k): k is string => typeof k === 'string' && HostConcurrencyKeySchema.safeParse(k).success)
+            .slice(0, 64);
+        const peers = sanitizeCenterPeers(body.peers);
+        return { presentHostKeys, peers };
+    } catch {
+        return null;
+    }
 }
 
 export function createHostConcurrencyBridge(opts: {
@@ -261,6 +398,8 @@ export function createHostConcurrencyBridge(opts: {
     readLocal: () => { counts: EngineConcurrency; totalLive: number };
     readSlots: () => CliAccountsMetadata | undefined;
     publishClusterPools?: (clusterPools: DaemonClusterPools) => Promise<unknown> | unknown;
+    fetchCenterPoolPeers?: () => Promise<CenterPoolPeersSnapshot | null>;
+    hostKey?: string;
     dir?: string;
     selfPid?: number;
     now?: () => number;
@@ -272,6 +411,9 @@ export function createHostConcurrencyBridge(opts: {
     const fileName = daemonInstanceFileName(opts.lmcHomeDir);
     const selfPid = opts.selfPid ?? process.pid;
     const serverHash = normalizeServerHash(opts.serverUrl);
+    const hostKey = opts.hostKey && HostConcurrencyKeySchema.safeParse(opts.hostKey).success
+        ? opts.hostKey
+        : computeHostKey();
     const now = opts.now ?? Date.now;
     const isPidAlive = opts.isPidAlive ?? defaultIsPidAlive;
     const heartbeatMs = opts.heartbeatMs ?? HOST_CONCURRENCY_HEARTBEAT_MS;
@@ -281,16 +423,29 @@ export function createHostConcurrencyBridge(opts: {
     let lastPublishedJson = '';
     let lastWrittenSignature = '';
     let lastWrittenAt = 0;
-    let cachedPeers: { at: number; engines: EngineConcurrency; otherCentersTotalLive: number; peerCount: number } | null = null;
+    let latestCenterPeers: AccountQuotaExternalHostConcurrency[] = [];
+    let latestCenterPeersAt = 0;
+    let latestPresentHostKeys = new Set<string>([hostKey]);
+    let peersFetchInFlight = false;
+    let cachedPeers: {
+        at: number;
+        engines: EngineConcurrency;
+        otherCentersTotalLive: number;
+        peerCount: number;
+        externalHosts: AccountQuotaExternalHostConcurrency[];
+    } | null = null;
     let publishTimer: NodeJS.Timeout | null = null;
     let publishInFlight = false;
 
     const writeSelf = (local: { counts: EngineConcurrency; totalLive: number }, force = false): void => {
         if (stopped) return;
         const ts = now();
+        if (latestCenterPeers.length > 0 && ts - latestCenterPeersAt > HOST_CONCURRENCY_TTL_MS) {
+            latestCenterPeers = [];
+        }
         const normalizedCounts = cloneCounts(local.counts);
         const totalLive = clampCount(local.totalLive);
-        const signature = JSON.stringify({ totalLive, counts: normalizedCounts });
+        const signature = JSON.stringify({ totalLive, counts: normalizedCounts, centerPeers: latestCenterPeers });
         if (!force && signature === lastWrittenSignature && ts - lastWrittenAt < Math.min(heartbeatMs, 15_000)) {
             return;
         }
@@ -301,9 +456,11 @@ export function createHostConcurrencyBridge(opts: {
                 schemaVersion: 1,
                 daemonPid: selfPid,
                 serverHash,
+                hostKey,
                 updatedAt: ts,
                 totalLive,
                 counts: normalizedCounts,
+                ...(latestCenterPeers.length > 0 ? { centerPeers: latestCenterPeers } : {}),
             },
         });
         if (ok) {
@@ -312,7 +469,7 @@ export function createHostConcurrencyBridge(opts: {
         }
     };
 
-    const readPeersCached = (force = false): { engines: EngineConcurrency; otherCentersTotalLive: number; peerCount: number } => {
+    const readPeersCached = (force = false) => {
         const ts = now();
         if (!force && cachedPeers && ts - cachedPeers.at < 1_500 && ts >= cachedPeers.at) {
             return cachedPeers;
@@ -327,11 +484,19 @@ export function createHostConcurrencyBridge(opts: {
             selfFileName: fileName,
             selfPid,
             selfServerHash: serverHash,
+            selfHostKey: hostKey,
+            presentHostKeys: latestPresentHostKeys,
             localCounts: zero,
             now: ts,
             isPidAlive,
         });
-        cachedPeers = { at: ts, engines: peers.engines, otherCentersTotalLive: peers.otherCentersTotalLive, peerCount: peers.peerCount };
+        cachedPeers = {
+            at: ts,
+            engines: peers.engines,
+            otherCentersTotalLive: peers.otherCentersTotalLive,
+            peerCount: peers.peerCount,
+            externalHosts: peers.externalHosts,
+        };
         return cachedPeers;
     };
 
@@ -348,13 +513,27 @@ export function createHostConcurrencyBridge(opts: {
             engines,
             otherCentersTotalLive: peers.otherCentersTotalLive,
             peerCount: peers.peerCount,
+            externalHosts: peers.externalHosts,
         };
     };
 
     const flushPublish = (): void => {
         if (stopped || !opts.publishClusterPools || publishInFlight) return;
-        const agg = syncAndRead(true);
-        const pools = buildDaemonClusterPools(agg.engines, opts.readSlots());
+        const local = opts.readLocal();
+        writeSelf(local);
+        const peers = readPeersCached(true);
+        const engines = cloneCounts(local.counts);
+        for (const eng of QUOTA_ENGINES) {
+            engines[eng].busy = Math.min(MAX_COUNT, engines[eng].busy + peers.engines[eng].busy);
+            engines[eng].live = Math.min(MAX_COUNT, engines[eng].live + peers.engines[eng].live);
+        }
+        const hostActiveTotal = clampCount(local.totalLive) + peers.otherCentersTotalLive;
+        const pools = buildDaemonClusterPools(engines, opts.readSlots(), {
+            hostKey,
+            hostActiveTotal,
+            localCounts: local.counts,
+            externalHosts: peers.externalHosts,
+        });
         const serialized = JSON.stringify(pools);
         if (serialized === lastPublishedJson) return;
         publishInFlight = true;
@@ -368,6 +547,26 @@ export function createHostConcurrencyBridge(opts: {
             .finally(() => {
                 publishInFlight = false;
             });
+    };
+
+    const refreshCenterPeers = async (): Promise<void> => {
+        if (stopped || !opts.fetchCenterPoolPeers || peersFetchInFlight) return;
+        const peers = readPeersCached(true);
+        if (peers.peerCount === 0) return; // Zero extra HTTP traffic on single-center hosts.
+        peersFetchInFlight = true;
+        try {
+            const snap = await opts.fetchCenterPoolPeers();
+            if (stopped || !snap) return;
+            latestPresentHostKeys = new Set([hostKey, ...snap.presentHostKeys]);
+            latestCenterPeers = sanitizeCenterPeers(snap.peers, hostKey);
+            latestCenterPeersAt = now();
+            writeSelf(opts.readLocal(), true);
+            flushPublish();
+        } catch {
+            // Keep prior snapshot on transient error.
+        } finally {
+            peersFetchInFlight = false;
+        }
     };
 
     const schedulePublish = (): void => {
@@ -397,16 +596,16 @@ export function createHostConcurrencyBridge(opts: {
         }
     };
 
-    // Initial write & publish so sibling daemons and the center see this host immediately.
+    // Initial write, peer-pool sync (only when a sibling daemon exists), and publish.
     notifyChanged();
+    void refreshCenterPeers();
     const heartbeat = setInterval(() => {
         if (stopped) return;
         try {
+            writeSelf(opts.readLocal(), true);
+            void refreshCenterPeers();
             if (opts.publishClusterPools) {
-                writeSelf(opts.readLocal(), true);
                 flushPublish();
-            } else {
-                writeSelf(opts.readLocal(), true);
             }
         } catch {
             // Keep heartbeat resilient.
@@ -433,9 +632,11 @@ export function createHostConcurrencyBridge(opts: {
     };
 
     return {
+        hostKey,
         syncAndRead,
         readOtherCentersTotalLive,
         notifyChanged,
+        refreshCenterPeers,
         stop,
     };
 }

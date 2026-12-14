@@ -45,9 +45,27 @@ export const AccountQuotaMachineConcurrencySchema = z.object({
 });
 export const AccountQuotaMachineConcurrencyListSchema = z.array(AccountQuotaMachineConcurrencySchema).max(3);
 export type AccountQuotaMachineConcurrency = z.infer<typeof AccountQuotaMachineConcurrencySchema>;
+
+/** Non-secret 16-hex physical host fingerprint for cross-center deduplication. */
+export const HostConcurrencyKeySchema = z.string().regex(/^[a-f0-9]{16}$/);
+
+/**
+ * Concurrency of another physical host observed through a sibling Yulor center
+ * sharing the same named subscription pool(s). Always keyed by `hostKey` so
+ * direct connections and multiple dual-homed bridge hosts never double-count.
+ */
+export const AccountQuotaExternalHostConcurrencySchema = z.object({
+    hostKey: HostConcurrencyKeySchema,
+    counts: AccountQuotaMachineConcurrencyListSchema,
+});
+export const AccountQuotaExternalHostConcurrencyListSchema = z.array(AccountQuotaExternalHostConcurrencySchema).max(32);
+export type AccountQuotaExternalHostConcurrency = z.infer<typeof AccountQuotaExternalHostConcurrencySchema>;
+
 export interface MachineConcurrencySource {
     machineId: string;
+    hostKey?: string;
     counts: readonly AccountQuotaMachineConcurrency[];
+    externalHosts?: readonly AccountQuotaExternalHostConcurrency[];
 }
 export const AccountQuotaProviderSchema = z.object({
     engine: z.enum(['codex', 'claude', 'agy']),
@@ -204,17 +222,42 @@ export function mergeMachineQuotaSnapshots(
     }
 
     // Sessions per pool from every machine signed into it, each machine once.
-    const sessions = new Map<string, { machines: Set<string>; busy: number; live: number }>();
+    const sessions = new Map<string, { machines: Set<string>; externalHosts: Set<string>; busy: number; live: number }>();
+    const directHostKeys = new Set<string>();
     for (const source of counts) {
+        if (source.hostKey && HostConcurrencyKeySchema.safeParse(source.hostKey).success) {
+            directHostKeys.add(source.hostKey);
+        }
         for (const count of source.counts) {
             const key = poolKey(count.engine, count.poolId, source.machineId);
             if (!groups.has(key)) continue;
-            const sum = sessions.get(key) ?? { machines: new Set<string>(), busy: 0, live: 0 };
+            const sum = sessions.get(key) ?? { machines: new Set<string>(), externalHosts: new Set<string>(), busy: 0, live: 0 };
             if (sum.machines.has(source.machineId)) continue;
             sum.machines.add(source.machineId);
             sum.busy += count.busy;
             sum.live += count.live;
             sessions.set(key, sum);
+        }
+    }
+    // Add remote hosts connected only to sibling Yulor centers sharing the same named pool.
+    // Hosts directly connected to this center (present in directHostKeys) are skipped, and each
+    // external hostKey is added at most once per pool even when multiple bridge hosts report it.
+    for (const source of counts) {
+        if (!source.externalHosts?.length) continue;
+        for (const ext of source.externalHosts) {
+            if (!HostConcurrencyKeySchema.safeParse(ext.hostKey).success) continue;
+            if (directHostKeys.has(ext.hostKey)) continue;
+            for (const count of ext.counts) {
+                if (!count.poolId) continue;
+                const key = poolKey(count.engine, count.poolId, ext.hostKey);
+                if (!groups.has(key)) continue;
+                const sum = sessions.get(key) ?? { machines: new Set<string>(), externalHosts: new Set<string>(), busy: 0, live: 0 };
+                if (sum.externalHosts.has(ext.hostKey)) continue;
+                sum.externalHosts.add(ext.hostKey);
+                sum.busy += count.busy;
+                sum.live += count.live;
+                sessions.set(key, sum);
+            }
         }
     }
 

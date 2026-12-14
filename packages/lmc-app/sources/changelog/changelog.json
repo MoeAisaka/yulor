@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.9.7 — 修复同主域多站点同名会话 Cookie 遮蔽导致钉钉与网页登录无反应",
+  "latestTitle": "Yulor 2.9.8 — 跨中心跨机同订阅池并发互通、动态算力集群真实负载汇总与团队额度并发透传（Agent 1.2.270）",
   "entries": [
+    {
+      "title": "Yulor 2.9.8 — 跨中心跨机同订阅池并发互通、动态算力集群真实负载汇总与团队额度并发透传（Agent 1.2.270）",
+      "summary": "2026-12-14 · 打通多 Yulor 中心共用同一批订阅账号池与宿主机的全链路并发互通：（1）新增宿主机池级邻机桥接 `GET /v1/lmc/host-pool-peers`，双中心宿主机通过 16 位物理机指纹 `hostKey` 无回环地桥接仅连另一中心的同订阅池主机负载，让各中心额度卡片与集群调度器看到完全一致的订阅池并发请求与会话数（单中心主机零额外请求）；（2）动态算力集群总览卡、调度器节点负载与「设置 → 设备 → 并发上限」弹窗同步纳入跨中心宿主机活跃会话总数并消除同池多机漏算；（3）`/v2/usage/quota/team-snapshot` 透传 `machineConcurrency`、`hostKey` 与 `externalHostConcurrency`，协管员与成员视图同步可见实时并发条。本次包含服务端、网页端与 Agent `1.2.270` 更新，零数据库变更。",
+      "markdown": "- **跨中心跨机同订阅池并发无回环互通（`lmc-wire/accountQuota.ts` + `hostPoolPeers.ts` + `daemon/hostConcurrency.ts` + `daemon/accountQuota.ts` + `daemon/run.ts`，Agent `1.2.270`）**：\n  - 服务端新增设备令牌专属接口 `GET /v1/lmc/host-pool-peers`（仅读取同属主在线主机严格本中心 `localActiveSessions` / `localBusyRequests`，绝不回传已聚合值杜绝回环放大），返回本中心已直连 `presentHostKeys` 与逐物理机池级计数。\n  - Agent `1.2.270` 在 `daemonState.clusterPools` 中补充 `hostKey`、`hostActiveTotal`、`localActiveSessions` / `localBusyRequests` 及 `externalHosts`，仅当本机存在指向其他中心的存活兄弟守护进程时才每 20 秒拉取邻机快照并写入本机隔离桥接文件（单中心主机零额外 HTTP 开销）；`account-quota` 响应同步附带 `hostKey` 与 `externalHostConcurrency`。\n  - `mergeMachineQuotaSnapshots` 按物理机 `hostKey` 自动跳过当前中心已直连主机且跨多台双中心桥接机严格去重，确保每个订阅池在各中心的并发请求与会话数完全一致且零重复累加。\n- **动态算力集群、并发上限弹窗与团队额度快照全链对齐（`clusterRuntime.ts` + `quotaHistory.ts` + `machineConcurrencyCounts.ts` + `useAccountQuota.ts` + `ConcurrencySettingsDialog.tsx`）**：\n  - `loadClusterNodes` 融合本中心共享运行数与守护进程上报的跨中心 `hostActiveTotal`，修复动态算力集群总览卡与调度器将活跃主机误显示为 0 会话的问题；`buildClusterCandidates` 通过 `aggregateClusterPoolLoad` 汇总同订阅池所有在线直连节点与去重外部主机负载，调度评分自动避让其他中心高负载订阅池。\n  - 「设置 → 设备 → 并发上限」弹窗结合 `daemonState.clusterPools` 显示真实跨中心宿主机活跃会话数；`GET /v2/usage/quota/team-snapshot` 与前端团队兜底链路完整透传实时并发数据。\n- **验证**：`lmc-wire`、`lmc-server`、`lmc-cli` 与 `lmc-app` 四包类型检查、打包及新增跨中心去重与防回环回归单测全部通过，经 Fable 5.2 独立复审并在多中心实机验证。"
+    },
     {
       "title": "Yulor 2.9.7 — 修复同主域多站点同名会话 Cookie 遮蔽导致钉钉与网页登录无反应",
       "summary": "2026-12-14 · 修复当浏览器同时保存同主域其他站点（如父域通配 Cookie）与当前 Yulor 中心签发的同名 `lmc_session` Cookie 时，按 RFC 6265 最旧优先顺序仅校验首个 Cookie 导致钉钉 OAuth 回调或网页重新登录后仍反复返回 `401`、停留在登录页无反应的问题。本次仅更新服务端与网页端版本同步，零数据库变更，Agent 保持 `1.2.269`。",

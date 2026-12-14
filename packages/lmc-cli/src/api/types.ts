@@ -1,4 +1,4 @@
-import { CliAccountsMetadataSchema, ModelCatalogsSchema, MachineSystemDiagnosticsSchema, type ModelCatalogs, type EngineDiagnostics, type AgentMailInbox } from 'lmc-wire';
+import { AccountQuotaExternalHostConcurrencyListSchema, CliAccountsMetadataSchema, HostConcurrencyKeySchema, ModelCatalogsSchema, MachineSystemDiagnosticsSchema, type ModelCatalogs, type EngineDiagnostics, type AgentMailInbox } from 'lmc-wire';
 import type { CodexServiceTier } from '@/codex/serviceTier';
 import type { CodexContextLimits } from '@/codex/contextLimits';
 import { z } from 'zod'
@@ -247,11 +247,16 @@ export const ClusterPoolStateEntrySchema = z.object({
   poolId: z.string().max(48).optional(),
   activeSessions: z.number().int().min(0).max(10000).optional(),
   busyRequests: z.number().int().min(0).max(10000).optional(),
+  localActiveSessions: z.number().int().min(0).max(10000).optional(),
+  localBusyRequests: z.number().int().min(0).max(10000).optional(),
 })
 export const ClusterPoolsStateSchema = z.object({
+  hostKey: HostConcurrencyKeySchema.optional(),
+  hostActiveTotal: z.number().int().min(0).max(10000).optional(),
   claude: ClusterPoolStateEntrySchema.optional(),
   codex: ClusterPoolStateEntrySchema.optional(),
   agy: ClusterPoolStateEntrySchema.optional(),
+  externalHosts: AccountQuotaExternalHostConcurrencyListSchema.optional(),
 })
 export type DaemonClusterPools = z.infer<typeof ClusterPoolsStateSchema>
 

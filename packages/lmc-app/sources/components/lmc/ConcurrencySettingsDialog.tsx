@@ -252,15 +252,25 @@ export const ConcurrencySettingsDialog = React.memo(function ConcurrencySettings
         }
     }, [initial.machineTotal, initial.owner, initial.sharedAccount]);
 
-    const liveActiveOnMachine = React.useMemo(
-        () => allSessions.filter((s) =>
+    const liveActiveOnMachine = React.useMemo(() => {
+        const localCount = allSessions.filter((s) =>
             s.active
             && !s.metadata?.isSideChat
             && !isSessionArchived(s)
             && s.metadata?.machineId === machineId,
-        ).length,
-        [allSessions, machineId],
-    );
+        ).length;
+        const pools = machine?.daemonState?.clusterPools;
+        if (!pools || typeof pools !== 'object') return localCount;
+        const reportedTotal = typeof pools.hostActiveTotal === 'number' && Number.isFinite(pools.hostActiveTotal) && pools.hostActiveTotal >= 0
+            ? Math.floor(pools.hostActiveTotal)
+            : 0;
+        let engineSum = 0;
+        for (const eng of ['claude', 'codex', 'agy'] as const) {
+            const n = pools[eng]?.activeSessions;
+            if (typeof n === 'number' && Number.isFinite(n) && n > 0) engineSum += Math.floor(n);
+        }
+        return Math.max(localCount, reportedTotal, engineSum);
+    }, [allSessions, machine?.daemonState?.clusterPools, machineId]);
 
     const online = Boolean(machine?.active);
     const deviceName = machine ? machineDisplayName(machine, machineId.slice(0, 8)) : machineId;

@@ -44,11 +44,11 @@ describe('hostConcurrency cross-center aggregation', () => {
     it('aggregates live sibling daemons targeting different centers and excludes same-center peers', () => {
         const dir = makeDir();
         const now = 1_700_000_000_000;
-        const homeHash = normalizeServerHash('https://yulor.moeaisaka.cn:11455/');
-        const corpHash = normalizeServerHash('https://lmc.moeaisaka.cn');
+        const homeHash = normalizeServerHash('https://center-a.example:11455/');
+        const corpHash = normalizeServerHash('https://center-b.example');
 
         expect(homeHash).not.toBe(corpHash);
-        expect(normalizeServerHash('https://lmc.moeaisaka.cn/')).toBe(corpHash);
+        expect(normalizeServerHash('https://center-b.example/')).toBe(corpHash);
 
         // Peer A: Company center daemon (distinct center) -> MUST aggregate
         writeHostConcurrencyRecord({
@@ -91,15 +91,15 @@ describe('hostConcurrency cross-center aggregation', () => {
         expect(result.peerCount).toBe(1);
         expect(result.otherCentersTotalLive).toBe(6);
         expect(result.engines).toEqual(counts(2, 3, 0, 1, 3, 5));
+        expect(result.externalHosts).toEqual([]);
     });
 
     it('ignores stale records, dead PIDs, symlinks, and malformed files while pruning old dead orphans', () => {
         const dir = makeDir();
         const now = 1_700_000_000_000;
-        const homeHash = normalizeServerHash('https://yulor.moeaisaka.cn:11455');
-        const corpHash = normalizeServerHash('https://lmc.moeaisaka.cn');
+        const homeHash = normalizeServerHash('https://center-a.example:11455');
+        const corpHash = normalizeServerHash('https://center-b.example');
 
-        // Stale alive peer
         writeHostConcurrencyRecord({
             dir,
             fileName: 'aaaa1111aaaa1111.json',
@@ -113,7 +113,6 @@ describe('hostConcurrency cross-center aggregation', () => {
             },
         });
 
-        // Dead peer old enough to be pruned
         const deadFile = 'bbbb2222bbbb2222.json';
         writeHostConcurrencyRecord({
             dir,
@@ -128,10 +127,8 @@ describe('hostConcurrency cross-center aggregation', () => {
             },
         });
 
-        // Corrupt JSON file
         writeFileSync(join(dir, 'cccc3333cccc3333.json'), '{broken', 'utf8');
 
-        // Symlink targeting a valid JSON file outside dir -> MUST be skipped
         const outsideDir = makeDir();
         const outsideTarget = join(outsideDir, 'target.json');
         writeFileSync(outsideTarget, JSON.stringify({
@@ -160,7 +157,7 @@ describe('hostConcurrency cross-center aggregation', () => {
         expect(existsSync(join(dir, deadFile))).toBe(false);
     });
 
-    it('synchronizes two live bridges on the same host, publishes clusterPools, and cleans up on stop', async () => {
+    it('synchronizes two live bridges on the same host, bridges remote center peers without double-counting, and cleans up on stop', async () => {
         vi.useFakeTimers();
         try {
             const dir = makeDir();
@@ -168,16 +165,35 @@ describe('hostConcurrency cross-center aggregation', () => {
             const publishedHome: unknown[] = [];
             const publishedCorp: unknown[] = [];
             const alive = new Set([4001, 4002]);
+            const hostA = '1111111111111111';
+            const hostB = '2222222222222222';
+            const hostC = '3333333333333333';
 
-            let homeCounts = counts(1, 2, 0, 0, 0, 1);
-            let corpCounts = counts(0, 1, 0, 0, 2, 3);
+            const homeCounts = counts(1, 2, 0, 0, 0, 1);
+            const corpCounts = counts(0, 1, 0, 0, 2, 3);
+            const fetchHomePeers = vi.fn(async () => ({
+                presentHostKeys: [hostA, hostB, hostC],
+                peers: [
+                    { hostKey: hostA, counts: [{ engine: 'agy' as const, poolId: 'agy-1', busy: 9, live: 9 }] },
+                    { hostKey: hostB, counts: [{ engine: 'agy' as const, poolId: 'agy-2', busy: 0, live: 1 }] },
+                    { hostKey: hostC, counts: [{ engine: 'agy' as const, poolId: 'agy-1', busy: 1, live: 3 }] },
+                ],
+            }));
+            const fetchCorpPeers = vi.fn(async () => ({
+                presentHostKeys: [hostA, hostB],
+                peers: [
+                    { hostKey: hostB, counts: [{ engine: 'agy' as const, poolId: 'agy-2', busy: 0, live: 2 }] },
+                ],
+            }));
 
             const homeBridge = createHostConcurrencyBridge({
                 lmcHomeDir: '/tmp/home-agent',
-                serverUrl: 'https://yulor.moeaisaka.cn:11455',
+                serverUrl: 'https://center-a.example:11455',
                 readLocal: () => ({ counts: homeCounts, totalLive: homeCounts.claude.live + homeCounts.codex.live + homeCounts.agy.live }),
                 readSlots: () => ({ claude: { poolId: 'claude-1' }, agy: { poolId: 'agy-1' } }),
                 publishClusterPools: (pools) => { publishedHome.push(pools); },
+                fetchCenterPoolPeers: fetchHomePeers,
+                hostKey: hostA,
                 dir,
                 selfPid: 4001,
                 now: () => now,
@@ -186,12 +202,17 @@ describe('hostConcurrency cross-center aggregation', () => {
                 publishDebounceMs: 500,
             });
 
+            // Single-center host (before corpBridge exists) must NOT poll fetchCenterPoolPeers
+            expect(fetchHomePeers).not.toHaveBeenCalled();
+
             const corpBridge = createHostConcurrencyBridge({
                 lmcHomeDir: '/tmp/corp-agent',
-                serverUrl: 'https://lmc.moeaisaka.cn',
+                serverUrl: 'https://center-b.example',
                 readLocal: () => ({ counts: corpCounts, totalLive: corpCounts.claude.live + corpCounts.codex.live + corpCounts.agy.live }),
                 readSlots: () => ({ claude: { poolId: 'claude-1' }, agy: { poolId: 'agy-1' } }),
                 publishClusterPools: (pools) => { publishedCorp.push(pools); },
+                fetchCenterPoolPeers: fetchCorpPeers,
+                hostKey: hostA,
                 dir,
                 selfPid: 4002,
                 now: () => now,
@@ -200,35 +221,52 @@ describe('hostConcurrency cross-center aggregation', () => {
                 publishDebounceMs: 500,
             });
 
-            // Both bridges see combined cross-center load immediately
-            expect(homeBridge.syncAndRead()).toEqual({
-                engines: counts(1, 3, 0, 0, 2, 4),
-                otherCentersTotalLive: 4,
-                peerCount: 1,
-            });
-            expect(corpBridge.syncAndRead()).toEqual({
+            // Both bridges refresh center peers on heartbeat and share remote hosts
+            await homeBridge.refreshCenterPeers();
+            await corpBridge.refreshCenterPeers();
+            now += 2_000;
+
+            // Corp bridge sees hostC as externalHost, skips self (hostA) and skips hostB (already on center-b)
+            const corpAgg = corpBridge.syncAndRead(true);
+            expect(corpAgg).toEqual({
                 engines: counts(1, 3, 0, 0, 2, 4),
                 otherCentersTotalLive: 3,
                 peerCount: 1,
+                externalHosts: [{ hostKey: hostC, counts: [{ engine: 'agy', poolId: 'agy-1', busy: 1, live: 3 }] }],
             });
 
-            // Debounced clusterPools publish fires with combined counts
+            // Home bridge skips hostB because hostB is already in center-a's presentHostKeys
+            const homeAgg = homeBridge.syncAndRead(true);
+            expect(homeAgg).toEqual({
+                engines: counts(1, 3, 0, 0, 2, 4),
+                otherCentersTotalLive: 4,
+                peerCount: 1,
+                externalHosts: [],
+            });
+
+            // Debounced clusterPools publish carries hostKey, hostActiveTotal, strictly local counts, and externalHosts
             await vi.advanceTimersByTimeAsync(600);
-            expect(publishedHome).toHaveLength(1);
-            expect(publishedHome[0]).toEqual(buildDaemonClusterPools(
+            expect(publishedCorp.at(-1)).toEqual(buildDaemonClusterPools(
                 counts(1, 3, 0, 0, 2, 4),
                 { claude: { poolId: 'claude-1' }, agy: { poolId: 'agy-1' } },
+                {
+                    hostKey: hostA,
+                    hostActiveTotal: 7,
+                    localCounts: corpCounts,
+                    externalHosts: [{ hostKey: hostC, counts: [{ engine: 'agy', poolId: 'agy-1', busy: 1, live: 3 }] }],
+                },
             ));
-            expect(publishedCorp).toHaveLength(1);
+            expect(publishedHome.length).toBeGreaterThanOrEqual(1);
 
             // Stopping corpBridge immediately removes its record so homeBridge drops back to local counts
             corpBridge.stop();
             alive.delete(4002);
             now += 2_000;
-            expect(homeBridge.syncAndRead()).toEqual({
+            expect(homeBridge.syncAndRead(true)).toEqual({
                 engines: counts(1, 2, 0, 0, 0, 1),
                 otherCentersTotalLive: 0,
                 peerCount: 0,
+                externalHosts: [],
             });
 
             homeBridge.stop();
@@ -251,7 +289,7 @@ describe('hostConcurrency cross-center aggregation', () => {
             record: {
                 schemaVersion: 1,
                 daemonPid: 5001,
-                serverHash: normalizeServerHash('https://lmc.moeaisaka.cn'),
+                serverHash: normalizeServerHash('https://center-b.example'),
                 updatedAt: Date.now(),
                 totalLive: 1,
                 counts: counts(1, 1),

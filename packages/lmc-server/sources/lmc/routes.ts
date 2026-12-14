@@ -11,6 +11,7 @@ import {
 import { registerLmcIdentityRoute } from './identityRoute';
 import { registerInternalIdentityRoutes } from './internalIdentityRoute';
 import { isPendingApprovalBlocked } from './access/pendingApproval';
+import { registerHostPoolPeersRoute } from './hostPoolPeers';
 import { readSessionCookies, resolveSessionCookieCredentials } from './sessionCookies';
 import { registerAccountRoutes } from './access/routes';
 import { accountsService } from './access/accounts';
@@ -617,6 +618,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             where: {hash}, select: {kind: true, expiresAt: true, account: {select: {id: true, username: true, enabled: true}}}}),
         isBlocked: accountId => isPendingApprovalBlocked(accountId, async id => (await db.account.findUnique({ where: { id }, select: { role: true } }))?.role ?? null),
     });
+    registerHostPoolPeersRoute(app);
     const cookie=(token:string,maxAge:number)=>`lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${origin.startsWith('https:')?'; Secure':''}`;
     // DingTalk sign-in: off unless an admin switches it on with complete credentials.
     let dingtalkClient: { key: string; client: DingtalkClient } | null = null;
