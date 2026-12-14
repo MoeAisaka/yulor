@@ -11,7 +11,10 @@
  */
 export function resolveSessionChoice<T extends string | boolean>(input: {
     initial: boolean; launched: T | undefined; current: T | undefined; picked: T | null | undefined | '';
+    /** True when the daemon explicitly launched/woke this process with a caller-supplied override (e.g. spawn_worker model). */
+    explicitLaunch?: boolean;
 }): T | undefined {
+    if (input.initial && input.explicitLaunch && input.launched !== undefined) return input.launched;
     if (input.picked === undefined) return input.current;
     if (input.picked === null || input.picked === '') return input.initial && input.launched !== undefined ? input.launched : undefined;
     return input.picked;

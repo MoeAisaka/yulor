@@ -2,7 +2,7 @@ import { InvalidateSync } from "@/utils/sync";
 import { RawJSONLines, RawJSONLinesSchema } from "../types";
 import { parseClaudeGoalStatusTranscriptEvent, type ClaudeGoalStatusTranscriptEvent } from "../claudeGoalStatus";
 import { join } from "node:path";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { logger } from "@/ui/logger";
 import { startFileWatcher } from "@/modules/watcher/startFileWatcher";
 import { getProjectPath } from "./path";
@@ -58,6 +58,17 @@ export async function createSessionScanner(opts: {
     let watchers = new Map<string, (() => void)>();
     let processedEntryKeys = new Set<string>();
     const logRevisions = new Map<string, string>();
+    const fileFingerprints = new Map<string, string>();
+    let paused = false;
+    let forceNextRead = false;
+    const readFileFingerprint = async (sessionId: string): Promise<string | null> => {
+        try {
+            const st = await stat(join(projectDir, `${sessionId}.jsonl`), { bigint: true });
+            return `${st.size}:${st.mtimeNs}:${st.ino}`;
+        } catch {
+            return null;
+        }
+    };
     const onLogRead = (sessionId: string, file: string) => {
         // Compare only a compact revision; repeated scanner reads aren't progress.
         const revision = `${file.length}:${file.slice(-256)}`;
@@ -84,7 +95,11 @@ export async function createSessionScanner(opts: {
 
     // Mark existing entries as processed and start watching the initial session
     if (opts.sessionId) {
+        const initialFingerprint = await readFileFingerprint(opts.sessionId);
         let entries = await readSessionEntries(projectDir, opts.sessionId, onLogRead);
+        if (initialFingerprint) {
+            fileFingerprints.set(opts.sessionId, initialFingerprint);
+        }
         logger.debug(`[SESSION_SCANNER] Marking ${entries.length} existing entries as processed from session ${opts.sessionId}`);
         for (let entry of entries) {
             processedEntryKeys.add(entry.key);
@@ -98,6 +113,9 @@ export async function createSessionScanner(opts: {
 
     // Main sync function
     const sync = new InvalidateSync(async () => {
+        if (paused) return;
+        const bypassFingerprint = forceNextRead;
+        forceNextRead = false;
 
         // Collect session ids - include ALL sessions that have watchers
         // This ensures we continue processing sessions that Claude Code may still write to
@@ -119,7 +137,22 @@ export async function createSessionScanner(opts: {
 
         // Process sessions
         for (let session of sessions) {
+            const fingerprint = await readFileFingerprint(session);
+            if (!bypassFingerprint) {
+                if (fingerprint === null) {
+                    fileFingerprints.delete(session);
+                    continue;
+                }
+                if (fileFingerprints.get(session) === fingerprint) {
+                    continue;
+                }
+            }
             const sessionEntries = await readSessionEntries(projectDir, session, onLogRead);
+            if (fingerprint !== null) {
+                fileFingerprints.set(session, fingerprint);
+            } else {
+                fileFingerprints.delete(session);
+            }
             let skipped = 0;
             let sentMessages = 0;
             let sentTranscriptEvents = 0;
@@ -162,7 +195,7 @@ export async function createSessionScanner(opts: {
                 logger.debug(`[SESSION_SCANNER] Starting watcher for session: ${p}`);
                 watchers.set(p, startFileWatcher(
                     join(projectDir, `${p}.jsonl`),
-                    () => { sync.invalidate(); },
+                    () => { if (!paused) sync.invalidate(); },
                     {
                         missingFileTimeoutMs: opts.missingFileTimeoutMs,
                         onGaveUp: () => {
@@ -185,18 +218,32 @@ export async function createSessionScanner(opts: {
     await sync.invalidateAndAwait();
 
     // Periodic sync
-    const intervalId = setInterval(() => { sync.invalidate(); }, 3000);
+    const intervalId = setInterval(() => { if (!paused) sync.invalidate(); }, 3000);
 
     // Public interface
     return {
-        flush: () => sync.invalidateAndAwait(),
+        setPaused: (nextPaused: boolean) => {
+            if (paused === nextPaused) return;
+            paused = nextPaused;
+            if (!paused) {
+                forceNextRead = true;
+                sync.invalidate();
+            }
+        },
+        flush: () => {
+            forceNextRead = true;
+            return sync.invalidateAndAwait();
+        },
         cleanup: async () => {
             clearInterval(intervalId);
             for (let w of watchers.values()) {
                 w();
             }
             watchers.clear();
-            await sync.invalidateAndAwait();
+            if (!paused) {
+                forceNextRead = true;
+                await sync.invalidateAndAwait();
+            }
             sync.stop();
         },
         onNewSession: async (sessionId: string, options?: { treatExistingAsProcessed?: boolean }) => {
@@ -230,7 +277,11 @@ export async function createSessionScanner(opts: {
             // file as fresh user prompts. Without this, every previous
             // user message re-appears in the chat after reconnect.
             if (options?.treatExistingAsProcessed) {
+                const preFingerprint = await readFileFingerprint(sessionId);
                 const existing = await readSessionEntries(projectDir, sessionId);
+                if (preFingerprint !== null) {
+                    fileFingerprints.set(sessionId, preFingerprint);
+                }
                 logger.debug(`[SESSION_SCANNER] Pre-marking ${existing.length} existing entries as processed for new session ${sessionId}`);
                 for (const entry of existing) {
                     processedEntryKeys.add(entry.key);
@@ -242,7 +293,7 @@ export async function createSessionScanner(opts: {
             }
             logger.debug(`[SESSION_SCANNER] New session: ${sessionId}`)
             currentSessionId = sessionId;
-            sync.invalidate();
+            if (!paused) sync.invalidate();
         },
     }
 }

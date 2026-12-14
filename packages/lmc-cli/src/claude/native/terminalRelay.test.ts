@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { NativeTerminalRelay, encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, nativeComposerReady, sanitizeNativeText, unwrapNativePaste } from './terminalRelay';
+import { NativeTerminalRelay, encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, nativeComposerReady, nativeStaleResumeChoice, sanitizeNativeText, unwrapNativePaste } from './terminalRelay';
 function setup() {
     let now = 100;
     const write = vi.fn();
@@ -92,6 +92,38 @@ describe('native blocking menus', () => {
         // Lowercase arrow footer also works.
         const lowerArrow = ['Choose one', '❯ First', '  Second', 'enter to confirm · esc to cancel'];
         expect(nativeBlockingMenu(lowerArrow)?.arrows).toBe(true);
+    });
+    it('detects Claude 2.1.346 stacked dual-footer stale-session resume dialog and extracts summary choice', () => {
+        const staleResume = [
+            'Crunched for 2m 12s · done 8:51 AM',
+            'This session is 4h 49m old and 904.5k tokens.',
+            'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+            '1. Resume from summary (instant, recommended)',
+            '2. Resume full session as-is',
+            "3. Don't ask again",
+            'Select with numbers [1-3]. Then Enter to submit:',
+            'enter to confirm · esc to cancel',
+        ];
+        const menu = nativeBlockingMenu(staleResume);
+        expect(menu).toEqual({
+            title: [
+                'Crunched for 2m 12s · done 8:51 AM',
+                'This session is 4h 49m old and 904.5k tokens.',
+                'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+            ],
+            options: [
+                '1. Resume from summary (instant, recommended)',
+                '2. Resume full session as-is',
+                "3. Don't ask again",
+            ],
+        });
+        expect(nativeStaleResumeChoice(staleResume)).toEqual({
+            summaryChoice: 1,
+            fullChoice: 2,
+            menu,
+        });
+        // Unrelated numbered menus are never mistaken for a stale-resume dialog.
+        expect(nativeStaleResumeChoice(AUTOCOMPACT_MENU)).toBeNull();
     });
 });
 describe('native terminal ownership and input', () => {

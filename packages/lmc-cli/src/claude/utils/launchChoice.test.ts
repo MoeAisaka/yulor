@@ -14,4 +14,8 @@ describe('session choices against launch arguments', () => {
         expect(resolveSessionChoice({ initial: true, launched: 'medium', current: 'medium', picked: 'high' })).toBe('high');
         expect(resolveSessionChoice({ initial: false, launched: 'medium', current: 'low', picked: undefined })).toBe('low');
     });
+    it('lets an explicit wake launch override win over stale initial metadata while keeping later live picks', () => {
+        expect(resolveSessionChoice({ initial: true, launched: 'claude-fable-5-2', current: 'claude-fable-5-2', picked: 'claude-sonnet-5-5', explicitLaunch: true })).toBe('claude-fable-5-2');
+        expect(resolveSessionChoice({ initial: false, launched: 'claude-fable-5-2', current: 'claude-fable-5-2', picked: 'claude-sonnet-5-5', explicitLaunch: true })).toBe('claude-sonnet-5-5');
+    });
 });

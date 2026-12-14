@@ -282,6 +282,7 @@ describe('runClaude remote JSONL scanner', () => {
         mockCreateSessionScanner.mockResolvedValue({
             onNewSession: vi.fn(),
             cleanup: vi.fn(),
+            setPaused: vi.fn(),
         });
     });
 
@@ -924,5 +925,33 @@ describe('runClaude remote JSONL scanner', () => {
         await expectPromptRejectsFast(handler({ action: 'clear' }), /not ready|thinking/i);
         expect(harness.loopOptions.messageQueue.queue).toEqual([]);
         await harness.finish();
+    });
+
+    it('pauses remoteScanner when entering local/native mode and kills native PTY child on SIGTERM cleanup', async () => {
+        const setPaused = vi.fn();
+        mockCreateSessionScanner.mockResolvedValueOnce({
+            onNewSession: vi.fn(),
+            cleanup: vi.fn(),
+            setPaused,
+        });
+        const harness = await startRemoteRunClaudeHarness({ metadata: { lifecycleState: 'running', claudeSessionId: 'existing-thread' } });
+        expect(setPaused).toHaveBeenCalledWith(false);
+        harness.loopOptions.onModeChange('local');
+        expect(setPaused).toHaveBeenCalledWith(true);
+        harness.loopOptions.onModeChange('remote');
+        expect(setPaused).toHaveBeenLastCalledWith(false);
+
+        const killNativeProcess = vi.fn();
+        (harness.runtimeSession as any).killNativeProcess = killNativeProcess;
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+        try {
+            const sigtermListener = (process.listeners('SIGTERM') as Array<(...args: any[]) => void>).at(-1)!;
+            sigtermListener();
+            await vi.waitFor(() => expect(exitSpy).toHaveBeenCalled());
+            expect(killNativeProcess).toHaveBeenCalledTimes(1);
+        } finally {
+            exitSpy.mockRestore();
+            await harness.finish();
+        }
     });
 });

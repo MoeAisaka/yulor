@@ -29,7 +29,7 @@ export { nativeExitConfirmation, NATIVE_EXIT_REFUSED } from './exitGuard';
 import { hashObject } from '@/utils/deterministicJson';
 import { logger } from '@/ui/logger';
 import { startNativeInteractiveProcess, type NativeHook } from './interactiveProcess';
-import { encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
+import { encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, nativeStaleResumeChoice, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
 import { isHub } from '@/modules/orchestration/hubGuard';
 import { publishEngineDiagnostic, startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
@@ -82,6 +82,21 @@ export function nativeModelSwitchNotice(from: { model: string; contextWindowSize
 
 /** How long a refused exit keeps LMC from asking again. */
 const EXIT_REFUSAL_HOLD_MS = 10 * 60_000;
+/** Wait before surfacing a silent non-composer stall while queued prompts are waiting. */
+const COMPOSER_STALL_WARN_MS = 15_000;
+/** Wait before an autonomous worker falls back from a wedged native PTY to headless SDK. */
+const WORKER_NATIVE_FALLBACK_MS = 30_000;
+/** Minimum interval before retrying a stale-session resume menu choice once. */
+const STALE_RESUME_RETRY_MS = 5_000;
+
+function formatNativeBlockerTail(lines: string[]): string {
+    const tail = lines
+        .map(line => line.trim())
+        .filter(Boolean)
+        .slice(-6)
+        .map(line => (line.length > 160 ? `${line.slice(0, 159)}…` : line));
+    return tail.length > 0 ? tail.join('\n') : '（终端当前无可见输出）';
+}
 
 type SteerResult = { steered: boolean; reason?: string; restore?: boolean };
 type NativeGuidance = {
@@ -185,6 +200,27 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     };
     let chain = Promise.resolve();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let composerBlockedSince: number | null = null;
+    let composerBlockedWarned = false;
+    let staleResumeAttempts = 0;
+    let staleResumeLastAttemptAt = 0;
+    let staleResumeNotified = false;
+    let fallbackTriggered = false;
+    const isWorkerSession = () => session.client.getMetadata()?.orchestration?.role === 'worker';
+    const clearStallState = () => {
+        composerBlockedSince = null;
+        composerBlockedWarned = false;
+        if (stallTimer) { clearTimeout(stallTimer); stallTimer = undefined; }
+    };
+    const armStallTimer = (delayMs: number) => {
+        if (stallTimer) clearTimeout(stallTimer);
+        if (stopped) return;
+        stallTimer = setTimeout(() => {
+            stallTimer = undefined;
+            void pump().catch(error => warn(String(error)));
+        }, Math.max(50, delayMs));
+    };
     let process: Awaited<ReturnType<typeof startNativeInteractiveProcess>> | undefined;
     const progress = startSessionProgressMonitor(session.client, () => process?.pid);
     publishEngineDiagnostic(session.client, 'delivery', undefined);
@@ -417,18 +453,114 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 }).catch(() => {});
             }
         }
+        const handleComposerBlocked = (ready: ReturnType<NonNullable<typeof process>['relay']['snapshot']>, starting: boolean) => {
+            if (permissions.hasPendingRequests()) {
+                clearStallState();
+                return;
+            }
+            const worker = isWorkerSession();
+            const staleResume = nativeStaleResumeChoice(ready.lines);
+            if (staleResume && worker) {
+                const choice = staleResume.summaryChoice ?? staleResume.fullChoice;
+                const now = Date.now();
+                composerBlockedSince ??= now;
+                if (choice !== null && staleResumeAttempts === 0) {
+                    staleResumeAttempts = 1;
+                    staleResumeLastAttemptAt = now;
+                    if (!staleResumeNotified) {
+                        staleResumeNotified = true;
+                        session.client.sendSessionEvent({
+                            type: 'message',
+                            message: `原生 Claude 唤醒历史长会话时弹出恢复方式确认框，工作节点已自动选择「${staleResume.summaryChoice !== null ? '从摘要恢复' : '完整恢复'}」（选项 ${choice}）。`,
+                        });
+                    }
+                    try {
+                        process!.write(encodeNativeInput({ type: 'choice', choice }));
+                    } catch (error) {
+                        logger.debug(`[native] Failed to auto-answer stale resume menu: ${String(error)}`);
+                    }
+                    armStallTimer(STALE_RESUME_RETRY_MS);
+                    return;
+                }
+                if (choice !== null && staleResumeAttempts === 1 && now - staleResumeLastAttemptAt >= STALE_RESUME_RETRY_MS) {
+                    staleResumeAttempts = 2;
+                    staleResumeLastAttemptAt = now;
+                    try {
+                        process!.write(encodeNativeInput({ type: 'choice', choice }));
+                    } catch (error) {
+                        logger.debug(`[native] Retry auto-answer stale resume menu failed: ${String(error)}`);
+                    }
+                    const elapsedAfterRetry = now - composerBlockedSince;
+                    if (elapsedAfterRetry < WORKER_NATIVE_FALLBACK_MS) {
+                        armStallTimer(WORKER_NATIVE_FALLBACK_MS - elapsedAfterRetry);
+                        return;
+                    }
+                }
+            }
+
+            const hasQueuedWork = session.queue.size() > 0;
+            if (!hasQueuedWork && !(staleResume && worker)) {
+                clearStallState();
+                return;
+            }
+
+            const menu = staleResume?.menu ?? nativeBlockingMenu(ready.lines);
+            if (menu && hasQueuedWork && !worker) {
+                warn(nativeBlockingMenuNotice(menu, starting));
+                composerBlockedWarned = true;
+            }
+
+            const now = Date.now();
+            composerBlockedSince ??= now;
+            const elapsed = now - composerBlockedSince;
+
+            if (hasQueuedWork && elapsed >= COMPOSER_STALL_WARN_MS && !composerBlockedWarned) {
+                composerBlockedWarned = true;
+                if (menu) {
+                    warn(nativeBlockingMenuNotice(menu, starting));
+                } else {
+                    warn(`原生 Claude 已等待 ${Math.round(elapsed / 1000)} 秒仍未出现输入提示符，排队消息暂无法送达。请打开原生终端视图查看当前画面：\n\n${formatNativeBlockerTail(ready.lines)}`);
+                }
+            }
+
+            if (worker && elapsed >= WORKER_NATIVE_FALLBACK_MS && !fallbackTriggered) {
+                fallbackTriggered = true;
+                exitPurpose = 'switch';
+                session.nativeFallback = true;
+                if (session.nativeUnwritten) session.sessionId = null;
+                session.client.sendSessionEvent({
+                    type: 'message',
+                    message: `原生 Claude 工作节点在终端确认或启动画面停留超过 ${Math.round(WORKER_NATIVE_FALLBACK_MS / 1000)} 秒仍未就绪，已自动切换到后台无头模式继续执行排队任务。`,
+                });
+                clearStallState();
+                process?.kill?.();
+                return;
+            }
+
+            if (hasQueuedWork && !composerBlockedWarned) {
+                armStallTimer(COMPOSER_STALL_WARN_MS - elapsed);
+            } else if (worker && !fallbackTriggered) {
+                armStallTimer(WORKER_NATIVE_FALLBACK_MS - elapsed);
+            }
+        };
         // Claude asks some things before a session exists at all: whether to
         // trust a folder it has not seen, whether to accept a permission mode.
         // No hook fires until a person answers, so the phase never leaves
         // 'starting' and everything queued waits behind a prompt nobody was
-        // told about. Only a person may answer; say so once.
-        if (process && !stopped && phase === 'starting' && session.queue.size()) {
+        // told about. Only a person may answer; say so once, and let autonomous
+        // workers recover or fall back to headless SDK instead of hanging forever.
+        if (process && !stopped && !fallbackTriggered && !exitGuard.active && !deliveryBlocked && !pending.length && !guidance && phase === 'starting') {
             await process.settled();
-            const menu = phase === 'starting' ? nativeBlockingMenu(process.relay.snapshot().lines) : null;
-            if (menu) warn(nativeBlockingMenuNotice(menu, true));
+            if (stopped || phase !== 'starting') return;
+            const ready = process.relay.snapshot();
+            if (ready.composer) {
+                clearStallState();
+            } else {
+                handleComposerBlocked(ready, true);
+            }
             return;
         }
-        if (!process || stopped || exitGuard.active || phase !== 'idle' || deliveryBlocked || pending.length || guidance) return;
+        if (!process || stopped || fallbackTriggered || exitGuard.active || phase !== 'idle' || deliveryBlocked || pending.length || guidance) return;
         const queuedKeys = new Set(session.queue.queue.map(item => item.key));
         for (const key of attachmentNotes.keys()) if (!queuedKeys.has(key)) attachmentNotes.delete(key);
         await process.settled();
@@ -436,12 +568,14 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         const ready = process.relay.snapshot();
         if (!ready.composer) {
             // Claude can open a one-time numbered choice before its composer
-            // (for example a setting migration after an upgrade). Waiting is
-            // right, since only a person may choose; waiting silently is not.
-            const menu = session.queue.size() ? nativeBlockingMenu(ready.lines) : null;
-            if (menu) warn(nativeBlockingMenuNotice(menu, false));
+            // (for example a setting migration or stale-session resume choice).
+            // Waiting silently forever leaves tasks wedged; workers auto-resolve
+            // stale-resume dialogs or fall back to headless SDK, while human
+            // sessions surface the live prompt immediately.
+            handleComposerBlocked(ready, false);
             return;
         }
+        clearStallState();
         const head = session.queue.queue[0];
         let mode = head?.mode ?? session.getNativeMode();
         if (runtimeHash(mode) !== runtimeHash(settings)) {
@@ -631,6 +765,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 schedule();
                 return undefined;
             } });
+        session.killNativeProcess = () => process?.kill?.();
         session.mode = 'remote';
         session.client.updateAgentState(state => ({ ...state, controlledByUser: false }));
         await session.client.updateMetadata(metadata => ({ ...metadata, claudeNativeActive: true, slashCommands: commands,
@@ -789,6 +924,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         schedule();
         const result = await process.exit;
         exitGuard.exited(result.exitCode);
+        if (fallbackTriggered) return 'switch';
         if (result.exitCode !== 0) warn(`原生 Claude 已退出（${result.exitCode}），未自动重发未确认消息。`);
         return result.exitCode === 0 && !pending.length && !guidance ? exitPurpose : 'exit';
     } catch (error) {
@@ -807,8 +943,9 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (guidance) finishGuidance(guidance, false);
         clearDelivery();
         if (refresh?.pending) await refresh.cancel();
-        refresh?.dispose();
-        phase = 'exited'; if (timer) clearTimeout(timer); if (deliveryTimer) clearTimeout(deliveryTimer);
+        refresh?.dispose?.();
+        phase = 'exited'; if (timer) clearTimeout(timer); if (stallTimer) clearTimeout(stallTimer); if (deliveryTimer) clearTimeout(deliveryTimer);
+        session.killNativeProcess = null;
         session.queue.setOnMessage(null); session.interruptTurn = null;
         for (const name of ['native-computer', 'configure-session', 'cancel-session-refresh']) session.client.rpcHandlerManager.unregisterHandler(name);
         await scanner.cleanup(); await chain;

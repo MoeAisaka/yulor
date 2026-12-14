@@ -460,4 +460,36 @@ describe('sessionScanner', () => {
       apiErrorStatus: 429,
     })
   })
+
+  it('pauses scanning when inactive and resumes cleanly with any messages appended while paused', async () => {
+    const sessionId = 'pause-resume-session'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    await writeFile(sessionFile, JSON.stringify({
+      type: 'user',
+      uuid: 'msg-before-pause',
+      timestamp: new Date().toISOString(),
+      message: { content: 'before pause' },
+    }) + '\n')
+
+    scanner = await createSessionScanner({
+      sessionId,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg),
+    })
+
+    scanner.setPaused(true)
+    await appendFile(sessionFile, JSON.stringify({
+      type: 'user',
+      uuid: 'msg-while-paused',
+      timestamp: new Date().toISOString(),
+      message: { content: 'while paused' },
+    }) + '\n')
+    await scanner.flush()
+    expect(collectedMessages).toHaveLength(0)
+
+    scanner.setPaused(false)
+    await scanner.flush()
+    expect(collectedMessages).toHaveLength(1)
+    expect(collectedMessages[0].type).toBe('user')
+  })
 })

@@ -11,7 +11,7 @@ import { SmoothCollapsible } from './lmc/SmoothCollapsible';
 import { lmcColors } from './lmc/lmcColors';
 import { t } from '@/text';
 
-type Screen = { active?: boolean; epoch: string; revision: number; ownsInput: boolean; exited: boolean; phase: string; lines: string[] };
+type Screen = { active?: boolean; epoch: string; revision: number; ownsInput: boolean; exited: boolean; phase: string; composer?: boolean; lines: string[] };
 export type NativeQuickChoice = { choice: number; label: string };
 
 export function openClaudeNative(sessionId: string) {
@@ -99,7 +99,7 @@ export function ClaudeNativeDialog({ sessionId, onClose }: { sessionId: string; 
             requestId: `input_${Date.now()}_${Math.random().toString(36).slice(2)}`, input: value });
     });
     const enabled = !busy && !!screen?.ownsInput && screen.phase !== 'sending' && !screen.exited;
-    const quickChoices = nativeQuickChoices(screen?.phase === 'idle' ? undefined : screen?.lines);
+    const quickChoices = nativeQuickChoices(screen?.phase === 'idle' && screen?.composer !== false ? undefined : screen?.lines);
     const hasLiveMenu = quickChoices.some((option) => Boolean(option.label));
     const button = (label: string, action: () => void, disabled = false, options: { primary?: boolean; grow?: boolean; multiline?: boolean; testID?: string; accessibilityLabel?: string } = {}) => <Pressable
         testID={options.testID} accessibilityRole="button" accessibilityLabel={options.accessibilityLabel ?? label} accessibilityState={{ disabled }}

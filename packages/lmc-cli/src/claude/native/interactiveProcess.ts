@@ -110,5 +110,17 @@ export async function startNativeInteractiveProcess(options: {
         resolve(result);
     }));
     return { relay, exit, pid: child.pid as number, settled: () => writes,
+        kill: () => {
+            if (exited) return;
+            try { child.kill(); } catch { /* best-effort teardown */ }
+            if (process.platform !== 'win32') {
+                const escalate = setTimeout(() => {
+                    if (!exited) {
+                        try { child.kill('SIGKILL'); } catch { /* best-effort teardown */ }
+                    }
+                }, 2000);
+                escalate.unref?.();
+            }
+        },
         write: (data: string) => { if (exited) throw new Error('Native terminal exited'); relay.inputChanged(); child.write(data); } };
 }

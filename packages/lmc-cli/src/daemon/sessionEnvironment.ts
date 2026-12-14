@@ -20,6 +20,7 @@ export const SESSION_SCOPED_ENV_KEYS = [
     // startup recovery replayed 418 old user messages into a live session).
     'HAPPY_REFRESH_RECEIVE_SEQ',
     'HAPPY_REFRESH_ENGINE_SWITCH',
+    'HAPPY_EXPLICIT_LAUNCH_OVERRIDES',
     'HAPPY_MIGRATION_TARGET',
     'HAPPY_MIGRATION_NATIVE_RESUMED',
     'HAPPY_ADOPT_HANDOFF_FILE',

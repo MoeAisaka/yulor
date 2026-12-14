@@ -42,7 +42,7 @@ async function setup(fresh = false, mcpServers: Record<string, unknown> = { happ
     fixture.mcpConfig = null;
     vi.mocked(postSessionPushEvent).mockClear();
     vi.mocked(ensureClaudeOwnerWorkspaceTrusted).mockClear();
-    fixture.refresh = { pending: false, blocksSteering: false, drain: async () => {}, cancel: async () => {} };
+    fixture.refresh = { pending: false, blocksSteering: false, drain: async () => {}, cancel: async () => {}, dispose: () => {} };
     let composer = false;
     let inputLine = '$';
     let screenLines: string[] | undefined;
@@ -952,5 +952,163 @@ describe('native LMC lifecycle', () => {
         const sharedResult = await claudeNativeLauncher(sharedSession as any);
         expect(sharedResult).toBe('switch');
         expect(ensureClaudeOwnerWorkspaceTrusted).not.toHaveBeenCalled();
+    });
+    it('auto-selects Resume from summary for autonomous workers on Claude 2.1.346 stale-session dialog while warning humans without auto-answering', async () => {
+        const staleResumeLines = [
+            'Crunched for 2m 12s · done 8:51 AM',
+            'This session is 4h 49m old and 904.5k tokens.',
+            'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+            '1. Resume from summary (instant, recommended)',
+            '2. Resume full session as-is',
+            "3. Don't ask again",
+            'Select with numbers [1-3]. Then Enter to submit:',
+            'enter to confirm · esc to cancel',
+        ];
+        // 1. Human session: warns immediately when a message is queued and never auto-writes a choice.
+        const human = await setup();
+        human.setLines(staleResumeLines);
+        await human.hook('SessionStart');
+        human.queue.push('continue review', mode, undefined, { key: 'human-q1' });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(human.write).not.toHaveBeenCalled();
+        expect(human.client.sendSessionEvent.mock.calls.some((c: any[]) =>
+            String(c[0]?.message ?? '').includes('Resume from summary') && String(c[0]?.message ?? '').includes('原生终端视图'),
+        )).toBe(true);
+        finish({ exitCode: 0 });
+        await running;
+
+        // 2. Autonomous worker session: auto-answers option 1 immediately and delivers the queued task once composer opens.
+        let workerComposer = false;
+        let workerLines: string[] = staleResumeLines;
+        const workerWrite = vi.fn();
+        const workerKill = vi.fn();
+        let workerFinish!: (result: { exitCode: number }) => void;
+        const workerRelay = new NativeTerminalRelay({
+            write: workerWrite,
+            screen: () => ({ lines: workerLines, cursor: { x: 1, y: workerLines.length - 1 }, composer: workerComposer }),
+        });
+        fixture.process = {
+            relay: workerRelay,
+            write: workerWrite,
+            kill: workerKill,
+            pid: 99993,
+            settled: async () => {},
+            exit: new Promise(resolve => { workerFinish = resolve; }),
+        };
+        const workerClient = {
+            getMetadata: () => ({ name: 'Worker Reviewer', orchestration: { role: 'worker', hub: { sessionId: 'hub-1' } } }),
+            getAuthToken: () => 't',
+            sessionId: 'lmc-worker-1',
+            updateAgentState: vi.fn(),
+            updateMetadata: vi.fn(async () => {}),
+            sendSessionEvent: vi.fn(),
+            sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}),
+            closeClaudeSessionTurn: vi.fn(),
+            rpcHandlerManager: { registerHandler: vi.fn(), unregisterHandler: vi.fn() },
+        };
+        const workerQueue = new MessageQueue2<EnhancedMode>(m => JSON.stringify(m));
+        const workerSession = {
+            sessionId: 'provider-old',
+            path: '/fixture',
+            getNativeMode: () => mode,
+            api: { push: () => ({ sendSessionNotification: vi.fn() }) },
+            client: workerClient,
+            queue: workerQueue,
+            mcpServers: { happy: {} },
+            onSessionFound: vi.fn(),
+            onThinkingChange: vi.fn(),
+            killNativeProcess: null as (() => void) | null,
+            nativeFallback: false,
+            nativeUnwritten: false,
+        };
+        running = claudeNativeLauncher(workerSession as any);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(typeof workerSession.killNativeProcess).toBe('function');
+        await fixture.options.onHook({ event: 'SessionStart', sessionId: 'provider-old' }, new AbortController().signal);
+        workerQueue.push('[task cr-1] please review', mode, undefined, { key: 'task-1' });
+        await vi.advanceTimersByTimeAsync(300);
+        expect(workerWrite).toHaveBeenCalledWith('1\r');
+        expect(workerClient.sendSessionEvent.mock.calls.some((c: any[]) => String(c[0]?.message ?? '').includes('从摘要恢复'))).toBe(true);
+        // Composer opens after Claude summarizes -> queued task is delivered immediately.
+        workerLines = ['$'];
+        workerComposer = true;
+        workerRelay.outputChanged();
+        fixture.options.onScreen();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(workerWrite.mock.calls.some((c: any[]) => String(c[0]).includes('[task cr-1] please review'))).toBe(true);
+        expect(workerKill).not.toHaveBeenCalled();
+        workerFinish({ exitCode: 0 });
+        await running;
+        expect(workerSession.killNativeProcess).toBeNull();
+    });
+    it('surfaces unknown silent non-composer blockers after 15s and falls back workers to headless SDK after 30s', async () => {
+        const unknownLines = ['Claude Code v2.2.0', 'New unexpected onboarding modal', 'Press Space to acknowledge'];
+        // 1. Human session: surfaces terminal tail after 15s even with zero new PTY output.
+        const human = await setup();
+        human.setLines(unknownLines);
+        await human.hook('SessionStart');
+        human.queue.push('hello', mode, undefined, { key: 'human-stuck' });
+        await vi.advanceTimersByTimeAsync(14_500);
+        expect(human.client.sendSessionEvent.mock.calls.some((c: any[]) => String(c[0]?.message ?? '').includes('仍未出现输入提示符'))).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(human.client.sendSessionEvent.mock.calls.some((c: any[]) =>
+            String(c[0]?.message ?? '').includes('仍未出现输入提示符') && String(c[0]?.message ?? '').includes('New unexpected onboarding modal'),
+        )).toBe(true);
+        finish({ exitCode: 0 });
+        await running;
+
+        // 2. Worker session: kills wedged PTY at 30s and returns 'switch' with nativeFallback=true, keeping queued task intact.
+        let workerFinish!: (result: { exitCode: number }) => void;
+        const workerKill = vi.fn(() => workerFinish({ exitCode: 137 }));
+        const workerRelay = new NativeTerminalRelay({
+            write: vi.fn(),
+            screen: () => ({ lines: unknownLines, cursor: { x: 0, y: 2 }, composer: false }),
+        });
+        fixture.process = {
+            relay: workerRelay,
+            write: vi.fn(),
+            kill: workerKill,
+            pid: 99994,
+            settled: async () => {},
+            exit: new Promise(resolve => { workerFinish = resolve; }),
+        };
+        const workerClient = {
+            getMetadata: () => ({ name: 'Worker Stuck', orchestration: { role: 'worker', hub: { sessionId: 'hub-1' } } }),
+            getAuthToken: () => 't',
+            sessionId: 'lmc-worker-stuck',
+            updateAgentState: vi.fn(),
+            updateMetadata: vi.fn(async () => {}),
+            sendSessionEvent: vi.fn(),
+            sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}),
+            closeClaudeSessionTurn: vi.fn(),
+            rpcHandlerManager: { registerHandler: vi.fn(), unregisterHandler: vi.fn() },
+        };
+        const workerQueue = new MessageQueue2<EnhancedMode>(m => JSON.stringify(m));
+        const workerSession = {
+            sessionId: 'provider-stuck',
+            path: '/fixture',
+            getNativeMode: () => mode,
+            api: { push: () => ({ sendSessionNotification: vi.fn() }) },
+            client: workerClient,
+            queue: workerQueue,
+            mcpServers: { happy: {} },
+            onSessionFound: vi.fn(),
+            onThinkingChange: vi.fn(),
+            killNativeProcess: null as (() => void) | null,
+            nativeFallback: false,
+            nativeUnwritten: false,
+        };
+        running = claudeNativeLauncher(workerSession as any);
+        await vi.advanceTimersByTimeAsync(0);
+        await fixture.options.onHook({ event: 'SessionStart', sessionId: 'provider-stuck' }, new AbortController().signal);
+        workerQueue.push('[task cr-2] fallback me', mode, undefined, { key: 'task-2' });
+        await vi.advanceTimersByTimeAsync(31_000);
+        const exitOutcome = await running;
+        expect(workerKill).toHaveBeenCalledTimes(1);
+        expect(workerSession.nativeFallback).toBe(true);
+        expect(exitOutcome).toBe('switch');
+        // Queued task remains untouched so claudeRemoteLauncher executes it immediately.
+        expect(workerQueue.snapshot().map(i => i.key)).toEqual(['task-2']);
+        expect(workerClient.sendSessionEvent.mock.calls.some((c: any[]) => String(c[0]?.message ?? '').includes('切换到后台无头模式'))).toBe(true);
     });
 });

@@ -48,6 +48,8 @@ export class Session {
     // Set by the remote launcher: stops the running turn so the queue head goes
     // next. Null in local mode, where the terminal owns the turn.
     interruptTurn: (() => Promise<void>) | null = null;
+    /** Set by claudeNativeLauncher so runner shutdown/SIGTERM kills the PTY child cleanly. */
+    killNativeProcess: (() => void) | null = null;
     sessionId: string | null;
     mode: 'local' | 'remote' = 'local';
     /** Native interactive transport is the macOS default at a safe boundary. */

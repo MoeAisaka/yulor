@@ -49,6 +49,16 @@ export async function spawnHostedPty(executable: string, args: string[], options
         write: (data: string) => send({ type: 'write', data }),
         pause: () => { if (!finished) send({ type: 'pause' }); },
         resume: () => { if (!finished) send({ type: 'resume' }); },
+        kill: () => {
+            if (finished) return;
+            try { send({ type: 'kill' }); } catch { try { host.kill(); } catch {} }
+            const escalate = setTimeout(() => {
+                if (!finished) {
+                    try { host.kill(); } catch {}
+                }
+            }, 2000);
+            escalate.unref?.();
+        },
         onData: (callback: (data: string) => void) => {
             onData = callback;
             for (const data of pending.splice(0)) callback(data);

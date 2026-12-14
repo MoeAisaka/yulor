@@ -128,7 +128,7 @@ describe('ClaudeNativeDialog', () => {
 
     it('hides numeric quick-choice buttons when no live menu is visible so bare digits cannot be submitted accidentally', async () => {
         vi.useFakeTimers();
-        const idleScreen = { active: true, epoch: 'ep', revision: 8, ownsInput: true, exited: false, phase: 'idle', lines: ['> ready for input'] };
+        const idleScreen = { active: true, epoch: 'ep', revision: 8, ownsInput: true, exited: false, phase: 'idle', composer: true, lines: ['> ready for input'] };
         sessionRPC.mockImplementation(async () => idleScreen);
         let tree: any;
         await act(async () => {
@@ -138,6 +138,43 @@ describe('ClaudeNativeDialog', () => {
         expect(tree.root.findAllByProps({ testID: 'native-quick-1' })).toHaveLength(0);
         expect(tree.root.findAllByProps({ testID: 'native-key-enter' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'native-key-escape' })).toHaveLength(1);
+        await act(async () => tree.unmount());
+    });
+
+    it('shows quick-choice buttons for an idle blocking menu shown before the composer is ready', async () => {
+        vi.useFakeTimers();
+        const staleResumeScreen = {
+            active: true,
+            epoch: 'ep',
+            revision: 9,
+            ownsInput: true,
+            exited: false,
+            phase: 'idle',
+            composer: false,
+            lines: [
+                'This session is 4h 49m old and 904.5k tokens.',
+                '1. Resume from summary (instant, recommended)',
+                '2. Resume full session as-is',
+                "3. Don't ask again",
+                'Select with numbers [1-3]. Then Enter to submit:',
+                'enter to confirm · esc to cancel',
+            ],
+        };
+        sessionRPC.mockImplementation(async () => staleResumeScreen);
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(ClaudeNativeDialog, { sessionId: 's1', onClose: vi.fn() }), { createNodeMock: () => ({ scrollToEnd: vi.fn() }) });
+        });
+        await act(async () => { await Promise.resolve(); });
+        const quick = tree.root.findByProps({ testID: 'native-quick-row' });
+        const labels = quick.findAll((node: any) => node.type === 'Pressable').map((node: any) => node.findByType('Text').props.children);
+        expect(labels).toEqual([
+            '1 · Resume from summary (instant, recommended)',
+            '2 · Resume full session as-is',
+            "3 · Don't ask again",
+            'localFeatures.nativeEnter',
+            'Esc',
+        ]);
         await act(async () => tree.unmount());
     });
 });

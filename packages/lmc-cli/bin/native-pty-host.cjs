@@ -47,6 +47,7 @@ process.on('message', message => {
             }
             else if (message?.type === 'pause') { paused = true; terminal.pause(); }
             else if (message?.type === 'resume') { paused = false; terminal.resume(); }
+            else if (message?.type === 'kill') { try { terminal.kill(); } catch {} }
         }
     } catch (error) {
         send({ type: 'error', message: error instanceof Error ? error.message : 'Native terminal failed' },

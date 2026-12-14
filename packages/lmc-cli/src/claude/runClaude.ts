@@ -354,12 +354,34 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const checkAuthentication = registerEngineAuth(session, 'claude', workingDirectory, options.claudeEnvVars, options.claudeArgs);
     void checkAuthentication().catch(() => logger.warn('[Claude] Authentication status unavailable'));
 
+    type ExplicitLaunchOverrides = { model?: boolean; effort?: boolean; permissionMode?: boolean; fastMode?: boolean };
+    let explicitLaunchOverrides: ExplicitLaunchOverrides = {};
+    if (process.env.HAPPY_EXPLICIT_LAUNCH_OVERRIDES) {
+        try {
+            const parsed = JSON.parse(process.env.HAPPY_EXPLICIT_LAUNCH_OVERRIDES);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                explicitLaunchOverrides = {
+                    model: parsed.model === true,
+                    effort: parsed.effort === true,
+                    permissionMode: parsed.permissionMode === true,
+                    fastMode: parsed.fastMode === true,
+                };
+            }
+        } catch { /* ignore malformed env */ }
+    }
+
     // On reconnect, un-archive the session and skip replaying old messages.
     if (reconnectSessionId) {
         session.suppressNextArchiveSignal();
         restoreReconnectMessageCursor(session, process.env.HAPPY_REFRESH_RECEIVE_SEQ);
         await session.updateMetadata((meta) => ({
             ...refreshSessionRuntimeMetadata(meta, metadata),
+            ...(explicitLaunchOverrides.model && options.model ? { modelMode: options.model } : {}),
+            ...(explicitLaunchOverrides.effort && options.effort ? { effortLevel: options.effort } : {}),
+            ...(explicitLaunchOverrides.permissionMode && initialPermissionMode
+                ? { permissionMode: initialPermissionMode, permissionModeSource: 'explicit' as const }
+                : {}),
+            ...(explicitLaunchOverrides.fastMode && options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
             sessionCapabilities: metadata.sessionCapabilities,
             sessionConfigState: metadata.sessionConfigState,
             sessionConfigUpdatedAt: Date.now(), sessionConfigError: undefined,
@@ -653,6 +675,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         },
         onTranscriptEvent: updateClaudeGoalState,
     });
+    remoteScanner.setPaused?.(currentRunMode !== 'remote');
 
     // Variable to track current session instance (updated via onSessionReady callback)
     // Hoisted above startAgentMail so worker auto-archive can accurately observe thinking state.
@@ -830,17 +853,42 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // The watcher applies the current snapshot synchronously before it returns.
     let initialConfiguration = true;
     const stopWatchingConfiguration = watchSessionConfiguration(session, 'claude', metadata => {
-        if (metadata.permissionMode !== undefined) {
+        if (metadata.permissionMode !== undefined && !(initialConfiguration && explicitLaunchOverrides.permissionMode && initialPermissionMode)) {
             const chosen = normalizeRemotePermissionMode(metadata.permissionMode ?? undefined);
             // An accepted metadata edit is an explicit control action, not an
             // ambient `default` attached to an old app's ordinary message.
             currentPermissionMode = applySandboxPermissionPolicy(chosen, sandboxEnabled);
         }
-        if (metadata.modelMode !== undefined) currentModel = resolveSessionChoice({ initial: initialConfiguration, launched: options.model, current: currentModel, picked: metadata.modelMode });
-        if (metadata.effortLevel === null) currentEffort = resolveSessionChoice({ initial: initialConfiguration, launched: options.effort, current: currentEffort, picked: null });
-        else if ((cachedModel('claude', currentModel)?.efforts ?? ['low', 'medium', 'high', 'xhigh', 'max']).includes(metadata.effortLevel ?? '')) currentEffort = metadata.effortLevel as typeof currentEffort;
+        if (metadata.modelMode !== undefined) {
+            currentModel = resolveSessionChoice({
+                initial: initialConfiguration,
+                launched: options.model,
+                current: currentModel,
+                picked: metadata.modelMode,
+                explicitLaunch: explicitLaunchOverrides.model,
+            });
+        }
+        if (metadata.effortLevel === null) {
+            currentEffort = resolveSessionChoice({
+                initial: initialConfiguration,
+                launched: options.effort,
+                current: currentEffort,
+                picked: null,
+                explicitLaunch: explicitLaunchOverrides.effort,
+            });
+        } else if (initialConfiguration && explicitLaunchOverrides.effort && options.effort) {
+            currentEffort = options.effort;
+        } else if ((cachedModel('claude', currentModel)?.efforts ?? ['low', 'medium', 'high', 'xhigh', 'max']).includes(metadata.effortLevel ?? '')) {
+            currentEffort = metadata.effortLevel as typeof currentEffort;
+        }
         if (metadata.fastMode !== undefined) {
-            currentFastMode = resolveSessionChoice({ initial: initialConfiguration, launched: options.fastMode, current: currentFastMode, picked: metadata.fastMode });
+            currentFastMode = resolveSessionChoice({
+                initial: initialConfiguration,
+                launched: options.fastMode,
+                current: currentFastMode,
+                picked: metadata.fastMode,
+                explicitLaunch: explicitLaunchOverrides.fastMode,
+            });
         }
     });
     initialConfiguration = false;
@@ -1192,6 +1240,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         logger.debug(`[START] Received termination signal, cleaning up (archive=${opts.archive === true})...`);
 
         try {
+            // Terminate any running native PTY child immediately so wrapper
+            // shutdown or SIGTERM never leaves an orphaned Claude process behind.
+            currentSession?.killNativeProcess?.();
+
             // Update lifecycle state to archived before closing — when explicitly
             // archiving OR when a freshly spawned session exits with zero messages
             // and no recoverable thread (avoiding ghost "New chat" rows).
@@ -1315,6 +1367,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         allowedTools: happyServer.toolNames.map(toolName => `mcp__happy__${toolName}`),
         onModeChange: (newMode) => {
             currentRunMode = newMode;
+            remoteScanner.setPaused?.(newMode !== 'remote');
             session.sendSessionEvent({ type: 'switch', mode: newMode });
             session.updateAgentState((currentState) => ({
                 ...currentState,

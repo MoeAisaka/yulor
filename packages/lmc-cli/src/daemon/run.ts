@@ -1000,7 +1000,7 @@ export async function startDaemon(): Promise<void> {
         let metadata = tracked.happySessionMetadataFromLocalWebhook;
         const wasTrackedShared = Boolean((metadata as any).sharedDevice);
         const needsFetch = wasTrackedShared
-          || (!options?.engine && (options?.effort === undefined || options?.model === undefined))
+          || ((!options?.engine || options.engine === metadata.flavor) && (options?.effort === undefined || options?.model === undefined))
           || (!metadata.claudeSessionId && (!metadata.flavor || metadata.flavor === 'claude'))
           || (!metadata.codexThreadId && metadata.flavor === 'codex')
           || (!metadata.agyConversationId && metadata.flavor === 'agy');
@@ -1014,9 +1014,29 @@ export async function startDaemon(): Promise<void> {
         }
         if ((metadata as any).sharedDevice) return { type: 'error', errorMessage: '共享设备会话须通过 LMC 重新核实权限后恢复' };
 
-        const effectiveOptions = options?.engine !== undefined
+        const isEngineSwitch = options?.engine !== undefined && options.engine !== metadata.flavor;
+        const effectiveOptions = isEngineSwitch
           ? options
-          : preserveRefreshSelection(options ?? {}, metadata);
+          : (() => {
+            const preserved = preserveRefreshSelection({ ...options, engine: undefined }, metadata);
+            if (options?.engine === undefined) return preserved;
+            return {
+              ...preserved,
+              ...(options.model ? { model: options.model } : {}),
+              ...(options.effort ? { effort: options.effort } : {}),
+              ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
+              ...(typeof options.fastMode === 'boolean' ? { fastMode: options.fastMode } : {}),
+              engine: options.engine,
+            };
+          })();
+        const explicitLaunchOverrides = options?.engine !== undefined
+          ? {
+            ...(options.model ? { model: true } : {}),
+            ...(options.effort ? { effort: true } : {}),
+            ...(options.permissionMode ? { permissionMode: true } : {}),
+            ...(typeof options.fastMode === 'boolean' ? { fastMode: true } : {}),
+          }
+          : {};
 
         // A switch relaunches as the other engine on a new native thread. The
         // stored flavor still names the engine that just exited; it is the new
@@ -1024,7 +1044,7 @@ export async function startDaemon(): Promise<void> {
         const target = effectiveOptions?.engine ?? metadata.flavor;
         const launch = buildResumeLaunch(
           { id: happySessionId, active: true, metadata: { ...metadata, flavor: target } },
-          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: effectiveOptions?.engine !== undefined },
+          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: isEngineSwitch },
         );
 
         if (target === 'codex') assertCodexModelEffort(effectiveOptions?.model, effectiveOptions?.effort);
@@ -1081,7 +1101,10 @@ export async function startDaemon(): Promise<void> {
               // replacement checks itself against its resume record after a
               // refresh; there is nothing to check against here, and requiring
               // one reports every completed switch as a failure.
-              ...(options?.engine !== undefined ? { HAPPY_REFRESH_ENGINE_SWITCH: '1' } : {}),
+              ...(isEngineSwitch ? { HAPPY_REFRESH_ENGINE_SWITCH: '1' } : {}),
+              ...(Object.keys(explicitLaunchOverrides).length > 0
+                ? { HAPPY_EXPLICIT_LAUNCH_OVERRIDES: JSON.stringify(explicitLaunchOverrides) }
+                : {}),
               HAPPY_RECONNECT_SESSION_ID: happySessionId,
               HAPPY_RECONNECT_ENCRYPTION_KEY: encodeBase64(tracked.encryption.encryptionKey),
               HAPPY_RECONNECT_ENCRYPTION_VARIANT: tracked.encryption.encryptionVariant,

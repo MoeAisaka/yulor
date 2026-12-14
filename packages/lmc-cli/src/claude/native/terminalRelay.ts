@@ -17,7 +17,6 @@ export function nativeComposerReady(lines: string[], cursor: { x: number; y: num
  * than by number; `yesNo` marks a Claude 2.1.346+ `y.` / `n.` prompt. */
 export type NativeBlockingMenu = { title: string[]; options: string[]; arrows?: true; yesNo?: true };
 const NATIVE_MENU_FOOTER = /^Select with numbers \[[1-9]-[1-9]\]\.|^Enter to confirm · Esc to cancel$|^Enter y\/n:?$|^Answer y or n\.?$/i;
-const NATIVE_MENU_YESNO_FOOTER = /^Enter y\/n:?$|^Answer y or n\.?$/i;
 const NATIVE_MENU_OPTION = /^(?:[❯›>]\s*)?[1-9]\.\s+\S/;
 const NATIVE_MENU_YESNO_OPTION = /^(?:[❯›>]\s*)?[yn]\.\s+\S/i;
 const NATIVE_MENU_CURSOR = /^[❯›>]\s+\S/;
@@ -32,10 +31,11 @@ export function nativeBlockingMenu(lines: string[]): NativeBlockingMenu | null {
     let footer = visible.length - 1;
     while (footer >= 0 && !visible[footer]) footer--;
     if (footer < 0 || !NATIVE_MENU_FOOTER.test(visible[footer])) return null;
-    // Some menus leave one blank row (or a stacked `Enter y/n:` prompt line)
-    // between the choices and the footer.
+    // Some menus leave one blank row or stacked footer lines (e.g. Claude 2.1.346's
+    // `Select with numbers [1-3]. Then Enter to submit:` above `enter to confirm · esc to cancel`
+    // or `Enter y/n:` above `enter to confirm · esc to cancel`) between the choices and the footer.
     let end = footer;
-    while (end > 0 && (!visible[end - 1] || NATIVE_MENU_YESNO_FOOTER.test(visible[end - 1]))) end--;
+    while (end > 0 && (!visible[end - 1] || NATIVE_MENU_FOOTER.test(visible[end - 1]))) end--;
     let first = end;
     while (first > 0 && NATIVE_MENU_OPTION.test(visible[first - 1])) first--;
     let arrows = false;
@@ -88,6 +88,43 @@ export function nativeBlockingMenuNotice(menu: NativeBlockingMenu, starting: boo
         ? `原生 Claude 启动时需要你先做一个选择，会话才会开始，排队的消息会在选择后发送。请打开原生终端视图，${how}：`
         : `原生 Claude 正在等你在选项框里做选择，排队的消息会在选择后继续发送。请打开原生终端视图，${how}：`;
     return [lead, '', ...menu.title, ...menu.options].join('\n');
+}
+
+export type NativeStaleResumeChoice = {
+    summaryChoice: number;
+    fullChoice: number;
+    menu: NativeBlockingMenu;
+};
+
+/**
+ * Claude 2.1.346+ stops `--resume` of an older/large session at a numbered choice
+ * ("This session is ... old and ... tokens. Resuming the full session uses a lot of
+ * your usage limits. Resuming from a summary uses less.") before showing the composer.
+ * Autonomous workers have no human watching the hidden PTY, so they need a strict,
+ * text-anchored detector to pick "Resume from summary" without touching any other menu.
+ */
+export function nativeStaleResumeChoice(lines: string[]): NativeStaleResumeChoice | null {
+    const menu = nativeBlockingMenu(lines);
+    if (!menu || menu.arrows || menu.yesNo) return null;
+    const titleText = menu.title.join(' ');
+    if (!/Resuming the full session uses a lot of your usage limits|This session is .*\bold\b.*tokens/i.test(titleText)) {
+        return null;
+    }
+    let summaryChoice: number | null = null;
+    let fullChoice: number | null = null;
+    for (const option of menu.options) {
+        const match = /^([1-9])\.\s+(.+)$/.exec(option);
+        if (!match) continue;
+        const digit = Number(match[1]);
+        const label = match[2];
+        if (summaryChoice === null && /Resume from summary/i.test(label)) {
+            summaryChoice = digit;
+        } else if (fullChoice === null && /Resume full session/i.test(label)) {
+            fullChoice = digit;
+        }
+    }
+    if (summaryChoice === null || fullChoice === null) return null;
+    return { summaryChoice, fullChoice, menu };
 }
 
 /** Claude records a multi-line bracketed paste wrapped in a pasted_content tag
