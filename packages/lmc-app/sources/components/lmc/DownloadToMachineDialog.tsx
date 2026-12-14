@@ -72,24 +72,30 @@ function RemoteDirectoryBrowser({
         const seq = ++requestSeqRef.current;
         setLoading(true);
         setError('');
-        const res = await machineBrowseDirectories(machineId, pathToOpen);
-        if (seq !== requestSeqRef.current) return;
-        setLoading(false);
-        if (!res.ok) {
-            if (res.unsupported) {
-                setUnsupported(true);
-            } else {
-                setError(res.error);
+        try {
+            const res = await machineBrowseDirectories(machineId, pathToOpen);
+            if (seq !== requestSeqRef.current) return;
+            setLoading(false);
+            if (!res.ok) {
+                if (res.unsupported) {
+                    setUnsupported(true);
+                } else {
+                    setError(res.error);
+                }
+                return;
             }
-            return;
+            setUnsupported(false);
+            setCurrentPath(res.currentPath);
+            setParentPath(res.parentPath);
+            setQuickDirs(res.quickDirs);
+            setDirs(res.dirs);
+            setTruncated(res.truncated);
+        } catch (err) {
+            if (seq !== requestSeqRef.current) return;
+            setLoading(false);
+            setError(err instanceof Error && err.message ? err.message : (zh ? '目录读取失败，请手动输入路径' : 'Failed to browse directories'));
         }
-        setUnsupported(false);
-        setCurrentPath(res.currentPath);
-        setParentPath(res.parentPath);
-        setQuickDirs(res.quickDirs);
-        setDirs(res.dirs);
-        setTruncated(res.truncated);
-    }, [machineId, online]);
+    }, [machineId, online, zh]);
 
     React.useEffect(() => {
         setUnsupported(false);

@@ -70,12 +70,18 @@ describe('localFileOpen', () => {
             expect(launcher).not.toHaveBeenCalled();
 
             const revealed = await saveAndOpenLocalFile(
-                { name: 'payload.exe', contentBase64: Buffer.from('MZ').toString('base64'), reveal: true },
+                { name: 'payload.exe', contentBase64: Buffer.from('MZ2').toString('base64'), reveal: true },
                 { downloadsDir: tmpDir, launcher },
             );
             expect(revealed.ok).toBe(true);
+            if (revealed.ok) {
+                expect(revealed.name).toBe('payload (1).exe');
+                expect(revealed.path).toBe(path.join(realTmpDir, 'payload (1).exe'));
+                expect(await readFile(path.join(realTmpDir, 'payload.exe'), 'utf8')).toBe('MZ');
+                expect(await readFile(revealed.path, 'utf8')).toBe('MZ2');
+            }
             expect(launcher).toHaveBeenCalledTimes(1);
-            expect(launcher).toHaveBeenCalledWith(path.join(realTmpDir, 'payload.exe'), true);
+            expect(launcher).toHaveBeenCalledWith(path.join(realTmpDir, 'payload (1).exe'), true);
         } finally {
             await rm(tmpDir, { recursive: true, force: true });
         }

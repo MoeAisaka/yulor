@@ -179,4 +179,18 @@ describe('DownloadToMachineDialog & DownloadDirDialog', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
         await act(async () => tree.unmount());
     });
+
+    it('recovers cleanly when directory browsing rejects', async () => {
+        mocks.browseDirectories.mockRejectedValueOnce(new Error('rpc disconnected'));
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(DownloadDirDialog, { machineId: 'm-1', onClose: vi.fn() }));
+        });
+        const allText = tree.root
+            .findAll((n: any) => typeof n.props?.children === 'string')
+            .map((n: any) => n.props.children as string)
+            .join('\n');
+        expect(allText).toContain('rpc disconnected');
+        await act(async () => tree.unmount());
+    });
 });

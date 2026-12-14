@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, open, readdir, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -356,19 +357,11 @@ export async function saveAndOpenLocalFile(
 
     await mkdir(targetDir, { recursive: true });
     const resolvedDir = await realpath(targetDir);
-    const targetPath = path.join(resolvedDir, safeName);
-    if (path.dirname(targetPath) !== resolvedDir) {
-        return { ok: false, error: 'invalid_target_path' };
+    const writeResult = await writeExclusiveNoFollow(resolvedDir, safeName, buf);
+    if (!writeResult.ok) {
+        return writeResult;
     }
-    const existingTarget = await lstat(targetPath).catch(() => null);
-    if (existingTarget?.isSymbolicLink()) {
-        return { ok: false, error: '目标位置存在符号链接，已拒绝覆盖写入。' };
-    }
-    if (existingTarget?.isDirectory()) {
-        return { ok: false, error: '目标位置存在同名文件夹，无法写入文件。' };
-    }
-
-    await writeFile(targetPath, buf);
+    const { filePath: targetPath, fileName: finalName } = writeResult;
 
     if (mode !== 'save') {
         const launcher = options?.launcher ?? ((fp, rev) => launchOsFile(fp, rev));
@@ -379,9 +372,65 @@ export async function saveAndOpenLocalFile(
         ok: true,
         path: targetPath,
         dir: resolvedDir,
-        name: safeName,
+        name: finalName,
         bytes: buf.length,
         revealed: reveal,
         mode,
     };
+}
+
+function buildDisambiguatedFileName(baseName: string, index: number): string {
+    const ext = path.extname(baseName);
+    const stem = ext ? baseName.slice(0, -ext.length) : baseName;
+    const suffix = ` (${index})`;
+    const maxStemLen = Math.max(1, 160 - ext.length - suffix.length);
+    return `${stem.slice(0, maxStemLen)}${suffix}${ext}`;
+}
+
+async function writeExclusiveNoFollow(
+    resolvedDir: string,
+    safeName: string,
+    buf: Buffer,
+): Promise<{ ok: true; filePath: string; fileName: string } | { ok: false; error: string }> {
+    const openFlags =
+        fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+
+    for (let attempt = 0; attempt <= 99; attempt += 1) {
+        const candidateName = attempt === 0 ? safeName : buildDisambiguatedFileName(safeName, attempt);
+        const candidatePath = path.join(resolvedDir, candidateName);
+        if (path.dirname(candidatePath) !== resolvedDir) {
+            return { ok: false, error: 'invalid_target_path' };
+        }
+        try {
+            const handle = await open(candidatePath, openFlags, 0o600);
+            try {
+                await handle.writeFile(buf);
+            } finally {
+                await handle.close();
+            }
+            return { ok: true, filePath: candidatePath, fileName: candidateName };
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            if (code === 'ELOOP') {
+                return { ok: false, error: '目标位置存在符号链接，已拒绝覆盖写入。' };
+            }
+            if (code === 'EEXIST') {
+                const existing = await lstat(candidatePath).catch(() => null);
+                if (attempt === 0) {
+                    if (existing?.isSymbolicLink()) {
+                        return { ok: false, error: '目标位置存在符号链接，已拒绝覆盖写入。' };
+                    }
+                    if (existing?.isDirectory()) {
+                        return { ok: false, error: '目标位置存在同名文件夹，无法写入文件。' };
+                    }
+                }
+                continue;
+            }
+            throw err;
+        }
+    }
+    return { ok: false, error: '目标目录下同名文件过多，请更换保存路径后重试。' };
 }
