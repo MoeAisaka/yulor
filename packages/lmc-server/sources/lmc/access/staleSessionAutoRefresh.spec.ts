@@ -260,4 +260,41 @@ describe('staleSessionAutoRefresh', () => {
         expect(refreshed).toEqual(['s-owner']);
         expect(summary.refreshed).toBe(1);
     });
+
+    it('skips sessions that already have a pending refresh or are unstarted native Claude sessions', async () => {
+        const statePath = makeStatePath();
+        const refreshed: string[] = [];
+        const summary = await executeStaleSessionAutoRefresh({
+            trigger: 'manual',
+            triggeredBy: 'admin-1',
+            deps: {
+                statePath,
+                staggerMs: 0,
+                listOnlineMachineIds: async () => ['m1'],
+                loadMachineSnapshot: async () => ({
+                    machineId: 'm1',
+                    machineName: 'MacMini',
+                    machineVersion: '1.2.266',
+                    online: true,
+                    totalActive: 3,
+                    staleCount: 3,
+                    busyCount: 0,
+                    ownerActive: 3,
+                    sharedActive: 0,
+                    sessions: [
+                        { sessionId: 's-eligible', accountId: 'admin-1', username: 'owner', adminNote: null, role: 'admin', title: 'Eligible', isCustomTitle: false, isOwnerSession: true, isSelf: true, engine: 'claude', version: '1.2.260', stale: true, busy: false, refreshPending: false, unstartedNative: false, online: true, rssBytes: 0, lastActiveAt: 1, createdAt: 1 },
+                        { sessionId: 's-pending', accountId: 'admin-1', username: 'owner', adminNote: null, role: 'admin', title: 'Already Queued', isCustomTitle: false, isOwnerSession: true, isSelf: true, engine: 'claude', version: '1.2.260', stale: true, busy: false, refreshPending: true, unstartedNative: false, online: true, rssBytes: 0, lastActiveAt: 1, createdAt: 1 },
+                        { sessionId: 's-unstarted-native', accountId: 'admin-1', username: 'owner', adminNote: null, role: 'admin', title: 'Unstarted Native', isCustomTitle: false, isOwnerSession: true, isSelf: true, engine: 'claude', version: '1.2.260', stale: true, busy: false, refreshPending: false, unstartedNative: true, online: true, rssBytes: 0, lastActiveAt: 1, createdAt: 1 },
+                    ],
+                }),
+                refreshSession: async (_actorId: string, sessionId: string) => {
+                    refreshed.push(sessionId);
+                    return { status: 'refreshed' as const, kind: 'owner' as const };
+                },
+            },
+        });
+        expect(refreshed).toEqual(['s-eligible']);
+        expect(summary.refreshed).toBe(1);
+        expect(summary.skippedBusy).toBe(2);
+    });
 });

@@ -2,7 +2,12 @@ import type { Message, UserTextMessage } from './typesMessage';
 import type { Metadata } from './storageTypes';
 import { ENGINE_NAMES } from './engineModelCatalog';
 import type { SwitchableEngine } from './engineSwitch';
-import { isRefreshPending, refreshWaitReason, type RefreshWaitReason } from './sessionRefreshProgress';
+import {
+    REFRESH_OFFLINE_QUEUED_STALLED_MS,
+    isRefreshPending,
+    refreshWaitReason,
+    type RefreshWaitReason,
+} from './sessionRefreshProgress';
 
 /**
  * Where an engine switch is, read off what the session already records.
@@ -98,7 +103,7 @@ export interface SwitchProgressInput {
     request: UserTextMessage;
     messages: Message[];
     metadata: Metadata | null | undefined;
-    session: { thinking?: boolean; agentState?: { requests?: Record<string, unknown> | null } | null };
+    session: { active?: boolean; thinking?: boolean; agentState?: { requests?: Record<string, unknown> | null } | null };
     now: number;
 }
 
@@ -179,12 +184,21 @@ export function engineSwitchProgress(input: SwitchProgressInput): EngineSwitchPr
     }
     const lostBeforeArming = !arrived && !isRefreshPending(state) && !pending && elapsedMs >= ARM_GRACE_MS;
     const lostAfterArrival = arrived && state === 'applied' && sinceUpdate >= READ_GRACE_MS;
-    if (lostBeforeArming || lostAfterArrival) {
-        return { ...identity, phase: 'failed', steps: build(active), elapsedMs, error: null, afterRestart: arrived, stillOn };
+    const handoffStalled = (state === 'refreshing' || state === 'verifying') && meta?.sessionConfigUpdatedAt != null && sinceUpdate >= READ_GRACE_MS;
+    const offlineStalled = !arrived && input.session.active === false && (
+        (state === 'queued' && (meta?.sessionConfigUpdatedAt != null ? sinceUpdate >= REFRESH_OFFLINE_QUEUED_STALLED_MS : elapsedMs >= REFRESH_OFFLINE_QUEUED_STALLED_MS))
+        || (meta?.sessionConfigUpdatedAt != null ? sinceUpdate >= READ_GRACE_MS : elapsedMs >= READ_GRACE_MS)
+    );
+    const archivedStalled = meta?.lifecycleState === 'archived';
+    if (lostBeforeArming || lostAfterArrival || handoffStalled || offlineStalled || archivedStalled) {
+        const failedElapsedMs = meta?.sessionConfigUpdatedAt != null && meta.sessionConfigUpdatedAt >= input.request.createdAt
+            ? Math.min(elapsedMs, (meta.sessionConfigUpdatedAt - input.request.createdAt) + READ_GRACE_MS)
+            : elapsedMs;
+        return { ...identity, phase: 'failed', steps: build(active), elapsedMs: failedElapsedMs, error: null, afterRestart: arrived, stillOn };
     }
     // Cancellable only while the runner would still take it back: the request
-    // is queued, not yet at its boundary, on an Agent that answers the RPC.
-    const cancellable = !arrived && state !== 'refreshing' && state !== 'verifying' && meta?.sessionConfigStage !== 'preflight'
+    // is queued, not yet at its boundary, on an online Agent that answers the RPC.
+    const cancellable = !arrived && input.session.active !== false && state !== 'refreshing' && state !== 'verifying' && meta?.sessionConfigStage !== 'preflight'
         && meta?.sessionCapabilities?.cancelRefresh === true;
     return { ...identity, phase: 'running', steps: build(null), elapsedMs, cancellable };
 }

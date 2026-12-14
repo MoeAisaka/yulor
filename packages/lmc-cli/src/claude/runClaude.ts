@@ -8,6 +8,7 @@ import { engineCapabilities } from '@/runtime/managedRuntime';
 import { readComputerUseSetup, withClaudeChromeDefault } from '@/runtime/computerUse';
 import { registerEngineAuth } from '@/utils/engineAuth';
 import { hasClaudeResumeArg, shouldArchiveEmptySessionOnExit } from '@/utils/emptySessionCleanup';
+import { clearStaleRefreshMetadata, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { restoreReconnectMessageCursor } from '@/utils/reconnectMessageCursor';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata, SESSION_STATE_REVISION } from '@/utils/sessionRuntimeMetadata';
 import os from 'node:os';
@@ -1195,21 +1196,43 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             // archiving OR when a freshly spawned session exits with zero messages
             // and no recoverable thread (avoiding ghost "New chat" rows).
             if (session) {
-                const autoArchiveEmpty = opts.archive !== true && shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+                const currentMeta = session.getMetadata();
+                const effectiveOwnershipLost = ownershipLost || opts.ownershipLost === true;
+                const autoArchiveEmpty = opts.archive !== true && shouldArchiveEmptySessionOnExit(currentMeta, {
                     reconnected: Boolean(reconnectSessionId),
                     refreshHandoff,
-                    ownershipLost: ownershipLost || opts.ownershipLost === true,
+                    ownershipLost: effectiveOwnershipLost,
                     hadUserInteraction,
                     nativeUnwritten: currentSession?.nativeUnwritten === true,
                 });
-                if (opts.archive === true || autoArchiveEmpty) {
-                    await session.updateMetadata((currentMetadata) => ({
-                        ...currentMetadata,
-                        lifecycleState: 'archived',
-                        lifecycleStateSince: Date.now(),
-                        archivedBy: 'cli',
-                        archiveReason: opts.archive === true ? 'User terminated' : 'Empty session exited'
-                    }));
+                const archiveNow = opts.archive === true || autoArchiveEmpty;
+                const clearPendingRefresh = shouldClearPendingRefreshOnExit(currentMeta, {
+                    refreshHandoff,
+                    archiveRequested: archiveNow,
+                    ownershipLost: effectiveOwnershipLost,
+                });
+                const clearNative = !refreshHandoff && !effectiveOwnershipLost && currentMeta?.claudeNativeActive === true;
+                if (archiveNow || clearPendingRefresh || clearNative) {
+                    await session.updateMetadata((currentMetadata) => {
+                        const shouldClearNow = shouldClearPendingRefreshOnExit(currentMetadata, {
+                            refreshHandoff,
+                            archiveRequested: archiveNow,
+                            ownershipLost: effectiveOwnershipLost,
+                        });
+                        const base = shouldClearNow
+                            ? clearStaleRefreshMetadata(currentMetadata, { clearPendingHandoff: archiveNow })
+                            : currentMetadata;
+                        return {
+                            ...base,
+                            ...(clearNative && currentMetadata.claudeNativeActive === true ? { claudeNativeActive: false } : {}),
+                            ...(archiveNow ? {
+                                lifecycleState: 'archived' as const,
+                                lifecycleStateSince: Date.now(),
+                                archivedBy: 'cli' as const,
+                                archiveReason: opts.archive === true ? 'User terminated' : 'Empty session exited',
+                            } : {}),
+                        };
+                    });
                 }
 
                 // Cleanup session resources (intervals, callbacks)
@@ -1309,12 +1332,31 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             });
             sessionInstance.getNativeMode = currentEnhancedMode;
             sessionInstance.onNativeTranscriptEvent = updateClaudeGoalState;
-            sessionInstance.getRefreshSettings = () => ({
-                model: currentModel,
-                effort: currentEffort,
-                permissionMode: currentPermissionMode,
-                ...(currentFastMode !== undefined ? { fastMode: currentFastMode } : {}),
-            });
+            sessionInstance.getRefreshSettings = () => {
+                const saved = session.getMetadata();
+                const effectiveModel = saved?.modelMode === null
+                    ? undefined
+                    : (typeof saved?.modelMode === 'string' && saved.modelMode.trim() && saved.modelMode.trim() !== 'default'
+                        ? saved.modelMode.trim()
+                        : currentModel);
+                const effectiveEffort = saved?.effortLevel === null
+                    ? undefined
+                    : (typeof saved?.effortLevel === 'string' && saved.effortLevel.trim()
+                        ? saved.effortLevel.trim()
+                        : currentEffort);
+                const effectivePermission = typeof saved?.permissionMode === 'string' && saved.permissionMode.trim()
+                    ? saved.permissionMode.trim()
+                    : currentPermissionMode;
+                const effectiveFastMode = typeof saved?.fastMode === 'boolean'
+                    ? saved.fastMode
+                    : (saved?.fastMode === null ? undefined : currentFastMode);
+                return {
+                    model: effectiveModel,
+                    effort: effectiveEffort,
+                    permissionMode: effectivePermission,
+                    ...(effectiveFastMode !== undefined ? { fastMode: effectiveFastMode } : {}),
+                };
+            };
             sessionInstance.handoff = handoffPort;
             sessionInstance.onTurnStarted = (promptText) => {
                 hadUserInteraction = true;
@@ -1357,21 +1399,43 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     (currentSession as Session | null)?.cleanup();
 
     // Archive freshly created unstarted empty sessions on exit so they never
-    // remain as offline ghost "New chat" rows in the active sidebar.
-    if (shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+    // remain as offline ghost "New chat" rows in the active sidebar, and clear
+    // any orphaned queued refresh or claudeNativeActive flag.
+    const exitMeta = session.getMetadata();
+    const exitArchiveEmpty = shouldArchiveEmptySessionOnExit(exitMeta, {
         reconnected: Boolean(reconnectSessionId),
         refreshHandoff,
         ownershipLost,
         hadUserInteraction,
         nativeUnwritten: (currentSession as Session | null)?.nativeUnwritten === true,
-    })) {
-        await session.updateMetadata((currentMetadata) => ({
-            ...currentMetadata,
-            lifecycleState: 'archived',
-            lifecycleStateSince: Date.now(),
-            archivedBy: 'cli',
-            archiveReason: 'Empty session exited',
-        }));
+    });
+    const exitClearRefresh = shouldClearPendingRefreshOnExit(exitMeta, {
+        refreshHandoff,
+        archiveRequested: exitArchiveEmpty,
+        ownershipLost,
+    });
+    const exitClearNative = !refreshHandoff && !ownershipLost && exitMeta?.claudeNativeActive === true;
+    if (exitArchiveEmpty || exitClearRefresh || exitClearNative) {
+        await session.updateMetadata((currentMetadata) => {
+            const shouldClearNow = shouldClearPendingRefreshOnExit(currentMetadata, {
+                refreshHandoff,
+                archiveRequested: exitArchiveEmpty,
+                ownershipLost,
+            });
+            const base = shouldClearNow
+                ? clearStaleRefreshMetadata(currentMetadata, { clearPendingHandoff: exitArchiveEmpty })
+                : currentMetadata;
+            return {
+                ...base,
+                ...(exitClearNative && currentMetadata.claudeNativeActive === true ? { claudeNativeActive: false } : {}),
+                ...(exitArchiveEmpty ? {
+                    lifecycleState: 'archived' as const,
+                    lifecycleStateSince: Date.now(),
+                    archivedBy: 'cli' as const,
+                    archiveReason: 'Empty session exited',
+                } : {}),
+            };
+        });
     }
 
     // Send session death message

@@ -264,3 +264,72 @@ it('publishes a fresh queued receipt on retry even when the idle blocker is unch
         }
     }
 });
+
+it('gives up a plain refresh after maxQueuedMs unless allowIndefiniteWait is true, and supports custom standing error text', async () => {
+    const { QUEUED_TIMEOUT_REFRESH_ERROR } = await import('./safeSessionRefresh');
+    const { deps } = fixture();
+    let now = 0;
+    let indefinite = false;
+    const refresh = new SafeSessionRefresh(
+        { ...deps, allowIndefiniteWait: () => indefinite },
+        0,
+        300_000,
+        () => now,
+        1_800_000,
+    );
+    deps.isIdle.mockReturnValue(false);
+    await refresh.request();
+    now = 1_799_000;
+    await refresh.drain();
+    expect(refresh.pending).toBe(true);
+
+    // Explicit indefinite wait suppresses timeout.
+    indefinite = true;
+    now = 3_600_000;
+    await refresh.drain();
+    expect(refresh.pending).toBe(true);
+
+    // Without indefinite wait, plain refresh aborts cleanly instead of hanging forever.
+    indefinite = false;
+    await refresh.drain();
+    expect(refresh.pending).toBe(false);
+    expect(deps.state).toHaveBeenLastCalledWith('error', QUEUED_TIMEOUT_REFRESH_ERROR);
+
+    // Custom standingGiveUpError (e.g. Claude native stuck at startup prompt).
+    const custom = fixture();
+    let now2 = 0;
+    const nativeRefresh = new SafeSessionRefresh(
+        {
+            ...custom.deps,
+            standingBlocker: () => true,
+            standingGiveUpError: () => '原生 Claude 仍在等待初始提示',
+        },
+        0,
+        300_000,
+        () => now2,
+    );
+    custom.deps.isIdle.mockReturnValue(false);
+    await nativeRefresh.request();
+    now2 = 300_000;
+    await nativeRefresh.drain();
+    expect(nativeRefresh.pending).toBe(false);
+    expect(custom.deps.state).toHaveBeenLastCalledWith('error', '原生 Claude 仍在等待初始提示');
+});
+
+it('stops boundary polling on dispose without mutating remote metadata', async () => {
+    vi.useFakeTimers();
+    try {
+        const { deps } = fixture();
+        deps.isIdle.mockReturnValue(false);
+        const refresh = new SafeSessionRefresh(deps, 1000);
+        await refresh.request();
+        deps.state.mockClear();
+        refresh.dispose();
+        deps.isIdle.mockReturnValue(true);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(deps.prepare).not.toHaveBeenCalled();
+        expect(deps.state).not.toHaveBeenCalled();
+    } finally {
+        vi.useRealTimers();
+    }
+});

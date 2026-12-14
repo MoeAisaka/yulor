@@ -6,7 +6,7 @@ import { isRefreshCliRequest, readFallbackBriefing, readSwitchEngine, readSwitch
 import { applyQueueModeRequest, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { checkEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
 import { EngineAuthPreflightError } from '@/utils/refreshErrors';
-import { isPendingState } from '@/utils/refreshState';
+import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { claudeCheckSession } from './utils/claudeCheckSession';
 import { trackBackgroundTask, releaseForegroundTasks, type BackgroundTasks } from './utils/backgroundTasks';
@@ -218,6 +218,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             // The switch is off: drop the briefing rather than leave it for
             // whatever relaunches this session next.
             if (state === 'error' || state === 'applied') session.handoff?.disarm();
+            if (state === 'applied') {
+                await session.client.updateMetadata(m => clearStaleRefreshMetadata(m));
+                return;
+            }
             await session.client.updateMetadata(m => ({ ...m,
                 sessionConfigState: state, sessionConfigError: error, sessionConfigErrorKind: kind, sessionConfigStage: undefined, sessionConfigUpdatedAt: Date.now(),
                 // Stamped once, as the refresh enters the queue; re-publishing a
@@ -255,7 +259,12 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     // late: once the boundary work has begun the daemon may hold a reservation.
     session.client.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
         const target = await refresh.cancel();
-        if (target === undefined) return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
+        if (target === undefined) {
+            if (!refresh.pending && session.client.getMetadata?.()?.sessionConfigState === 'queued') {
+                await session.client.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            }
+            return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
+        }
         switchSettings = {};
         if (target) session.client.sendSessionEvent({ type: 'engine-switch-cancelled', target });
         return { status: 'cancelled' };
@@ -764,6 +773,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             sessionCapabilities: { ...engineCapabilities('claude'), refresh: false, runtimeConfiguration: false },
             ...(refresh.pending ? { sessionConfigState: 'error' as const, sessionConfigError: '已切换至本地终端，取消待执行刷新', sessionConfigUpdatedAt: Date.now() } : {}),
         }));
+        refresh.dispose();
         // Clean up permission handler
         permissionHandler.reset();
         attention.stop();

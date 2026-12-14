@@ -387,7 +387,7 @@ export async function executeStaleSessionAutoRefresh(
                     continue;
                 }
                 mStale += 1;
-                if (s.busy) {
+                if (s.busy || s.refreshPending || s.unstartedNative) {
                     mSkippedBusy += 1;
                     continue;
                 }

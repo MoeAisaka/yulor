@@ -12,10 +12,14 @@ type RefreshDependencies = {
     idleBlocker?(): string | null;
     /**
      * True when the only thing holding the refresh is background work that may
-     * never end by itself (a dev server). A plain refresh gives up on that
-     * after a while instead of leaving the session queued for good.
+     * never end by itself (a dev server) or a startup/modal prompt awaiting user action.
+     * A plain refresh gives up on that after a while instead of leaving the session queued for good.
      */
     standingBlocker?(): boolean;
+    /** Optional custom error text when `standingBlocker()` times out. */
+    standingGiveUpError?(): string | undefined;
+    /** True when the user explicitly chose to keep waiting indefinitely (e.g. `backgroundWork: 'wait'`). */
+    allowIndefiniteWait?(): boolean;
     pause(): number;
     drain(): Promise<void>;
     resume(seq: number): void;
@@ -51,6 +55,15 @@ const BOUNDARY_RECHECK_MS = 60_000;
 const STANDING_GIVE_UP_MS = 5 * 60_000;
 export const STANDING_REFRESH_ERROR = '后台任务仍在运行，本次刷新已放弃，原会话保留。任务结束后可再次刷新；Agent 升级会在会话下次重启时生效。';
 
+/**
+ * Hard ceiling for any plain CLI refresh waiting in `queued` without reaching
+ * an idle boundary (unless the user explicitly chose `wait` for background work).
+ * Aligned with the Web UI's 2-hour ceiling so legitimate long coding turns are
+ * never prematurely cancelled while wedged prompts still recover cleanly.
+ */
+const QUEUED_TIMEOUT_MS = 2 * 60 * 60_000;
+export const QUEUED_TIMEOUT_REFRESH_ERROR = '等待会话空闲边界超时，本次刷新已自动取消，原会话保留。空闲后可重新刷新。';
+
 /** Only the runtime knows a real turn boundary. Never infer it from a UI heartbeat. */
 export class SafeSessionRefresh {
     pending = false;
@@ -63,8 +76,10 @@ export class SafeSessionRefresh {
     private recheck: ReturnType<typeof setInterval> | undefined;
     private published: string | null | undefined;
     private standingSince: number | undefined;
+    private queuedSince: number | undefined;
     constructor(private readonly deps: RefreshDependencies, private readonly recheckMs = BOUNDARY_RECHECK_MS,
-        private readonly standingGiveUpMs = STANDING_GIVE_UP_MS, private readonly now: () => number = Date.now) {}
+        private readonly standingGiveUpMs = STANDING_GIVE_UP_MS, private readonly now: () => number = Date.now,
+        private readonly maxQueuedMs = QUEUED_TIMEOUT_MS) {}
 
     /** A queued CLI upgrade still accepts current-turn input. Once an engine
      * switch or its boundary work begins, keep the handoff/cursor frozen. */
@@ -89,13 +104,24 @@ export class SafeSessionRefresh {
         this.pending = true;
         this.target = target;
         this.standingSince = undefined;
+        this.queuedSince = this.now();
         // Deduplication belongs to one attempt. A retry must clear the old
         // error and stamp its own start before asynchronous preflight begins.
         this.published = undefined;
         try { await this.publishWait(); }
-        catch (error) { this.pending = false; throw error; }
+        catch (error) { this.pending = false; this.queuedSince = undefined; throw error; }
         await this.drain();
         this.watchForBoundary();
+    }
+
+    /** Stops internal timers on runner shutdown without mutating remote metadata. */
+    dispose() {
+        this.stopWatching();
+        this.pending = false;
+        this.target = undefined;
+        this.published = undefined;
+        this.standingSince = undefined;
+        this.queuedSince = undefined;
     }
 
     /** Republishes the queued state when what it is waiting on changes. */
@@ -138,6 +164,8 @@ export class SafeSessionRefresh {
         this.pending = false;
         this.target = undefined;
         this.published = undefined;
+        this.standingSince = undefined;
+        this.queuedSince = undefined;
         this.stopWatching();
         if (this.held !== undefined) { this.deps.resume(this.held); this.held = undefined; }
         await this.deps.state('applied');
@@ -154,12 +182,24 @@ export class SafeSessionRefresh {
                     this.pending = false;
                     this.published = undefined;
                     this.standingSince = undefined;
+                    this.queuedSince = undefined;
                     this.stopWatching();
                     if (this.held !== undefined) { this.deps.resume(this.held); this.held = undefined; }
-                    await this.deps.state('error', STANDING_REFRESH_ERROR);
+                    await this.deps.state('error', this.deps.standingGiveUpError?.() ?? STANDING_REFRESH_ERROR);
                     return;
                 }
             } else this.standingSince = undefined;
+            if (this.target === undefined && !this.deps.allowIndefiniteWait?.() && this.maxQueuedMs > 0
+                && this.queuedSince !== undefined && this.now() - this.queuedSince >= this.maxQueuedMs) {
+                this.pending = false;
+                this.published = undefined;
+                this.standingSince = undefined;
+                this.queuedSince = undefined;
+                this.stopWatching();
+                if (this.held !== undefined) { this.deps.resume(this.held); this.held = undefined; }
+                await this.deps.state('error', QUEUED_TIMEOUT_REFRESH_ERROR);
+                return;
+            }
             await this.publishWait();
             return;
         }
@@ -183,6 +223,7 @@ export class SafeSessionRefresh {
             catch (error) { throw tagRefreshError(error, 'relaunch'); }
             this.handedOff = true;
             this.pending = false;
+            this.queuedSince = undefined;
             this.stopWatching();
             // The engine may decline to leave (it asks before stopping its own
             // scheduled work). Then nothing was handed off: take the session
@@ -196,12 +237,14 @@ export class SafeSessionRefresh {
                 // with the reason showing; the boundary watch tries again.
                 this.pending = true;
                 this.published = error.message;
+                this.queuedSince ??= this.now();
                 await this.deps.state('queued', error.message);
                 this.watchForBoundary();
                 return;
             }
             this.pending = false;
             this.target = undefined;
+            this.queuedSince = undefined;
             this.stopWatching();
             const message = error instanceof Error ? error.message : '刷新检查失败，原会话已保留';
             const kind = refreshErrorKind(error);

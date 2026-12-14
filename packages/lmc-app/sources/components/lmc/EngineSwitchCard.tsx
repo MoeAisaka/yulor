@@ -151,8 +151,8 @@ function SwitchCard({ sessionId, progress, active, host }: { sessionId: string; 
                         style={({ pressed }) => [styles.retry, { backgroundColor: colors.brand, opacity: retrying ? 0.6 : pressed ? 0.85 : 1 }]}
                     >
                         {retrying
-                            ? <ActivityIndicator size="small" color="#FFFFFF" />
-                            : <Text style={styles.retryLabel}>{t('lmc.engineSwitch.retry')}</Text>}
+                            ? <ActivityIndicator size="small" color={colors.onBrand} />
+                            : <Text style={[styles.retryLabel, { color: colors.onBrand }]}>{t('lmc.engineSwitch.retry')}</Text>}
                     </Pressable>
                 </View>
             )}
@@ -227,7 +227,7 @@ const styles = StyleSheet.create((theme) => ({
     actions: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 16 },
     retryError: { flex: 1, fontSize: 12, lineHeight: 16 },
     retry: { minWidth: 72, height: 36, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-    retryLabel: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
+    retryLabel: { fontSize: 14, fontWeight: '600' },
     cancel: { minWidth: 88, height: 36, paddingHorizontal: 16, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     cancelLabel: { fontSize: 14, fontWeight: '600' },
     superseded: { color: theme.colors.agentEventText, fontSize: 12, textAlign: 'center', paddingVertical: 8 },

@@ -94,7 +94,7 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
             const zh = isChineseLanguage(getCurrentLanguage());
             throw new Error(zh ? '当前回合仍在执行中，请等回复结束后再刷新会话配置' : 'Wait for the current turn to finish before refreshing this session.');
         }
-        if (submitting.has(sessionId) || refreshProgress(session.metadata, Date.now()).pending) return { status: 'queued' };
+        if (submitting.has(sessionId) || refreshProgress(session.metadata, Date.now(), session).pending) return { status: 'queued' };
         submitting.add(sessionId);
         try {
             const response = await apiSocket.request(`/v1/lmc/runtime/${encodeURIComponent(sessionId)}/refresh`, {
@@ -113,7 +113,7 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
     }
     if (!sessionCapabilities(session.metadata).refresh) throw new Error(t('localFeatures.legacySessionConfig'));
     // A choice about the work holding a queued refresh is a new ask, not a duplicate.
-    if (submitting.has(sessionId) || (!backgroundWork && refreshProgress(session.metadata, Date.now()).pending)) return { status: 'queued' };
+    if (submitting.has(sessionId) || (!backgroundWork && refreshProgress(session.metadata, Date.now(), session).pending)) return { status: 'queued' };
     submitting.add(sessionId);
     try {
         await bestEffortRehydrateSessionIdentity(sessionId, session);
@@ -166,7 +166,7 @@ export async function switchSessionEngine(sessionId: string, engine: SwitchableE
     if (!sessionCapabilities(session.metadata).refresh) throw new Error(t('localFeatures.legacySessionConfig'));
     if ((current === 'agy' || engine === 'agy') && !session.metadata.sessionCapabilities?.engineHandoff) throw new Error(t('localFeatures.legacySessionConfig'));
     if (current === engine) return { status: 'queued' as const };
-    if (submitting.has(sessionId) || refreshProgress(session.metadata, Date.now()).pending) return { status: 'queued' as const };
+    if (submitting.has(sessionId) || refreshProgress(session.metadata, Date.now(), session).pending) return { status: 'queued' as const };
     submitting.add(sessionId);
     try {
         // Armed with the fallback first. Asking the engine for a handoff is a
@@ -246,12 +246,26 @@ function handoffRequestPrompt(target: string, from: SwitchableEngine): string {
  * hold a reservation, and the runner says so. The caller shows that answer
  * rather than pretending.
  */
+const CANCEL_RPC_TIMEOUT_MS = 10_000;
+
 export async function cancelSessionSwitch(sessionId: string): Promise<'cancelled' | 'too-late' | 'nothing-pending'> {
     const session = storage.getState().sessions[sessionId];
     if (!session?.metadata || !sessionCapabilities(session.metadata).cancelRefresh) throw new Error(t('lmc.engineSwitch.cancelUnsupported'));
-    const result = await apiSocket.sessionRPC<{ status: string }, Record<string, never>>(sessionId, 'cancel-session-refresh', {});
+    if (session.active === false) {
+        pendingEngineModel.delete(sessionId);
+        return 'nothing-pending';
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+        apiSocket.sessionRPC<{ status: string }, Record<string, never>>(sessionId, 'cancel-session-refresh', {}),
+        new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(t('lmc.engineSwitch.cancelFailed'))), CANCEL_RPC_TIMEOUT_MS);
+        }),
+    ]).finally(() => {
+        if (timer) clearTimeout(timer);
+    });
     if (result.status === 'cancelled' || result.status === 'too-late' || result.status === 'nothing-pending') {
-        if (result.status === 'cancelled') pendingEngineModel.delete(sessionId);
+        if (result.status === 'cancelled' || result.status === 'nothing-pending') pendingEngineModel.delete(sessionId);
         return result.status;
     }
     throw new Error(t('lmc.engineSwitch.cancelFailed'));
@@ -273,7 +287,9 @@ export async function retrySessionRefresh(sessionId: string, backgroundWork?: Ba
         machineId,
         sessionId,
         model: mode.model ?? undefined,
+        effort: mode.effort ?? undefined,
         permissionMode: mode.permissionMode,
+        ...(typeof mode.fastMode === 'boolean' ? { fastMode: mode.fastMode } : {}),
     });
     if (result.type === 'error') throw new Error(result.errorMessage);
     if (result.type === 'requestToApproveDirectoryCreation') {

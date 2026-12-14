@@ -164,7 +164,7 @@ export function useSessionQuickActions(
     const isSharedDeviceSession = Boolean(session.metadata?.sharedDevice);
     const isHostOnline = machine
         ? isMachineOnline(machine)
-        : Boolean(isSharedDeviceSession && sharedMachine?.active && sharedMachine?.canExecute);
+        : Boolean(isSharedDeviceSession && (session.active || (sharedMachine?.active && sharedMachine?.canExecute)));
     const devModeEnabled = useLocalSetting('devModeEnabled');
     const splitSessionId = useLocalSetting('splitSessionId');
     const lockedSessionIds = useSetting('lockedSessionIds');
@@ -196,7 +196,7 @@ export function useSessionQuickActions(
         && forkSource
         && isHostOnline
     );
-    const canDuplicate = Boolean(canFork && machine && supportsRewindDuplicate(forkSource));
+    const canDuplicate = Boolean(canFork && supportsRewindDuplicate(forkSource));
 
     const openDetails = React.useCallback(() => {
         openSessionInfo(session.id);
@@ -295,7 +295,9 @@ export function useSessionQuickActions(
             machineId,
             sessionId: session.id,
             model: modeMeta.model ?? undefined,
+            effort: modeMeta.effort ?? undefined,
             permissionMode: modeMeta.permissionMode,
+            ...(typeof modeMeta.fastMode === 'boolean' ? { fastMode: modeMeta.fastMode } : {}),
         });
 
         switch (result.type) {
@@ -393,8 +395,8 @@ export function useSessionQuickActions(
     }, [canDuplicate, session.id]);
 
     const refreshConfiguration = React.useCallback(async () => {
-        const metadata = storage.getState().sessions[session.id]?.metadata;
-        if (metadata && refreshProgress(metadata, Date.now()).pending) return;
+        const current = storage.getState().sessions[session.id];
+        if (current?.metadata && refreshProgress(current.metadata, Date.now(), current).pending) return;
         try {
             const res = await refreshSessionCli(session.id);
             Modal.alert(t('localFeatures.refreshConfiguration'), formatSessionRefreshNotice(res?.status));
@@ -470,9 +472,19 @@ export function useSessionQuickActions(
         const capabilities = sessionCapabilities(session.metadata);
         if (session.metadata?.flavor === 'claude' && session.metadata.sessionCapabilities?.nativeComputer) items.push({ id: 'native-computer', icon: 'desktop-outline', label: t('localFeatures.nativeTitle'), onPress: () => openClaudeNative(session.id), disabled: !session.active });
         if (capabilities.authentication) items.push({ id: 'check-auth', icon: 'key-outline', label: t('localFeatures.engineAuthCheck'), onPress: checkAuthentication, disabled: !session.active });
-        if (capabilities.refresh) items.push(
-            { id: 'refresh-config', icon: 'refresh-outline', label: session.metadata?.sessionConfigState === 'queued' ? t('localFeatures.refreshWaiting') : session.metadata?.sessionConfigState === 'refreshing' ? t('localFeatures.refreshRestarting') : session.metadata?.sessionConfigState === 'verifying' ? t('localFeatures.refreshVerifying') : t('localFeatures.refreshConfiguration'), onPress: refreshConfiguration, disabled: !session.active || refreshProgress(session.metadata!, Date.now()).pending },
-        );
+        if (capabilities.refresh) {
+            const refreshPending = refreshProgress(session.metadata!, Date.now(), session).pending;
+            const refreshLabel = !refreshPending
+                ? t('localFeatures.refreshConfiguration')
+                : session.metadata?.sessionConfigState === 'queued'
+                    ? t('localFeatures.refreshWaiting')
+                    : session.metadata?.sessionConfigState === 'refreshing'
+                        ? t('localFeatures.refreshRestarting')
+                        : session.metadata?.sessionConfigState === 'verifying'
+                            ? t('localFeatures.refreshVerifying')
+                            : t('localFeatures.refreshConfiguration');
+            items.push({ id: 'refresh-config', icon: 'refresh-outline', label: refreshLabel, onPress: refreshConfiguration, disabled: !session.active || refreshPending });
+        }
 
         if (session.customName) items.push({ id: 'reset-name', icon: 'refresh-outline', label: t('localFeatures.resetName'), onPress: resetSessionName });
 

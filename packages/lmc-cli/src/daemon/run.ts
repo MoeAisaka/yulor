@@ -22,7 +22,7 @@ import { runtimeVersion, runsSelectedAgent, readRuntimeSelection, refreshSupport
 import { RefreshJournal, type RefreshJob } from './refreshJournal';
 import { recoverLateRefreshes } from './lateRefreshRecovery';
 import { ActiveSessionJournal, StartupSessionRecovery } from './sessionRecovery';
-import { canRefreshSession, resumeAfterExit, preserveAgyRefreshSelection, type SessionRefreshOptions } from './sessionRefresh';
+import { canRefreshSession, resumeAfterExit, preserveRefreshSelection, type SessionRefreshOptions } from './sessionRefresh';
 import { findProviderSessionPid, looksLikeHappyCli } from './sessionSpawnGuard';
 import { validateCodexContextLimits } from '@/codex/contextLimits';
 import { validateCodexServiceTier } from '@/codex/serviceTier';
@@ -978,6 +978,7 @@ export async function startDaemon(): Promise<void> {
         let metadata = tracked.happySessionMetadataFromLocalWebhook;
         const wasTrackedShared = Boolean((metadata as any).sharedDevice);
         const needsFetch = wasTrackedShared
+          || (!options?.engine && (options?.effort === undefined || options?.model === undefined))
           || (!metadata.claudeSessionId && (!metadata.flavor || metadata.flavor === 'claude'))
           || (!metadata.codexThreadId && metadata.flavor === 'codex')
           || (!metadata.agyConversationId && metadata.flavor === 'agy');
@@ -991,27 +992,33 @@ export async function startDaemon(): Promise<void> {
         }
         if ((metadata as any).sharedDevice) return { type: 'error', errorMessage: '共享设备会话须通过 LMC 重新核实权限后恢复' };
 
+        const effectiveOptions = options?.engine !== undefined
+          ? options
+          : preserveRefreshSelection(options ?? {}, metadata);
+
         // A switch relaunches as the other engine on a new native thread. The
         // stored flavor still names the engine that just exited; it is the new
         // runner that writes the new one, once it is actually up.
-        const target = options?.engine ?? metadata.flavor;
+        const target = effectiveOptions?.engine ?? metadata.flavor;
         const launch = buildResumeLaunch(
           { id: happySessionId, active: true, metadata: { ...metadata, flavor: target } },
-          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: options?.engine !== undefined },
+          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: effectiveOptions?.engine !== undefined },
         );
 
-        if (target === 'codex') assertCodexModelEffort(options?.model, options?.effort);
-        if (options?.effort) launch.args.push('--effort', options.effort);
-        if (options?.model) {
-          launch.args.push('--model', options.model);
+        if (target === 'codex') assertCodexModelEffort(effectiveOptions?.model, effectiveOptions?.effort);
+        if (effectiveOptions?.effort && !(target === 'agy' && (!effectiveOptions?.model || effectiveOptions.model === 'default'))) {
+          launch.args.push('--effort', effectiveOptions.effort);
         }
-        const resumePermissionMode = options?.permissionMode;
+        if (effectiveOptions?.model) {
+          launch.args.push('--model', effectiveOptions.model);
+        }
+        const resumePermissionMode = effectiveOptions?.permissionMode;
         if (shouldForwardDaemonPermissionMode(target ?? 'claude', resumePermissionMode)) {
           launch.args.push('--permission-mode', resumePermissionMode);
         }
 
-        if (target === 'claude' && typeof options?.fastMode === 'boolean') launch.args.push('--fast-mode', options.fastMode ? 'true' : 'false');
-        if (target === 'codex') launch.args.push(...codexContextLimitArgs(options?.codexContextLimits), ...codexServiceTierArgs(options?.codexServiceTier ?? (typeof options?.fastMode === 'boolean' ? (options.fastMode ? 'fast' : 'default') : undefined)));
+        if (target === 'claude' && typeof effectiveOptions?.fastMode === 'boolean') launch.args.push('--fast-mode', effectiveOptions.fastMode ? 'true' : 'false');
+        if (target === 'codex') launch.args.push(...codexContextLimitArgs(effectiveOptions?.codexContextLimits), ...codexServiceTierArgs(effectiveOptions?.codexServiceTier ?? (typeof effectiveOptions?.fastMode === 'boolean' ? (effectiveOptions.fastMode ? 'fast' : 'default') : undefined)));
 
         await fs.access(launch.cwd);
 
@@ -1175,7 +1182,7 @@ export async function startDaemon(): Promise<void> {
           await refreshJournal.remove(job.sessionId); return;
         }
         tracked.happySessionMetadataFromLocalWebhook = metadata;
-        const result = await resumeSession(job.sessionId, preserveAgyRefreshSelection(job.options, metadata));
+        const result = await resumeSession(job.sessionId, preserveRefreshSelection(job.options, metadata));
         if (result.type !== 'success') throw new Error('Failed to resume refreshed session');
         await refreshJournal.remove(job.sessionId);
       }, () => new Promise(resolve => setTimeout(resolve, 500))).catch(async error => {
@@ -1268,7 +1275,12 @@ export async function startDaemon(): Promise<void> {
           : null;
       },
       watch: watchRefreshJob,
-    }).catch(error => logger.warn('[DAEMON] Late refresh recovery deferred', error));
+    })
+      .then(() => refreshJournal.pruneStale({ isAlive: isProcessAlive, isInFlight: id => refreshJobs.has(id) }))
+      .then(pruned => {
+        if (pruned > 0) logger.debug(`[DAEMON] Pruned ${pruned} stale refresh journal file(s)`);
+      })
+      .catch(error => logger.warn('[DAEMON] Late refresh recovery deferred', error));
     await recoverLateRefreshJobs();
 
     // Start control server

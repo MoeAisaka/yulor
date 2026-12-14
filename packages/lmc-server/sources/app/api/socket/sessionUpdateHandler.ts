@@ -10,7 +10,7 @@ import { Socket } from "socket.io";
 import { lmcAuth } from "@/lmc/auth";
 import { multiAccountEnabled } from "@/lmc/access/features";
 import { notifySharedSession } from "@/lmc/access/sessionNotifications";
-import { decryptResourceJson } from "@/lmc/access/resourceCrypto";
+import { decryptResourceJson, encryptResourceJson } from "@/lmc/access/resourceCrypto";
 import {
     assertModelSelectionAllowed,
     hasEngineSpecificModelRestrictions,
@@ -404,6 +404,62 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 where: { id: sid },
                 data: { lastActiveAt: new Date(t), active: false }
             });
+
+            // Best-effort belt-and-braces cleanup: a `queued` refresh only lives in the
+            // exiting runner's memory and can never run after session-end (unlike `refreshing`,
+            // which belongs to the daemon handoff). Also clear orphaned `claudeNativeActive`.
+            if (session.dataEncryptionKey && session.metadata) {
+                try {
+                    const meta = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: userId, ownerKey: new Uint8Array(session.dataEncryptionKey!), keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, session.metadata),
+                    )) as Record<string, unknown> | null;
+                    if (meta && typeof meta === 'object' && !Array.isArray(meta)
+                        && (meta.sessionConfigState === 'queued' || meta.claudeNativeActive === true)) {
+                        const nextMeta: Record<string, unknown> = { ...meta };
+                        if (nextMeta.sessionConfigState === 'queued') {
+                            nextMeta.sessionConfigState = 'applied';
+                            delete nextMeta.sessionConfigError;
+                            delete nextMeta.sessionConfigErrorKind;
+                            delete nextMeta.sessionConfigStage;
+                            delete nextMeta.sessionConfigRequestedAt;
+                            delete nextMeta.sessionConfigUpdatedAt;
+                            delete nextMeta.sessionConfigBackgroundWork;
+                        }
+                        if (nextMeta.claudeNativeActive === true) {
+                            nextMeta.claudeNativeActive = false;
+                        }
+                        const encrypted = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: userId, ownerKey: new Uint8Array(session.dataEncryptionKey!), keyMode: 'sealed' },
+                            (key) => encryptResourceJson(key, nextMeta),
+                        ));
+                        const nextVersion = session.metadataVersion + 1;
+                        const updated = await db.session.updateMany({
+                            where: { id: sid, metadataVersion: session.metadataVersion },
+                            data: { metadata: encrypted, metadataVersion: nextVersion },
+                        });
+                        if (updated.count > 0) {
+                            const updSeq = await allocateUserSeq(userId);
+                            const updatePayload = buildUpdateSessionUpdate(
+                                sid,
+                                updSeq,
+                                randomKeyNaked(12),
+                                { value: encrypted, version: nextVersion },
+                            );
+                            eventRouter.emitUpdate({
+                                userId,
+                                payload: updatePayload,
+                                recipientFilter: { type: 'all-interested-in-session', sessionId: sid },
+                                skipSenderConnection: connection,
+                            });
+                        }
+                    }
+                } catch {
+                    // Best-effort cleanup only; never block session-end.
+                }
+            }
 
             // Emit session activity update
             const sessionActivity = buildSessionActivityEphemeral(sid, false, t, false);

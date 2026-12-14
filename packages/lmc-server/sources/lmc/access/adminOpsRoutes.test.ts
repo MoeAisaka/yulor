@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     sessionFindMany: vi.fn(),
     sessionFindUnique: vi.fn(),
     sessionUpdate: vi.fn(),
+    sessionUpdateMany: vi.fn(),
     auditCreate: vi.fn(),
     withResourceKey: vi.fn(),
     decryptResourceJson: vi.fn(),
@@ -24,6 +25,8 @@ const mocks = vi.hoisted(() => ({
     getLiveSessionRuntimeState: vi.fn(),
     clearSessionUpdates: vi.fn(),
     emitEphemeral: vi.fn(),
+    emitUpdate: vi.fn(),
+    allocateUserSeq: vi.fn(),
 }));
 
 vi.mock('@/storage/db', () => ({
@@ -44,6 +47,7 @@ vi.mock('@/storage/db', () => ({
             findMany: mocks.sessionFindMany,
             findUnique: mocks.sessionFindUnique,
             update: mocks.sessionUpdate,
+            updateMany: mocks.sessionUpdateMany,
         },
         lmcAccessAudit: { create: mocks.auditCreate },
     },
@@ -80,7 +84,15 @@ vi.mock('@/app/presence/sessionCache', () => ({
 }));
 vi.mock('@/app/events/eventRouter', () => ({
     buildSessionActivityEphemeral: vi.fn(() => ({ type: 'activity' })),
-    eventRouter: { emitEphemeral: mocks.emitEphemeral },
+    buildUpdateSessionUpdate: vi.fn((sessionId: string, seq: number, id: string, metadata?: unknown) => ({
+        id,
+        seq,
+        body: { t: 'update-session', id: sessionId, metadata },
+    })),
+    eventRouter: { emitEphemeral: mocks.emitEphemeral, emitUpdate: mocks.emitUpdate },
+}));
+vi.mock('@/storage/seq', () => ({
+    allocateUserSeq: mocks.allocateUserSeq,
 }));
 vi.mock('@/utils/log', () => ({ log: vi.fn() }));
 
@@ -106,6 +118,8 @@ describe('Admin Ops Control Plane Routes', () => {
         mocks.auditCreate.mockResolvedValue({});
         mocks.deviceRunUpdateMany.mockResolvedValue({ count: 1 });
         mocks.policyList.mockReturnValue({});
+        mocks.sessionUpdateMany.mockResolvedValue({ count: 1 });
+        mocks.allocateUserSeq.mockResolvedValue(42);
     });
 
     it('rejects regular member accounts and runtimeScope tokens with 403 across all admin ops routes', async () => {
@@ -278,6 +292,49 @@ describe('Admin Ops Control Plane Routes', () => {
         expect(mocks.clearSessionUpdates).toHaveBeenCalledWith('s-member-idle');
         expect(mocks.emitEphemeral).toHaveBeenCalled();
         expect(mocks.auditCreate).toHaveBeenCalled();
+    });
+
+    it('clears orphaned queued refresh and claudeNativeActive metadata during admin archive', async () => {
+        mocks.accountFindUnique.mockResolvedValue({ id: 'admin-1', role: 'admin', enabled: true });
+        mocks.sessionFindUnique.mockResolvedValue({
+            id: 's-stuck',
+            accountId: 'member-1',
+            active: false,
+            metadata: 'enc-stuck',
+            metadataVersion: 7,
+            dataEncryptionKey: Buffer.from('k'),
+        });
+        mocks.decryptResourceJson.mockReturnValue({
+            flavor: 'claude',
+            lifecycleState: 'running',
+            claudeNativeActive: true,
+            sessionConfigState: 'queued',
+            sessionConfigError: '等原生回合或提示处理完成',
+            sessionConfigRequestedAt: 1000,
+            sessionConfigUpdatedAt: 1000,
+            pendingHandoff: { from: 'Claude Code', source: 'compiled', briefing: 'x' },
+        });
+        mocks.sharedActionTarget.mockRejectedValue(new Error('offline'));
+        mocks.sessionUpdate.mockResolvedValue({ id: 's-stuck', active: false });
+
+        const app = buildApp({ userId: 'admin-1' });
+        const res = await app.inject({ method: 'POST', url: '/v1/lmc/admin/sessions/s-stuck/archive' });
+        expect(res.statusCode).toBe(200);
+        expect(mocks.encryptResourceJson).toHaveBeenCalled();
+        const writtenMeta = mocks.encryptResourceJson.mock.calls.at(-1)?.[1];
+        expect(writtenMeta).toMatchObject({
+            lifecycleState: 'archived',
+            claudeNativeActive: false,
+            sessionConfigState: 'applied',
+        });
+        expect(writtenMeta.sessionConfigError).toBeUndefined();
+        expect(writtenMeta.sessionConfigRequestedAt).toBeUndefined();
+        expect(writtenMeta.sessionConfigUpdatedAt).toBeUndefined();
+        expect(writtenMeta.pendingHandoff).toBeUndefined();
+        expect(mocks.sessionUpdateMany).toHaveBeenCalledWith({
+            where: { id: 's-stuck', metadataVersion: 7 },
+            data: { metadata: 'enc', metadataVersion: 8 },
+        });
     });
 
     it('resolves admin session title prioritizing owner metadata.customName over summary.text and name', () => {

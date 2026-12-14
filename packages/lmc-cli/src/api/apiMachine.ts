@@ -399,15 +399,16 @@ export class ApiMachineClient {
         // live in the app (legacy `sentFrom: 'web'` path); disk is the
         // source of truth and carries the right uuids for every message.
         this.rpcHandlerManager.registerHandler('claude-list-rewind-points', async (params: any) => {
-            const { directory, claudeSessionId } = params || {};
+            const { directory, claudeSessionId, sharedAccountId } = params || {};
             if (typeof directory !== 'string' || directory.length === 0) {
                 throw new Error('directory is required');
             }
             if (typeof claudeSessionId !== 'string' || !UUID_RE.test(claudeSessionId)) {
                 throw new Error('claudeSessionId must be a valid UUID');
             }
+            const claudeHomeOverride = resolveSharedAccountForkProfileDir(sharedAccountId, 'claude-home');
             try {
-                const points = await listClaudeRewindPoints(getProjectPath(directory), claudeSessionId);
+                const points = await listClaudeRewindPoints(getProjectPath(directory, claudeHomeOverride), claudeSessionId);
                 return { type: 'success', points };
             } catch (error) {
                 if (error instanceof ForkSourceMissingError) {
@@ -466,6 +467,7 @@ export class ApiMachineClient {
 
         this.rpcHandlerManager.registerHandler('codex-list-rewind-points', async (params: any) => {
             const codexThreadId = requireNonEmptyString(params?.codexThreadId, 'codexThreadId');
+            const codexHomeOverride = resolveSharedAccountForkProfileDir(params?.sharedAccountId, 'codex-home');
 
             return withCodexAppServerClient(async (client) => {
                 const { thread } = await client.readThread({
@@ -476,7 +478,7 @@ export class ApiMachineClient {
                     type: 'success',
                     points: listCodexRewindPoints(thread),
                 };
-            });
+            }, codexHomeOverride ? { extraEnv: { CODEX_HOME: codexHomeOverride } } : undefined);
         });
 
         this.rpcHandlerManager.registerHandler('codex-duplicate-thread', async (params: any) => {

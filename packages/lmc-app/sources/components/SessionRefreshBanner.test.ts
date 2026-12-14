@@ -42,8 +42,8 @@ const click = (button: HTMLButtonElement) => act(async () => { button.click(); }
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
-    mock.retry.mockResolvedValue(undefined);
-    mock.cancel.mockResolvedValue('cancelled');
+    mock.retry.mockReset().mockResolvedValue(undefined);
+    mock.cancel.mockReset().mockResolvedValue('cancelled');
     mock.dismissed = {};
     mock.session = { metadata: { flavor: 'claude', sessionConfigState: 'error', sessionConfigRequestedAt: 10_000, sessionConfigUpdatedAt: 170_000, sessionConfigError: 'Scheduled work was preserved.' } };
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
@@ -78,7 +78,9 @@ it('does not carry an expanded old failure into another session or refresh attem
 });
 
 it('shows live progress and then folds only when the attempt actually fails', async () => {
-    mock.session.metadata = { ...mock.session.metadata, sessionConfigState: 'queued', sessionCapabilities: { cancelRefresh: true } };
+    const now = Date.now();
+    mock.session.active = true;
+    mock.session.metadata = { ...mock.session.metadata, sessionConfigState: 'queued', sessionConfigRequestedAt: now - 5_000, sessionConfigUpdatedAt: now - 5_000, sessionCapabilities: { cancelRefresh: true } };
     await render();
     expect(container.querySelectorAll('[data-step]')).toHaveLength(4);
     expect(button('lmc.refresh.showDetails')).toBeNull();
@@ -90,10 +92,14 @@ it('shows live progress and then folds only when the attempt actually fails', as
 });
 
 it('offers a dismiss/abandon action on failed refresh cards and clears stale cancel-too-late notice', async () => {
+    const now = Date.now();
+    mock.session.active = true;
     mock.session.metadata = {
         ...mock.session.metadata,
         flavor: 'agy',
         sessionConfigState: 'queued',
+        sessionConfigRequestedAt: now - 5_000,
+        sessionConfigUpdatedAt: now - 5_000,
         sessionCapabilities: { cancelRefresh: true },
     };
     mock.cancel.mockResolvedValueOnce('too-late');
@@ -129,4 +135,38 @@ it('offers a dismiss/abandon action on failed refresh cards and clears stale can
     };
     await render();
     expect(container.querySelector('[data-testid="session-refresh-banner"]')).not.toBeNull();
+});
+
+it('dismisses stale running banner when cancel returns nothing-pending and folds offline stuck queued sessions cleanly', async () => {
+    mock.session = {
+        active: true,
+        metadata: {
+            flavor: 'agy',
+            sessionConfigState: 'queued',
+            sessionConfigRequestedAt: Date.now() - 5_000,
+            sessionConfigUpdatedAt: Date.now() - 5_000,
+            sessionCapabilities: { cancelRefresh: true },
+        },
+    };
+    mock.cancel.mockResolvedValueOnce('nothing-pending');
+    await render();
+    expect(container.querySelectorAll('[data-step]')).toHaveLength(4);
+    await click([...container.querySelectorAll('button')].find(b => b.textContent === 'lmc.refresh.cancel')!);
+    await render();
+    expect(container.querySelector('[data-testid="session-refresh-banner"]')).toBeNull();
+
+    // Archived sessions never render orphaned queued banners.
+    mock.dismissed = {};
+    mock.session = {
+        active: false,
+        metadata: {
+            flavor: 'agy',
+            lifecycleState: 'archived',
+            sessionConfigState: 'queued',
+            sessionConfigRequestedAt: 1000,
+            sessionConfigUpdatedAt: 1000,
+        },
+    };
+    await render();
+    expect(container.querySelector('[data-testid="session-refresh-banner"]')).toBeNull();
 });

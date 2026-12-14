@@ -88,4 +88,55 @@ describe('sessionRefreshSteps', () => {
         expect(run({ sessionConfigState: 'error', sessionConfigRequestedAt: 40_000, sessionConfigUpdatedAt: 45_000 })).toMatchObject({ phase: 'failed', backgroundWork: null });
         expect(run({ sessionConfigState: 'refreshing', sessionConfigRequestedAt: 40_000, sessionConfigUpdatedAt: 40_000, sessionConfigBackgroundWork: work }, 200_000)).toMatchObject({ phase: 'failed', stalled: true, backgroundWork: null });
     });
+
+    it('hides orphaned pending/error refreshes on archived sessions and stalls offline queued refreshes without multi-day timers', () => {
+        expect(run({ sessionConfigState: 'queued', sessionConfigRequestedAt: 1000, lifecycleState: 'archived' }, 500_000, { active: false })).toEqual({ phase: 'idle' });
+        expect(run({ sessionConfigState: 'refreshing', sessionConfigRequestedAt: 1000, lifecycleState: 'archived' }, 500_000, { active: false })).toEqual({ phase: 'idle' });
+        expect(run({ sessionConfigState: 'error', sessionConfigRequestedAt: 1000, lifecycleState: 'archived' }, 500_000, { active: false })).toEqual({ phase: 'idle' });
+
+        // Offline queued session (e.g. 82h old): stalls cleanly, freezes elapsedMs, and disables dead RPC cancel.
+        const offlineStuck = run(
+            {
+                sessionConfigState: 'queued',
+                sessionConfigRequestedAt: 10_000,
+                sessionConfigUpdatedAt: 10_000,
+                sessionCapabilities: { refresh: true, authentication: true, runtimeConfiguration: false, cancelRefresh: true },
+            },
+            10_000 + 82 * 60 * 60_000,
+            { active: false, thinking: false, agentState: null },
+        );
+        expect(offlineStuck).toMatchObject({ phase: 'failed', stalled: true, error: null });
+        if (offlineStuck.phase === 'failed') {
+            expect(offlineStuck.elapsedMs).toBeLessThan(60_000);
+        }
+
+        // Offline queued within brief grace still disables RPC cancel.
+        const offlineGrace = run(
+            {
+                sessionConfigState: 'queued',
+                sessionConfigRequestedAt: 10_000,
+                sessionConfigUpdatedAt: 10_000,
+                sessionCapabilities: { refresh: true, authentication: true, runtimeConfiguration: false, cancelRefresh: true },
+            },
+            15_000,
+            { active: false, thinking: false, agentState: null },
+        );
+        expect(offlineGrace).toMatchObject({ phase: 'running', cancellable: false });
+
+        // Active idle queued session wedged > 10m without thinking/permissions/background work stalls cleanly.
+        const idleStuck = run(
+            { sessionConfigState: 'queued', sessionConfigRequestedAt: 10_000, sessionConfigUpdatedAt: 10_000 },
+            10_000 + 11 * 60_000,
+            { active: true, thinking: false, agentState: null },
+        );
+        expect(idleStuck).toMatchObject({ phase: 'failed', stalled: true });
+
+        // Active thinking session waiting 11m keeps running until 2h absolute ceiling.
+        const longTurn = run(
+            { sessionConfigState: 'queued', sessionConfigRequestedAt: 10_000, sessionConfigUpdatedAt: 10_000 },
+            10_000 + 11 * 60_000,
+            { active: true, thinking: true, agentState: null },
+        );
+        expect(longTurn).toMatchObject({ phase: 'running' });
+    });
 });

@@ -17,8 +17,19 @@ const BINARY_EXTENSIONS = [
     'db', 'sqlite', 'sqlite3',
 ];
 
+function extractExtension(path: string): string | undefined {
+    const trimmed = path.replace(/[\\/]+$/, '');
+    const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    const base = trimmed.slice(slash + 1);
+    const dot = base.lastIndexOf('.');
+    // Require a non-empty stem before the dot so bare extensions like `.png` or `.jpeg`
+    // are not misclassified as image/binary filenames.
+    if (dot <= 0 || dot === base.length - 1) return undefined;
+    return base.slice(dot + 1).toLowerCase();
+}
+
 export function isBinaryExtension(path: string): boolean {
-    const extension = path.split('.').pop()?.toLowerCase();
+    const extension = extractExtension(path);
     return extension ? BINARY_EXTENSIONS.includes(extension) : false;
 }
 
@@ -67,7 +78,8 @@ export function resolveFileImageMime(name: string, mimeType = '', inferFromName 
     const normalized = imageMimeAliases.get(raw) ?? raw;
     if (allowedImageMimes.has(normalized)) return normalized;
     if (!normalized || normalized === 'application/octet-stream' || inferFromName) {
-        return imageTypes.get(name.split('.').pop()?.toLowerCase() ?? '');
+        const ext = extractExtension(name);
+        return ext ? imageTypes.get(ext) : undefined;
     }
     return undefined;
 }

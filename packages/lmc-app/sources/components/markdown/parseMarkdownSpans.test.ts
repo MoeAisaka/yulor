@@ -14,6 +14,14 @@ describe('parseMarkdownSpans file links', () => {
         expect(linked('run `pnpm test` on `packages/app/index.tsx`')).toEqual(['packages/app/index.tsx']);
     });
 
+    it('leaves bare format extensions in inline code as plain code instead of clickable file links', () => {
+        expect(linked('图片格式兼容：包含 `.jpeg` (954)、`.png` (292)、`.jpg` (37)、`.gif` (24)、`.jfif` (2)')).toEqual([]);
+        expect(linked('支持 `.xlsx`、`.docx`、`.md` 与 `.json`，详见 `assets/demo.png` 和 `.env`')).toEqual([
+            'assets/demo.png',
+            '.env',
+        ]);
+    });
+
     it('keeps a url a url', () => {
         expect(linked('see https://example.com/a.json for the shape')).toEqual(['https://example.com/a.json']);
     });

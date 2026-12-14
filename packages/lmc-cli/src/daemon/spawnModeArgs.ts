@@ -32,7 +32,7 @@ export function appendDaemonSpawnModeArgs(
   if (options.modelMode && options.modelMode !== 'default') {
     args.push('--model', options.modelMode);
   }
-  if (options.effortLevel) {
+  if (options.effortLevel && !(agent === 'agy' && (!options.modelMode || options.modelMode === 'default'))) {
     args.push('--effort', options.effortLevel);
   }
   if (agent === 'claude' && typeof options.fastMode === 'boolean') {

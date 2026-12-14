@@ -683,10 +683,18 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         rpc.registerHandler('switch', async () => { throw new Error('请从原生控制窗口退出原生模式'); });
         refresh = nativeRefresh(session, {
             blocker: choice => boundaryBlocker(choice) ?? (session.queue.size() ? '等排队消息处理完成' : null),
-            // Everything else is settled and only background work remains. A
-            // person who chose to wait for that work is not given up on.
-            standing: choice => choice !== 'wait' && phase === 'idle' && !permissions.hasPendingRequests() && !guidance && !pending.length && !exitGuard.active
-                && (deliveryBlocked || ((tasks.active || exitRefused()) && !session.queue.size())),
+            // Standing blockers that cannot clear on their own:
+            // (a) Claude stuck before SessionStart on an interactive trust/onboarding prompt,
+            // (b) idle with a blocking modal menu (!composer) or blocked delivery,
+            // (c) only background/scheduled work remains (unless the user chose `wait`).
+            standing: choice => choice !== 'wait' && (
+                phase === 'starting'
+                || (phase === 'idle' && !permissions.hasPendingRequests() && !guidance && !pending.length && !exitGuard.active
+                    && (deliveryBlocked || !process?.relay.snapshot().composer || ((tasks.active || exitRefused()) && !session.queue.size())))
+            ),
+            standingGiveUpError: () => (phase === 'starting' || (phase === 'idle' && !process?.relay.snapshot().composer))
+                ? '原生 Claude 仍在等待初始提示或界面确认，本次刷新已自动放弃，原会话保留。处理完成后可再次刷新。'
+                : undefined,
             flush: async () => { await scanner.flush(); await chain; },
             exit: choice => leave('refresh', choice === 'stop' ? 'stop' : 'stay'),
             blockedWork: () => tasks.active || exitRefused() ? exitRefusedWork : undefined,
@@ -799,6 +807,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (guidance) finishGuidance(guidance, false);
         clearDelivery();
         if (refresh?.pending) await refresh.cancel();
+        refresh?.dispose();
         phase = 'exited'; if (timer) clearTimeout(timer); if (deliveryTimer) clearTimeout(deliveryTimer);
         session.queue.setOnMessage(null); session.interruptTurn = null;
         for (const name of ['native-computer', 'configure-session', 'cancel-session-refresh']) session.client.rpcHandlerManager.unregisterHandler(name);

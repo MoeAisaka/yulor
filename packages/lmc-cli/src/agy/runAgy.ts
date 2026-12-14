@@ -36,6 +36,7 @@ import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/uti
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
 import { buildAutoTitleInstruction, shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { agySessionRefresh } from './sessionRefresh';
+import { clearStaleRefreshMetadata, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -134,6 +135,7 @@ export class AgyRunnerShutdownPersistenceError extends Error {
 }
 
 export interface FinalizeAgyRunnerShutdownSession {
+  getMetadata?: () => Metadata | null | undefined;
   updateMetadata: (
     updater: (metadata: Metadata) => Metadata,
     opts?: { strict?: boolean },
@@ -161,6 +163,7 @@ export interface FinalizeAgyRunnerShutdownParams {
   archiveRequested: boolean;
   archiveReason?: string;
   refreshHandoff: boolean;
+  ownershipLost?: boolean;
   onAfterBackendSettled?: () => void;
 }
 
@@ -224,14 +227,31 @@ export async function finalizeAgyRunnerShutdown(
   const currentSession = params.getSession();
   try {
     // Backend failure or normal shutdown must not archive a session.
-    if (params.archiveRequested && !disposeError) {
-      await currentSession.updateMetadata((currentMetadata) => ({
-        ...currentMetadata,
-        lifecycleState: 'archived',
-        lifecycleStateSince: Date.now(),
-        archivedBy: 'cli',
-        archiveReason: params.archiveReason ?? 'User terminated',
-      }));
+    const currentMeta = currentSession.getMetadata?.();
+    const clearPendingRefresh = !disposeError && shouldClearPendingRefreshOnExit(currentMeta, {
+      refreshHandoff: effectiveRefreshHandoff,
+      archiveRequested: params.archiveRequested,
+      ownershipLost: params.ownershipLost,
+    });
+    if ((params.archiveRequested || clearPendingRefresh) && !disposeError) {
+      await currentSession.updateMetadata((currentMetadata) => {
+        const shouldClearNow = shouldClearPendingRefreshOnExit(currentMetadata, {
+          refreshHandoff: effectiveRefreshHandoff,
+          archiveRequested: params.archiveRequested,
+          ownershipLost: params.ownershipLost,
+        });
+        const base = shouldClearNow
+          ? clearStaleRefreshMetadata(currentMetadata, { clearPendingHandoff: params.archiveRequested })
+          : currentMetadata;
+        if (!params.archiveRequested) return base;
+        return {
+          ...base,
+          lifecycleState: 'archived',
+          lifecycleStateSince: Date.now(),
+          archivedBy: 'cli',
+          archiveReason: params.archiveReason ?? 'User terminated',
+        };
+      });
     }
     if (!disposeError) {
       currentSession.sendSessionDeath();
@@ -360,17 +380,37 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     session.suppressNextArchiveSignal();
     if (isRefreshRelaunch) session.resumeIncomingMessagesFrom(Number(refreshCursor));
     else session.skipExistingMessages();
-    await session.updateMetadata(m => ({ ...refreshSessionRuntimeMetadata(m, metadata),
-      sessionCapabilities: metadata.sessionCapabilities, agentBuild: metadata.agentBuild, modelMode: metadata.modelMode, effortLevel: metadata.effortLevel,
-      permissionMode: metadata.permissionMode,
-      sessionConfigState: isRefreshRelaunch ? 'verifying' : 'applied',
-      sessionConfigError: undefined,
-      sessionConfigErrorKind: undefined,
-      sessionConfigStage: undefined,
-      ...(isRefreshRelaunch
-        ? { sessionConfigUpdatedAt: Date.now() }
-        : { sessionConfigRequestedAt: undefined }),
-      lifecycleState: 'running', archivedBy: undefined }));
+    await session.updateMetadata(m => {
+      const switched = m.flavor !== undefined && m.flavor !== 'agy';
+      const nextModelMode = switched || opts.model
+        ? metadata.modelMode
+        : (m.modelMode ?? metadata.modelMode);
+      const nextEffortLevel = switched || opts.effort
+        ? metadata.effortLevel
+        : (opts.model && opts.model !== m.modelMode
+          ? metadata.effortLevel
+          : (m.effortLevel !== undefined ? m.effortLevel : metadata.effortLevel));
+      const nextPermissionMode = switched || opts.permissionMode
+        ? metadata.permissionMode
+        : (m.permissionMode ?? metadata.permissionMode);
+      return {
+        ...refreshSessionRuntimeMetadata(m, metadata),
+        sessionCapabilities: metadata.sessionCapabilities,
+        agentBuild: metadata.agentBuild,
+        modelMode: nextModelMode,
+        effortLevel: nextEffortLevel,
+        permissionMode: nextPermissionMode,
+        sessionConfigState: isRefreshRelaunch ? 'verifying' : 'applied',
+        sessionConfigError: undefined,
+        sessionConfigErrorKind: undefined,
+        sessionConfigStage: undefined,
+        ...(isRefreshRelaunch
+          ? { sessionConfigUpdatedAt: Date.now() }
+          : { sessionConfigRequestedAt: undefined }),
+        lifecycleState: 'running',
+        archivedBy: undefined,
+      };
+    });
   }
   session.setOwnerMachineId(metadata.machineId);
 
@@ -437,9 +477,24 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   };
 
   let usageTurn = { id: '', model: null as string | null, startedAt: 0 };
-  let displayedModel = initialSelection.model;
-  let currentEffort = initialSelection.effort;
-  let permissionMode = normalizeRemotePermissionMode(opts.permissionMode) ?? 'default';
+  const mergedReconnectMeta = reconnectId ? session.getMetadata() : null;
+  const restoredSelection = (() => {
+    if (!mergedReconnectMeta) return initialSelection;
+    try {
+      return resolveAgySelection(
+        mergedReconnectMeta.modelMode ?? initialSelection.model,
+        mergedReconnectMeta.effortLevel !== undefined ? mergedReconnectMeta.effortLevel : initialSelection.effort,
+        currentCatalog(),
+      );
+    } catch {
+      return initialSelection;
+    }
+  })();
+  let displayedModel = restoredSelection.model;
+  let currentEffort = restoredSelection.effort;
+  let permissionMode = normalizeRemotePermissionMode(
+    mergedReconnectMeta?.permissionMode ?? opts.permissionMode,
+  ) ?? 'default';
   const handoff = createHandoffPort(session, 'Antigravity', 'agy', () => {
     const id = session.getMetadata()?.agyConversationId;
     return id ? { engine: 'Antigravity', id } : null;
@@ -1152,6 +1207,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
     throw error;
   } finally {
+    refresh.dispose();
     clearTurnStallTimer();
     clearIdleAcpHibernateTimer();
     agentMail.stop();
@@ -1173,6 +1229,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       archiveRequested: archiveRequested || autoArchiveEmpty,
       archiveReason: archiveRequested ? 'User terminated' : 'Empty session exited',
       refreshHandoff,
+      ownershipLost,
       onAfterBackendSettled: () => {
         if (afterSettledCleaned) return;
         afterSettledCleaned = true;

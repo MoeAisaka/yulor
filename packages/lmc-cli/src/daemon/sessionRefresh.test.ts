@@ -1,8 +1,11 @@
 import { expect, it, vi } from 'vitest';
-import { canRefreshSession, resumeAfterExit, preserveAgyRefreshSelection } from './sessionRefresh';
+import { canRefreshSession, resumeAfterExit, preserveAgyRefreshSelection, preserveRefreshSelection } from './sessionRefresh';
 import type { Metadata } from '@/api/types';
 import type { TrackedSession } from './types';
-vi.mock('node:fs', () => ({ realpathSync: vi.fn(() => '/Volumes/External Disk/LMC-runtime/runtime/agent-releases') }));
+vi.mock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, realpathSync: vi.fn(() => '/Volumes/External Disk/LMC-runtime/runtime/agent-releases') };
+});
 
 const persisted = (): TrackedSession => ({
     startedBy: 'persisted', pid: 0, happySessionId: 'sessionA',
@@ -23,6 +26,49 @@ it('does not replace destination settings on engine switches or other engines', 
     expect(preserveAgyRefreshSelection(options, metadata)).toBe(options);
     const refresh = { receiveSeq: 42, model: 'runtime-model' };
     expect(preserveAgyRefreshSelection(refresh, { ...metadata, flavor: 'codex' })).toBe(refresh);
+});
+
+it('preserves manual model, thinking effort, permission, and fastMode across Claude, Codex, and Agy refreshes', () => {
+    expect(preserveRefreshSelection(
+        { receiveSeq: 1, model: 'claude-sonnet-5-5', effort: 'medium' },
+        { flavor: 'claude', modelMode: 'claude-opus-5-5', effortLevel: 'max', permissionMode: 'bypassPermissions', fastMode: true } as Metadata,
+    )).toEqual({
+        receiveSeq: 1,
+        model: 'claude-opus-5-5',
+        effort: 'max',
+        permissionMode: 'bypassPermissions',
+        fastMode: true,
+    });
+    expect(preserveRefreshSelection(
+        { receiveSeq: 2, model: 'gpt-6-astra', effort: 'medium' },
+        { flavor: 'codex', modelMode: 'gpt-6.3-astra', effortLevel: 'xhigh', permissionMode: 'yolo', fastMode: false } as Metadata,
+    )).toEqual({
+        receiveSeq: 2,
+        model: 'gpt-6.3-astra',
+        effort: 'xhigh',
+        permissionMode: 'yolo',
+        fastMode: false,
+        codexServiceTier: 'default',
+    });
+    // Explicit null reset drops stale effort instead of keeping the old launch value
+    expect(preserveRefreshSelection(
+        { receiveSeq: 3, model: 'claude-opus-5-5', effort: 'high' },
+        { flavor: 'claude', modelMode: 'claude-opus-5-5', effortLevel: null } as unknown as Metadata,
+    )).toEqual({
+        receiveSeq: 3,
+        model: 'claude-opus-5-5',
+    });
+    // Engine switch never overwrites destination settings with source metadata
+    const switchOpts = { receiveSeq: 4, engine: 'claude' as const, model: 'claude-opus-5-5' };
+    expect(preserveRefreshSelection(
+        switchOpts,
+        { flavor: 'codex', modelMode: 'gpt-6-astra', effortLevel: 'xhigh' } as Metadata,
+    )).toBe(switchOpts);
+    // Antigravity without a concrete model drops orphan effort
+    expect(preserveRefreshSelection(
+        { receiveSeq: 5, effort: 'high' },
+        { flavor: 'agy', modelMode: 'default', effortLevel: 'high' } as Metadata,
+    )).toEqual({ receiveSeq: 5 });
 });
 
 it('allows an original live session to refresh after its daemon restarts', async () => {

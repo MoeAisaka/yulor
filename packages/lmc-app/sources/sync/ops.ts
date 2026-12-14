@@ -8,6 +8,7 @@ import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 import { apiSocket } from './apiSocket';
 import { sync } from './sync';
 import { storage } from './storage';
+import { isMachineOnline } from '@/utils/machineUtils';
 import type { AgentQuestionAnswer, MachineMetadata, Metadata, SessionAgentModesPatch } from './storageTypes';
 import { markAgentModePushPending, clearAgentModePushPending, type AgentModeField } from './agentModesPending';
 import {
@@ -695,8 +696,49 @@ export async function machineAgyConversations(
     }
 }
 
-export async function machineResumeSession(options: ResumeSessionOptions & { model?: string; permissionMode?: string }): Promise<SpawnSessionResult> {
-    const { machineId, sessionId, model, permissionMode } = options;
+export async function sharedRuntimeListRewindPoints(
+    sessionId: string,
+): Promise<
+    | { type: 'success'; kind: 'claude' | 'codex' | 'agy'; points: Array<{ id?: string; uuid?: string; itemId?: string; messageId?: string; text: string; timestamp: number }> }
+    | { type: 'error'; errorMessage: string }
+> {
+    try {
+        const response = await apiSocket.request(
+            `/v1/lmc/runtime/${encodeURIComponent(sessionId)}/rewind-points`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+                signal: AbortSignal.timeout(45_000),
+            },
+        );
+        const result = await response.json().catch(() => ({})) as Record<string, unknown>;
+        if (!response.ok || result?.type !== 'success' || !Array.isArray(result?.points)) {
+            const rawError = typeof result?.error === 'string'
+                ? result.error
+                : (typeof result?.errorMessage === 'string' ? result.errorMessage : undefined);
+            const code = typeof result?.code === 'string' ? result.code : undefined;
+            return {
+                type: 'error',
+                errorMessage: translateLmcServerMessage(rawError, code) || 'Failed to list rewind points',
+            };
+        }
+        const kind = result.kind === 'codex' || result.kind === 'agy' ? result.kind : 'claude';
+        return {
+            type: 'success',
+            kind,
+            points: result.points as Array<{ id?: string; uuid?: string; itemId?: string; messageId?: string; text: string; timestamp: number }>,
+        };
+    } catch (error) {
+        return {
+            type: 'error',
+            errorMessage: error instanceof Error ? error.message : 'Failed to list rewind points',
+        };
+    }
+}
+
+export async function machineResumeSession(options: ResumeSessionOptions & { model?: string; effort?: string; permissionMode?: string; fastMode?: boolean }): Promise<SpawnSessionResult> {
+    const { machineId, sessionId, model, effort, permissionMode, fastMode } = options;
 
     try {
         if (storage.getState().sessions[sessionId]?.metadata?.sharedDevice || storage.getState().sessions[sessionId]?.shared) {
@@ -715,11 +757,22 @@ export async function machineResumeSession(options: ResumeSessionOptions & { mod
             return result;
         }
         const isCodex = storage.getState().sessions[sessionId]?.metadata?.flavor === 'codex';
-        const metadata = storage.getState().sessions[sessionId]?.metadata;
-        const result = await apiSocket.machineRPC<SpawnSessionResult, { sessionId: string; model?: string; permissionMode?: string }>(
+        const result = await apiSocket.machineRPC<SpawnSessionResult, {
+            sessionId: string;
+            model?: string;
+            effort?: string;
+            permissionMode?: string;
+            codexServiceTier?: 'fast' | 'default';
+        }>(
             machineId,
             'resume-happy-session',
-            { sessionId, model, permissionMode },
+            {
+                sessionId,
+                model,
+                ...(effort ? { effort } : {}),
+                permissionMode,
+                ...(isCodex && typeof fastMode === 'boolean' ? { codexServiceTier: fastMode ? 'fast' : 'default' } : {}),
+            },
         );
         return result;
     } catch (error) {
@@ -1703,6 +1756,7 @@ export async function forkAndSpawn(
                 ...(opts.isSideChat ? { isSideChat: true } : {}),
                 ...(opts.cutAfterUuid ? { cutAfterUuid: opts.cutAfterUuid } : {}),
                 ...(opts.cutAfterItemId ? { cutAfterItemId: opts.cutAfterItemId } : {}),
+                ...(opts.cutAfterMessageId ? { cutAfterMessageId: opts.cutAfterMessageId } : {}),
             };
             const response = await apiSocket.request(
                 `/v1/lmc/runtime/${encodeURIComponent(source.sessionId)}/fork`,
@@ -1872,6 +1926,118 @@ export async function forkAndSpawn(
  */
 export async function spawnSideChat(source: ForkSource): Promise<SpawnSessionResult> {
     return forkAndSpawn(source, { isSideChat: true });
+}
+
+function generateFollowupRequestId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        crypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * Spawn a follow-up session (e.g. message branch or context handoff) that
+ * inherits the source session's engine, workspace, and mode picks across BOTH
+ * direct owner machines and member shared/cluster devices.
+ */
+export async function spawnFollowupSession(options: {
+    sourceSessionId: string;
+    title: string;
+    forkedFromMessageId?: string;
+}): Promise<
+    | SpawnSessionResult
+    | { type: 'unavailable' }
+> {
+    const state = storage.getState();
+    const session = state.sessions[options.sourceSessionId];
+    const machineId = session?.metadata?.machineId;
+    const directory = session?.metadata?.path;
+    const rawFlavor = session?.metadata?.flavor;
+    const agent = rawFlavor === 'claude' || rawFlavor === 'codex' || rawFlavor === 'gemini' || rawFlavor === 'openclaw' || rawFlavor === 'agy'
+        ? rawFlavor
+        : undefined;
+    if (!session || session.shared || !agent) {
+        return { type: 'unavailable' };
+    }
+
+    const permissionMode = session.permissionMode ?? session.metadata?.permissionMode ?? undefined;
+    const modelMode = session.modelMode ?? session.metadata?.modelMode ?? undefined;
+    const effortLevel = session.effortLevel ?? session.metadata?.effortLevel ?? undefined;
+    const fastMode = typeof session.fastMode === 'boolean'
+        ? session.fastMode
+        : (typeof session.metadata?.fastMode === 'boolean' ? session.metadata.fastMode : undefined);
+
+    if (session.metadata?.sharedDevice) {
+        if (agent !== 'claude' && agent !== 'codex' && agent !== 'agy') {
+            return { type: 'unavailable' };
+        }
+        const sharedMachine = machineId ? state.sharedMachines.find((m) => m.id === machineId) : undefined;
+        const sharedLaunch = (session.metadata as Record<string, unknown>).sharedLaunch as { project?: unknown } | undefined;
+        const project = typeof sharedLaunch?.project === 'string' && sharedLaunch.project.trim()
+            ? sharedLaunch.project.trim()
+            : undefined;
+        const useCluster = Boolean(session.metadata.clusterManaged || sharedMachine?.clusterMode === 'cluster');
+        if (!useCluster && !machineId) {
+            return { type: 'unavailable' };
+        }
+        try {
+            const sharedEngine: 'claude' | 'codex' | 'agy' = agent;
+            const payload = {
+                requestId: generateFollowupRequestId(),
+                engine: sharedEngine,
+                title: options.title,
+                ...(project ? { project } : {}),
+                ...(modelMode ? { modelMode } : {}),
+                ...(effortLevel ? { effortLevel } : {}),
+                ...(permissionMode ? { permissionMode } : {}),
+                ...(fastMode !== undefined ? { fastMode } : {}),
+            };
+            const created = useCluster
+                ? await (await import('./apiCluster')).createClusterSession(payload)
+                : await (await import('./apiAccounts')).createSharedDeviceSession(machineId!, payload);
+            return { type: 'success', sessionId: created.sessionId };
+        } catch (error) {
+            const errObj = error && typeof error === 'object' ? error as Record<string, unknown> : null;
+            const code = typeof errObj?.code === 'string' ? errObj.code : undefined;
+            const rawErrorMessage = typeof errObj?.message === 'string' ? errObj.message : undefined;
+            const concurrency = errObj?.concurrency && typeof errObj.concurrency === 'object'
+                ? errObj.concurrency as { scope?: 'account' | 'owner' | 'machine'; current?: number; limit?: number }
+                : undefined;
+            return {
+                type: 'error',
+                errorMessage: translateLmcServerMessage(rawErrorMessage, code) || rawErrorMessage || 'Failed to spawn follow-up session',
+                ...(code ? { errorCode: code } : {}),
+                ...(rawErrorMessage ? { rawErrorMessage } : {}),
+                ...(concurrency ? { concurrency } : {}),
+            };
+        }
+    }
+
+    const machine = machineId ? state.machines[machineId] : null;
+    if (!machineId || !directory || !machine || !isMachineOnline(machine)) {
+        return { type: 'unavailable' };
+    }
+    return machineSpawnNewSession({
+        machineId,
+        directory,
+        agent,
+        permissionMode: permissionMode ?? undefined,
+        modelMode: modelMode ?? undefined,
+        effortLevel: effortLevel ?? undefined,
+        ...(fastMode !== undefined ? { fastMode } : {}),
+        parentSessionId: options.sourceSessionId,
+        ...(options.forkedFromMessageId ? { forkedFromMessageId: options.forkedFromMessageId } : {}),
+        title: options.title,
+    });
 }
 
 // Export types for external use

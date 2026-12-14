@@ -10,8 +10,7 @@ import { getCurrentLanguage, t } from '@/text';
 import { Modal } from '@/modal';
 import { sync } from '@/sync/sync';
 import { storage, useSession, useSessionMessages } from '@/sync/storage';
-import { machineSpawnNewSession } from '@/sync/ops';
-import { isMachineOnline } from '@/utils/machineUtils';
+import { spawnFollowupSession } from '@/sync/ops';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import {
@@ -43,13 +42,6 @@ function formatCompactTokens(tokens: number): string {
     if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
     const millions = tokens / 1_000_000;
     return `${millions >= 10 ? Math.round(millions) : Math.round(millions * 10) / 10}M`;
-}
-
-function resolveSpawnAgent(flavor?: string | null): 'codex' | 'claude' | 'gemini' | 'openclaw' | 'agy' | undefined {
-    if (flavor === 'claude' || flavor === 'codex' || flavor === 'gemini' || flavor === 'openclaw' || flavor === 'agy') {
-        return flavor;
-    }
-    return undefined;
 }
 
 export const ContextHealthDialog = React.memo(function ContextHealthDialog(props: ContextHealthDialogProps) {
@@ -134,26 +126,22 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
             try {
                 const title = getSessionName(session);
                 const prompt = buildHandoffSummaryPrompt(title, messages);
-                const machineId = session.metadata?.machineId;
-                const directory = session.metadata?.path;
-                const machine = machineId ? storage.getState().machines[machineId] : null;
-                const agent = resolveSpawnAgent(session.metadata?.flavor);
-                if (!machineId || !directory || !machine || !isMachineOnline(machine) || !agent) {
+                const state = storage.getState();
+                const machineId = session.metadata?.machineId ?? '';
+                const machine = machineId ? state.machines[machineId] : null;
+                const sharedMachine = !machine && machineId
+                    ? state.sharedMachines.find((m) => m.id === machineId)
+                    : undefined;
+                const result = await spawnFollowupSession({
+                    sourceSessionId: props.sessionId,
+                    title: `${title} · Handoff`,
+                });
+                if (result.type === 'unavailable') {
                     await Clipboard.setStringAsync(prompt);
                     props.onClose?.();
                     Modal.alert(t('lmc.workspace.contextNewHandoff'), t('lmc.workspace.branchUnavailable'));
                     return;
                 }
-                const result = await machineSpawnNewSession({
-                    machineId,
-                    directory,
-                    agent,
-                    permissionMode: session.permissionMode ?? undefined,
-                    modelMode: session.modelMode ?? undefined,
-                    effortLevel: session.effortLevel ?? undefined,
-                    parentSessionId: props.sessionId,
-                    title: `${title} · Handoff`,
-                });
                 if (result.type === 'success') {
                     try { await sync.refreshSessions(); } catch {}
                     useWorkspaceBus.getState().insertIntoComposer(result.sessionId, prompt);
@@ -166,7 +154,7 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                     if (limitHit) {
                         openConcurrencyLimitDialog({
                             machineId,
-                            machineName: machine.metadata?.displayName || machine.metadata?.host || undefined,
+                            machineName: machine?.metadata?.displayName || machine?.metadata?.host || sharedMachine?.displayName || sharedMachine?.name || undefined,
                             isSharedMachine: Boolean(session.metadata?.sharedDevice),
                             limitError: limitHit,
                             actionKind: 'create',

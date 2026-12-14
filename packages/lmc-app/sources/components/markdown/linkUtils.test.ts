@@ -29,9 +29,24 @@ describe('parseFileReference', () => {
         expect(parseFileReference('sources/a.ts:42:7')).toEqual({ path: 'sources/a.ts', line: 42 });
     });
 
-    it('accepts a bare filename, including a dotfile', () => {
+    it('accepts a bare filename, including known dotfiles and multi-dot dotfiles', () => {
         expect(parseFileReference('package.json')?.path).toBe('package.json');
         expect(parseFileReference('.env')?.path).toBe('.env');
+        expect(parseFileReference('.gitignore')?.path).toBe('.gitignore');
+        expect(parseFileReference('.env.local')?.path).toBe('.env.local');
+        expect(parseFileReference('.claude.json')?.path).toBe('.claude.json');
+        expect(parseFileReference('dir/.eslintrc')?.path).toBe('dir/.eslintrc');
+    });
+
+    it('rejects bare file extension tokens so format names are never turned into file links', () => {
+        for (const ext of ['.jpeg', '.png', '.jpg', '.gif', '.jfif', '.webp', '.svg', '.pdf', '.md', '.ts', '.tsx', '.json', '.xlsx', '.csv', '.sql']) {
+            expect(parseFileReference(ext)).toBeNull();
+            expect(parseFileReference(`dir/${ext}`)).toBeNull();
+        }
+        // Real filenames with those extensions still match.
+        expect(parseFileReference('photo.jpeg')).toEqual({ path: 'photo.jpeg', line: null });
+        expect(parseFileReference('assets/logo.png')).toEqual({ path: 'assets/logo.png', line: null });
+        expect(parseFileReference('./clip.jfif')).toEqual({ path: './clip.jfif', line: null });
     });
 
     it('refuses anything that does not name a file', () => {

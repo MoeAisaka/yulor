@@ -15,7 +15,8 @@ import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/uti
 import { SessionRefreshQueue } from './sessionRefresh';
 import { checkEngineAuth } from '@/utils/engineAuth';
 import { EngineAuthPreflightError, refreshErrorKind, tagRefreshError } from '@/utils/refreshErrors';
-import { isPendingState } from '@/utils/refreshState';
+import { clearStaleRefreshMetadata, isPendingState, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
+import { preserveRefreshSelection } from '@/daemon/sessionRefresh';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { readFallbackBriefing, readSwitchEngine, readSwitchSettings } from '@/utils/engineSwitchRequest';
 import { applyQueueModeRequest, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
@@ -754,7 +755,9 @@ export async function runCodex(opts: {
             // Update lifecycle state to archived before closing
             if (session) {
                 session.updateMetadata((currentMetadata) => ({
-                    ...currentMetadata,
+                    ...(shouldClearPendingRefreshOnExit(currentMetadata, { refreshHandoff: false, archiveRequested: true })
+                        ? clearStaleRefreshMetadata(currentMetadata, { clearPendingHandoff: true })
+                        : currentMetadata),
                     lifecycleState: 'archived',
                     lifecycleStateSince: Date.now(),
                     archivedBy: 'cli',
@@ -857,15 +860,33 @@ export async function runCodex(opts: {
                     ownershipLost,
                     hadUserInteraction,
                 });
-                if (archiveEmpty) {
-                    logger.debug('[Codex] Archiving unstarted empty idle daemon session');
-                    await session.updateMetadata((currentMetadata) => ({
-                        ...currentMetadata,
-                        lifecycleState: 'archived',
-                        lifecycleStateSince: Date.now(),
-                        archivedBy: 'cli',
-                        archiveReason: 'Empty session exited',
-                    }));
+                const clearPendingRefresh = shouldClearPendingRefreshOnExit(session.getMetadata(), {
+                    refreshHandoff,
+                    archiveRequested: archiveEmpty,
+                    ownershipLost,
+                });
+                if (archiveEmpty || clearPendingRefresh) {
+                    if (archiveEmpty) {
+                        logger.debug('[Codex] Archiving unstarted empty idle daemon session');
+                    }
+                    await session.updateMetadata((currentMetadata) => {
+                        const shouldClearNow = shouldClearPendingRefreshOnExit(currentMetadata, {
+                            refreshHandoff,
+                            archiveRequested: archiveEmpty,
+                            ownershipLost,
+                        });
+                        const base = shouldClearNow
+                            ? clearStaleRefreshMetadata(currentMetadata, { clearPendingHandoff: archiveEmpty })
+                            : currentMetadata;
+                        if (!archiveEmpty) return base;
+                        return {
+                            ...base,
+                            lifecycleState: 'archived',
+                            lifecycleStateSince: Date.now(),
+                            archivedBy: 'cli',
+                            archiveReason: 'Empty session exited',
+                        };
+                    });
                 } else {
                     logger.debug('[Codex] Detaching idle daemon session without archiving (context preserved for resume)');
                 }
@@ -1433,14 +1454,19 @@ export async function runCodex(opts: {
     // already hold a reservation.
     session.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
         if (refreshHandoff || configurationQueue.isApplying) return { status: 'too-late' };
-        if (!configurationQueue.hasPendingRefresh) return { status: 'nothing-pending' };
+        if (!configurationQueue.hasPendingRefresh) {
+            if (session.getMetadata()?.sessionConfigState === 'queued') {
+                await session.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            }
+            return { status: 'nothing-pending' };
+        }
         configurationQueue.clear();
         const target = switchTarget;
         switchTarget = undefined;
         switchSettings = {};
         handoffPort.disarm();
         if (heldReceiveSeq !== undefined) { session.resumeIncomingMessagesFrom(heldReceiveSeq); heldReceiveSeq = undefined; }
-        session.updateMetadata(m => ({ ...m, sessionConfigState: 'applied', sessionConfigError: undefined, sessionConfigErrorKind: undefined, sessionConfigStage: undefined, sessionConfigUpdatedAt: Date.now() }));
+        session.updateMetadata(m => clearStaleRefreshMetadata(m));
         if (target) session.sendSessionEvent({ type: 'engine-switch-cancelled', target });
         return { status: 'cancelled' };
     });
@@ -1655,6 +1681,15 @@ export async function runCodex(opts: {
                             } finally {
                                 session.updateMetadata(m => ({ ...m, sessionConfigStage: undefined }));
                             }
+                            const savedMeta = session.getMetadata();
+                            const codexRefreshBase = {
+                                receiveSeq,
+                                model: remoteModeState.currentModel,
+                                effort: remoteModeState.currentEffort,
+                                permissionMode: remoteModeState.currentPermissionMode,
+                                codexContextLimits: config.contextLimits,
+                                codexServiceTier: remoteModeState.currentFastMode !== undefined ? (remoteModeState.currentFastMode ? 'fast' : 'default') : config.serviceTier,
+                            };
                             prepared = switchTarget
                                 // This engine's model, effort and Codex-only settings stay behind:
                                 // they mean nothing to the next one. What travels is what the
@@ -1662,12 +1697,11 @@ export async function runCodex(opts: {
                                 ? await prepareDaemonSessionRefresh(session.sessionId, process.pid, {
                                     receiveSeq, engine: switchTarget, ...switchSettings,
                                 })
-                                : await prepareDaemonSessionRefresh(session.sessionId, process.pid, {
-                                    receiveSeq, model: remoteModeState.currentModel, effort: remoteModeState.currentEffort,
-                                    permissionMode: remoteModeState.currentPermissionMode,
-                                    codexContextLimits: config.contextLimits,
-                                    codexServiceTier: remoteModeState.currentFastMode !== undefined ? (remoteModeState.currentFastMode ? 'fast' : 'default') : config.serviceTier,
-                                });
+                                : await prepareDaemonSessionRefresh(
+                                    session.sessionId,
+                                    process.pid,
+                                    savedMeta ? preserveRefreshSelection(codexRefreshBase, savedMeta) : codexRefreshBase,
+                                );
                             if (prepared.error) throw tagRefreshError(new Error(prepared.error), 'relaunch');
                             } catch (error) { refreshHandoff = false; switchTarget = undefined; handoffPort.disarm(); session.resumeIncomingMessagesFrom(receiveSeq); throw error; }
 
@@ -1956,19 +1990,36 @@ export async function runCodex(opts: {
         }
 
         try {
-            if (shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+            const archiveEmpty = shouldArchiveEmptySessionOnExit(session.getMetadata(), {
                 reconnected: Boolean(reconnectSessionId),
                 refreshHandoff,
                 ownershipLost,
                 hadUserInteraction,
-            })) {
-                await session.updateMetadata((currentMetadata) => ({
-                    ...currentMetadata,
-                    lifecycleState: 'archived',
-                    lifecycleStateSince: Date.now(),
-                    archivedBy: 'cli',
-                    archiveReason: 'Empty session exited',
-                }));
+            });
+            const clearPendingRefresh = shouldClearPendingRefreshOnExit(session.getMetadata(), {
+                refreshHandoff,
+                archiveRequested: archiveEmpty,
+                ownershipLost,
+            });
+            if (archiveEmpty || clearPendingRefresh) {
+                await session.updateMetadata((currentMetadata) => {
+                    const shouldClearNow = shouldClearPendingRefreshOnExit(currentMetadata, {
+                        refreshHandoff,
+                        archiveRequested: archiveEmpty,
+                        ownershipLost,
+                    });
+                    const base = shouldClearNow
+                        ? clearStaleRefreshMetadata(currentMetadata, { clearPendingHandoff: archiveEmpty })
+                        : currentMetadata;
+                    if (!archiveEmpty) return base;
+                    return {
+                        ...base,
+                        lifecycleState: 'archived',
+                        lifecycleStateSince: Date.now(),
+                        archivedBy: 'cli',
+                        archiveReason: 'Empty session exited',
+                    };
+                });
             }
             logger.debug('[codex]: sendSessionDeath');
             session.sendSessionDeath();

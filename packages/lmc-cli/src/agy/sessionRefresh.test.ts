@@ -111,3 +111,21 @@ it('aborts session refresh before daemon handoff when backend child refuses to e
     expect(session.resumeIncomingMessagesFrom).toHaveBeenCalledWith(77);
     expect(metadata).toMatchObject({ sessionConfigState: 'error' });
 });
+
+it('heals stale queued metadata when cancel-session-refresh runs with nothing pending in memory', async () => {
+    const f = fixture();
+    await f.session.updateMetadata((m: any) => ({
+        ...m,
+        sessionConfigState: 'queued',
+        sessionConfigError: 'stale blocker',
+        sessionConfigRequestedAt: 1000,
+        sessionConfigUpdatedAt: 2000,
+    }));
+    expect(await f.handlers['cancel-session-refresh']()).toEqual({ status: 'nothing-pending' });
+    expect(f.metadata()).toMatchObject({
+        sessionConfigState: 'applied',
+        sessionConfigError: undefined,
+        sessionConfigRequestedAt: undefined,
+        sessionConfigUpdatedAt: undefined,
+    });
+});

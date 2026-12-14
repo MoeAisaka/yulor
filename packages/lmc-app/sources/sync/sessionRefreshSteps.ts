@@ -1,5 +1,12 @@
 import type { Metadata } from './storageTypes';
-import { refreshWaitReason, type RefreshWaitReason } from './sessionRefreshProgress';
+import {
+    REFRESH_IDLE_QUEUED_STALLED_MS,
+    REFRESH_OFFLINE_QUEUED_STALLED_MS,
+    REFRESH_QUEUED_MAX_MS,
+    isRefreshPending,
+    refreshWaitReason,
+    type RefreshWaitReason,
+} from './sessionRefreshProgress';
 
 /**
  * Where a plain CLI refresh is, read off the session's metadata.
@@ -48,7 +55,7 @@ export const MAX_HONEST_REFRESH_TOOK_MS = 30 * 60_000;
 
 export interface RefreshStepsInput {
     metadata: Metadata | null | undefined;
-    session: { thinking?: boolean; agentState?: { requests?: Record<string, unknown> | null } | null };
+    session: { active?: boolean; thinking?: boolean; agentState?: { requests?: Record<string, unknown> | null } | null };
     now: number;
     /**
      * When this device first saw the refresh pending. Only a fallback for a
@@ -62,6 +69,8 @@ export function sessionRefreshSteps(input: RefreshStepsInput): RefreshSteps {
     const meta = input.metadata;
     const state = meta?.sessionConfigState;
     if (!meta || !state || (state === 'applied' && !meta.sessionConfigUpdatedAt)) return { phase: 'idle' };
+    // Archived sessions have exited permanently; never render orphaned pending or failed refresh banners.
+    if (meta.lifecycleState === 'archived' && (isRefreshPending(state) || state === 'error')) return { phase: 'idle' };
     const startedAt = meta.sessionConfigRequestedAt ?? input.observedAt ?? meta.sessionConfigUpdatedAt ?? input.now;
     // A terminal failure is a receipt, not a running stopwatch. Reloading the
     // page hours later must not make the same failed attempt look still busy.
@@ -70,6 +79,8 @@ export function sessionRefreshSteps(input: RefreshStepsInput): RefreshSteps {
     // even when the failure arrives after the last local timer tick.
     const elapsedMs = Math.max(0, endedAt - startedAt);
     const sinceUpdate = meta.sessionConfigUpdatedAt ? Math.max(0, input.now - meta.sessionConfigUpdatedAt) : 0;
+    const lastStamp = meta.sessionConfigUpdatedAt ?? meta.sessionConfigRequestedAt;
+    const sinceActivity = lastStamp != null ? Math.max(0, input.now - lastStamp) : elapsedMs;
 
     if (state === 'applied') {
         const finishedAt = meta.sessionConfigUpdatedAt!;
@@ -110,19 +121,37 @@ export function sessionRefreshSteps(input: RefreshStepsInput): RefreshSteps {
     if (state === 'error') {
         return { phase: 'failed', steps: build(active), elapsedMs, error: meta.sessionConfigError ?? null, stalled: false, notLoggedIn: meta.sessionConfigErrorKind === 'auth', backgroundWork };
     }
-    // The old process has left and nothing has reported for a long while: not
-    // an error anyone wrote, but not progress either.
-    const stalled = (state === 'refreshing' || state === 'verifying') && sinceUpdate >= STALLED_MS;
+    // Detect stalled refreshes across both handoff and queued phases:
+    // - refreshing/verifying without progress for STALLED_MS (90s)
+    // - queued while the runner is already offline for OFFLINE_QUEUED_STALLED_MS (15s)
+    // - queued on an active idle session with no permissions/background work for 10m
+    // - queued past the absolute 2h ceiling regardless of session signals
+    const hasPendingRequests = Boolean(input.session.agentState?.requests && Object.keys(input.session.agentState.requests).length > 0);
+    const handoffStalled = (state === 'refreshing' || state === 'verifying') && sinceUpdate >= STALLED_MS;
+    const offlineQueuedStalled = state === 'queued' && input.session.active === false && sinceActivity >= REFRESH_OFFLINE_QUEUED_STALLED_MS;
+    const idleQueuedStalled = state === 'queued' && input.session.active !== false
+        && !input.session.thinking && !hasPendingRequests && backgroundWork === null
+        && meta.sessionConfigUpdatedAt != null && sinceUpdate >= REFRESH_IDLE_QUEUED_STALLED_MS;
+    const ancientQueuedStalled = state === 'queued' && lastStamp != null && sinceActivity >= REFRESH_QUEUED_MAX_MS;
+    const stalled = handoffStalled || offlineQueuedStalled || idleQueuedStalled || ancientQueuedStalled;
     if (stalled) {
+        const stallThreshold = handoffStalled
+            ? STALLED_MS
+            : offlineQueuedStalled
+                ? REFRESH_OFFLINE_QUEUED_STALLED_MS
+                : idleQueuedStalled
+                    ? REFRESH_IDLE_QUEUED_STALLED_MS
+                    : REFRESH_QUEUED_MAX_MS;
+        const stalledElapsedMs = Math.min(elapsedMs, Math.max(0, ((lastStamp ?? startedAt) - startedAt) + stallThreshold));
         const steps = build(active).map((step) => step.tone === 'failed' ? { ...step, detail: { kind: 'stalled' as const } } : step);
-        return { phase: 'failed', steps, elapsedMs, error: null, stalled: true, notLoggedIn: false, backgroundWork: null };
+        return { phase: 'failed', steps, elapsedMs: stalledElapsedMs, error: null, stalled: true, notLoggedIn: false, backgroundWork: null };
     }
     return {
         phase: 'running',
         steps: build(null),
         elapsedMs,
         slow: elapsedMs >= SLOW_MS,
-        cancellable: state === 'queued' && meta.sessionCapabilities?.cancelRefresh === true,
+        cancellable: state === 'queued' && input.session.active !== false && meta.sessionCapabilities?.cancelRefresh === true,
         backgroundWork: state === 'queued' ? backgroundWork : null,
     };
 }

@@ -293,6 +293,47 @@ export async function patchSharedSessionRefreshMetadata(
     }
 }
 
+export function resolveSharedRuntimeLaunchModes(
+    decryptedMeta: Record<string, unknown> | null | undefined,
+    launch: Record<string, unknown>,
+): {
+    modelMode?: string;
+    effortLevel?: string;
+    permissionMode?: string;
+    fastMode: boolean;
+} {
+    const meta = decryptedMeta ?? {};
+    const nonEmpty = (value: unknown): string | undefined => (
+        typeof value === 'string' && value.trim() ? value.trim() : undefined
+    );
+    // Live session metadata (updated whenever the user picks a model, thinking
+    // effort, permission mode, or fast mode in the composer) MUST take
+    // precedence over the initial `sharedLaunch` snapshot written at creation
+    // time; otherwise every refresh, resume, or rebalance resets manual picks
+    // back to the initial defaults. An explicit `null` in metadata also clears
+    // instead of resurrecting stale `sharedLaunch` values.
+    const modelMode = Object.prototype.hasOwnProperty.call(meta, 'modelMode')
+        ? nonEmpty(meta.modelMode)
+        : nonEmpty(launch.modelMode);
+    const effortLevel = Object.prototype.hasOwnProperty.call(meta, 'effortLevel')
+        ? nonEmpty(meta.effortLevel)
+        : nonEmpty(launch.effortLevel);
+    const metaPerm = nonEmpty(meta.permissionMode);
+    const launchPerm = nonEmpty(launch.permissionMode);
+    const rawPermissionMode = metaPerm && SHARED_PERMISSION_MODE_SET.has(metaPerm)
+        ? metaPerm
+        : (launchPerm && SHARED_PERMISSION_MODE_SET.has(launchPerm) ? launchPerm : undefined);
+    const fastMode = typeof meta.fastMode === 'boolean'
+        ? meta.fastMode
+        : (meta.fastMode === null ? false : launch.fastMode === true);
+    return {
+        ...(modelMode ? { modelMode } : {}),
+        ...(effortLevel ? { effortLevel } : {}),
+        ...(rawPermissionMode ? { permissionMode: rawPermissionMode } : {}),
+        fastMode,
+    };
+}
+
 export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean; replaceZombie?: boolean }): Promise<void> {
     const run = await db.lmcDeviceRun.findUniqueOrThrow({ where: { sessionId } });
     const machine = await db.machine.findUniqueOrThrow({ where: { id: run.machineId } });
@@ -1838,19 +1879,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     const launch = (decryptedMeta && typeof decryptedMeta.sharedLaunch === 'object' && decryptedMeta.sharedLaunch && !Array.isArray(decryptedMeta.sharedLaunch))
                         ? decryptedMeta.sharedLaunch as Record<string, unknown>
                         : {};
-                    const resolvedModelMode = typeof launch.modelMode === 'string' && launch.modelMode
-                        ? launch.modelMode
-                        : (typeof decryptedMeta.modelMode === 'string' && decryptedMeta.modelMode ? decryptedMeta.modelMode : undefined);
-                    const resolvedEffortLevel = typeof launch.effortLevel === 'string' && launch.effortLevel
-                        ? launch.effortLevel
-                        : (typeof decryptedMeta.effortLevel === 'string' && decryptedMeta.effortLevel ? decryptedMeta.effortLevel : undefined);
-                    const rawPermissionMode = typeof launch.permissionMode === 'string' && launch.permissionMode
-                        ? launch.permissionMode
-                        : (typeof decryptedMeta.permissionMode === 'string' && decryptedMeta.permissionMode ? decryptedMeta.permissionMode : undefined);
-                    const resolvedPermissionMode = rawPermissionMode && SHARED_PERMISSION_MODE_SET.has(rawPermissionMode)
-                        ? rawPermissionMode
-                        : undefined;
-                    const resolvedFastMode = launch.fastMode === true || decryptedMeta.fastMode === true;
+                    const {
+                        modelMode: resolvedModelMode,
+                        effortLevel: resolvedEffortLevel,
+                        permissionMode: resolvedPermissionMode,
+                        fastMode: resolvedFastMode,
+                    } = resolveSharedRuntimeLaunchModes(decryptedMeta, launch);
                     const provenance = transferProvenanceStore.getForTarget(sessionId, run.accountId);
                     const clusterManaged = decryptedMeta?.clusterManaged === true || clusterStore.getMachineMode(run.machineId) === 'cluster';
                     let clusterSyncHint: { hasVault: boolean; headSeq: number; nativeSessionId?: string; codexRelPath?: string } | undefined;
@@ -2117,6 +2151,115 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             void runRefreshLifecycle();
             return { status: 'queued', type: 'success', sessionId };
         });
+        // Server-mediated rewind-point listing for members' own sessions on shared
+        // or cluster devices: verifies ownership and machine/engine authorization,
+        // passes the member's isolated `sharedAccountId`, and queries the host
+        // daemon's native rewind-point RPC across Claude, Codex, and Antigravity.
+        scope.post('/v1/lmc/runtime/:id/rewind-points', { bodyLimit: 1024 }, async req => {
+            const actor = await identity(req.headers.authorization, 'web');
+            const { id: sourceSessionId } = idSchema.parse(req.params);
+
+            const prep = await accessTransaction(async tx => {
+                const sourceSession = await tx.session.findUnique({
+                    where: { id: sourceSessionId },
+                    select: { id: true, accountId: true, metadata: true, dataEncryptionKey: true },
+                });
+                if (!sourceSession || sourceSession.accountId !== actor.userId) {
+                    throw new AccessError(404, 'not_found', '仅支持查看您自己的会话回溯点');
+                }
+                if (!sourceSession.dataEncryptionKey) {
+                    throw new AccessError(409, 'legacy_key', '旧会话密钥版本暂不支持回溯复制');
+                }
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId: sourceSessionId } });
+                if (!run || run.accountId !== actor.userId) {
+                    throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                }
+                const access = await requireMachineExecution(tx, actor.userId, run.machineId, run.engine);
+                if (access.machine.accountId !== run.hostOwnerId) {
+                    throw new AccessError(409, 'device_changed', '设备归属已变化');
+                }
+                if (!access.machine.dataEncryptionKey) {
+                    throw new AccessError(409, 'legacy_key', '宿主机密钥版本不支持共享回溯复制');
+                }
+                const sourceMeta = await lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: actor.userId, ownerKey: sourceSession.dataEncryptionKey, keyMode: 'sealed' },
+                    key => decryptResourceJson(key, sourceSession.metadata),
+                ) as Record<string, unknown> | null;
+                const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
+                if (!directory) {
+                    throw new AccessError(409, 'fork_metadata_missing', '原会话缺少工作目录信息，无法读取回溯点');
+                }
+                const sharedAccountIdField = actor.userId !== access.machine.accountId ? { sharedAccountId: actor.userId } : {};
+                let rpcMethod: string;
+                let rpcPayload: Record<string, unknown>;
+                if (run.engine === 'agy') {
+                    const agyConversationId = typeof sourceMeta?.agyConversationId === 'string' ? sourceMeta.agyConversationId.trim() : '';
+                    if (!agyConversationId) throw new AccessError(409, 'fork_metadata_missing', '原 Antigravity 会话尚未建立可回溯上下文，请先发送一条消息后再试');
+                    rpcMethod = `${run.machineId}:agy-list-rewind-points`;
+                    rpcPayload = { directory, agyConversationId, ...sharedAccountIdField };
+                } else if (run.engine === 'codex') {
+                    const codexThreadId = typeof sourceMeta?.codexThreadId === 'string' ? sourceMeta.codexThreadId.trim() : '';
+                    if (!codexThreadId) throw new AccessError(409, 'fork_metadata_missing', '原 Codex 会话尚未建立可回溯线程，请先发送一条消息后再试');
+                    rpcMethod = `${run.machineId}:codex-list-rewind-points`;
+                    rpcPayload = { directory, codexThreadId, ...sharedAccountIdField };
+                } else {
+                    const claudeSessionId = typeof sourceMeta?.claudeSessionId === 'string' ? sourceMeta.claudeSessionId.trim() : '';
+                    if (!claudeSessionId) throw new AccessError(409, 'fork_metadata_missing', '原 Claude 会话尚未建立可回溯上下文，请先发送一条消息后再试');
+                    rpcMethod = `${run.machineId}:claude-list-rewind-points`;
+                    rpcPayload = { directory, claudeSessionId, ...sharedAccountIdField };
+                }
+                const encryptedParams = await lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey, keyMode: 'sealed' },
+                    key => encryptResourceJson(key, rpcPayload),
+                );
+                return {
+                    engine: run.engine,
+                    machine: {
+                        id: access.machine.id,
+                        accountId: access.machine.accountId,
+                        dataEncryptionKey: access.machine.dataEncryptionKey,
+                    },
+                    rpcMethod,
+                    encryptedParams,
+                };
+            });
+
+            const hostSocket = await sharedMachineTarget(prep.machine.accountId, prep.machine.id);
+            let rawResult: unknown;
+            try {
+                rawResult = await hostSocket.timeout(30_000).emitWithAck('rpc-request', {
+                    method: prep.rpcMethod,
+                    params: prep.encryptedParams,
+                });
+            } catch {
+                throw new AccessError(504, 'rewind_timeout', '读取回溯点超时，请稍后重试');
+            }
+            if (typeof rawResult !== 'string') {
+                throw new AccessError(409, 'rewind_unsupported', '宿主机 Agent 版本较旧或离线，暂不支持读取回溯点');
+            }
+            const decoded = await db.$transaction(tx => lmcAuth.withResourceKey(
+                tx,
+                { accountId: prep.machine.accountId, ownerKey: prep.machine.dataEncryptionKey, keyMode: 'sealed' },
+                key => decryptResourceJson(key, rawResult as string),
+            )) as Record<string, unknown> | null;
+            if (!decoded || decoded.type !== 'success' || !Array.isArray(decoded.points)) {
+                const rawErr = typeof (decoded?.errorMessage ?? decoded?.error) === 'string'
+                    ? String(decoded?.errorMessage ?? decoded?.error).trim()
+                    : '';
+                const hasHostPath = /(?:\/(?:Users|home|var|tmp|Volumes|data)\/|[A-Za-z]:\\)/i.test(rawErr);
+                const safeErr = rawErr && !hasHostPath
+                    ? rawErr.slice(0, 200)
+                    : '宿主机未能读取该会话的回溯点，请确认原会话上下文仍存在';
+                throw new AccessError(409, 'rewind_failed', safeErr);
+            }
+            return {
+                type: 'success' as const,
+                kind: prep.engine,
+                points: decoded.points,
+            };
+        });
         // Server-mediated Fork (and Side Chat) for members' own sessions running on shared devices:
         // verifies ownership & machine/engine authorization, invokes the host daemon's native
         // fork RPC (agy-fork-session / codex-fork-thread / claude-fork-session), creates a new
@@ -2129,6 +2272,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 isSideChat: z.boolean().optional(),
                 cutAfterUuid: z.string().min(1).max(191).optional(),
                 cutAfterItemId: z.string().min(1).max(191).optional(),
+                cutAfterMessageId: z.string().regex(/^step-\d{1,9}$/).optional(),
             }).strict().optional().parse(req.body ?? {});
 
             const prep = await accessTransaction(async tx => {
@@ -2169,7 +2313,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     const agyConversationId = typeof sourceMeta?.agyConversationId === 'string' ? sourceMeta.agyConversationId.trim() : '';
                     if (!agyConversationId) throw new AccessError(409, 'fork_metadata_missing', '原 Antigravity 会话尚未建立可分叉上下文，请先发送一条消息后再试');
                     rpcMethod = `${run.machineId}:agy-fork-session`;
-                    rpcPayload = { directory, agyConversationId, ...sharedAccountIdField };
+                    rpcPayload = {
+                        directory,
+                        agyConversationId,
+                        ...(body?.cutAfterMessageId ? { cutAfterMessageId: body.cutAfterMessageId } : {}),
+                        ...sharedAccountIdField,
+                    };
                 } else if (run.engine === 'codex') {
                     const codexThreadId = typeof sourceMeta?.codexThreadId === 'string' ? sourceMeta.codexThreadId.trim() : '';
                     if (!codexThreadId) throw new AccessError(409, 'fork_metadata_missing', '原 Codex 会话尚未建立可分叉线程，请先发送一条消息后再试');
@@ -2253,19 +2402,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     const srcLaunch = (prep.sourceMeta.sharedLaunch && typeof prep.sourceMeta.sharedLaunch === 'object' && !Array.isArray(prep.sourceMeta.sharedLaunch))
                         ? prep.sourceMeta.sharedLaunch as Record<string, unknown>
                         : {};
+                    const inheritedModes = resolveSharedRuntimeLaunchModes(prep.sourceMeta, srcLaunch);
                     const sharedLaunch: Record<string, unknown> = {
                         ...(typeof srcLaunch.project === 'string' && srcLaunch.project.trim() ? { project: srcLaunch.project.trim() } : {}),
                         ...(typeof srcLaunch.worktreeSubdir === 'string' && srcLaunch.worktreeSubdir.trim() ? { worktreeSubdir: srcLaunch.worktreeSubdir.trim() } : {}),
-                        ...(typeof prep.sourceMeta.modelMode === 'string' && prep.sourceMeta.modelMode.trim()
-                            ? { modelMode: prep.sourceMeta.modelMode.trim() }
-                            : (typeof srcLaunch.modelMode === 'string' && srcLaunch.modelMode.trim() ? { modelMode: srcLaunch.modelMode.trim() } : {})),
-                        ...(typeof prep.sourceMeta.effortLevel === 'string' && prep.sourceMeta.effortLevel.trim()
-                            ? { effortLevel: prep.sourceMeta.effortLevel.trim() }
-                            : (typeof srcLaunch.effortLevel === 'string' && srcLaunch.effortLevel.trim() ? { effortLevel: srcLaunch.effortLevel.trim() } : {})),
-                        ...(typeof prep.sourceMeta.permissionMode === 'string' && SHARED_PERMISSION_MODE_SET.has(prep.sourceMeta.permissionMode)
-                            ? { permissionMode: prep.sourceMeta.permissionMode }
-                            : (typeof srcLaunch.permissionMode === 'string' && SHARED_PERMISSION_MODE_SET.has(srcLaunch.permissionMode) ? { permissionMode: srcLaunch.permissionMode } : {})),
-                        ...(prep.sourceMeta.fastMode === true || srcLaunch.fastMode === true ? { fastMode: true } : {}),
+                        ...(inheritedModes.modelMode ? { modelMode: inheritedModes.modelMode } : {}),
+                        ...(inheritedModes.effortLevel ? { effortLevel: inheritedModes.effortLevel } : {}),
+                        ...(inheritedModes.permissionMode ? { permissionMode: inheritedModes.permissionMode } : {}),
+                        ...(inheritedModes.fastMode ? { fastMode: true } : {}),
                     };
                     const metadata: Record<string, unknown> = {
                         flavor: prep.run.engine,

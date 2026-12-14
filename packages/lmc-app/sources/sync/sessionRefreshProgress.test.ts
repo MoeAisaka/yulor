@@ -21,6 +21,19 @@ describe('session refresh progress', () => {
         expect(refreshProgress({sessionConfigState:'applied'}, Date.now()).visible).toBe(false);
         expect(refreshProgress({sessionConfigState:'refreshing'}, Date.now())).toMatchObject({pending:true,slow:false,stalled:false});
     });
+    it('stalls orphaned queued refreshes on offline, idle, or archived sessions instead of spinning forever', () => {
+        // Archived sessions hide orphaned pending/error states completely.
+        expect(refreshProgress({ sessionConfigState: 'queued', sessionConfigUpdatedAt: 1000, lifecycleState: 'archived' }, 5000)).toMatchObject({ pending: false, stalled: false, visible: false });
+        expect(refreshProgress({ sessionConfigState: 'refreshing', sessionConfigUpdatedAt: 1000, lifecycleState: 'archived' }, 5000)).toMatchObject({ pending: false, stalled: false, visible: false });
+        // Offline queued refresh stalls after 15s grace.
+        expect(refreshProgress({ sessionConfigState: 'queued', sessionConfigUpdatedAt: 1000 }, 10_000, { active: false })).toMatchObject({ pending: true, stalled: false });
+        expect(refreshProgress({ sessionConfigState: 'queued', sessionConfigUpdatedAt: 1000 }, 20_000, { active: false })).toMatchObject({ pending: false, stalled: true, visible: true });
+        // Active idle queued refresh with no permissions or background work stalls after 10m; thinking keeps waiting.
+        expect(refreshProgress({ sessionConfigState: 'queued', sessionConfigUpdatedAt: 1000 }, 11 * 60_000, { active: true, thinking: false })).toMatchObject({ pending: false, stalled: true });
+        expect(refreshProgress({ sessionConfigState: 'queued', sessionConfigUpdatedAt: 1000 }, 11 * 60_000, { active: true, thinking: true })).toMatchObject({ pending: true, stalled: false });
+        // Absolute 2h ceiling catches any wedged queued state.
+        expect(refreshProgress({ sessionConfigState: 'queued', sessionConfigUpdatedAt: 1000 }, 3 * 60 * 60_000, { active: true, thinking: true })).toMatchObject({ pending: false, stalled: true });
+    });
 });
 
 describe('refreshWaitReason', () => {

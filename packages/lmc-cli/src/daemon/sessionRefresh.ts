@@ -1,5 +1,6 @@
 import type { CodexContextLimits } from '@/codex/contextLimits';
 import type { CodexServiceTier } from '@/codex/serviceTier';
+import { assertCodexModelEffort } from '@/codex/modelEffort';
 import type { TrackedSession } from './types';
 import type { Metadata } from '@/api/types';
 import { findOrphanedSessionPid, type RunningProcess } from './sessionSpawnGuard';
@@ -34,6 +35,59 @@ export function preserveAgyRefreshSelection(options: SessionRefreshOptions, meta
         ...(metadata.effortLevel ? { effort: metadata.effortLevel } : {}),
         ...(metadata.permissionMode ? { permissionMode: metadata.permissionMode } : {}),
     };
+}
+
+/**
+ * Reconcile same-engine refresh / resume launch options with the latest synced
+ * session metadata across Claude, Codex, and Antigravity so a user's manual
+ * model, thinking effort, permission mode, or fast mode pick is never reset
+ * back to default during a CLI relaunch.
+ */
+export function preserveRefreshSelection(options: SessionRefreshOptions, metadata: Metadata): SessionRefreshOptions {
+    if (options.engine !== undefined) return options;
+    const flavor = metadata.flavor;
+    if (flavor !== 'claude' && flavor !== 'codex' && flavor !== 'agy') return options;
+
+    const next: SessionRefreshOptions = { ...options };
+
+    if (metadata.modelMode === null) {
+        delete next.model;
+    } else if (typeof metadata.modelMode === 'string' && metadata.modelMode.trim()) {
+        const pickedModel = metadata.modelMode.trim();
+        if (pickedModel === 'default') delete next.model;
+        else next.model = pickedModel;
+    }
+
+    if (metadata.effortLevel === null) {
+        delete next.effort;
+    } else if (typeof metadata.effortLevel === 'string' && metadata.effortLevel.trim()) {
+        next.effort = metadata.effortLevel.trim();
+    }
+
+    if (typeof metadata.permissionMode === 'string' && metadata.permissionMode.trim()) {
+        next.permissionMode = metadata.permissionMode.trim();
+    }
+
+    if (typeof metadata.fastMode === 'boolean') {
+        next.fastMode = metadata.fastMode;
+        if (flavor === 'codex') {
+            next.codexServiceTier = metadata.fastMode ? 'fast' : 'default';
+        }
+    } else if (metadata.fastMode === null) {
+        delete next.fastMode;
+    }
+
+    if (flavor === 'agy' && (!next.model || next.model === 'default')) {
+        delete next.effort;
+    }
+    if (flavor === 'codex' && next.effort) {
+        try {
+            assertCodexModelEffort(next.model, next.effort);
+        } catch {
+            delete next.effort;
+        }
+    }
+    return next;
 }
 /** The daemon never kills the old process; the session exits at its own idle boundary. */
 export async function resumeAfterExit(pid: number, alive: (pid: number) => boolean, resume: () => Promise<void>, delay: () => Promise<void>, attempts = 120) {

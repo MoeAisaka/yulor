@@ -5,7 +5,7 @@ import { EngineAuthPreflightError, RefreshRetryLaterError } from '@/utils/refres
 import { NativeExitRefusedError } from './exitGuard';
 import { isRefreshCliRequest, readBackgroundWorkChoice, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
 export type { BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
-import { isPendingState } from '@/utils/refreshState';
+import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { claudeCheckSession } from '../utils/claudeCheckSession';
 import { applyQueueModeRequest } from '@/utils/sessionQueueControl';
@@ -13,6 +13,7 @@ import { applyQueueModeRequest } from '@/utils/sessionQueueControl';
 /** Same daemon/cursor contract as the SDK runner; exit only closes our idle PTY. */
 export function nativeRefresh(session: Session, boundary: {
     blocker(choice?: BackgroundWorkChoice): string | null; standing?(choice?: BackgroundWorkChoice): boolean;
+    standingGiveUpError?(choice?: BackgroundWorkChoice): string | undefined;
     flush(): Promise<void>; exit(choice?: BackgroundWorkChoice): Promise<void>;
     /** The background work holding the refresh, when that is what holds it. */
     blockedWork?(): string[] | undefined;
@@ -23,6 +24,8 @@ export function nativeRefresh(session: Session, boundary: {
         isIdle: () => boundary.blocker(backgroundWork) === null,
         idleBlocker: () => boundary.blocker(backgroundWork),
         standingBlocker: () => boundary.standing?.(backgroundWork) ?? false,
+        standingGiveUpError: () => boundary.standingGiveUpError?.(backgroundWork),
+        allowIndefiniteWait: () => backgroundWork === 'wait',
         pause: () => session.client.pauseIncomingMessages(),
         drain: () => session.client.waitForIncomingDelivery(),
         resume: seq => session.client.resumeIncomingMessagesFrom(seq),
@@ -51,6 +54,10 @@ export function nativeRefresh(session: Session, boundary: {
         },
         state: async (state, error, kind) => {
             if (state === 'error' || state === 'applied') session.handoff?.disarm();
+            if (state === 'applied') {
+                await session.client.updateMetadata(m => clearStaleRefreshMetadata(m));
+                return;
+            }
             const blockedWork = state === 'queued' || state === 'error' ? boundary.blockedWork?.() : undefined;
             await session.client.updateMetadata(m => ({ ...m,
                 sessionConfigState: state, sessionConfigError: error, sessionConfigErrorKind: kind,
@@ -80,7 +87,12 @@ export function nativeRefresh(session: Session, boundary: {
     });
     session.client.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
         const target = await refresh.cancel();
-        if (target === undefined) return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
+        if (target === undefined) {
+            if (!refresh.pending && session.client.getMetadata?.()?.sessionConfigState === 'queued') {
+                await session.client.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            }
+            return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
+        }
         switchSettings = {}; backgroundWork = undefined;
         if (target) session.client.sendSessionEvent({ type: 'engine-switch-cancelled', target });
         return { status: 'cancelled' };

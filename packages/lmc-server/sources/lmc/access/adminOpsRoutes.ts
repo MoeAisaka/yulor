@@ -4,7 +4,9 @@ import { z } from 'zod';
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
 import { activityCache } from '@/app/presence/sessionCache';
-import { buildSessionActivityEphemeral, eventRouter } from '@/app/events/eventRouter';
+import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, eventRouter } from '@/app/events/eventRouter';
+import { allocateUserSeq } from '@/storage/seq';
+import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import { log } from '@/utils/log';
 import { AccessError } from './policy';
 import { accessTransaction } from './transaction';
@@ -30,6 +32,8 @@ export interface AdminMachineSessionItem {
     version: string | null;
     stale: boolean;
     busy: boolean;
+    refreshPending?: boolean;
+    unstartedNative?: boolean;
     online: boolean;
     rssBytes: number;
     lastActiveAt: number;
@@ -242,6 +246,10 @@ export async function loadAdminMachineSessionsSnapshot(
             continue;
         }
         const { title, isCustomTitle } = resolveAdminSessionTitle(meta);
+        const cfgState = typeof meta?.sessionConfigState === 'string' ? meta.sessionConfigState : null;
+        const refreshPending = cfgState === 'queued' || cfgState === 'refreshing' || cfgState === 'verifying';
+        const unstartedNative = meta?.claudeNativeActive === true
+            && !(typeof meta?.claudeSessionId === 'string' && meta.claudeSessionId.trim().length > 0);
         sessions.push({
             sessionId: c.id,
             accountId: c.accountId,
@@ -256,6 +264,8 @@ export async function loadAdminMachineSessionsSnapshot(
             version,
             stale,
             busy: live.thinking,
+            refreshPending,
+            unstartedNative,
             online: live.online || Boolean(daemonSessionRss[c.id]),
             rssBytes,
             lastActiveAt: c.lastActiveAt.getTime(),
@@ -419,7 +429,7 @@ export async function adminArchiveSession(
 ): Promise<{ ok: true; sessionId: string }> {
     const session = await db.session.findUnique({
         where: { id: sessionId },
-        select: { id: true, accountId: true, active: true, dataEncryptionKey: true },
+        select: { id: true, accountId: true, active: true, metadata: true, metadataVersion: true, dataEncryptionKey: true },
     });
     if (!session) {
         throw new AccessError(404, 'session_not_found', '会话不存在');
@@ -450,6 +460,72 @@ export async function adminArchiveSession(
         where: { id: sessionId },
         data: { active: false, lastActiveAt: new Date() },
     });
+    // Best-effort metadata cleanup when archiving an offline/unresponsive session so
+    // orphaned queued/refreshing/pendingHandoff/claudeNativeActive flags never linger.
+    if (session.dataEncryptionKey && session.metadata) {
+        try {
+            const latest = await db.session.findUnique({
+                where: { id: sessionId },
+                select: { metadata: true, metadataVersion: true },
+            });
+            const meta = latest?.metadata
+                ? await decryptJsonSafe(session.accountId, session.dataEncryptionKey, latest.metadata)
+                : null;
+            if (meta && latest) {
+                const cfg = typeof meta.sessionConfigState === 'string' ? meta.sessionConfigState : null;
+                const needsCleanup = meta.lifecycleState !== 'archived'
+                    || cfg === 'queued' || cfg === 'refreshing' || cfg === 'verifying'
+                    || Boolean(meta.pendingHandoff)
+                    || meta.claudeNativeActive === true;
+                if (needsCleanup) {
+                    const nextMeta: Record<string, unknown> = {
+                        ...meta,
+                        lifecycleState: 'archived',
+                        lifecycleStateSince: typeof meta.lifecycleStateSince === 'number' && meta.lifecycleState === 'archived'
+                            ? meta.lifecycleStateSince
+                            : Date.now(),
+                        ...(meta.lifecycleState !== 'archived' ? { archivedBy: 'admin', archiveReason: 'Admin archived' } : {}),
+                        ...(meta.claudeNativeActive === true ? { claudeNativeActive: false } : {}),
+                    };
+                    if (cfg === 'queued' || cfg === 'refreshing' || cfg === 'verifying' || meta.pendingHandoff) {
+                        nextMeta.sessionConfigState = 'applied';
+                        delete nextMeta.sessionConfigError;
+                        delete nextMeta.sessionConfigErrorKind;
+                        delete nextMeta.sessionConfigStage;
+                        delete nextMeta.sessionConfigRequestedAt;
+                        delete nextMeta.sessionConfigUpdatedAt;
+                        delete nextMeta.sessionConfigBackgroundWork;
+                        delete nextMeta.pendingHandoff;
+                    }
+                    const encrypted = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: session.accountId, ownerKey: new Uint8Array(session.dataEncryptionKey!), keyMode: 'sealed' },
+                        (key) => encryptResourceJson(key, nextMeta),
+                    ));
+                    const nextVersion = latest.metadataVersion + 1;
+                    const cas = await db.session.updateMany({
+                        where: { id: sessionId, metadataVersion: latest.metadataVersion },
+                        data: { metadata: encrypted, metadataVersion: nextVersion },
+                    });
+                    if (cas.count > 0) {
+                        const updSeq = await allocateUserSeq(session.accountId);
+                        eventRouter.emitUpdate({
+                            userId: session.accountId,
+                            payload: buildUpdateSessionUpdate(
+                                sessionId,
+                                updSeq,
+                                randomKeyNaked(12),
+                                { value: encrypted, version: nextVersion },
+                            ),
+                            recipientFilter: { type: 'all-interested-in-session', sessionId },
+                        });
+                    }
+                }
+            }
+        } catch {
+            // Best-effort metadata cleanup only; active=false is already committed.
+        }
+    }
     await db.lmcDeviceRun.updateMany({
         where: { sessionId },
         data: { state: 'inactive' },
@@ -555,7 +631,7 @@ export function registerAdminOpsRoutes(app: FastifyInstance) {
                     skippedCurrent += 1;
                     continue;
                 }
-                if (s.busy && !body.includeBusy) {
+                if ((s.busy && !body.includeBusy) || s.refreshPending || s.unstartedNative) {
                     skippedBusy += 1;
                     results.push({ sessionId: s.sessionId, username: s.username, status: 'skipped_busy' });
                     continue;

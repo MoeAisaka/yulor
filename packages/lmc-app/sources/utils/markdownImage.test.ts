@@ -144,4 +144,10 @@ describe('Markdown image delivery', () => {
         await expect(loadSavedFileImage(assetId)).rejects.toThrow('Image unavailable');
         expect(readFileAssetParts).toHaveBeenCalledTimes(2);
     });
+    it('rejects bare image extensions like .png/.jpeg/.gif so format tokens never resolve as image files', () => {
+        for (const ext of ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', 'dir/.png']) {
+            expect(parseMarkdownImageSource(ext)).toBeNull();
+        }
+        expect(parseMarkdownImageSource('assets/photo.png')).toEqual({ kind: 'file', path: 'assets/photo.png', mime: 'image/png' });
+    });
 });

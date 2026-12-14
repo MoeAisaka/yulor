@@ -142,6 +142,18 @@ describe('engineSwitchProgress · login check and cancellation', () => {
         const p = run({ flavor: 'claude', sessionConfigState: 'applied' }, [cancelled], 60_000);
         expect(p?.phase).toBe('cancelled');
     });
+
+    it('fails stalled offline/archived/handoff switches instead of ticking forever and hides cancel when offline', () => {
+        const caps = { sessionCapabilities: { refresh: true, authentication: true, runtimeConfiguration: false, cancelRefresh: true } };
+        // Offline queued switch within grace cannot be RPC-cancelled.
+        expect(run({ flavor: 'claude', sessionConfigState: 'queued', sessionConfigUpdatedAt: 2000, ...caps }, [], 5000, { active: false, thinking: false })).toMatchObject({ phase: 'running', cancellable: false });
+        // Offline queued switch past grace fails cleanly.
+        expect(run({ flavor: 'claude', sessionConfigState: 'queued', sessionConfigUpdatedAt: 2000, ...caps }, [], 25_000, { active: false, thinking: false })).toMatchObject({ phase: 'failed', afterRestart: false });
+        // Handoff stuck in refreshing > 90s fails cleanly.
+        expect(run({ flavor: 'claude', sessionConfigState: 'refreshing', sessionConfigUpdatedAt: 2000 }, [], 100_000)).toMatchObject({ phase: 'failed', afterRestart: false });
+        // Archived session never ticks forever.
+        expect(run({ flavor: 'claude', lifecycleState: 'archived', sessionConfigState: 'queued', sessionConfigUpdatedAt: 2000 }, [], 5000, { active: false })).toMatchObject({ phase: 'failed' });
+    });
 });
 
 describe('transcript helpers', () => {

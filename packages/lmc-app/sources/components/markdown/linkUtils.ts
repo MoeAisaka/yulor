@@ -26,6 +26,18 @@ const HASH_LINE_SUFFIX = /#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i;
 const POSITION_SUFFIX = /:(\d+)(?::\d+)?$/;
 // An extension starts with a letter, so a version (v1.2.3) is not a filename.
 const FILE_EXTENSION = /\.[A-Za-z][A-Za-z0-9]{0,11}$/;
+// Bare single-dot tokens like `.png`, `.jpeg`, `.gif`, `.jfif`, `.md` name
+// file formats rather than files. Keep only genuine well-known single-dot
+// config dotfiles; multi-dot dotfiles (`.env.local`, `.claude.json`) already
+// have a non-empty stem before their final extension (`lastDot > 0`).
+const KNOWN_BARE_DOTFILES = new Set([
+    '.env', '.gitignore', '.gitattributes', '.gitmodules', '.dockerignore',
+    '.editorconfig', '.eslintrc', '.prettierrc', '.stylelintrc', '.npmrc',
+    '.yarnrc', '.nvmrc', '.babelrc', '.browserslistrc', '.bashrc', '.zshrc',
+    '.bash_profile', '.zprofile', '.profile', '.vimrc', '.htaccess',
+    '.mailmap', '.clang-format', '.flake8', '.pylintrc', '.rubocop',
+    '.python-version', '.node-version', '.tool-versions',
+]);
 const OTHER_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const TRAILING_PUNCTUATION = '.,;:!?)]}>\'"';
 
@@ -90,6 +102,10 @@ export function parseFileReference(target: string): FileReference | null {
     const slashIndex = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
     const name = path.slice(slashIndex + 1);
     if (!name || !FILE_EXTENSION.test(name)) return null;
+    const lastDot = name.lastIndexOf('.');
+    if (lastDot <= 0 && !isExplicitFileScheme && !KNOWN_BARE_DOTFILES.has(name.toLowerCase())) {
+        return null;
+    }
     return { path, line };
 }
 

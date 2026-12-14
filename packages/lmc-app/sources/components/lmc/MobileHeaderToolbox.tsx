@@ -16,7 +16,7 @@ import {
 } from './PopoverPresence';
 
 export type MobileToolboxDotTone = 'none' | 'active' | 'handoff';
-export type MobileToolboxToolId = 'search' | 'preview' | 'terminal' | 'browser' | 'files' | 'marketplace';
+export type MobileToolboxToolId = 'search' | 'preview' | 'terminal' | 'browser' | 'viewMode' | 'files' | 'marketplace';
 export type MobileToolboxToolStatus = 'idle' | 'active' | 'handoff';
 
 export interface MobileToolboxStateInput {
@@ -30,6 +30,7 @@ export interface MobileToolboxStateInput {
     canShowSidebar: boolean;
     zenMode?: boolean;
     filesActive: boolean;
+    isConciseView?: boolean;
 }
 
 export interface MobileHeaderToolboxProps extends MobileToolboxStateInput {
@@ -38,6 +39,8 @@ export interface MobileHeaderToolboxProps extends MobileToolboxStateInput {
     onOpenTerminal: () => void;
     onOpenBrowser: () => void;
     onToggleFiles: () => void;
+    onToggleViewMode?: () => void;
+    viewModeLabel?: string;
     onOpenMarketplace?: () => void;
 }
 
@@ -114,6 +117,17 @@ export function buildMobileToolboxItems(props: MobileHeaderToolboxProps): Mobile
                 onPress: props.onOpenBrowser,
             },
         );
+    }
+
+    if (props.onToggleViewMode && props.viewModeLabel) {
+        items.push({
+            id: 'viewMode',
+            icon: props.isConciseView ? 'sparkles-outline' : 'eye-outline',
+            label: props.viewModeLabel,
+            status: props.isConciseView ? 'active' : 'idle',
+            testID: 'mobile-toolbox-item-view-mode',
+            onPress: props.onToggleViewMode,
+        });
     }
 
     if (props.canShowSidebar) {

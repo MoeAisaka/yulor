@@ -51,9 +51,9 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
     const switchOwnsRefresh = React.useMemo(() => {
         const request = latestSwitchRequest(messages);
         if (!request) return false;
-        const progress = engineSwitchProgress({ request, messages, metadata: meta, session: session ?? {}, now: Date.now() });
+        const progress = engineSwitchProgress({ request, messages, metadata: meta, session: session ?? {}, now });
         return progress?.phase === 'running' || progress?.phase === 'failed';
-    }, [messages, meta, session]);
+    }, [messages, meta, session, now]);
 
     const steps = React.useMemo(() => sessionRefreshSteps({ metadata: meta, session: session ?? {}, now, observedAt: observedAt.current }), [meta, session, now]);
     const ticking = steps.phase === 'running' || steps.phase === 'complete';
@@ -67,7 +67,7 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
     const failureSignature = meta
         ? `${meta.sessionConfigUpdatedAt ?? ''}:${meta.sessionConfigRequestedAt ?? ''}:${meta.sessionConfigError ?? ''}`
         : '';
-    const isDismissedFailure = steps.phase === 'failed'
+    const isDismissed = (steps.phase === 'failed' || steps.phase === 'running')
         && Boolean(failureSignature)
         && dismissedRefreshErrors?.[sessionId] === failureSignature;
 
@@ -83,7 +83,7 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
         setDismissedRefreshErrors(next);
     }, [dismissedRefreshErrors, failureSignature, sessionId, setDismissedRefreshErrors]);
 
-    if (!meta || switchOwnsRefresh || steps.phase === 'idle' || isDismissedFailure) return null;
+    if (!meta || switchOwnsRefresh || steps.phase === 'idle' || isDismissed) return null;
     const frame = { width: '100%' as const, maxWidth: maxWidth as any, minHeight, justifyContent: minHeight ? 'center' as const : undefined, backgroundColor: theme.colors.surface, borderRadius: 16, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 1) };
     if (steps.phase === 'complete') {
         return (
@@ -141,12 +141,13 @@ function RefreshCard({ sessionId, steps, frame, engine, host, isSharedDevice, on
         try {
             const outcome = await cancelSessionRefresh(sessionId);
             if (outcome === 'too-late') setNotice(t('lmc.engineSwitch.cancelTooLate'));
+            else if (outcome === 'nothing-pending') onDismiss();
         } catch (error) { setNotice(error instanceof Error ? error.message : t('lmc.engineSwitch.cancelFailed')); }
         finally { setBusy(null); }
     };
 
     const subtitle = failed ? t('lmc.refresh.failed') : t('lmc.refresh.running');
-    const loginCommand = engine === ENGINE_NAMES.codex ? 'codex login' : 'claude auth login';
+    const loginCommand = engine === ENGINE_NAMES.codex ? 'codex login' : engine === ENGINE_NAMES.agy ? 'agy' : 'claude auth login';
     if (failed && !detailsOpen) {
         return (
             <View testID="session-refresh-banner" accessibilityLiveRegion="polite" style={[styles.card, frame, styles.compactCard]}>
@@ -240,12 +241,12 @@ function RefreshCard({ sessionId, steps, frame, engine, host, isSharedDevice, on
                     )}
                     {heldByWork && (
                         <Pressable accessibilityRole="button" disabled={busy !== null} onPress={stop} style={({ pressed }) => [styles.primary, { backgroundColor: confirmStop ? theme.colors.status.error : colors.brand, opacity: busy ? 0.6 : pressed ? 0.85 : 1 }]}>
-                            {busy === 'stop' ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={[styles.buttonLabel, { color: '#FFFFFF' }]}>{confirmStop ? t('lmc.refresh.stopWorkConfirm') : t('lmc.refresh.stopWork')}</Text>}
+                            {busy === 'stop' ? <ActivityIndicator size="small" color={confirmStop ? '#FFFFFF' : colors.onBrand} /> : <Text style={[styles.buttonLabel, { color: confirmStop ? '#FFFFFF' : colors.onBrand }]}>{confirmStop ? t('lmc.refresh.stopWorkConfirm') : t('lmc.refresh.stopWork')}</Text>}
                         </Pressable>
                     )}
                     {failed && !heldByWork && (
                         <Pressable accessibilityRole="button" disabled={busy !== null} onPress={() => retry()} style={({ pressed }) => [styles.primary, { backgroundColor: colors.brand, opacity: busy ? 0.6 : pressed ? 0.85 : 1 }]}>
-                            {busy === 'retry' ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={[styles.buttonLabel, { color: '#FFFFFF' }]}>{t('lmc.refresh.retry')}</Text>}
+                            {busy === 'retry' ? <ActivityIndicator size="small" color={colors.onBrand} /> : <Text style={[styles.buttonLabel, { color: colors.onBrand }]}>{t('lmc.refresh.retry')}</Text>}
                         </Pressable>
                     )}
                 </View>

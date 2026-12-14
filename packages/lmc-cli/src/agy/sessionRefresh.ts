@@ -5,6 +5,7 @@ import { EngineAuthPreflightError } from '@/utils/refreshErrors';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { isRefreshCliRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings } from '@/utils/engineSwitchRequest';
 import type { ArmedHandoffPort } from '@/utils/handoffPort';
+import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
 
 /** Only the runner's settled sendPrompt boundary may relinquish the session. */
 export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHandoffPort, boundary: {
@@ -36,8 +37,8 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
             // the last model that happened to execute a prompt.
             const saved = session.getMetadata();
             const current = { ...boundary.settings(),
-                ...(saved?.modelMode ? { model: saved.modelMode } : {}),
-                ...(saved?.effortLevel ? { effort: saved.effortLevel } : {}),
+                ...(saved?.modelMode === null ? { model: undefined } : saved?.modelMode ? { model: saved.modelMode } : {}),
+                ...(saved?.effortLevel === null ? { effort: undefined } : saved?.effortLevel ? { effort: saved.effortLevel } : {}),
                 ...(saved?.permissionMode ? { permissionMode: saved.permissionMode } : {}),
             };
             const result = await prepareDaemonSessionRefresh(session.sessionId, process.pid, {
@@ -48,9 +49,13 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
         exit: async () => { session.markRelaunching(); boundary.exit(); },
         state: async (state, error, kind) => {
             if (state === 'error' || state === 'applied') handoff.disarm();
+            if (state === 'applied') {
+                await session.updateMetadata(m => clearStaleRefreshMetadata(m));
+                return;
+            }
             await session.updateMetadata(m => ({ ...m, sessionConfigState: state, sessionConfigError: error,
                 sessionConfigErrorKind: kind, sessionConfigStage: undefined, sessionConfigUpdatedAt: Date.now(),
-                sessionConfigRequestedAt: state === 'queued' ? Date.now() : m.sessionConfigRequestedAt }));
+                sessionConfigRequestedAt: state === 'queued' ? (isPendingState(m.sessionConfigState) ? m.sessionConfigRequestedAt : Date.now()) : m.sessionConfigRequestedAt }));
         },
         stage: async stage => { await session.updateMetadata(m => ({ ...m, sessionConfigStage: stage ?? undefined })); },
     });
@@ -69,7 +74,12 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
     });
     session.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
         const target = await refresh.cancel();
-        if (target === undefined) return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
+        if (target === undefined) {
+            if (!refresh.pending && session.getMetadata()?.sessionConfigState === 'queued') {
+                await session.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            }
+            return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
+        }
         settings = {};
         if (target) session.sendSessionEvent({ type: 'engine-switch-cancelled', target });
         return { status: 'cancelled' };

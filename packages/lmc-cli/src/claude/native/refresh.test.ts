@@ -122,3 +122,32 @@ it('starts a new refresh timestamp before retry preflight and preserves input af
         expect(session.sessionId).toBe('provider-id');
     } finally { vi.useRealTimers(); }
 });
+
+it('heals stale queued metadata when cancel-session-refresh runs with nothing pending in memory', async () => {
+    const handlers = new Map();
+    let metadata: any = {
+        sessionConfigState: 'queued',
+        sessionConfigError: '等原生回合或提示处理完成',
+        sessionConfigRequestedAt: 1000,
+        sessionConfigUpdatedAt: 2000,
+    };
+    const client = {
+        sessionId: 'lmc-id',
+        pauseIncomingMessages: vi.fn(() => 17),
+        waitForIncomingDelivery: async () => {},
+        resumeIncomingMessagesFrom: vi.fn(),
+        markRelaunching: vi.fn(),
+        getMetadata: () => metadata,
+        updateMetadata: async (update: any) => { metadata = update(metadata); },
+        rpcHandlerManager: { registerHandler: (name: string, fn: any) => handlers.set(name, fn) },
+    };
+    const session = { client, sessionId: 'provider-id', path: '/fixture', getRefreshSettings: () => ({}), queue: {} } as any;
+    nativeRefresh(session, { blocker: () => null, flush: async () => {}, exit: async () => {} });
+    await expect(handlers.get('cancel-session-refresh')()).resolves.toEqual({ status: 'nothing-pending' });
+    expect(metadata).toMatchObject({
+        sessionConfigState: 'applied',
+        sessionConfigError: undefined,
+        sessionConfigRequestedAt: undefined,
+        sessionConfigUpdatedAt: undefined,
+    });
+});

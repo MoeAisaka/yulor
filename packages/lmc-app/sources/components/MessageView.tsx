@@ -35,8 +35,7 @@ import { parseEnvelope, type Envelope } from '@/sync/orchestrationEnvelope';
 import { resolveOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { useSessionMessages, storage } from '@/sync/storage';
 import { Modal } from '@/modal';
-import { machineSpawnNewSession } from '@/sync/ops';
-import { isMachineOnline } from '@/utils/machineUtils';
+import { spawnFollowupSession } from '@/sync/ops';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { buildBranchContextPrompt } from '@/utils/lmc/messageBranch';
@@ -276,14 +275,12 @@ function MessageBranchButton(props: { sessionId: string; messageId: string }) {
       if (!confirmed) return;
       const state = storage.getState();
       const session = state.sessions[props.sessionId];
-      const machineId = session?.metadata?.machineId;
-      const directory = session?.metadata?.path;
+      const machineId = session?.metadata?.machineId ?? '';
       const machine = machineId ? state.machines[machineId] : null;
-      const rawFlavor = session?.metadata?.flavor;
-      const agent = rawFlavor === 'claude' || rawFlavor === 'codex' || rawFlavor === 'gemini' || rawFlavor === 'openclaw' || rawFlavor === 'agy'
-        ? rawFlavor
+      const sharedMachine = !machine && machineId
+        ? state.sharedMachines.find((m) => m.id === machineId)
         : undefined;
-      if (!session || session.shared || !machineId || !directory || !machine || !isMachineOnline(machine) || !agent) {
+      if (!session || session.shared) {
         Modal.alert(t('lmc.workspace.branchFromHere'), t('lmc.workspace.branchUnavailable'));
         return;
       }
@@ -292,18 +289,14 @@ function MessageBranchButton(props: { sessionId: string; messageId: string }) {
         const messages = state.sessionMessages[props.sessionId]?.messages ?? [];
         const sessionTitle = getSessionName(session);
         const { prompt } = buildBranchContextPrompt(sessionTitle, messages, props.messageId);
-        const result = await machineSpawnNewSession({
-          machineId,
-          directory,
-          agent,
-          permissionMode: session.permissionMode ?? undefined,
-          modelMode: session.modelMode ?? undefined,
-          effortLevel: session.effortLevel ?? undefined,
-          parentSessionId: props.sessionId,
-          forkedFromMessageId: props.messageId,
+        const result = await spawnFollowupSession({
+          sourceSessionId: props.sessionId,
           title: `${sessionTitle} · Branch`,
+          forkedFromMessageId: props.messageId,
         });
-        if (result.type === 'success') {
+        if (result.type === 'unavailable') {
+          Modal.alert(t('lmc.workspace.branchFromHere'), t('lmc.workspace.branchUnavailable'));
+        } else if (result.type === 'success') {
           try { await sync.refreshSessions(); } catch {}
           useWorkspaceBus.getState().insertIntoComposer(result.sessionId, prompt);
           navigateToSession(result.sessionId);
@@ -312,7 +305,7 @@ function MessageBranchButton(props: { sessionId: string; messageId: string }) {
           if (limitHit) {
             openConcurrencyLimitDialog({
               machineId,
-              machineName: machine.metadata?.displayName || machine.metadata?.host || undefined,
+              machineName: machine?.metadata?.displayName || machine?.metadata?.host || sharedMachine?.displayName || sharedMachine?.name || undefined,
               isSharedMachine: Boolean(session.metadata?.sharedDevice),
               limitError: limitHit,
               actionKind: 'create',

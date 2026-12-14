@@ -993,6 +993,9 @@ export const SessionView = React.memo((props: { id: string }) => {
                                         canShowSidebar={canShowSidebar}
                                         filesActive={showSidebar}
                                         onToggleFiles={handleToggleSidebar}
+                                        isConciseView={isConciseView}
+                                        viewModeLabel={viewModeToggleLabel}
+                                        onToggleViewMode={handleToggleViewMode}
                                         onOpenMarketplace={() => openLmcSettings('marketplace')}
                                     />
                                     {headerRight}

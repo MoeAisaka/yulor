@@ -14,6 +14,7 @@ import {
     claudeListRewindPoints,
     codexListRewindPoints,
     agyListRewindPoints,
+    sharedRuntimeListRewindPoints,
     type ForkSource,
 } from '@/sync/ops';
 import { getSessionForkSource, supportsRewindDuplicate } from '@/utils/sessionFork';
@@ -83,6 +84,25 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
                 }
                 return;
             }
+            if (session?.metadata?.sharedDevice) {
+                const sharedResult = await sharedRuntimeListRewindPoints(source.sessionId);
+                if (cancelled) return;
+                if (sharedResult.type === 'success') {
+                    const normalized = sharedResult.points
+                        .map((point) => ({
+                            id: point.messageId ?? point.itemId ?? point.uuid ?? point.id ?? '',
+                            text: point.text,
+                            timestamp: point.timestamp,
+                        }))
+                        .filter((point) => point.id.length > 0);
+                    setPoints([...normalized].reverse());
+                    setPointsError(null);
+                } else {
+                    setPoints([]);
+                    setPointsError(sharedResult.errorMessage);
+                }
+                return;
+            }
             if (source.kind === 'agy') {
                 if (!supportsRewindDuplicate(source)) {
                     if (!cancelled) {
@@ -139,7 +159,7 @@ export const DuplicateSheet = React.memo(function DuplicateSheet(props: Duplicat
         }
         void load();
         return () => { cancelled = true; };
-    }, [source]);
+    }, [source, session?.metadata?.sharedDevice]);
 
     React.useEffect(() => {
         if (points && selectedId && !points.some((p) => p.id === selectedId)) {

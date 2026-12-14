@@ -73,7 +73,7 @@ describe('getSessionForkSource', () => {
             },
         } as any);
         expect(sharedAgy?.kind).toBe('agy');
-        expect(supportsRewindDuplicate(sharedAgy)).toBe(false);
+        expect(supportsRewindDuplicate(sharedAgy)).toBe(true);
     });
 
     it('returns null when required fork metadata is missing', () => {

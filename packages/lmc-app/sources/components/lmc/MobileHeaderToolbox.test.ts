@@ -199,6 +199,15 @@ describe('MobileHeaderToolbox', () => {
             'browser',
             'files',
         ]);
+
+        expect(buildMobileToolboxItems(makeProps({
+            onToggleViewMode: vi.fn(),
+            viewModeLabel: '视图: 简洁模式',
+            isConciseView: true,
+        })).map((i) => ({ id: i.id, status: i.status }))).toContainEqual({
+            id: 'viewMode',
+            status: 'active',
+        });
     });
 
     it('renders 36x36 grid-outline button with handoff amber dot, opens popover, invokes action, and closes on Escape', async () => {
