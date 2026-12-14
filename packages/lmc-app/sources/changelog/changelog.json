@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.3 — 侧栏会话状态筛选浮层、恢复网页新版本刷新提示胶囊与动态集群周额度重置时效调度",
+  "latestTitle": "Yulor 2.10.4 — Claude 折叠额度摘要对齐为 C / F 周限显示",
   "entries": [
+    {
+      "title": "Yulor 2.10.4 — Claude 折叠额度摘要对齐为 C / F 周限显示",
+      "summary": "2026-12-14 · 将账户菜单中 Claude 折叠态额度卡片摘要由「5 小时 / 周」对齐调整为与 Antigravity 一致的「C / F」双周限展示（C 为 Claude 周限、F 为 Fable 周限），同步更新设备配额提示摘要。本次仅更新网页端与版本号同步，零数据库变更，Agent 保持 `1.2.270`。",
+      "markdown": "- **Claude 折叠额度摘要对齐（`quotaDisplay.ts` + `AccountQuotaCards.tsx`）**：\n  - `quotaSummaryFigures` 与 `AccountQuotaCards` 对 Claude 折叠态统一展示 `C XX%  F YY%`（对应 Claude 7 天周限与 Fable 7 天周限，缺失或过期时安全显示 `—` 而非 `0%`），视觉节奏与 Antigravity 的 `G / C/G` 严格对齐；设备选机配额提示同步展示 `C / F` 周限。\n- **验证**：`lmc-app` 类型检查、`quotaDisplay.test.ts` 与 `AccountQuotaCards.test.ts` 全部通过，双中心发版与真实浏览器实测核验。"
+    },
     {
       "title": "Yulor 2.10.3 — 侧栏会话状态筛选浮层、恢复网页新版本刷新提示胶囊与动态集群周额度重置时效调度",
       "summary": "2026-12-14 · 三项高频体验与算力调度升级：（1）在桌面侧栏与手机抽屉顶部新增会话状态快捷筛选浮层，一键按「全部 / 准备就绪 / 需要注意 / 进行中」筛选并显示各状态实时活跃数；（2）修复网页新版本自动检测失效，发布脚本自动向 `index.html` 注入 `lmc-release` 元标签并在前端兜底识别入口脚本哈希，恢复发版后顶部「网页有新版本 · 刷新」胶囊并补齐深色主题按钮对比度；（3）动态算力集群调度新增「周额度重置时间远近」维度，在 7 天与 5 小时安全余量保护下优先消化临近重置的健康周额度，减少额度过期浪费。本次更新服务端与网页端，零数据库变更，Agent 保持 `1.2.270`。",

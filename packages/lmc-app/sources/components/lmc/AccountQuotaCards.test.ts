@@ -219,7 +219,11 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
             // Antigravity reports the week first; the card shows the 5-hour window first like every other engine.
             groups: [{ id: 'gemini', windows: [week(gemini), five(100)] }, { id: 'claude_gpt', windows: [week(other), five(100)] }],
         });
-        const three: AccountQuotaSnapshot = { refreshing: false, providers: [snapshot.providers[1], agy('work', 95.5, 100), agy('home', 12, 0.4)] };
+        const claudeWithFable = {
+            ...snapshot.providers[1],
+            windows: [...snapshot.providers[1].windows, { id: 'fable_week' as const, remaining: 50, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }],
+        };
+        const three: AccountQuotaSnapshot = { refreshing: false, providers: [claudeWithFable, agy('work', 95.5, 100), agy('home', 12, 0.4)] };
         const render = (props: Record<string, unknown>) => create(React.createElement(AccountQuotaCards, {
             snapshot: three, loading: false, failed: false, available: true, now, onRefresh: vi.fn(), ...props,
         } as any));
@@ -236,7 +240,8 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         // The account menu: three accounts fold to three lines.
         await act(async () => { tree = render({ collapsible: true }); });
         expect(bars(tree)).toBe(0);
-        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('quotaFiveHourShort 88%quotaWeeklyShort 75%'.replace(/quota(FiveHour|Weekly)Short/g, 'localFeatures.$&'));
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('C 75%F 50%');
+        expect(tree.root.findByProps({ testID: 'quota-claude-summary' }).props.accessibilityLabel).toBe('Claude 75.0% · Fable 50.0%');
         expect(text(tree.root.findByProps({ testID: 'quota-agy-work-summary' }))).toBe('G 96%C/G 100%');
         // Nearly empty is not empty: never round a remainder down to 0%.
         expect(text(tree.root.findByProps({ testID: 'quota-agy-home-summary' }))).toBe('G 12%C/G <1%');
@@ -503,7 +508,7 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         // The exact reading is in the line's label.
         expect(codexSummary.props.accessibilityLabel).toBe('5 小时剩余 0.0% · 本周剩余 0.0% · localFeatures.quotaConcurrency 5 / 4');
         expect(tree.root.findAllByProps({ testID: 'quota-claude-summary-concurrency' })).toHaveLength(0);
-        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('localFeatures.quotaFiveHourShort 88%localFeatures.quotaWeeklyShort 75%');
+        expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('C 75%F —');
         await act(async () => tree.unmount());
 
         // An old agent: nothing new anywhere.

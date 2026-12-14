@@ -301,7 +301,10 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
     };
     // A collapsed card's line: a glance, so whole percentages.
     const summaryPercent = (remaining: number | null) => remaining === null ? '—' : remaining > 0 && remaining < 1 ? '<1%' : `${Math.round(remaining)}%`;
-    const summaryLabel = (id: QuotaSummaryFigure['id'], long = false) => id === 'gemini' ? (long ? 'Gemini' : 'G') : id === 'claude_gpt' ? (long ? 'Claude / GPT' : 'C/G')
+    const summaryLabel = (id: QuotaSummaryFigure['id'], long = false) => id === 'gemini' ? (long ? 'Gemini' : 'G')
+        : id === 'claude_gpt' ? (long ? 'Claude / GPT' : 'C/G')
+        : id === 'claude_week' ? (long ? 'Claude' : 'C')
+        : id === 'fable_week' ? (long ? 'Fable' : 'F')
         : t(id === 'five_hour' ? (long ? 'localFeatures.quotaFiveHour' : 'localFeatures.quotaFiveHourShort') : (long ? 'localFeatures.quotaWeekly' : 'localFeatures.quotaWeeklyShort'));
     return <View style={styles.section} testID="account-quota-cards" onLayout={e => setContainerWidth(e.nativeEvent.layout.width)}>
         <View style={styles.heading}>

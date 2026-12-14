@@ -167,6 +167,15 @@ describe('multi-machine CLI account hints', () => {
         };
         expect(formatMachineQuotaHint({ engine: 'agy', snapshot: agySnap, now })).toBe('Gemini #2 · JP · G 94.5% / C/G 80.0%');
         expect(formatMachineQuotaHint({
+            engine: 'claude',
+            snapshot: { providers: [provider(85, 70, { accountLabel: '主号 #1', egressLabel: 'UK', windows: [
+                { id: 'five_hour', remaining: 85, resetsAt: now + 3_600_000, durationMins: 300, pending: false },
+                { id: 'seven_day', remaining: 70, resetsAt: now + 86_400_000, durationMins: 10080, pending: false },
+                { id: 'fable_week', remaining: 50, resetsAt: now + 86_400_000, durationMins: 10080, pending: false },
+            ] })] },
+            now,
+        })).toBe('主号 #1 · UK · C 70.0% / F 50.0%');
+        expect(formatMachineQuotaHint({
             engine: 'agy',
             slot: { poolId: 'gemini-main', label: 'Gemini #1', egress: 'UK' },
             snapshot: null,
@@ -223,8 +232,9 @@ describe('one card shape for every engine', () => {
         expect(exhaustedSlot(quotaMeterGroups(provider(0, 60))[0].slots, now)).toBe('five_hour');
     });
 
-    it('summarises a collapsed card: both windows, or the weekly figure of each pool', () => {
-        expect(quotaSummaryFigures(provider(98, 100), now)).toEqual([{ id: 'five_hour', remaining: 98 }, { id: 'seven_day', remaining: 100 }]);
+    it('summarises a collapsed card: C/F weekly pools for Claude, both windows for Codex, and weekly pool figures for Antigravity', () => {
+        expect(quotaSummaryFigures(provider(98, 100), now)).toEqual([{ id: 'claude_week', remaining: 100 }, { id: 'fable_week', remaining: 1 }]);
+        expect(quotaSummaryFigures(provider(98, 100, { engine: 'codex' }), now)).toEqual([{ id: 'five_hour', remaining: 98 }, { id: 'seven_day', remaining: 100 }]);
         expect(quotaSummaryFigures(agy(), now)).toEqual([{ id: 'gemini', remaining: 95.5 }, { id: 'claude_gpt', remaining: 0 }]);
     });
 

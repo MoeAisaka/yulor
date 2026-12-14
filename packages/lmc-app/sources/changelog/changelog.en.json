@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.3 — Sidebar session status filter, restored web update pill, and weekly quota reset-horizon cluster scheduling",
+  "latestTitle": "Yulor 2.10.4 — Align collapsed Claude quota summary to C / F weekly limits",
   "entries": [
+    {
+      "title": "Yulor 2.10.4 — Align collapsed Claude quota summary to C / F weekly limits",
+      "summary": "2026-12-14 · Aligns the collapsed Claude quota card summary from 5h / weekly to the compact `C` (Claude weekly) and `F` (Fable weekly) format matching Antigravity's `G` / `C/G` layout, and updates machine routing quota hints accordingly. Web update and version sync only; zero schema changes; Agent remains `1.2.270`.",
+      "markdown": "- **Collapsed Claude C / F weekly quota alignment (`quotaDisplay.ts`, `AccountQuotaCards.tsx`)**:\n  - Updates `quotaSummaryFigures`, `AccountQuotaCards`, and `formatMachineQuotaHint` so Claude displays compact `C` (Claude 7-day remaining) and `F` (Fable 7-day remaining) figures aligned with Antigravity's `G` / `C/G` summary row, safely rendering `—` when stale or unavailable.\n- **Verification**: `lmc-app` type check, `quotaDisplay.test.ts`, `AccountQuotaCards.test.ts`, and dual-center live browser verification pass."
+    },
     {
       "title": "Yulor 2.10.3 — Sidebar session status filter, restored web update pill, and weekly quota reset-horizon cluster scheduling",
       "summary": "2026-12-14 · Delivers three UX and cluster-scheduling improvements: (1) adds a compact status filter bar and unclipped floating popover across desktop sidebars and mobile drawers (All / Ready / Needs attention / In progress) with live counts and 11-locale copy; (2) restores the floating New Version Refresh pill by stamping `<meta name=\"lmc-release\">` during web publishing and adding an entry-bundle hash fallback in `webRelease.ts`, plus dark-mode `onBrand` contrast; (3) adds a weekly quota reset-horizon dimension (`sevenDayResetsAt`) to dynamic cluster scheduling so healthy expiring weekly quota is utilized before reset while safeguarding tight 5h/7d pools. Server and web update; zero schema changes; Agent remains `1.2.270`.",

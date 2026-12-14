@@ -114,17 +114,23 @@ export function exhaustedSlot(slots: readonly QuotaMeterSlot[], now: number): 'f
 }
 
 /**
- * What a collapsed card says in one line: both windows for Claude and Codex,
- * the weekly figure of each pool for Antigravity. Unknown, never 0, when the
- * reading is stale.
+ * What a collapsed card says in one line: both windows for Codex, Claude + Fable
+ * weekly pools for Claude, and the weekly figure of each pool for Antigravity.
+ * Unknown, never 0, when the reading is stale.
  */
-export type QuotaSummaryFigure = { id: 'five_hour' | 'seven_day' | 'gemini' | 'claude_gpt'; remaining: number | null };
+export type QuotaSummaryFigure = { id: 'five_hour' | 'seven_day' | 'claude_week' | 'fable_week' | 'gemini' | 'claude_gpt'; remaining: number | null };
 
 export function quotaSummaryFigures(provider: AccountQuotaProvider, now: number): QuotaSummaryFigure[] {
     if (provider.engine === 'agy') {
         return (provider.groups ?? []).map((group) => ({ id: group.id, remaining: antigravityPoolRemaining(provider, group.id, now) }));
     }
     const live = !(provider.status && provider.status !== 'ready') && !quotaProviderStale(provider, now);
+    if (provider.engine === 'claude') {
+        return [
+            { id: 'claude_week', remaining: weeklyRemaining(provider, now) },
+            { id: 'fable_week', remaining: live ? usableRemaining(provider.windows.find((w) => w.id === 'fable_week'), now) : null },
+        ];
+    }
     return [
         { id: 'five_hour', remaining: live ? usableRemaining(provider.windows.find((w) => w.id === 'five_hour'), now) : null },
         { id: 'seven_day', remaining: weeklyRemaining(provider, now) },
@@ -362,6 +368,14 @@ export function formatMachineQuotaHint(params: {
             } else if (provider.status === 'region_restricted') {
                 parts.push('Region');
             }
+        } else if (engine === 'claude') {
+            const claudeWeek = weeklyRemaining(provider, now);
+            const live = !(provider.status && provider.status !== 'ready') && !quotaProviderStale(provider, now);
+            const fableWeek = live ? usableRemaining(provider.windows.find((w) => w.id === 'fable_week'), now) : null;
+            const claudeParts: string[] = [];
+            if (claudeWeek !== null) claudeParts.push(`C ${formatQuotaPercent(claudeWeek)}`);
+            if (fableWeek !== null) claudeParts.push(`F ${formatQuotaPercent(fableWeek)}`);
+            if (claudeParts.length > 0) parts.push(claudeParts.join(' / '));
         } else {
             const rem = weeklyRemaining(provider, now);
             if (rem !== null) parts.push(formatQuotaPercent(rem));
