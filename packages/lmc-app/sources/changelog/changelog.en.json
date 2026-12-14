@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.1 — Desktop hover tooltips for session header and sidebar icon buttons",
+  "latestTitle": "Yulor 2.10.2 — Borderless centered two-line turn delivery badge",
   "entries": [
+    {
+      "title": "Yulor 2.10.2 — Borderless centered two-line turn delivery badge",
+      "summary": "2026-12-14 · Streamlines the completed multi-step turn delivery indicator by removing the outer gray border and card box in favor of a clean borderless centered two-line layout: checkmark + Delivered centered on the first line, elapsed duration (and optional verified badge / file chips) centered underneath. Web update and version sync only; zero schema changes; Agent remains `1.2.270`.",
+      "markdown": "- **Borderless centered two-line delivery indicator (`TurnDeliveryCard.tsx`)**:\n  - Removed the outer gray border and rectangular card box, centering the checkmark + Delivered title on the first row and the elapsed duration (plus optional verified pill and centered file chips) cleanly underneath for calmer transcript pacing.\n- **Verification**: `lmc-app` type check, `TurnDeliveryCard.test.ts`, and dual-center rollout verification pass."
+    },
     {
       "title": "Yulor 2.10.1 — Desktop hover tooltips for session header and sidebar icon buttons",
       "summary": "2026-12-14 · Adds a unified top-layer floating hover tooltip across all desktop Web session header action icons (Workers, Search messages, Live Preview, Shared Terminal, Remote Browser, Wide layout, Stage, View mode, Session files) and sidebar header icons, with viewport-edge clamping, instant adjacent-icon switching, high-contrast light/dark styling, and touch/reduced-motion safety. Web update and version sync only; zero schema changes; Agent remains `1.2.270`.",

@@ -71,9 +71,11 @@ export const TurnDeliveryCard = React.memo(function TurnDeliveryCard(props: {
     const shown = summary.files.slice(0, MAX_FILES);
     return (
         <View style={styles.card} testID="turn-delivery-card">
-            <View style={styles.header}>
+            <View style={styles.titleRow} testID="turn-delivery-title-row">
                 <Ionicons name="checkmark-circle-outline" size={15} color={colors.brandInk} />
                 <Text style={styles.title}>{copy.title}</Text>
+            </View>
+            <View style={styles.metaRow} testID="turn-delivery-meta-row">
                 <Text style={styles.meta}>{copy.elapsed(formatCompactDuration(props.elapsedMs))}</Text>
                 {summary.verified && (
                     <View style={styles.verified} testID="turn-delivery-verified">
@@ -107,18 +109,35 @@ export const TurnDeliveryCard = React.memo(function TurnDeliveryCard(props: {
 
 const styles = StyleSheet.create((theme) => ({
     card: {
-        marginTop: 6, marginHorizontal: 16, paddingHorizontal: 12, paddingVertical: 9, gap: 8, borderRadius: 10,
-        borderWidth: 1, borderColor: lmcColors(theme).border, backgroundColor: theme.colors.surface,
+        marginTop: 10,
+        marginBottom: 4,
+        marginHorizontal: 16,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        alignItems: 'center',
+        gap: 3,
     },
-    header: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+    titleRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 5,
+    },
+    metaRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexWrap: 'wrap',
+        gap: 6,
+    },
     title: { fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') },
-    meta: { fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() },
+    meta: { fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() },
     verified: {
-        flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999,
+        flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999,
         backgroundColor: lmcColors(theme).brandSoft,
     },
-    verifiedText: { fontSize: 11.5, lineHeight: 16, color: lmcColors(theme).brandInk, ...Typography.default('semiBold') },
-    files: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+    verifiedText: { fontSize: 11.5, lineHeight: 15, color: lmcColors(theme).brandInk, ...Typography.default('semiBold') },
+    files: { marginTop: 5, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 6 },
     chip: {
         flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%', minWidth: 0, minHeight: 28,
         paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8,
