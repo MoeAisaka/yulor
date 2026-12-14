@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
     openLanSshGuide: vi.fn(),
     applySettings: vi.fn(),
     showToast: vi.fn(),
+    modalShow: vi.fn((_config: any) => 'm1'),
+    theme: { dark: false, textLink: '#0060F0' },
     settings: {
         sshDeviceDownloadDirs: {} as Record<string, string>,
         lastDownloadSshAlias: null as string | null,
@@ -23,13 +25,15 @@ vi.mock('react-native', () => ({
     TextInput: 'TextInput',
     ScrollView: 'ScrollView',
     ActivityIndicator: 'ActivityIndicator',
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({
         theme: {
-            dark: false,
+            dark: mocks.theme.dark,
             colors: {
+                textLink: mocks.theme.textLink,
                 surface: '#fff',
                 surfaceHigh: '#f8fafc',
                 divider: '#e2e8f0',
@@ -42,24 +46,31 @@ vi.mock('react-native-unistyles', () => ({
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
-vi.mock('@/modal', () => ({ Modal: { show: vi.fn(() => 'm1') } }));
+vi.mock('@/modal', () => ({ Modal: { show: mocks.modalShow } }));
 vi.mock('@/components/lmc/UtilityDialog', () => ({
-    UtilityDialog: ({ title, children }: any) => React.createElement('Dialog', { title }, children),
+    UtilityDialog: ({ title, children, fitContent, testID }: any) => React.createElement('Dialog', { title, fitContent, testID }, children),
 }));
 vi.mock('@/components/lmc/Toast', () => ({ showToast: mocks.showToast }));
 vi.mock('@/components/lmc/LanSshGuideDialog', () => ({ openLanSshGuide: mocks.openLanSshGuide }));
 vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({
     SettingsBadge: ({ label }: any) => React.createElement('Badge', null, label),
     SettingsBanner: ({ message }: any) => React.createElement('Banner', null, message),
-    SettingsButton: ({ label, onPress, testID, disabled }: any) => React.createElement('Button', { testID, onPress, disabled }, label),
-    SettingsCard: ({ children }: any) => React.createElement('Card', null, children),
+    SettingsRowIcon: ({ name }: any) => React.createElement('RowIcon', { name }),
     useSettingsTokens: () => ({
-        accent: '#2563eb',
-        border: '#e2e8f0',
-        borderStrong: '#cbd5e1',
+        accentInk: 'accent-ink',
+        border: 'border',
+        borderStrong: 'border-strong',
+        divider: 'divider',
+        cardBg: 'card-bg',
+        cardElevatedBg: 'card-elevated-bg',
+        trackBg: 'track-bg',
+        thumbBg: 'thumb-bg',
+        inputBg: 'input-bg',
+        codeBg: 'code-bg',
+        radius: { card: 14, control: 9, pill: 999 },
         tones: {
-            accent: { fg: '#2563eb', bg: '#eff6ff', border: '#93c5fd' },
-            danger: { fg: '#dc2626', bg: '#fef2f2', border: '#fca5a5' },
+            accent: { fg: 'accent-fg', bg: 'accent-bg', border: 'accent-border' },
+            danger: { fg: 'danger-fg', bg: 'danger-bg', border: 'danger-border' },
         },
     }),
 }));
@@ -82,7 +93,13 @@ vi.mock('@/utils/lmc/openSavedFileQuickActions', () => ({
     saveSavedFileToBoundDevice: mocks.saveSavedFileToBoundDevice,
 }));
 
-import { BoundDeviceDownloadDirDialog, DownloadToMachineDialog } from './DownloadToMachineDialog';
+import { readFileSync } from 'node:fs';
+import {
+    BoundDeviceDownloadDirDialog,
+    DownloadToMachineDialog,
+    openBoundDeviceDownloadDirDialog,
+    openDownloadToMachineDialog,
+} from './DownloadToMachineDialog';
 
 const boundWinDevice = {
     alias: 'office-win',
@@ -100,6 +117,8 @@ describe('DownloadToMachineDialog & BoundDeviceDownloadDirDialog (bound SSH PCs)
         vi.clearAllMocks();
         mocks.settings.sshDeviceDownloadDirs = {};
         mocks.settings.lastDownloadSshAlias = null;
+        mocks.theme.dark = false;
+        mocks.theme.textLink = '#0060F0';
         mocks.fetchPortableSshProfile.mockResolvedValue({
             profile: { devices: [boundWinDevice] },
             hosts: [{ id: 'h-1', label: 'Host', active: true }],
@@ -205,5 +224,89 @@ describe('DownloadToMachineDialog & BoundDeviceDownloadDirDialog (bound SSH PCs)
         });
         expect(onClose).toHaveBeenCalledTimes(1);
         await act(async () => tree.unmount());
+    });
+
+    const render = async (element: React.ReactElement) => {
+        let tree: any;
+        await act(async () => {
+            tree = create(element);
+        });
+        return tree;
+    };
+    const downloadElement = () => React.createElement(DownloadToMachineDialog, {
+        fileId: 'f-1',
+        fileName: 'demo.xlsx',
+        fileSizeBytes: 1024,
+        onClose: vi.fn(),
+    });
+    const host = (tree: any, type: string, testID: string) =>
+        tree.root.find((n: any) => n.type === type && n.props.testID === testID);
+    const styleOf = (node: any) => typeof node.props.style === 'function' ? node.props.style({ pressed: false }) : node.props.style;
+
+    it('fits content and keeps one gutter with a docked footer in the empty state', async () => {
+        mocks.fetchPortableSshProfile.mockResolvedValueOnce({ profile: { devices: [] }, hosts: [] });
+        const tree = await render(downloadElement());
+
+        expect(host(tree, 'Dialog', 'download-to-machine-dialog').props.fitContent).toBe(true);
+        const scroll = tree.root.findByType('ScrollView');
+        expect(scroll.props.contentContainerStyle.paddingHorizontal).toBe(20);
+        expect(scroll.findAllByProps({ testID: 'download-go-bind-ssh' })).toHaveLength(0);
+        const footer = host(tree, 'View', 'download-dialog-footer');
+        expect(styleOf(footer)).toMatchObject({ paddingHorizontal: 20, borderTopWidth: 1, borderTopColor: 'divider' });
+        expect(host(tree, 'View', 'download-context-strip').parent.props.style.paddingHorizontal).toBe(20);
+        expect(host(tree, 'View', 'download-empty-state')).toBeTruthy();
+
+        const later = styleOf(host(tree, 'Pressable', 'download-later'));
+        expect(later).toMatchObject({ minHeight: 42, borderWidth: 1, borderColor: 'border-strong', backgroundColor: 'card-elevated-bg' });
+        expect(styleOf(host(tree, 'Pressable', 'download-go-bind-ssh')).minHeight).toBe(42);
+        await act(async () => tree.unmount());
+    });
+
+    it('renders full-row bound PC selectors, a comfortable path input and a footer outside the scroll area', async () => {
+        const tree = await render(downloadElement());
+
+        const option = host(tree, 'Pressable', 'download-machine-option-office-win');
+        expect(option.props.accessibilityState).toMatchObject({ selected: true });
+        expect(styleOf(option)).toMatchObject({ borderColor: 'accent-border', backgroundColor: 'accent-bg' });
+        const input = host(tree, 'TextInput', 'download-target-dir-input');
+        expect(input.props.style).toMatchObject({ minHeight: 42, backgroundColor: 'input-bg', fontSize: 16 });
+        expect(styleOf(host(tree, 'Pressable', 'download-mode-open')).flex).toBe(1);
+        const outerScroll = tree.root.findAllByType('ScrollView')[0];
+        expect(outerScroll.findAllByProps({ testID: 'download-to-machine-submit' })).toHaveLength(0);
+        await act(async () => tree.unmount());
+    });
+
+    it.each([
+        { dark: false, textLink: '#0060F0', ink: '#FFFFFF' },
+        { dark: true, textLink: '#70A7FF', ink: '#0D0D0D' },
+    ])('uses onBrand ink on the primary action (dark=$dark)', async ({ dark, textLink, ink }) => {
+        mocks.theme.dark = dark;
+        mocks.theme.textLink = textLink;
+        const tree = await render(downloadElement());
+
+        const submit = host(tree, 'Pressable', 'download-to-machine-submit');
+        expect(styleOf(submit).backgroundColor).toBe(textLink);
+        expect(submit.findByType('Text').props.style.color).toBe(ink);
+        expect(submit.findByType('Ionicons').props.color).toBe(ink);
+        await act(async () => tree.unmount());
+    });
+
+    it('fits content in the default-folder dialog and opens both dialogs with blurred, animated modals', async () => {
+        const tree = await render(React.createElement(BoundDeviceDownloadDirDialog, { device: boundWinDevice, onClose: vi.fn() }));
+        expect(host(tree, 'Dialog', 'download-dir-dialog').props.fitContent).toBe(true);
+        await act(async () => tree.unmount());
+
+        openDownloadToMachineDialog({ fileId: 'f-1', fileName: 'demo.xlsx' });
+        openBoundDeviceDownloadDirDialog(boundWinDevice);
+        expect(mocks.modalShow).toHaveBeenCalledTimes(2);
+        for (const [config] of mocks.modalShow.mock.calls) {
+            expect(config).toMatchObject({ blurBackdrop: true, animateExit: true });
+        }
+    });
+
+    it('carries no hardcoded legacy blues or emoji', () => {
+        const source = readFileSync(new URL('./DownloadToMachineDialog.tsx', import.meta.url), 'utf8');
+        expect(source).not.toMatch(/#2563EB|#0060F0/i);
+        expect(source).not.toMatch(/\p{Extended_Pictographic}/u);
     });
 });
