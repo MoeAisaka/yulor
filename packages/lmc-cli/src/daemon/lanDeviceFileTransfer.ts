@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import axios from 'axios';
 import { configuration } from '@/configuration';
 import {
@@ -102,8 +103,26 @@ function resolveMemberLanDevice(opts: {
     return { ok: true, sshInfo, device };
 }
 
-function encodePowerShellCommand(script: string): string {
-    return Buffer.from(script, 'utf16le').toString('base64');
+export function encodePowerShellCommand(script: string): string {
+    const rawEncoded = Buffer.from(script, 'utf16le').toString('base64');
+    // Windows OpenSSH (default cmd.exe shell) caps command lines at 8,191 chars.
+    // Compress larger scripts with GZip inside a tiny PowerShell 5.1/7-safe bootstrap
+    // so -EncodedCommand stays comfortably under ~5,000 chars while keeping stdin free.
+    if (rawEncoded.length <= 2400) {
+        return rawEncoded;
+    }
+    const compact = script
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+        .join('\n');
+    const gzB64 = gzipSync(Buffer.from(compact, 'utf8'), { level: 9 }).toString('base64');
+    const bootstrap =
+        `$m=New-Object IO.MemoryStream(,[Convert]::FromBase64String('${gzB64}'));` +
+        `$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress);` +
+        `$r=New-Object IO.StreamReader($g,[Text.Encoding]::UTF8);` +
+        `$c=$r.ReadToEnd();$r.Close();iex $c`;
+    return Buffer.from(bootstrap, 'utf16le').toString('base64');
 }
 
 function parseMarkedJson(stdout: string): Record<string, unknown> | null {
@@ -366,7 +385,13 @@ if ($dir -eq "~") { $dir = $homeDir }
 elseif ($dir.StartsWith("~\\") -or $dir.StartsWith("~/")) { $dir = Join-Path $homeDir $dir.Substring(2).Replace("/", "\\") }
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$realDir = (Get-Item -LiteralPath $dir).FullName
+$dirItem = Get-Item -LiteralPath $dir -Force
+if ($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+  $err = @{ ok = $false; error = "目标目录是符号链接或挂载点，已拒绝写入。" } | ConvertTo-Json -Compress
+  Write-Output ("${JSON_MARKER}" + $err)
+  exit 0
+}
+$realDir = $dirItem.FullName
 $b64 = [Console]::In.ReadToEnd()
 $b64 = $b64 -replace "\\s+", ""
 $bytes = [Convert]::FromBase64String($b64)

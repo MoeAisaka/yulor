@@ -8,6 +8,7 @@ import {
     buildPosixSaveCommand,
     buildWindowsBrowseScript,
     buildWindowsSaveScript,
+    encodePowerShellCommand,
 } from './lanDeviceFileTransfer';
 
 describe('lanDeviceFileTransfer remote scripts', () => {
@@ -67,14 +68,16 @@ describe('lanDeviceFileTransfer remote scripts', () => {
         }
     });
 
-    it('builds safe UTF-8/base64 Windows PowerShell scripts with atomic CreateNew and ReparsePoint check', () => {
+    it('builds safe UTF-8/base64 Windows PowerShell scripts under cmd.exe 8191-char limit', () => {
         const browsePs = buildWindowsBrowseScript({ targetPath: 'D:\\Work\\Exports', defaultDownloadDir: 'C:\\Users\\alex\\Downloads\\Yulor' });
         expect(browsePs).toContain('GetDrives()');
         expect(browsePs).toContain('YULOR_JSON:');
+        expect(encodePowerShellCommand(browsePs).length).toBeLessThan(6000);
 
         const savePs = buildWindowsSaveScript({ safeName: 'report.xlsx', targetDir: 'D:\\Work\\Exports' });
         expect(savePs).toContain('FileMode]::CreateNew');
         expect(savePs).toContain('ReparsePoint');
         expect(savePs).toContain('YULOR_JSON:');
+        expect(encodePowerShellCommand(savePs).length).toBeLessThan(6000);
     });
 });
