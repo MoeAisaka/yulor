@@ -8,9 +8,17 @@ const target = resolve(process.argv[3] || 'deploy/lmc/web');
 if (source === target) throw new Error('Build and served directories must differ');
 await access(join(source, '_expo'));
 let html = await readFile(join(source, 'index.html'), 'utf8');
-// SPA exports can omit +html.tsx; retain explicit browser/home-screen icons.
-if (!html.includes('rel="icon"')) html = html.replace('</head>', '<link rel="icon" href="/favicon.ico?v=musubi1" /></head>');
-if (!html.includes('rel="apple-touch-icon"')) html = html.replace('</head>', '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=musubi1" /></head>');
+// SPA exports can omit +html.tsx or inject legacy /favicon.ico; always keep a single canonical Yulor icon pair.
+const iconTag = '<link rel="icon" href="/yulor-favicon.ico?v=yulor2" />';
+html = html.replace(/<link\b[^>]*\brel=["'](?:shortcut\s+)?icon["'][^>]*>\s*/gi, '');
+if (html.includes('</head>')) {
+    html = html.replace('</head>', `${iconTag}</head>`);
+}
+const appleIconTag = '<link rel="apple-touch-icon" sizes="180x180" href="/yulor-apple-touch-icon.png?v=yulor2" />';
+html = html.replace(/<link\b[^>]*\brel=["']apple-touch-icon["'][^>]*>\s*/gi, '');
+if (html.includes('</head>')) {
+    html = html.replace('</head>', `${appleIconTag}</head>`);
+}
 // Stamp canonical <meta name="lmc-release"> so open tabs detect new web releases reliably.
 let releaseMarker = (process.env.LMC_RELEASE_MARKER || '').trim();
 if (!releaseMarker) {

@@ -241,6 +241,7 @@ describe('sessionCompletionNotifications', () => {
         expect(instances).toHaveLength(1);
         expect(instances[0].title).toBe('SQL 查询任务');
         expect(instances[0].options.body).toContain('Antigravity');
+        expect(instances[0].options.icon).toBe('/yulor-icon-192.png');
 
         instances[0].onclick?.();
         expect(focusMock).toHaveBeenCalledTimes(1);
@@ -250,5 +251,6 @@ describe('sessionCompletionNotifications', () => {
         const testRes = await sendTestSessionNotification();
         expect(testRes).toBe('sent');
         expect(instances).toHaveLength(2);
+        expect(instances[1].options.icon).toBe('/yulor-icon-192.png');
     });
 });

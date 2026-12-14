@@ -39,11 +39,15 @@ function applyFavicon() {
  */
 export function setFaviconAccent(accent?: string | null) {
     const resolved = resolveBrandLogoPalette(accent).accent;
-    if (currentAccent === resolved && typeof document !== 'undefined' && document.querySelector('link[rel="icon"]')) {
-        // Still apply on non-blue in case the initial static <link> has not been switched yet.
+    if (currentAccent === resolved && typeof document !== 'undefined') {
         const existing = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-        if (resolved === 'blue' || existing?.type === 'image/svg+xml') {
-            return;
+        if (existing) {
+            // Still apply if an initial static <link> points to a legacy /favicon.ico or has not switched to SVG yet.
+            const existingHref = existing.getAttribute?.('href') ?? existing.href ?? '';
+            const hasYulorIcon = existingHref.includes('/yulor-favicon');
+            if ((resolved === 'blue' && hasYulorIcon) || (resolved !== 'blue' && existing.type === 'image/svg+xml')) {
+                return;
+            }
         }
     }
     currentAccent = resolved;

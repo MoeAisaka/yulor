@@ -15,7 +15,8 @@ export default function Root({ children }: { children: React.ReactNode }) {
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-title" content="Yulor" />
         <link rel="manifest" href="/yulor.webmanifest" />
-        <link rel="apple-touch-icon" sizes="180x180" href="/yulor-apple-touch-icon.png" />
+        <link rel="icon" href="/yulor-favicon.ico?v=yulor2" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/yulor-apple-touch-icon.png?v=yulor2" />
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
 

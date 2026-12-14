@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.4 — Claude 折叠额度摘要对齐为 C / F 周限显示",
+  "latestTitle": "Yulor 2.10.5 — 统一替换新版 Yulor 浏览器图标与模型面板引擎 Tab 滑动及高度平滑动效",
   "entries": [
+    {
+      "title": "Yulor 2.10.5 — 统一替换新版 Yulor 浏览器图标与模型面板引擎 Tab 滑动及高度平滑动效",
+      "summary": "2026-12-14 · 两项前端品牌与微交互细节打磨：（1）彻底替换残留的旧版浏览器标签页图标、桌面快捷图标与桌面通知图标，发布脚本统一写入 `/yulor-favicon.ico?v=yulor2` 并修复默认蓝色主题下未自动升级旧图标链接的问题；（2）为输入框模型面板中「Antigravity / Claude Code / Codex」引擎 Tab 补齐滑动指示胶囊、水平平滑切页与容器高度平滑过渡（覆盖模型列表引擎切换、主面板与模型列表下钻以及新建会话引擎栏），完整遵循降动效设置。本次仅更新网页端与版本号同步，零数据库变更，Agent 保持 `1.2.270`。",
+      "markdown": "- **全面统一新版 Yulor 网页图标（`publish-web.mjs` + `faviconGenerator.ts` + `index.html` + `+html.tsx` + `sessionCompletionNotifications.ts`）**：\n  - 将 `public/favicon.ico`、`favicon-active.ico`、`apple-touch-icon.png`、`lmc-icon-192.png`、`lmc-icon-512.png` 全部替换为新版 Yulor 品牌图标，发布脚本 `deploy/lmc/publish-web.mjs` 自动清理旧链接并统一注入带版本参数的新版图标链接，桌面通知改用 `/yulor-icon-192.png`；修复 `setFaviconAccent('blue')` 在默认蓝色主题下检测到旧 `link[rel=\"icon\"]` 即早退导致未能刷新图标的问题。\n- **模型面板引擎 Tab 滑动胶囊与平滑高度过渡（`ComposerModelPanel.tsx` + `SegmentedTabs.tsx`）**：\n  - 为模型列表引擎标签栏新增自适应宽度滑动指示胶囊（`SlidingModelEngineTabs`）与新建会话引擎栏首帧滑动胶囊（`SlidingCreationEngineBar`），支持键盘方向键切换。\n  - 接入 `StableTabPanels` 水平切页淡入淡出与单所有权 `SmoothPopoverHeight` 高度平滑过渡容器，切换不同模型数量的引擎或展开/返回模型列表时浮层高度顺滑伸缩，杜绝生硬跳变，同时完整遵循个性化动效与系统降动效设置。\n- **验证**：`lmc-app` 类型检查、`YulorLogo.test.ts`、`SegmentedTabs.test.ts`、`ComposerModelPanel.test.ts` 与 `sessionCompletionNotifications.test.ts` 全部通过，经双中心发版与真实浏览器实测核验。"
+    },
     {
       "title": "Yulor 2.10.4 — Claude 折叠额度摘要对齐为 C / F 周限显示",
       "summary": "2026-12-14 · 将账户菜单中 Claude 折叠态额度卡片摘要由「5 小时 / 周」对齐调整为与 Antigravity 一致的「C / F」双周限展示（C 为 Claude 周限、F 为 Fable 周限），同步更新设备配额提示摘要。本次仅更新网页端与版本号同步，零数据库变更，Agent 保持 `1.2.270`。",

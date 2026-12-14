@@ -103,19 +103,28 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
 }
 
 /* Keep panes mounted for sliding; compact popovers can follow the active pane's height. */
-export function StableTabPanels<T extends string>({ items, selected, idPrefix, testID, fitContent = false }: {
+export function StableTabPanels<T extends string>({
+    items,
+    selected,
+    idPrefix,
+    testID,
+    fitContent = false,
+    animateHeight = true,
+}: {
     items: Panel<T>[];
     selected: T;
     idPrefix: string;
     testID?: string;
     /** Animate to the active pane rather than reserving space for hidden content. */
     fitContent?: boolean;
+    /** When false, fitContent updates height synchronously without its own CSS height transition (e.g. when an outer shell owns height animation). */
+    animateHeight?: boolean;
 }) {
     const motion = usePersonalizationMotion();
     const index = Math.max(0, items.findIndex(item => item.value === selected));
     const activePanel = React.useRef<HTMLDivElement | null>(null);
     const [activeHeight, setActiveHeight] = React.useState<number>();
-    const [heightTransitionReady, setHeightTransitionReady] = React.useState(false);
+    const [transitionReady, setTransitionReady] = React.useState(false);
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || !fitContent || !activePanel.current) return;
         const panel = activePanel.current;
@@ -130,25 +139,41 @@ export function StableTabPanels<T extends string>({ items, selected, idPrefix, t
         const observer = new ResizeObserver(measure);
         observer.observe(panel);
         return () => observer.disconnect();
-    }, [selected, fitContent]);
+    }, [selected, fitContent, items.length]);
     React.useEffect(() => {
-        if (Platform.OS !== 'web' || !fitContent) return;
+        if (Platform.OS !== 'web') return;
         if (typeof requestAnimationFrame !== 'function') {
-            setHeightTransitionReady(true);
+            setTransitionReady(true);
             return;
         }
-        const id = requestAnimationFrame(() => setHeightTransitionReady(true));
-        return () => cancelAnimationFrame(id);
-    }, [fitContent]);
+        let innerId = 0;
+        const outerId = requestAnimationFrame(() => {
+            innerId = requestAnimationFrame(() => setTransitionReady(true));
+        });
+        return () => {
+            cancelAnimationFrame(outerId);
+            if (innerId) cancelAnimationFrame(innerId);
+        };
+    }, []);
     if (Platform.OS !== 'web') return <View>{items[index]?.children}</View>;
-    const duration = motionDuration(motion, 200);
+    const duration = motionDuration(motion, 220);
+    const ease = 'cubic-bezier(.215,.61,.355,1)';
+    const shouldAnimateHeight = fitContent && animateHeight && transitionReady && duration > 0;
+    const shouldAnimateSlide = transitionReady && duration > 0;
+    const opacityDuration = Math.max(120, Math.round(duration * 0.85));
     return <div data-testid={testID} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', alignItems: 'start', minWidth: 0, overflow: 'hidden',
-        height: fitContent ? activeHeight : undefined, transition: fitContent && heightTransitionReady && duration > 0 ? `height ${duration}ms cubic-bezier(.215,.61,.355,1)` : undefined }}>
-        {items.map((item, i) => <div key={item.value} ref={i === index ? activePanel : undefined} id={`${idPrefix}-panel-${item.value}`} role="tabpanel" aria-labelledby={`${idPrefix}-tab-${item.value}`}
-            aria-hidden={selected !== item.value} inert={selected !== item.value}
-            style={{ gridArea: '1 / 1', width: '100%', minWidth: 0, boxSizing: 'border-box', pointerEvents: selected === item.value ? 'auto' : 'none',
-                transform: `translateX(${(i - index) * 100}%)`, transition: `transform ${motionDuration(motion, 200)}ms cubic-bezier(.215,.61,.355,1)` }}>
-            {item.children}
-        </div>)}
+        height: fitContent ? activeHeight : undefined, transition: shouldAnimateHeight ? `height ${duration}ms ${ease}` : undefined }}>
+        {items.map((item, i) => {
+            const isSelected = selected === item.value;
+            return <div key={item.value} ref={i === index ? activePanel : undefined} id={`${idPrefix}-panel-${item.value}`} role="tabpanel" aria-labelledby={`${idPrefix}-tab-${item.value}`}
+                aria-hidden={!isSelected} inert={!isSelected}
+                style={{ gridArea: '1 / 1', width: '100%', minWidth: 0, boxSizing: 'border-box', pointerEvents: isSelected ? 'auto' : 'none',
+                    opacity: isSelected ? 1 : 0,
+                    transform: `translateX(${(i - index) * 100}%)`,
+                    transition: shouldAnimateSlide ? `transform ${duration}ms ${ease}, opacity ${opacityDuration}ms ease-out` : 'none',
+                    willChange: shouldAnimateSlide ? 'transform, opacity' : undefined }}>
+                {item.children}
+            </div>;
+        })}
     </div>;
 }

@@ -203,7 +203,7 @@ export function notifySessionCompleted(
             const notification = new ctor(title, {
                 body,
                 tag: `yulor-session-complete-${session.id}`,
-                icon: '/favicon.ico',
+                icon: '/yulor-icon-192.png',
             });
             notification.onclick = () => {
                 try {
@@ -299,7 +299,7 @@ export async function sendTestSessionNotification(): Promise<TestNotificationRes
             const notification = new ctor(title, {
                 body,
                 tag: 'yulor-session-notification-test',
-                icon: '/favicon.ico',
+                icon: '/yulor-icon-192.png',
             });
             notification.onclick = () => {
                 try {

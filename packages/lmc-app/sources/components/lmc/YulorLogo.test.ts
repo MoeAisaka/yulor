@@ -143,6 +143,12 @@ describe('YulorLogo dynamic Personalization accent', () => {
         expect(link.type).toBe('image/x-icon');
         expect(link.href.startsWith('/yulor-favicon.ico?t=')).toBe(true);
 
+        // Even when blue is already active, a stale legacy /favicon.ico link must be upgraded to /yulor-favicon.ico.
+        link.href = '/favicon.ico?v=legacy1';
+        setFaviconAccent('blue');
+        expect(link.type).toBe('image/x-icon');
+        expect(link.href.startsWith('/yulor-favicon.ico?t=')).toBe(true);
+
         expect(buildYulorLogoSvgString('amber', { activeBadge: true })).toContain(brandLogoPalettes.amber.start);
     });
 });
