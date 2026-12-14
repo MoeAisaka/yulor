@@ -121,6 +121,7 @@ export const SidebarView = React.memo(() => {
                             testID="sidebar-review-queue-button"
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.workspace.reviewQueueTitle')}
+                            tooltip={t('lmc.workspace.reviewQueueTitle')}
                             onPress={openReviewQueueDialog}
                             style={({ pressed }) => ({
                                 width: 28,
@@ -162,6 +163,7 @@ export const SidebarView = React.memo(() => {
                             testID="sidebar-routines-button"
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.workspace.routinesTitle')}
+                            tooltip={t('lmc.workspace.routinesTitle')}
                             onPress={openScheduledRoutines}
                             style={({ pressed }) => ({
                                 width: 28,
@@ -178,6 +180,7 @@ export const SidebarView = React.memo(() => {
                             testID="sidebar-reflect-button"
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.workspace.reflectTitle')}
+                            tooltip={t('lmc.workspace.reflectTitle')}
                             onPress={openReflectDialog}
                             style={({ pressed }) => ({
                                 width: 28,
@@ -195,6 +198,7 @@ export const SidebarView = React.memo(() => {
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.common.collapseList')}
                             accessibilityState={{ expanded: true }}
+                            tooltip={t('lmc.common.collapseList')}
                             onPress={handleCollapseSidebar}
                             style={({ pressed }) => ({
                                 width: 28,

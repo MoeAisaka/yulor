@@ -16,6 +16,7 @@ export function SessionHeaderActions({ sessionId }: { sessionId: string }) {
             {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'session-actions' } } : {})}
             accessibilityRole="button" accessibilityLabel={t('localFeatures.sessionMenu')}
             accessibilityState={{ expanded: anchor !== null }}
+            tooltip={t('localFeatures.sessionMenu')}
             style={{ borderRadius: 12, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
             onPress={() => button.current?.measureInWindow((x, y, width, height) => setAnchor({ type: 'rect', x, y, width, height }))}>
             <YulorIcon name="ellipsis" size={20} color={theme.colors.text} strokeWidth={1.75} />

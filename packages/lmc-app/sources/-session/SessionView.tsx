@@ -741,6 +741,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.workspace.searchInChat')}
                     accessibilityState={{ expanded: inChatSearchOpen }}
+                    tooltip={t('lmc.workspace.searchInChat')}
                     onPress={handleToggleInChatSearch}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
@@ -754,6 +755,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         accessibilityRole="button"
                         accessibilityLabel={t('lmc.workspace.previewOpenButton')}
                         accessibilityState={{ expanded: showPreviewInSplit }}
+                        tooltip={t('lmc.workspace.previewOpenButton')}
                         onPress={handleOpenPreview}
                         style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                     >
@@ -764,6 +766,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         accessibilityRole="button"
                         accessibilityLabel={t('lmc.workspace.terminalOpenButton')}
                         accessibilityState={{ expanded: showTerminalInSplit }}
+                        tooltip={t('lmc.workspace.terminalOpenButton')}
                         onPress={handleOpenTerminal}
                         style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                     >
@@ -778,6 +781,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         accessibilityRole="button"
                         accessibilityLabel={t('lmc.workspace.browserOpenButton')}
                         accessibilityState={{ expanded: showBrowserInSplit }}
+                        tooltip={t('lmc.workspace.browserPaneTitle')}
                         onPress={handleOpenBrowser}
                         style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                     >
@@ -794,6 +798,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     accessibilityRole="button"
                     accessibilityLabel={chatWideMode ? t('lmc.common.standardWidth') : t('lmc.common.wideMode')}
                     accessibilityState={{ selected: chatWideMode }}
+                    tooltip={chatWideMode ? t('lmc.common.standardWidth') : t('lmc.common.wideMode')}
                     onPress={() => sync.applySettings({ chatWideMode: !chatWideMode })}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
@@ -806,8 +811,8 @@ export const SessionView = React.memo((props: { id: string }) => {
                     accessibilityRole="button"
                     accessibilityLabel={stageToggleLabel}
                     accessibilityState={{ expanded: stageOpen }}
+                    tooltip={stageToggleLabel}
                     onPress={handleToggleStage}
-                    {...({ title: stageToggleLabel } as object)}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
                     <SidebarIcon name="albums-outline" size={19} color={stageOpen ? theme.colors.radio.active : theme.colors.header.tint} />
@@ -819,8 +824,8 @@ export const SessionView = React.memo((props: { id: string }) => {
                     accessibilityRole="button"
                     accessibilityLabel={viewModeToggleLabel}
                     accessibilityState={{ selected: isConciseView }}
+                    tooltip={viewModeToggleLabel}
                     onPress={handleToggleViewMode}
-                    {...({ title: viewModeToggleLabel } as object)}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
                     <SidebarIcon name={isConciseView ? 'sparkles-outline' : 'eye-outline'} size={18} color={isConciseView ? theme.colors.radio.active : theme.colors.header.tint} />
@@ -831,6 +836,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     accessibilityRole="button"
                     accessibilityLabel={showSidebar ? t('lmc.common.closeResources') : t('lmc.common.openResources')}
                     accessibilityState={{ expanded: showSidebar }}
+                    tooltip={showSidebar ? t('lmc.common.closeResources') : t('lmc.common.openResources')}
                     onPress={() => setSidebarExpanded(value => !value)}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >

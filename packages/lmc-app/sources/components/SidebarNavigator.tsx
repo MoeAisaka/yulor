@@ -23,6 +23,7 @@ import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
+import { HoverTooltipLayer } from './lmc/HoverTooltip';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 
@@ -139,6 +140,7 @@ export const SidebarNavigator = React.memo(() => {
             {/* Phone: the session list is a floating card over whatever screen is open. */}
             {workspaceReady && !isDesktopLayout && <FloatingSessionDrawer />}
             {workspaceReady && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
+            <HoverTooltipLayer />
             <ToastLayer />
         </View>
     );
@@ -238,6 +240,7 @@ const PersistentHeader = React.memo(() => {
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.common.expandList')}
                     accessibilityState={{ expanded: !zenMode }}
+                    tooltip={t('lmc.common.expandList')}
                 >
                     <YulorIcon name="panel-left" size={19} color={theme.colors.header.tint} strokeWidth={1.75} />
                 </Pressable>
@@ -246,6 +249,9 @@ const PersistentHeader = React.memo(() => {
                     onPress={handleBack}
                     disabled={!canGoBackEffective}
                     hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.back')}
+                    tooltip={t('common.back')}
                     style={{ borderRadius: 8, width: 30, height: 30, alignItems: 'center', justifyContent: 'center', opacity: canGoBackEffective ? 1 : 0.3 }}
                 >
                     <Ionicons name="chevron-back" size={20} color={theme.colors.header.tint} />

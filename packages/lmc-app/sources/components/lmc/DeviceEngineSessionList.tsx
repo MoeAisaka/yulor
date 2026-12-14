@@ -235,6 +235,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate }
                 accessibilityRole="button"
                 accessibilityLabel={open ? t('lmc.list.closeSearch') : t('lmc.list.search')}
                 accessibilityState={{ expanded: open }}
+                tooltip={open ? t('lmc.list.closeSearch') : t('lmc.list.search')}
                 onPress={() => { if (open) close(); else { setSearching(true); setTimeout(() => inputRef.current?.focus(), 120); } }}
                 style={({ pressed }) => [styles.searchToggle, { backgroundColor: open ? 'transparent' : colors.subtle, opacity: pressed ? 0.75 : 1 }]}
             >

@@ -631,16 +631,36 @@ html[data-lmc-motion="off"] [data-yulor-step-pulse="true"] {
     will-change: transform, opacity;
 }
 html[data-lmc-motion="off"] [data-yulor-logo-boop],
-html[data-lmc-motion="off"] [data-yulor-egg-spark="true"] {
+html[data-lmc-motion="off"] [data-yulor-egg-spark="true"],
+html[data-lmc-motion="off"] [data-yulor-tooltip-pill="true"] {
     animation: none !important;
     transform: none !important;
 }
 html[data-lmc-motion="off"] [data-yulor-egg-pill] {
     animation: yulor-surface-fade 220ms ease both;
 }
+
+/* Desktop hover tooltip floating pill (GPU opacity/transform only, zero layout shift). */
+@keyframes yulor-tooltip-in-bottom {
+    from { opacity: 0; transform: translate3d(0, -3px, 0) scale(.97); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes yulor-tooltip-in-top {
+    from { opacity: 0; transform: translate3d(0, 3px, 0) scale(.97); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+[data-yulor-tooltip-pill="true"][data-placement="bottom"] {
+    animation: yulor-tooltip-in-bottom 120ms cubic-bezier(.2, .8, .2, 1) both;
+    will-change: opacity, transform;
+}
+[data-yulor-tooltip-pill="true"][data-placement="top"] {
+    animation: yulor-tooltip-in-top 120ms cubic-bezier(.2, .8, .2, 1) both;
+    will-change: opacity, transform;
+}
 @media (prefers-reduced-motion: reduce) {
     [data-yulor-logo-boop],
-    [data-yulor-egg-spark="true"] {
+    [data-yulor-egg-spark="true"],
+    [data-yulor-tooltip-pill="true"] {
         animation: none !important;
         transform: none !important;
     }
