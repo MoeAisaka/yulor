@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.9.5 — 宿主机 Agent 原生跨平台 Claude 额度采集（Agent 1.2.268）",
+  "latestTitle": "Yulor 2.9.6 — 同机多中心守护进程实时并发同步与集群负载汇总（Agent 1.2.269）",
   "entries": [
+    {
+      "title": "Yulor 2.9.6 — 同机多中心守护进程实时并发同步与集群负载汇总（Agent 1.2.269）",
+      "summary": "2026-12-14 · 当同一台宿主机同时接入多个 Yulor 中心（如独立团队中心与个人中心）并共用同一批 CLI 订阅账号与网络出口时，Agent `1.2.269` 现通过宿主机本地隔离状态目录实时同步各中心的并发请求数与并发会话数，彻底避免多中心各自只看到一半并发负载；同步后的真实汇总数据同时驱动账号额度卡片、整机并发上限保护与动态算力集群调度评分。本次包含 Agent `1.2.269` 与网页端版本同步，零数据库变更。",
+      "markdown": "- **同机多中心跨守护并发汇总（`daemon/hostConcurrency.ts` + `daemon/run.ts` + `api/types.ts`，Agent `1.2.269`）**：\n  - 新增 `hostConcurrency.ts`：各守护进程以实例隔离文件原子写入本机 `~/.lmc/host-concurrency/<hash>.json`（`0600` 权限、零会话 ID/路径/凭据，仅含逐引擎纯整数计数与保活时间戳），每 20 秒心跳续鲜并在退出时主动清理。\n  - 严格按目标中心归一化 Origin 哈希区分不同中心，仅汇总指向其他中心的存活守护进程（同中心零重复累加），自动忽略超时（90 秒）、已退出 PID、符号链接及畸形文件并惰性清理陈旧孤儿文件。\n  - 同步汇总后的跨中心 `busy` / `live` 计数直连 `account-quota` 额度卡片、整机 `maxMachineTotal` 并发上限校验、`machineCapabilities` 机器负载快照，并按需防抖上报 `daemonState.clusterPools` 供动态算力集群调度器精准避让高负载节点。\n- **验证**：`lmc-cli` 类型检查、打包与 31 条并发/额度/能力单测全部通过，经 Fable 5.2 独立复审并在 Windows 与 Linux 双守护宿主机实机验证。"
+    },
     {
       "title": "Yulor 2.9.5 — 宿主机 Agent 原生跨平台 Claude 额度采集（Agent 1.2.268）",
       "summary": "2026-12-14 · 为宿主机 Agent `1.2.268` 补齐原生跨平台 Claude 订阅额度采集能力，Windows、Linux 与 macOS 宿主机无需额外外部面板连接器即可直接展示 Claude 的 5 小时、7 天主额度与 Fable 专项周额度；采集全程严格只读且遵循宿主机有效代理出口链路，并在本机维护共享只读缓存与 429 指数冷却以防触发限流。本次包含 Agent `1.2.268` 与网页端版本同步，零数据库变更。",

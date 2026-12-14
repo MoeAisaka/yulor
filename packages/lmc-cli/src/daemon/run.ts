@@ -100,11 +100,13 @@ import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
 import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
 import { createEngineConcurrencyTracker, engineFromFlavor, type EngineConcurrency } from './engineConcurrency';
+import { createHostConcurrencyBridge } from './hostConcurrency';
 import { createDeviceMetricsHandler } from './deviceMetrics';
 import { saveAndOpenLocalFile } from './localFileOpen';
 import { createPoeBalanceReader } from './poeBalance';
 import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
 import {
+  buildMachineConcurrencySnapshot,
   computeMachineConcurrencySnapshot,
   startMachineCapabilitiesPublisher,
   type MachineConcurrencySnapshot,
@@ -360,14 +362,28 @@ export async function startDaemon(): Promise<void> {
       }
       return { totalLive, ownerLive, sharedLive };
     };
+    let hostConcurrencyBridge: ReturnType<typeof createHostConcurrencyBridge> | null = null;
     const getLiveMachineConcurrency = (): MachineConcurrencySnapshot => {
       const limits = readConcurrencyLimits(null, configuration.lmcHomeDir);
       const { ownerLive, sharedLive } = pruneAndCountLiveSessions();
       const inFlightShared = getInFlightSharedSessionCount();
+      const activeOwner = ownerLive + inFlightOwnerSpawns;
+      const activeShared = sharedLive + inFlightShared;
+      const otherCentersLive = hostConcurrencyBridge?.readOtherCentersTotalLive() ?? 0;
+      if (otherCentersLive > 0) {
+        return buildMachineConcurrencySnapshot({
+          activeTotal: activeOwner + activeShared + otherCentersLive,
+          activeOwner,
+          activeShared,
+          maxOwner: limits.maxOwner,
+          maxSharedAccount: limits.maxSharedAccount,
+          maxMachineTotal: limits.maxMachineTotal,
+        });
+      }
       return computeMachineConcurrencySnapshot(
         {
-          activeOwner: ownerLive + inFlightOwnerSpawns,
-          activeShared: sharedLive + inFlightShared,
+          activeOwner,
+          activeShared,
         },
         {
           maxOwner: limits.maxOwner,
@@ -378,25 +394,29 @@ export async function startDaemon(): Promise<void> {
     };
     // Per-engine sessions on this machine (owner and shared alike): live runners and those mid-turn.
     const engineConcurrency = createEngineConcurrencyTracker();
-    const getEngineConcurrency = (): EngineConcurrency => {
+    const getLocalEngineConcurrency = (): EngineConcurrency => {
       pruneAndCountLiveSessions();
       return engineConcurrency.count(Array.from(pidToTrackedSession.values(), tracked => ({
         pid: tracked.pid,
         engine: engineFromFlavor(tracked.happySessionMetadataFromLocalWebhook?.flavor),
       })));
     };
+    const getEngineConcurrency = (): EngineConcurrency => {
+      return hostConcurrencyBridge ? hostConcurrencyBridge.syncAndRead().engines : getLocalEngineConcurrency();
+    };
     // A runner's turn state counts only for a live session this daemon tracks at that pid.
     const onSessionActivity = ({ sessionId, pid, thinking }: { sessionId: string; pid: number; thinking: boolean }): boolean => {
       const tracked = pidToTrackedSession.get(pid);
       if (!tracked || tracked.happySessionId !== sessionId || !isProcessAlive(pid)) return false;
       engineConcurrency.report(pid, thinking);
+      hostConcurrencyBridge?.notifyChanged();
       return true;
     };
     const checkOwnerConcurrencyLimit = (): string | null => {
       const limits = readConcurrencyLimits(null, configuration.lmcHomeDir);
       const { totalLive, ownerLive } = pruneAndCountLiveSessions();
       const effectiveOwner = ownerLive + inFlightOwnerSpawns;
-      const effectiveTotal = totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount();
+      const effectiveTotal = totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount() + (hostConcurrencyBridge?.readOtherCentersTotalLive() ?? 0);
       if (limits.maxOwner > 0 && effectiveOwner >= limits.maxOwner) {
         return formatConcurrencyLimitError('owner', effectiveOwner, limits.maxOwner);
       }
@@ -1911,7 +1931,7 @@ export async function startDaemon(): Promise<void> {
     // Set RPC handlers
     apiMachine.setRPCHandlers({
       isSessionRunning: async id => { const tracked = findTrackedSessionById(id); return !!findLiveSession(id) || !!(tracked && await findOrphanedSessionPid(tracked, listSessionProcesses, sessionBoot(id))); },
-      getTotalLiveSessions: () => pruneAndCountLiveSessions().totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount(),
+      getTotalLiveSessions: () => pruneAndCountLiveSessions().totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount() + (hostConcurrencyBridge?.readOtherCentersTotalLive() ?? 0),
       spawnSession,
       resumeSession,
       stopSession,
@@ -2014,6 +2034,17 @@ export async function startDaemon(): Promise<void> {
       },
     });
     const stopEgressHealth = () => egressHealthController.stop();
+    hostConcurrencyBridge = createHostConcurrencyBridge({
+      lmcHomeDir: configuration.lmcHomeDir,
+      serverUrl: configuration.serverUrl,
+      readLocal: () => ({
+        counts: getLocalEngineConcurrency(),
+        totalLive: pruneAndCountLiveSessions().totalLive + inFlightOwnerSpawns + getInFlightSharedSessionCount(),
+      }),
+      readSlots: () => readCliAccountSlots(),
+      publishClusterPools: clusterPools => apiMachine.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), clusterPools })),
+    });
+    const stopHostConcurrency = () => hostConcurrencyBridge?.stop();
     const stopRoutineRunner = startDaemonRoutineRunner({
       token: credentials.token,
       getLiveSessionIds: () => getCurrentChildren().map(s => s.happySessionId).filter((id): id is string => Boolean(id)),
@@ -2027,7 +2058,10 @@ export async function startDaemon(): Promise<void> {
       machineId,
       getConcurrency: getLiveMachineConcurrency,
     });
-    notifyCapabilitiesChanged = () => { machineCapabilitiesPublisher.schedulePublish(); };
+    notifyCapabilitiesChanged = () => {
+      hostConcurrencyBridge?.notifyChanged();
+      machineCapabilitiesPublisher.schedulePublish();
+    };
     const stopMarketplaceInventoryPublisher = startLocalMarketplaceInventoryPublisher({
       token: credentials.token,
       machineId,
@@ -2244,6 +2278,7 @@ export async function startDaemon(): Promise<void> {
       stopResources();
       stopAiTraffic();
       stopEgressHealth();
+      stopHostConcurrency();
       stopRoutineRunner();
       stopQuotaSnapshotPublisher();
       machineCapabilitiesPublisher.stop();
@@ -2381,6 +2416,7 @@ export async function startDaemon(): Promise<void> {
       stopResources();
       stopAiTraffic();
       stopEgressHealth();
+      stopHostConcurrency();
       stopRoutineRunner();
       stopQuotaSnapshotPublisher();
       machineCapabilitiesPublisher.stop();

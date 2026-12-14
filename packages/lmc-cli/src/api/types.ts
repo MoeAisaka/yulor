@@ -242,10 +242,24 @@ export const DaemonEgressHealthSchema = z.object({
 })
 export type DaemonEgressHealth = z.infer<typeof DaemonEgressHealthSchema>
 
+/** Cross-center aggregated per-engine concurrency snapshot for cluster scheduling (see hostConcurrency.ts). */
+export const ClusterPoolStateEntrySchema = z.object({
+  poolId: z.string().max(48).optional(),
+  activeSessions: z.number().int().min(0).max(10000).optional(),
+  busyRequests: z.number().int().min(0).max(10000).optional(),
+})
+export const ClusterPoolsStateSchema = z.object({
+  claude: ClusterPoolStateEntrySchema.optional(),
+  codex: ClusterPoolStateEntrySchema.optional(),
+  agy: ClusterPoolStateEntrySchema.optional(),
+})
+export type DaemonClusterPools = z.infer<typeof ClusterPoolsStateSchema>
+
 export const DaemonStateSchema = z.object({
   resources: MachineResourcesSchema.optional().catch(undefined),
   aiTraffic: AiTrafficSchema.optional().catch(undefined),
   egressHealth: DaemonEgressHealthSchema.optional().catch(undefined),
+  clusterPools: ClusterPoolsStateSchema.optional().catch(undefined),
   status: z.union([
     z.enum(['running', 'shutting-down']),
     z.string() // Forward compatibility
