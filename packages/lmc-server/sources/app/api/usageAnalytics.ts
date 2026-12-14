@@ -12,6 +12,7 @@ import {
     recordAccountAiTraffic,
 } from '@/lmc/access/userTelemetry';
 import { memberPolicyStore } from '@/lmc/access/memberPolicies';
+import { loadFleetLiveConcurrency } from '@/lmc/hostPoolPeers';
 
 export function mergeUsage(previous: UsageRecord, incoming: UsageRecord): UsageRecord {
     // Codex records are immutable cumulative deltas; replay may have a different
@@ -728,7 +729,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         const now = Date.now();
         const sessionWhere = scope === 'team' ? {} : { accountId: request.userId };
-        const [accounts, totalSessions, activeGroups] = await Promise.all([
+        const [accounts, totalSessionsRaw, activeGroups, fleetConcurrency] = await Promise.all([
             scope === 'team'
                 ? db.account.findMany({ select: { id: true }, take: 500 })
                 : Promise.resolve([{ id: request.userId }]),
@@ -738,6 +739,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 where: { ...sessionWhere, active: true },
                 _count: { _all: true },
             }),
+            scope === 'team'
+                ? loadFleetLiveConcurrency(now).catch(() => ({ running: 0, activeSessions: 0 }))
+                : Promise.resolve(null),
         ]);
 
         const activeDbByAccount = new Map<string, number>();
@@ -769,6 +773,12 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 measuredAiHoursSet.add(h);
             }
         }
+
+        if (fleetConcurrency) {
+            running = Math.max(running, fleetConcurrency.running);
+            activeSessions = Math.max(activeSessions, fleetConcurrency.activeSessions);
+        }
+        const totalSessions = Math.max(totalSessionsRaw, activeSessions);
 
         return {
             scope,

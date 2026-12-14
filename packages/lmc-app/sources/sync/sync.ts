@@ -91,6 +91,8 @@ import { ATTACHMENT_PART_SIZE, uploadInParts } from './largeAttachmentUpload';
 import { beginAttachmentUpload } from './attachmentUploadState';
 import { encryptBlob } from '@/encryption/blob';
 import { readFileBytes } from '@/utils/readFileBytes';
+import { isLocalFileReadError, readWebAttachmentBlob, readWebAttachmentBytes } from '@/utils/webAttachmentBlob';
+import { getAttachmentUploadCopy } from '@/utils/lmc/attachmentUploadCopy';
 import { Modal } from '@/modal';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { isRigMetadataV1, rigCanUseAttachments, usesControlledSessionUi } from './rig';
@@ -753,34 +755,38 @@ class Sync {
         sessionId: string,
         attachments: AttachmentPreview[],
         progress: ReturnType<typeof beginAttachmentUpload>,
-    ): Promise<{ uploaded: UploadedAttachment[]; failed: number; reason?: string }> {
-        if (!this.credentials) return { uploaded: [], failed: attachments.length };
+    ): Promise<{ uploaded: UploadedAttachment[]; failed: number; failedNonImage: number; reason?: string }> {
+        const countNonImages = (items: AttachmentPreview[]) => items.filter((item) => !item.mimeType.startsWith('image/')).length;
+        if (!this.credentials) return { uploaded: [], failed: attachments.length, failedNonImage: countNonImages(attachments) };
         const credentials = this.credentials;
 
         const blobKey = this.encryption.getSessionBlobKey(sessionId);
         if (!blobKey) {
             console.error(`[attachments] No blob key for session ${sessionId}`);
-            return { uploaded: [], failed: attachments.length };
+            return { uploaded: [], failed: attachments.length, failedNonImage: countNonImages(attachments) };
         }
 
         const uploaded: UploadedAttachment[] = [];
         let failed = 0;
+        let failedNonImage = 0;
         let reason: string | undefined;
 
         for (const attachment of attachments) {
             const uploadedBefore = uploaded.length;
             progress.update(attachment.id, { status: 'uploading' });
             try {
+                let bytes: Uint8Array | undefined;
                 // A non-image file past one piece goes up in pieces, read from
                 // the browser's file one slice at a time (web only).
                 if (Platform.OS === 'web' && !attachment.mimeType.startsWith('image/')) {
-                    const blob = await (await fetch(attachment.uri)).blob();
+                    const blob = await readWebAttachmentBlob(attachment);
                     if (blob.size > ATTACHMENT_PART_SIZE) {
                         if (!storage.getState().sessions[sessionId]?.metadata?.sessionCapabilities?.largeFiles) {
                             // An older Agent would assemble nothing, or cap the download.
                             if (blob.size > MAX_ATTACHMENT_FILE_SIZE) {
                                 Modal.alert(t('lmc.common.fileTooLarge'), t('lmc.common.largeFileUnsupported', { name: attachment.name }), [{ text: t('common.ok') }]);
                                 failed++;
+                                failedNonImage++;
                                 continue;
                             }
                         } else {
@@ -806,8 +812,13 @@ class Sync {
                             continue;
                         }
                     }
+                    bytes = await readWebAttachmentBytes({ uri: attachment.uri, webBlob: blob }, readFileBytes);
                 }
-                const bytes = await readFileBytes(attachment.uri);
+                if (!bytes) {
+                    bytes = Platform.OS === 'web'
+                        ? await readWebAttachmentBytes(attachment, readFileBytes)
+                        : await readFileBytes(attachment.uri);
+                }
                 const encrypted = encryptBlob(bytes, blobKey);
 
                 const upload = await requestAttachmentUpload(
@@ -829,30 +840,48 @@ class Sync {
                     thumbhash: attachment.thumbhash,
                 });
             } catch (err) {
-                reason = errorMessageFromUnknown(err).slice(0, 200);
                 const diagnostic = getAttachmentDiagnostic(err);
+                const localReason = !diagnostic && isLocalFileReadError(err)
+                    ? getAttachmentUploadCopy().localReadFailed
+                    : null;
+                reason = (localReason ?? errorMessageFromUnknown(err)).slice(0, 200);
                 if (diagnostic) {
-                    console.error('[attachments] Failed to upload image attachment:', formatAttachmentDiagnosticForLog(diagnostic, {
+                    console.error('[attachments] Failed to upload attachment:', formatAttachmentDiagnosticForLog(diagnostic, {
                         platform: Platform.OS,
                         client: getLmcClientId(),
                     }));
                 } else {
                     const message = errorMessageFromUnknown(err);
-                    console.error('[attachments] Failed to upload image attachment:', {
-                        leg: 'blob-upload',
+                    console.error('[attachments] Failed to upload attachment:', {
+                        leg: localReason ? 'local-read' : 'blob-upload',
                         message,
                         platform: Platform.OS,
                         client: getLmcClientId(),
                     });
                 }
                 failed++;
+                if (!attachment.mimeType.startsWith('image/')) {
+                    failedNonImage++;
+                }
                 // Skip this attachment; do not abort the whole message send.
             } finally {
-                progress.update(attachment.id, { status: uploaded.length > uploadedBefore ? 'uploaded' : 'failed' });
+                const succeeded = uploaded.length > uploadedBefore;
+                progress.update(attachment.id, { status: succeeded ? 'uploaded' : 'failed' });
+                // Release the in-memory snapshot blob: URL once this attachment finishes uploading.
+                if (
+                    succeeded
+                    && Platform.OS === 'web'
+                    && attachment.webBlob
+                    && attachment.uri.startsWith('blob:')
+                    && typeof URL !== 'undefined'
+                    && typeof URL.revokeObjectURL === 'function'
+                ) {
+                    URL.revokeObjectURL(attachment.uri);
+                }
             }
         }
 
-        return { uploaded, failed, reason };
+        return { uploaded, failed, failedNonImage, reason };
     }
 
     async sendMessage(sessionId: string, text: string, options?: SendMessageOptions) {
@@ -891,12 +920,15 @@ class Sync {
             }> | undefined;
             if (options?.attachments && options.attachments.length > 0) {
                 const progress = beginAttachmentUpload(sessionId, options.attachments);
-                const { uploaded, failed, reason } = await this.uploadAttachmentsForSession(sessionId, options.attachments, progress)
+                const { uploaded, failed, failedNonImage, reason } = await this.uploadAttachmentsForSession(sessionId, options.attachments, progress)
                     .finally(progress.finish);
                 if (failed > 0) {
+                    const message = failedNonImage > 0
+                        ? getAttachmentUploadCopy().uploadFailedMessage(failed, true)
+                        : t('imageUpload.uploadFailedMessage', { count: failed });
                     Modal.alert(
                         t('imageUpload.uploadFailedTitle'),
-                        t('imageUpload.uploadFailedMessage', { count: failed }) + (reason ? `\n\n${reason}` : ''),
+                        message + (reason ? `\n\n${reason}` : ''),
                         [{ text: t('common.ok'), style: 'cancel' }],
                     );
                 }
@@ -1029,13 +1061,16 @@ class Sync {
         // Upload attachments and queue file events before the text message.
         if (effectiveAttachments && effectiveAttachments.length > 0) {
             const progress = beginAttachmentUpload(sessionId, effectiveAttachments);
-            const { uploaded, failed, reason } = await this.uploadAttachmentsForSession(sessionId, effectiveAttachments, progress)
+            const { uploaded, failed, failedNonImage, reason } = await this.uploadAttachmentsForSession(sessionId, effectiveAttachments, progress)
                 .finally(progress.finish);
 
             if (failed > 0) {
+                const message = failedNonImage > 0
+                    ? getAttachmentUploadCopy().uploadFailedMessage(failed, true)
+                    : t('imageUpload.uploadFailedMessage', { count: failed });
                 Modal.alert(
                     t('imageUpload.uploadFailedTitle'),
-                    t('imageUpload.uploadFailedMessage', { count: failed }) + (reason ? `\n\n${reason}` : ''),
+                    message + (reason ? `\n\n${reason}` : ''),
                     [{ text: t('common.ok'), style: 'cancel' }],
                 );
             }

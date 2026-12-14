@@ -18,6 +18,8 @@ import { Modal } from '@/modal';
 import { generateThumbhash } from '@/utils/thumbhash';
 import { t } from '@/text';
 import { attachmentSizeLimit, formatSizeLimit, MAX_ATTACHMENT_FILE_SIZE, MAX_FILE_SIZE, MAX_IMAGES_PER_MESSAGE, type AttachmentPreview } from '@/sync/attachmentTypes';
+import { snapshotWebFile } from '@/utils/webAttachmentBlob';
+import { getAttachmentUploadCopy } from '@/utils/lmc/attachmentUploadCopy';
 
 export { attachmentSizeLimit, MAX_ATTACHMENT_FILE_SIZE, MAX_FILE_SIZE, MAX_IMAGES_PER_MESSAGE };
 
@@ -166,6 +168,7 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
         // On web, selectionLimit is not enforced by the browser — clamp here.
         const assets = result.assets.slice(0, remaining);
         const previews: AttachmentPreview[] = [];
+        let unreadableCount = 0;
 
         for (const asset of assets) {
             const size = asset.fileSize ?? 0;
@@ -191,26 +194,50 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
             }
 
             const normalized = await normalizePickedAssetForUpload(asset);
+            let finalUri = normalized.uri;
+            let webBlob: Blob | undefined;
+            if (Platform.OS === 'web') {
+                const rawWebFile = (asset as { file?: Blob }).file;
+                if (rawWebFile) {
+                    const snapped = await snapshotWebFile(rawWebFile);
+                    if (!snapped) {
+                        unreadableCount++;
+                        continue;
+                    }
+                    webBlob = snapped;
+                    if (snapped !== rawWebFile && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                        finalUri = URL.createObjectURL(snapped);
+                        if (normalized.uri.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+                            URL.revokeObjectURL(normalized.uri);
+                        }
+                    }
+                }
+            }
 
             // Skip thumbhash for videos or when dimensions are unavailable.
             const thumbhash = (!isVideo && normalized.width > 0 && normalized.height > 0)
-                ? await generateThumbhash(normalized.uri, normalized.width, normalized.height)
+                ? await generateThumbhash(finalUri, normalized.width, normalized.height)
                 : undefined;
 
             previews.push({
                 id: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
-                uri: normalized.uri,
+                uri: finalUri,
                 width: normalized.width,
                 height: normalized.height,
                 mimeType: normalized.mimeType,
-                size,
+                size: webBlob?.size ?? size,
                 name: normalized.name,
                 thumbhash,
+                ...(webBlob ? { webBlob } : {}),
             });
         }
 
         if (previews.length > 0) {
             setSelectedImages(prev => [...prev, ...previews].slice(0, MAX_IMAGES_PER_MESSAGE));
+        }
+        if (unreadableCount > 0) {
+            const copy = getAttachmentUploadCopy();
+            Modal.alert(copy.unreadableTitle, copy.unreadableMessage(unreadableCount), [{ text: t('common.ok') }]);
         }
     }, [requestPermission]);
 
@@ -228,6 +255,7 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
         const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
         if (result.canceled || !result.assets?.length) return;
         const previews: AttachmentPreview[] = [];
+        let unreadableCount = 0;
         for (const asset of result.assets.slice(0, remaining)) {
             const size = asset.size ?? 0;
             const pickedType = asset.mimeType || 'application/octet-stream';
@@ -238,21 +266,53 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
                 continue;
             }
             const mimeType = pickedType;
+            let finalUri = asset.uri;
+            let webBlob: Blob | undefined;
+            if (Platform.OS === 'web') {
+                const rawWebFile = (asset as { file?: Blob }).file;
+                if (rawWebFile) {
+                    const snapped = await snapshotWebFile(rawWebFile);
+                    if (!snapped) {
+                        unreadableCount++;
+                        continue;
+                    }
+                    webBlob = snapped;
+                    if (snapped !== rawWebFile && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                        finalUri = URL.createObjectURL(snapped);
+                        if (asset.uri.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+                            URL.revokeObjectURL(asset.uri);
+                        }
+                    }
+                }
+            }
             previews.push({
                 id: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
-                uri: asset.uri,
+                uri: finalUri,
                 width: 0,
                 height: 0,
                 mimeType,
-                size,
+                size: webBlob?.size ?? size,
                 name: asset.name || 'file',
+                ...(webBlob ? { webBlob } : {}),
             });
         }
         if (previews.length > 0) setSelectedImages(prev => [...prev, ...previews].slice(0, MAX_IMAGES_PER_MESSAGE));
+        if (unreadableCount > 0) {
+            const copy = getAttachmentUploadCopy();
+            Modal.alert(copy.unreadableTitle, copy.unreadableMessage(unreadableCount), [{ text: t('common.ok') }]);
+        }
     }, []);
 
     const removeImage = useCallback((id: string) => {
-        setSelectedImages(prev => prev.filter(img => img.id !== id));
+        setSelectedImages((prev) => {
+            if (Platform.OS === 'web' && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                const removed = prev.find((img) => img.id === id);
+                if (removed?.webBlob && removed.uri.startsWith('blob:')) {
+                    URL.revokeObjectURL(removed.uri);
+                }
+            }
+            return prev.filter((img) => img.id !== id);
+        });
     }, []);
 
     const clearImages = useCallback(() => {

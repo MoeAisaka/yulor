@@ -15,6 +15,12 @@ export type AttachmentPreview = {
     size: number;
     name: string;
     thumbhash?: string;
+    /**
+     * Web-only in-memory snapshot (<= 10 MiB) or File handle (> 10 MiB).
+     * Keeps uploads immune to OS file edits, clipboard expiry, and blob: fetch errors.
+     * Never serialized to the server.
+     */
+    webBlob?: Blob;
 };
 
 /** Result of a successful attachment upload — ready to build a file event. */

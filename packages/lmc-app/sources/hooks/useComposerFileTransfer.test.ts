@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn() } }));
 vi.mock('@/utils/thumbhash', () => ({ generateThumbhash: vi.fn() }));
-vi.mock('@/utils/pasteImages.web', () => ({ getFilesFromClipboard: vi.fn(), getFilesFromDrop: vi.fn() }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/utils/pasteImages.web', () => ({ getFilesFromClipboard: vi.fn(), getFilesFromDrop: vi.fn(), captureDropPayload: vi.fn(), resolveDropPayload: vi.fn() }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 import { pickTransferOwner } from './useComposerFileTransfer';
 

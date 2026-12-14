@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
+    AccountQuotaExternalHostConcurrencyListSchema,
     HostConcurrencyKeySchema,
     type AccountQuotaExternalHostConcurrency,
     type AccountQuotaMachineConcurrency,
@@ -115,6 +116,159 @@ export function mergeLocalPeersByHostKey(
         presentHostKeys: Array.from(present).sort().slice(0, 64),
         peers: peers.sort((a, b) => a.hostKey.localeCompare(b.hostKey)),
     };
+}
+
+export interface FleetLiveConcurrencySummary {
+    running: number;
+    activeSessions: number;
+}
+
+/**
+ * Aggregates cross-center fleet-wide live sessions and in-flight requests from
+ * online machines' `daemonState.clusterPools` (plus bridged `externalHosts`),
+ * deduplicated by physical `hostKey` so dual-homed hosts and sibling-center
+ * bridge peers are never double-counted.
+ */
+export function aggregateFleetLiveConcurrency(
+    machines: ReadonlyArray<{ id?: string; metadata: unknown; daemonState: unknown }>,
+): FleetLiveConcurrencySummary {
+    const directByHostKey = new Map<string, { live: number; busy: number }>();
+    const allExternal: AccountQuotaExternalHostConcurrency[] = [];
+
+    for (let i = 0; i < machines.length; i++) {
+        const row = machines[i];
+        const meta = rec(row.metadata);
+        const state = rec(row.daemonState);
+        const cluster = rec(state?.clusterPools);
+        if (!cluster) continue;
+
+        let hostKey: string | null = null;
+        if (typeof cluster.hostKey === 'string' && HostConcurrencyKeySchema.safeParse(cluster.hostKey).success) {
+            hostKey = cluster.hostKey;
+        } else if (typeof meta?.platform === 'string' && meta.platform.trim() && typeof meta?.host === 'string' && meta.host.trim()) {
+            hostKey = computeHostKey(meta.platform, meta.host);
+        }
+        const dedupeKey = hostKey ?? `machine:${row.id ?? i}`;
+
+        let engineLiveSum = 0;
+        let engineBusySum = 0;
+        for (const engine of ENGINES) {
+            const entry = rec(cluster[engine]);
+            if (!entry) continue;
+            engineLiveSum += clampInt(entry.activeSessions) ?? 0;
+            engineBusySum += clampInt(entry.busyRequests) ?? 0;
+        }
+        const hostActiveTotal = clampInt(cluster.hostActiveTotal) ?? 0;
+        const live = Math.min(10_000, Math.max(hostActiveTotal, engineLiveSum));
+        const busy = Math.min(10_000, engineBusySum);
+
+        const prev = directByHostKey.get(dedupeKey);
+        if (!prev) {
+            directByHostKey.set(dedupeKey, { live, busy });
+        } else {
+            prev.live = Math.max(prev.live, live);
+            prev.busy = Math.max(prev.busy, busy);
+        }
+
+        const parsedExt = AccountQuotaExternalHostConcurrencyListSchema.safeParse(cluster.externalHosts);
+        if (parsedExt.success && parsedExt.data.length > 0) {
+            allExternal.push(...parsedExt.data);
+        }
+    }
+
+    const externalByHostKey = new Map<string, { live: number; busy: number }>();
+    for (const ext of allExternal) {
+        if (directByHostKey.has(ext.hostKey)) continue;
+        const perEngine = new Map<string, { live: number; busy: number }>();
+        for (const c of ext.counts) {
+            const prev = perEngine.get(c.engine);
+            if (!prev) {
+                perEngine.set(c.engine, { live: c.live, busy: c.busy });
+            } else {
+                prev.live = Math.max(prev.live, c.live);
+                prev.busy = Math.max(prev.busy, c.busy);
+            }
+        }
+        let extLive = 0;
+        let extBusy = 0;
+        for (const v of perEngine.values()) {
+            extLive += v.live;
+            extBusy += v.busy;
+        }
+        const existing = externalByHostKey.get(ext.hostKey);
+        if (!existing) {
+            externalByHostKey.set(ext.hostKey, { live: extLive, busy: extBusy });
+        } else {
+            existing.live = Math.max(existing.live, extLive);
+            existing.busy = Math.max(existing.busy, extBusy);
+        }
+    }
+
+    let running = 0;
+    let activeSessions = 0;
+    for (const v of directByHostKey.values()) {
+        running += v.busy;
+        activeSessions += v.live;
+    }
+    for (const v of externalByHostKey.values()) {
+        running += v.busy;
+        activeSessions += v.live;
+    }
+    return {
+        running: Math.min(10_000, running),
+        activeSessions: Math.min(10_000, activeSessions),
+    };
+}
+
+/**
+ * Loads cross-center fleet-wide live concurrency across all online active
+ * machines visible to this center (used only by admin/co-admin team overview).
+ */
+export async function loadFleetLiveConcurrency(now = Date.now()): Promise<FleetLiveConcurrencySummary> {
+    const machineModel = (db as unknown as { machine?: { findMany?: typeof db.machine.findMany } }).machine;
+    if (!machineModel || typeof machineModel.findMany !== 'function') {
+        return { running: 0, activeSessions: 0 };
+    }
+    const rows = await machineModel.findMany({
+        where: {
+            active: true,
+            lastActiveAt: { gte: new Date(now - HEARTBEAT_FRESH_MS) },
+            dataEncryptionKey: { not: null },
+        },
+        select: {
+            id: true,
+            accountId: true,
+            metadata: true,
+            daemonState: true,
+            dataEncryptionKey: true,
+        },
+        orderBy: { id: 'asc' },
+        take: 64,
+    });
+    if (!Array.isArray(rows) || rows.length === 0) {
+        return { running: 0, activeSessions: 0 };
+    }
+    const decoded: Array<{ id: string; metadata: unknown; daemonState: unknown }> = [];
+    for (const row of rows) {
+        if (!row.dataEncryptionKey) continue;
+        try {
+            const pair = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: row.accountId, ownerKey: row.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => ({
+                        id: row.id,
+                        metadata: decryptResourceJson(key, row.metadata),
+                        daemonState: row.daemonState ? decryptResourceJson(key, row.daemonState) : null,
+                    }),
+                ),
+            );
+            decoded.push(pair);
+        } catch {
+            // Skip unreadable machine rows cleanly.
+        }
+    }
+    return aggregateFleetLiveConcurrency(decoded);
 }
 
 const bearer = (req: FastifyRequest) => req.headers.authorization?.replace(/^Bearer /, '').trim() || '';

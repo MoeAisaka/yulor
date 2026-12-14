@@ -71,14 +71,16 @@ import {
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { MemberDingtalkControls, useDingtalkBindings } from './dingtalk/MemberDingtalkControls';
-import { PendingApprovalPanel } from './dingtalk/PendingApprovalPanel';
+import { PendingApprovalPanel, presetIsEmpty, summarizeDefaultPresetBadges } from './dingtalk/PendingApprovalPanel';
+import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
 
 export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const settingsNav = useSettingsNavigation();
     const locale = getDateLocale();
-    const zh = isChineseLanguage(getCurrentLanguage());
+    const language = getCurrentLanguage();
+    const zh = isChineseLanguage(language);
     const machines = useAllMachines({ includeOffline: true });
     const [machineRoles, setMachineRoles] = React.useState<Record<string, MachineDeviceRole>>({});
     const [me, setMe] = React.useState<LmcAccount | null>(null);
@@ -281,6 +283,21 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             await approveMemberAccount(member.id, request);
             await load();
             if (active.current) setApprovingMemberId(null);
+        });
+    };
+
+    const hasSavedDefaultPreset = !presetIsEmpty(savedDefaultPreset);
+    const savedDefaultBadges = React.useMemo(
+        () => summarizeDefaultPresetBadges(savedDefaultPreset, language),
+        [savedDefaultPreset, language],
+    );
+    const approvalCopy = getMemberApprovalCopy(language);
+
+    const quickApproveWithDefaults = async (member: LmcAccount) => {
+        const trimmed = (member.adminNote ?? '').trim();
+        await approveMember(member, {
+            useDefaultPreset: true,
+            adminNote: trimmed ? trimmed.slice(0, 64) : null,
         });
     };
 
@@ -796,16 +813,48 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     </View>
 
                                     {isPending && member.enabled && !isApproving && (
-                                        <View style={{ flexDirection: 'row' }}>
-                                            <SettingsButton
-                                                testID={`member-approve-${member.id}`}
-                                                size="sm"
-                                                variant="primary"
-                                                icon="key-outline"
-                                                disabled={busy}
-                                                label={t('dingtalk.approval.approve')}
-                                                onPress={() => setApprovingMemberId(member.id)}
-                                            />
+                                        <View style={{ gap: 8 }}>
+                                            {hasSavedDefaultPreset && savedDefaultBadges.length > 0 ? (
+                                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                        {approvalCopy.defaultPresetPrefix}
+                                                    </Text>
+                                                    {savedDefaultBadges.map((badge) => (
+                                                        <SettingsBadge key={badge} label={badge} tone="neutral" />
+                                                    ))}
+                                                </View>
+                                            ) : null}
+                                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                                                {hasSavedDefaultPreset ? (
+                                                    <SettingsButton
+                                                        testID={`member-quick-approve-${member.id}`}
+                                                        size="sm"
+                                                        variant="primary"
+                                                        icon="checkmark-circle-outline"
+                                                        disabled={busy}
+                                                        label={approvalCopy.quickApprove}
+                                                        onPress={() => void quickApproveWithDefaults(member)}
+                                                    />
+                                                ) : null}
+                                                <SettingsButton
+                                                    testID={`member-approve-${member.id}`}
+                                                    size="sm"
+                                                    variant={hasSavedDefaultPreset ? 'secondary' : 'primary'}
+                                                    icon={hasSavedDefaultPreset ? 'options-outline' : 'key-outline'}
+                                                    disabled={busy}
+                                                    label={hasSavedDefaultPreset ? approvalCopy.customizeApprove : t('dingtalk.approval.approve')}
+                                                    onPress={() => setApprovingMemberId(member.id)}
+                                                />
+                                                <SettingsButton
+                                                    testID={`member-quick-reject-${member.id}`}
+                                                    size="sm"
+                                                    variant="danger"
+                                                    icon="close-circle-outline"
+                                                    disabled={busy}
+                                                    label={approvalCopy.quickReject}
+                                                    onPress={() => void rejectMember(member)}
+                                                />
+                                            </View>
                                         </View>
                                     )}
 
@@ -1013,6 +1062,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             isSelf={isSelf}
                                             machines={sortedMachines}
                                             machineRoles={machineRoles}
+                                            defaultPreset={savedDefaultPreset}
                                             onSaved={() => run(load)}
                                             onClose={() => setExpandedPolicyMemberId(null)}
                                         />

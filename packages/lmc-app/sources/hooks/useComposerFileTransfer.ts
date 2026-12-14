@@ -5,7 +5,8 @@ import { generateThumbhash } from '@/utils/thumbhash';
 import { attachmentSizeLimit, formatSizeLimit, MAX_IMAGES_PER_MESSAGE } from '@/sync/attachmentTypes';
 import type { AttachmentPreview } from '@/sync/attachmentTypes';
 import { t } from '@/text';
-import { getFilesFromClipboard, getFilesFromDrop } from '@/utils/pasteImages.web';
+import { captureDropPayload, getFilesFromClipboard } from '@/utils/pasteImages.web';
+import { getAttachmentUploadCopy } from '@/utils/lmc/attachmentUploadCopy';
 
 /**
  * Pasting and dropping files onto a composer.
@@ -61,7 +62,11 @@ export function useComposerFileTransfer(
         mountedScopes.push(registration);
         const owns = (target: unknown) => mountedScopes[pickTransferOwner(mountedScopes.map(entry => entry.node()), target as ScopeNode)] === registration;
 
-        const accept = async (files: File[], source: 'paste' | 'drop') => {
+        const accept = async (
+            files: File[],
+            source: 'paste' | 'drop',
+            meta?: { initialUnreadable?: number; truncated?: boolean },
+        ) => {
             const remaining = MAX_IMAGES_PER_MESSAGE - countRef.current;
             if (remaining <= 0) {
                 Modal.alert(
@@ -73,6 +78,7 @@ export function useComposerFileTransfer(
             }
             const { fileToAttachmentPreview } = await import('@/utils/pasteImages.web');
             const previews: AttachmentPreview[] = [];
+            let unreadableCount = meta?.initialUnreadable ?? 0;
             for (const file of files.slice(0, remaining)) {
                 const limit = attachmentSizeLimit(file.type, true);
                 if (file.size > limit) {
@@ -86,9 +92,17 @@ export function useComposerFileTransfer(
                 const preview = await fileToAttachmentPreview(file, generateThumbhash);
                 if (preview) {
                     previews.push({ ...preview, id: `${source}_${Date.now()}_${Math.random().toString(36).slice(2)}` });
+                } else {
+                    unreadableCount++;
                 }
             }
             if (previews.length > 0) onAddFiles(previews);
+            const copy = getAttachmentUploadCopy();
+            if (unreadableCount > 0) {
+                Modal.alert(copy.unreadableTitle, copy.unreadableMessage(unreadableCount), [{ text: t('common.ok') }]);
+            } else if (meta?.truncated) {
+                Modal.alert(copy.folderTruncatedTitle, copy.folderTruncatedMessage(MAX_IMAGES_PER_MESSAGE), [{ text: t('common.ok') }]);
+            }
         };
 
         const handlePaste = async (event: ClipboardEvent) => {
@@ -129,9 +143,34 @@ export function useComposerFileTransfer(
             if (!isFileDrag(event) || !owns(event.target)) return;
             event.preventDefault();
             // Drop data has the same event-scoped lifetime as clipboard data.
-            const files = getFilesFromDrop(event);
-            if (!files.length) return;
-            await accept(files, 'drop');
+            const payload = captureDropPayload(event);
+            if (!payload.items.length) return;
+
+            const remaining = MAX_IMAGES_PER_MESSAGE - countRef.current;
+            if (remaining <= 0) {
+                Modal.alert(
+                    t('imageUpload.limitTitle'),
+                    t('imageUpload.limitMessage', { max: MAX_IMAGES_PER_MESSAGE }),
+                    [{ text: t('common.ok') }],
+                );
+                return;
+            }
+
+            const { resolveDropPayload } = await import('@/utils/pasteImages.web');
+            const resolved = await resolveDropPayload(payload, { maxFiles: remaining });
+            if (!resolved.files.length) {
+                const copy = getAttachmentUploadCopy();
+                if (resolved.unreadableCount > 0) {
+                    Modal.alert(copy.unreadableTitle, copy.unreadableMessage(resolved.unreadableCount), [{ text: t('common.ok') }]);
+                } else if (resolved.directoryCount > 0) {
+                    Modal.alert(copy.emptyFolderTitle, copy.emptyFolderMessage, [{ text: t('common.ok') }]);
+                }
+                return;
+            }
+            await accept(resolved.files, 'drop', {
+                initialUnreadable: resolved.unreadableCount,
+                truncated: resolved.truncated,
+            });
         };
 
         document.addEventListener('paste', handlePaste as any);

@@ -52,12 +52,16 @@ import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { normalizeClusterAccess, sameClusterAccess } from '@/utils/lmc/clusterAccess';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { ClusterAccessSection } from './cluster/ClusterAccessSection';
+import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
+import { buildPresetMachineSelection, presetIsEmpty } from './dingtalk/PendingApprovalPanel';
+import type { OnboardingPreset } from '@/sync/apiAccounts';
 
 export function MemberGovernanceEditor({
     member,
     isSelf,
     machines,
     machineRoles,
+    defaultPreset,
     onSaved,
     onClose,
 }: {
@@ -65,6 +69,7 @@ export function MemberGovernanceEditor({
     isSelf: boolean;
     machines: readonly Machine[];
     machineRoles?: Record<string, MachineDeviceRole>;
+    defaultPreset?: OnboardingPreset | null;
     onSaved: () => Promise<void> | void;
     onClose: () => void;
 }) {
@@ -308,6 +313,37 @@ export function MemberGovernanceEditor({
         );
     }
 
+    const canApplyDefaultPreset = !isSelf && member.role !== 'admin' && !presetIsEmpty(defaultPreset ?? null);
+    const applyDefaultPreset = () => {
+        if (!defaultPreset) return;
+        const visibleIds = new Set(machines.map((m) => m.id));
+        const nextMachines = buildPresetMachineSelection(defaultPreset);
+        const filteredMachines: Record<string, OnboardingMachineAction[]> = {};
+        for (const [id, actions] of Object.entries(nextMachines)) {
+            if (visibleIds.has(id)) filteredMachines[id] = actions;
+        }
+        setMachineActions(filteredMachines);
+        setClusterAccess(normalizeClusterAccess(defaultPreset.policy?.clusterAccess));
+        if (defaultPreset.policy) {
+            if (defaultPreset.policy.promptReviewLevel) {
+                setPromptReviewLevel(defaultPreset.policy.promptReviewLevel);
+            }
+            const mp = defaultPreset.policy.modelPolicy;
+            if (mp) {
+                setAllowFastMode(mp.allowFastMode !== false);
+                setAllowedEffortLevels(mp.allowedEffortLevels ? [...mp.allowedEffortLevels] : []);
+                setAllowedModelsByEngine({
+                    claude: [...(mp.allowedModels?.claude ?? [])],
+                    codex: [...(mp.allowedModels?.codex ?? [])],
+                    agy: [...(mp.allowedModels?.agy ?? [])],
+                });
+                setModelEffortLevelsByEngine(cloneModelEffortLevelsByEngine(mp.modelEffortLevels));
+            }
+        }
+        const copy = getMemberApprovalCopy(getCurrentLanguage());
+        void import('./Toast').then((m) => m.showToast(copy.appliedDefaultsToast, 'info')).catch(() => {});
+    };
+
     return (
         <View
             style={{
@@ -321,6 +357,23 @@ export function MemberGovernanceEditor({
         >
             {!!error && (
                 <SettingsBanner tone="danger" icon="alert-circle-outline" message={error} />
+            )}
+
+            {canApplyDefaultPreset && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                        {getMemberApprovalCopy(getCurrentLanguage()).defaultPresetPrefix}
+                    </Text>
+                    <SettingsButton
+                        testID={`member-policy-apply-defaults-${member.id}`}
+                        size="sm"
+                        variant="secondary"
+                        icon="sync-outline"
+                        disabled={saving}
+                        label={getMemberApprovalCopy(getCurrentLanguage()).applyDefaultsToMember}
+                        onPress={applyDefaultPreset}
+                    />
+                </View>
             )}
 
             {showClusterAccess && (

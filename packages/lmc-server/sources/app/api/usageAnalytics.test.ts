@@ -11,10 +11,12 @@ const mocks = vi.hoisted(() => ({
     fileAsset: { findMany: vi.fn() },
     usageReport: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     listAdminNotes: vi.fn(),
+    loadFleetLiveConcurrency: vi.fn(),
 }));
 vi.mock('@/storage/db', () => ({ db: mocks }));
 vi.mock('@/storage/inTx', () => ({ inTx: (fn: any) => fn(mocks) }));
 vi.mock('@/lmc/access/memberPolicies', () => ({ memberPolicyStore: { listAdminNotes: mocks.listAdminNotes } }));
+vi.mock('@/lmc/hostPoolPeers', () => ({ loadFleetLiveConcurrency: mocks.loadFleetLiveConcurrency }));
 import {
     recordAccountAiTraffic,
     recordAccountTraffic,
@@ -24,7 +26,7 @@ import {
 } from '@/lmc/access/userTelemetry';
 import { mergeUsage, resetUsageAnalyticsCachesForTests, usageAnalyticsHandler, usageAnalyticsRoutes } from './usageAnalytics';
 const record: UsageRecord = { key: 'u2:claude:one', sessionId: 's1', machineId: 'm1', engine: 'claude', model: 'claude', occurredAt: 1791158400000, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 } };
-beforeEach(() => { vi.resetAllMocks(); resetUserTelemetryForTests(); resetUsageAnalyticsCachesForTests(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); });
+beforeEach(() => { vi.resetAllMocks(); resetUserTelemetryForTests(); resetUsageAnalyticsCachesForTests(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); mocks.loadFleetLiveConcurrency.mockResolvedValue({ running: 0, activeSessions: 0 }); });
 describe('usage storage contract', () => {
     it('merges Claude fragments monotonically, keeps original time and never mutates Codex deltas', () => {
         const newer = { ...record, occurredAt: record.occurredAt + 1000, tokens: { ...record.tokens, output: 80, input: 0 } };
@@ -410,6 +412,25 @@ describe('usage storage contract', () => {
             traffic: { aiUpBytes: 4_500_000, aiDownBytes: 300_000, aiTotalBytes: 4_800_000 },
         });
         expect(teamRes.json().traffic.measuredAiHours).toEqual([Math.floor(sameHourTs / 3600_000)]);
+
+        // Team scope lifts running & activeSessions to cross-center fleet totals, while mine scope never reads fleet totals.
+        mocks.loadFleetLiveConcurrency.mockResolvedValueOnce({ running: 5, activeSessions: 21 });
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.account.findMany.mockResolvedValueOnce([{ id: 'admin-1' }, { id: 'member-1' }]);
+        mocks.session.count.mockResolvedValueOnce(10);
+        mocks.session.groupBy.mockResolvedValueOnce([{ accountId: 'admin-1', _count: { _all: 5 } }]);
+        const syncedTeamRes = await app.inject({ method: 'POST', url: '/v2/usage/overview-metrics', payload: { start, end, scope: 'team' } });
+        expect(syncedTeamRes.statusCode).toBe(200);
+        expect(syncedTeamRes.json().concurrency).toMatchObject({ running: 5, activeSessions: 21, totalSessions: 21 });
+
+        mocks.loadFleetLiveConcurrency.mockClear();
+        currentActorId = 'member-1';
+        mocks.session.count.mockResolvedValueOnce(12);
+        mocks.session.groupBy.mockResolvedValueOnce([{ accountId: 'member-1', _count: { _all: 3 } }]);
+        const isolatedMineRes = await app.inject({ method: 'POST', url: '/v2/usage/overview-metrics', payload: { start, end, scope: 'mine' } });
+        expect(isolatedMineRes.statusCode).toBe(200);
+        expect(mocks.loadFleetLiveConcurrency).not.toHaveBeenCalled();
+        expect(isolatedMineRes.json().concurrency).toMatchObject({ running: 1, activeSessions: 3, totalSessions: 12 });
         await app.close();
     });
 });

@@ -605,4 +605,70 @@ describe('accountRequest & MembersDialog', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('approves a pending member in one click with saved defaults and re-syncs checkboxes when following defaults', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockMachines.current = [{ id: 'm-1', active: true, metadata: { displayName: 'Studio Mac' } }];
+        const approveBodies: unknown[] = [];
+        const preset = {
+            machines: [{ machineId: 'm-1', actions: ['read', 'execute', 'execute:agy'] }],
+            extensions: [],
+            policy: { promptReviewLevel: 'strict', clusterAccess: { enabled: true, engines: ['agy'] } },
+        };
+        const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = url.replace('https://yulor.example.com/', '');
+            const method = init?.method ?? 'GET';
+            if (path === '/v1/lmc/accounts/me') {
+                return { ok: true, json: async () => ({ account: { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 }, capabilities: { version: 3 } }) };
+            }
+            if (path === '/v1/lmc/accounts') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        accounts: [
+                            { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 },
+                            { id: 'u-new', username: 'dt_lisi', adminNote: '李四', role: 'member', enabled: true, accessVersion: 1, approvalPending: true, approvalRequestedAt: 1 },
+                        ],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/accounts/u-new/approve' && method === 'POST') {
+                approveBodies.push(JSON.parse(String(init?.body ?? '{}')));
+                return { ok: true, json: async () => ({ accountId: 'u-new', approvalPending: false, machines: 1, extensions: 0, policyApplied: true }) };
+            }
+            if (path === '/v1/lmc/onboarding/defaults') return { ok: true, json: async () => ({ preset, availableExtensions: [] }) };
+            if (path === '/v1/lmc/machines/roles') return { ok: true, json: async () => ({ roles: {} }) };
+            if (path === '/v1/lmc/invitations') return { ok: true, json: async () => ({ invitations: [] }) };
+            throw new Error(`Unexpected request: ${method} ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        let tree: any;
+        const press = async (testID: string) => {
+            const node = tree.root.find((n: any) => n.props?.testID === testID && typeof n.props?.onPress === 'function');
+            await act(async () => { node.props.onPress(); });
+        };
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+
+            // 1. One-click quick approve right on the pending card
+            await press('member-quick-approve-u-new');
+            await act(async () => { await Promise.resolve(); });
+            expect(approveBodies).toEqual([{ useDefaultPreset: true, adminNote: '李四' }]);
+
+            // 2. Inside customize panel: untick m-1 -> sync back to defaults -> submit sends pure useDefaultPreset
+            approveBodies.length = 0;
+            await press('member-approve-u-new');
+            await press('member-approval-machine-m-1');
+            await press('member-approval-sync-defaults-u-new');
+            await press('member-approval-confirm-u-new');
+            await act(async () => { await Promise.resolve(); });
+            expect(approveBodies).toEqual([{ useDefaultPreset: true, adminNote: '李四' }]);
+        } finally {
+            await act(async () => tree?.unmount());
+            mockMachines.current = [];
+            vi.unstubAllGlobals();
+        }
+    });
 });

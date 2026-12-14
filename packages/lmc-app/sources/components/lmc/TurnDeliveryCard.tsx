@@ -107,7 +107,7 @@ export const TurnDeliveryCard = React.memo(function TurnDeliveryCard(props: {
 
 const styles = StyleSheet.create((theme) => ({
     card: {
-        marginTop: 6, marginHorizontal: 8, paddingHorizontal: 12, paddingVertical: 9, gap: 8, borderRadius: 10,
+        marginTop: 6, marginHorizontal: 16, paddingHorizontal: 12, paddingVertical: 9, gap: 8, borderRadius: 10,
         borderWidth: 1, borderColor: lmcColors(theme).border, backgroundColor: theme.colors.surface,
     },
     header: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },

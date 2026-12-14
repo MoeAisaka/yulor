@@ -4,28 +4,68 @@ import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { SettingsButton, useSettingsTokens } from '@/components/lmc/settings/settingsPrimitives';
+import { SettingsBadge, SettingsButton, useSettingsTokens } from '@/components/lmc/settings/settingsPrimitives';
 import { Switch } from '@/components/Switch';
 import type { ApproveMemberRequest, LmcAccount, OnboardingMachineGrantPreset, OnboardingPreset } from '@/sync/apiAccounts';
 import type { OnboardingMachineAction } from '@/utils/lmc/machineEngineGrants';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import type { Machine } from '@/sync/storageTypes';
-import { getCurrentLanguage, t } from '@/text';
-import { buildApprovalClusterPolicy, normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { buildApprovalClusterPolicy, normalizeClusterAccess, sameClusterAccess } from '@/utils/lmc/clusterAccess';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
+import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
+import { summarizeOnboardingPolicyBadges } from '@/components/lmc/MemberPolicyFields';
 import { ClusterAccessSection } from '../cluster/ClusterAccessSection';
 
 const DEFAULT_ACTIONS: OnboardingMachineAction[] = ['read', 'execute'];
 
-function presetIsEmpty(preset: OnboardingPreset | null): boolean {
+export function presetIsEmpty(preset: OnboardingPreset | null): boolean {
     if (!preset) return true;
     return preset.machines.length === 0 && preset.extensions.length === 0 && !preset.policy;
 }
 
+export function buildPresetMachineSelection(preset: OnboardingPreset | null): Record<string, OnboardingMachineAction[]> {
+    const out: Record<string, OnboardingMachineAction[]> = {};
+    for (const grant of preset?.machines ?? []) {
+        out[grant.machineId] = grant.actions.length ? [...grant.actions] : [...DEFAULT_ACTIONS];
+    }
+    return out;
+}
+
+function sameMachineSelection(
+    selected: Record<string, OnboardingMachineAction[]>,
+    preset: OnboardingPreset | null,
+    visibleIds: ReadonlySet<string>,
+): boolean {
+    const currentEntries = Object.entries(selected).filter(([id]) => visibleIds.has(id));
+    const presetEntries = (preset?.machines ?? []).filter((g) => visibleIds.has(g.machineId));
+    if (currentEntries.length !== presetEntries.length) return false;
+    const presetMap = new Map(
+        presetEntries.map((g) => [g.machineId, [...(g.actions.length ? g.actions : DEFAULT_ACTIONS)].sort().join(',')]),
+    );
+    for (const [id, actions] of currentEntries) {
+        const expected = presetMap.get(id);
+        if (expected === undefined) return false;
+        if ([...actions].sort().join(',') !== expected) return false;
+    }
+    return true;
+}
+
+export function summarizeDefaultPresetBadges(preset: OnboardingPreset | null, language = getCurrentLanguage()): string[] {
+    if (!preset || presetIsEmpty(preset)) return [];
+    const copy = getMemberApprovalCopy(language);
+    const zh = isChineseLanguage(language);
+    const badges: string[] = [];
+    if (preset.machines.length > 0) badges.push(copy.hostsCount(preset.machines.length));
+    if (preset.extensions.length > 0) badges.push(copy.extensionsCount(preset.extensions.length));
+    badges.push(...summarizeOnboardingPolicyBadges(preset.policy, zh));
+    return badges;
+}
+
 /**
- * Inline "assign permissions and activate" form for a member awaiting approval.
- * Starts from the team onboarding preset when one is saved (devices editable), lets the admin
- * adjust the note, and offers "disable (reject)" as the alternative outcome.
+ * Inline "assign permissions and activate" panel for a member awaiting approval.
+ * Supports one-click sync back to the team's saved default onboarding preset,
+ * clean progressive disclosure of optional note editing, and direct approve/reject.
  */
 export function PendingApprovalPanel({
     member,
@@ -46,36 +86,72 @@ export function PendingApprovalPanel({
 }) {
     const tokens = useSettingsTokens();
     const { theme } = tokens;
+    const lang = getCurrentLanguage();
+    const copy = getMemberApprovalCopy(lang);
     const hasPreset = !presetIsEmpty(defaultPreset);
     const [useDefault, setUseDefault] = React.useState(hasPreset);
     const [note, setNote] = React.useState(member.adminNote ?? '');
-    // A pending member owns no devices; the server skips self-owned grants anyway.
     const shareable = machines;
-    const [selected, setSelected] = React.useState<Record<string, OnboardingMachineAction[]>>(() => {
-        const out: Record<string, OnboardingMachineAction[]> = {};
-        for (const grant of defaultPreset?.machines ?? []) out[grant.machineId] = grant.actions.length ? grant.actions : DEFAULT_ACTIONS;
-        return out;
-    });
-
+    const [selected, setSelected] = React.useState<Record<string, OnboardingMachineAction[]>>(
+        () => buildPresetMachineSelection(defaultPreset),
+    );
     const [clusterAccess, setClusterAccess] = React.useState(
         () => normalizeClusterAccess(defaultPreset?.policy?.clusterAccess),
     );
+
+    const visibleIds = React.useMemo(() => new Set(shareable.map((m) => m.id)), [shareable]);
+    const presetCluster = React.useMemo(
+        () => normalizeClusterAccess(defaultPreset?.policy?.clusterAccess),
+        [defaultPreset],
+    );
+    const matchesPreset = hasPreset
+        && useDefault
+        && sameClusterAccess(clusterAccess, presetCluster)
+        && sameMachineSelection(selected, defaultPreset, visibleIds);
+    const presetBadges = React.useMemo(
+        () => summarizeDefaultPresetBadges(defaultPreset, lang),
+        [defaultPreset, lang],
+    );
+
+    const syncToDefaults = () => {
+        if (!hasPreset) return;
+        setUseDefault(true);
+        setSelected(buildPresetMachineSelection(defaultPreset));
+        setClusterAccess(normalizeClusterAccess(defaultPreset?.policy?.clusterAccess));
+    };
+
+    const handleToggleDefault = (value: boolean) => {
+        if (value) {
+            syncToDefaults();
+        } else {
+            setUseDefault(false);
+        }
+    };
 
     const toggle = (machineId: string) => {
         setSelected((prev) => {
             const next = { ...prev };
             if (next[machineId]) delete next[machineId];
-            else next[machineId] = DEFAULT_ACTIONS;
+            else next[machineId] = [...DEFAULT_ACTIONS];
             return next;
         });
     };
 
     const submit = () => {
-        const visible = new Set(shareable.map((m) => m.id));
-        const grants: OnboardingMachineGrantPreset[] = Object.entries(selected)
-            .filter(([machineId]) => visible.has(machineId))
-            .map(([machineId, actions]) => ({ machineId, actions }));
         const trimmed = note.trim();
+        const adminNote = trimmed ? trimmed.slice(0, 64) : null;
+        // When matching the saved default preset unchanged, let the server apply
+        // the complete preset verbatim without overriding grants or policy.
+        if (matchesPreset) {
+            onApprove({
+                useDefaultPreset: true,
+                adminNote,
+            });
+            return;
+        }
+        const grants: OnboardingMachineGrantPreset[] = Object.entries(selected)
+            .filter(([machineId]) => visibleIds.has(machineId))
+            .map(([machineId, actions]) => ({ machineId, actions }));
         const policy = buildApprovalClusterPolicy({
             useDefaultPreset: useDefault && hasPreset,
             presetPolicy: defaultPreset?.policy,
@@ -85,7 +161,7 @@ export function PendingApprovalPanel({
             ...(useDefault && hasPreset ? { useDefaultPreset: true } : {}),
             ...(policy ? { policy } : {}),
             grants,
-            adminNote: trimmed ? trimmed.slice(0, 64) : null,
+            adminNote,
         });
     };
 
@@ -109,24 +185,59 @@ export function PendingApprovalPanel({
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                     {t('dingtalk.approval.panelTitle', { name })}
                 </Text>
+                {hasPreset && !matchesPreset ? (
+                    <SettingsButton
+                        testID={`member-approval-sync-defaults-${member.id}`}
+                        size="sm"
+                        variant="secondary"
+                        icon="sync-outline"
+                        disabled={busy}
+                        label={copy.syncDefaultsChip}
+                        onPress={syncToDefaults}
+                    />
+                ) : null}
             </View>
 
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                        {t('dingtalk.approval.useDefaultPreset')}
-                    </Text>
-                    <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
-                        {hasPreset ? t('dingtalk.approval.useDefaultPresetHint') : t('dingtalk.approval.noDefaultPreset')}
-                    </Text>
+            <View
+                style={{
+                    gap: 8,
+                    padding: 10,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: matchesPreset ? tokens.tones.accent.border : tokens.border,
+                    backgroundColor: matchesPreset ? tokens.tones.accent.bg : tokens.cardBg,
+                }}
+            >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            {t('dingtalk.approval.useDefaultPreset')}
+                        </Text>
+                        <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                            {!hasPreset
+                                ? t('dingtalk.approval.noDefaultPreset')
+                                : matchesPreset
+                                    ? copy.syncedWithDefaults
+                                    : useDefault
+                                        ? copy.customizedFromDefaults
+                                        : t('dingtalk.approval.useDefaultPresetHint')}
+                        </Text>
+                    </View>
+                    <Switch
+                        testID={`member-approval-default-${member.id}`}
+                        value={useDefault && hasPreset}
+                        disabled={busy || !hasPreset}
+                        accessibilityLabel={t('dingtalk.approval.useDefaultPreset')}
+                        onValueChange={handleToggleDefault}
+                    />
                 </View>
-                <Switch
-                    testID={`member-approval-default-${member.id}`}
-                    value={useDefault && hasPreset}
-                    disabled={busy || !hasPreset}
-                    accessibilityLabel={t('dingtalk.approval.useDefaultPreset')}
-                    onValueChange={(value: boolean) => setUseDefault(value)}
-                />
+                {hasPreset && presetBadges.length > 0 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {presetBadges.map((badge) => (
+                            <SettingsBadge key={badge} label={badge} tone={matchesPreset ? 'accent' : 'neutral'} />
+                        ))}
+                    </View>
+                ) : null}
             </View>
 
             <ClusterAccessSection
@@ -138,7 +249,7 @@ export function PendingApprovalPanel({
 
             <View style={{ gap: 6 }}>
                 <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                    {clusterAccess.enabled ? getV290Copy(getCurrentLanguage()).access.pinnedHeading : t('dingtalk.approval.machines')}
+                    {clusterAccess.enabled ? getV290Copy(lang).access.pinnedHeading : t('dingtalk.approval.machines')}
                 </Text>
                 {shareable.length === 0 ? (
                     <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>{t('dingtalk.approval.noMachines')}</Text>

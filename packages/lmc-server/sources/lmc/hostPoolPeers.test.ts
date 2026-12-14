@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    aggregateFleetLiveConcurrency,
     computeHostKey,
     extractMachineLocalPoolPeer,
     mergeLocalPeersByHostKey,
@@ -156,5 +157,56 @@ describe('hostPoolPeers', () => {
         const agg = aggregateClusterPoolLoad(nodes, 'agy');
         // Direct active nodes: 4 + 1 = 5; external node-c counted once: +3 live, +1 busy; node-b skipped as direct; offline ignored.
         expect(agg.get('agy-main')).toEqual({ activeSessions: 8, busyRequests: 1 });
+    });
+
+    it('aggregates cross-center fleet running & activeSessions without double-counting direct or bridged hosts', () => {
+        const res = aggregateFleetLiveConcurrency([
+            {
+                id: 'm-work1',
+                metadata: { platform: 'win32', host: 'Yukina-work' },
+                daemonState: {
+                    clusterPools: {
+                        hostKey: '1111111111111111',
+                        hostActiveTotal: 5,
+                        agy: { poolId: 'agy-main', activeSessions: 4, busyRequests: 0 },
+                        claude: { poolId: 'claude-main', activeSessions: 1, busyRequests: 1 },
+                        externalHosts: [
+                            { hostKey: '3333333333333333', counts: [{ engine: 'agy', poolId: 'agy-main', busy: 1, live: 3 }] },
+                            // Already directly connected below: must be skipped
+                            { hostKey: '2222222222222222', counts: [{ engine: 'agy', poolId: 'agy-work2', busy: 99, live: 99 }] },
+                        ],
+                    },
+                },
+            },
+            {
+                id: 'm-work2',
+                metadata: { platform: 'linux', host: 'yukina-work2-ubuntu' },
+                daemonState: {
+                    clusterPools: {
+                        hostKey: '2222222222222222',
+                        hostActiveTotal: 13,
+                        agy: { poolId: 'agy-work2', activeSessions: 13, busyRequests: 4 },
+                        // Duplicate bridge report for same external host must only be counted once
+                        externalHosts: [
+                            { hostKey: '3333333333333333', counts: [{ engine: 'agy', poolId: 'agy-main', busy: 1, live: 3 }] },
+                        ],
+                    },
+                },
+            },
+            // Duplicate machine row sharing same hostKey takes max instead of doubling
+            {
+                id: 'm-work2-dup',
+                metadata: { platform: 'linux', host: 'yukina-work2-ubuntu' },
+                daemonState: {
+                    clusterPools: {
+                        hostKey: '2222222222222222',
+                        hostActiveTotal: 12,
+                        agy: { poolId: 'agy-work2', activeSessions: 12, busyRequests: 3 },
+                    },
+                },
+            },
+        ]);
+        // Direct: work1 (live=5, busy=1) + work2 (live=13, busy=4); External: host 3333 (live=3, busy=1)
+        expect(res).toEqual({ running: 6, activeSessions: 21 });
     });
 });
