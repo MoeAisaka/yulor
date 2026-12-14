@@ -183,6 +183,22 @@ describe('HTTP guard (enableAuthentication preHandler)', () => {
         const identity = await app.inject({ method: 'GET', url: '/v1/lmc/identity', headers: cookie(PENDING) });
         expect(identity.statusCode).toBe(403);
         expect(identity.json().code).toBe(PENDING_APPROVAL_CODE);
+        // Shadowing with an unknown parent-domain cookie or >8 malformed cookies cannot bypass the gate.
+        const shadowed = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/identity',
+            headers: { cookie: `lmc_session=${'z'.repeat(43)}; lmc_session=${tokenFor(PENDING)}` },
+        });
+        expect(shadowed.statusCode).toBe(403);
+        expect(shadowed.json().code).toBe(PENDING_APPROVAL_CODE);
+        const junkPrefix = Array.from({ length: 10 }, (_, i) => `lmc_session=bad${i}`).join('; ');
+        const junkPadded = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/identity',
+            headers: { cookie: `${junkPrefix}; lmc_session=${tokenFor(PENDING)}` },
+        });
+        expect(junkPadded.statusCode).toBe(403);
+        expect(junkPadded.json().code).toBe(PENDING_APPROVAL_CODE);
         expect((await app.inject({ method: 'GET', url: '/index.html', headers: cookie(PENDING) })).statusCode).toBe(200);
         expect((await app.inject({ method: 'GET', url: '/v1/lmc/session', headers: cookie(PENDING) })).statusCode).toBe(200);
     });

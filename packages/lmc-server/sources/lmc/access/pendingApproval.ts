@@ -1,5 +1,8 @@
 import { multiAccountEnabled } from './features';
 import { memberPolicyStore } from './memberPolicies';
+import { readSessionCookie, readSessionCookies } from '../sessionCookies';
+
+export { readSessionCookie, readSessionCookies };
 
 /**
  * Pending-approval gate for self-onboarded accounts (DingTalk scan with `autoProvisionPending`).
@@ -73,18 +76,6 @@ export function extractAuthorizationToken(header: unknown): string | null {
     return token.length > 0 ? token : null;
 }
 
-export function readSessionCookie(cookieHeader: unknown): string | null {
-    if (typeof cookieHeader !== 'string' || !cookieHeader) return null;
-    for (const part of cookieHeader.split(';')) {
-        const trimmed = part.trim();
-        if (trimmed.startsWith('lmc_session=')) {
-            const value = trimmed.slice('lmc_session='.length);
-            return value || null;
-        }
-    }
-    return null;
-}
-
 export type PendingGuardDeps = {
     verifyToken: (token: string) => Promise<{ userId: string } | null | undefined>;
     lookupRole: RoleLookup;
@@ -92,8 +83,8 @@ export type PendingGuardDeps = {
 
 /**
  * Decides whether an HTTP request must be refused for a pending account.
- * `verifiedUserId` is the bearer identity when the caller already verified one; otherwise the
- * `lmc_session` cookie is checked for API paths, but only while someone is pending at all.
+ * `verifiedUserId` is the bearer identity when the caller already verified one; otherwise every
+ * valid-format `lmc_session` cookie is checked for API paths while someone is pending at all.
  */
 export async function shouldRefusePendingRequest(
     input: { method: string; url: string; verifiedUserId: string | null; hasBearer: boolean; cookie: unknown },
@@ -104,13 +95,18 @@ export async function shouldRefusePendingRequest(
     if (isPendingApprovalAllowedRoute(input.method, pathname)) return false;
     if (input.verifiedUserId) return isPendingApprovalBlocked(input.verifiedUserId, deps.lookupRole);
     if (input.hasBearer || !isApiPath(pathname)) return false;
-    const token = readSessionCookie(input.cookie);
-    if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
-    let verified;
-    try {
-        verified = await deps.verifyToken(token);
-    } catch {
-        return false; // the route's own authentication still runs and refuses
+    const tokens = readSessionCookies(input.cookie);
+    if (tokens.length === 0) return false;
+    for (const token of tokens) {
+        let verified;
+        try {
+            verified = await deps.verifyToken(token);
+        } catch {
+            continue; // the route's own authentication still runs and refuses
+        }
+        if (verified && await isPendingApprovalBlocked(verified.userId, deps.lookupRole)) {
+            return true;
+        }
     }
-    return verified ? isPendingApprovalBlocked(verified.userId, deps.lookupRole) : false;
+    return false;
 }

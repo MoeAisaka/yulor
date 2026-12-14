@@ -11,6 +11,7 @@ import {
 import { registerLmcIdentityRoute } from './identityRoute';
 import { registerInternalIdentityRoutes } from './internalIdentityRoute';
 import { isPendingApprovalBlocked } from './access/pendingApproval';
+import { readSessionCookies, resolveSessionCookieCredentials } from './sessionCookies';
 import { registerAccountRoutes } from './access/routes';
 import { accountsService } from './access/accounts';
 import { registerResourceRoutes } from './access/resourceRoutes';
@@ -75,7 +76,7 @@ function checkRateBucket(
 }
 const keySchema=z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
 const requestSchema=z.object({publicKey:keySchema,pollSecret:z.string().regex(/^[A-Za-z0-9_-]{43}$/),supportsV2:z.boolean().optional()});
-const cookieToken=(request:FastifyRequest)=>request.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith('lmc_session='))?.slice(12)||'';
+const cookieTokens=(request:FastifyRequest)=>readSessionCookies(request.headers.cookie);
 const bearer=(request:FastifyRequest)=>request.headers.authorization?.replace(/^Bearer /,'')||'';
 const expired=(date:Date)=>date.getTime()<Date.now()-10*60_000;
 
@@ -718,12 +719,19 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         attempts.delete(req.ip);accountAttempts.delete(normalizedUser);reply.header('Set-Cookie',cookie(result.token,30*86400));return result;
     });
     app.get('/v1/lmc/session',async(req,reply)=>{
-        const credentials=await lmcAuth.browserCredentials(cookieToken(req));
+        reply.header('Cache-Control','no-store');
+        const credentials=await resolveSessionCookieCredentials(
+            req.headers.cookie,
+            (token)=>lmcAuth.browserCredentials(token),
+        );
         return credentials||reply.code(401).send({error:'请登录'});
     });
     app.post('/v1/lmc/logout',async(req,reply)=>{
         if(req.headers.origin!==origin)return reply.code(403).send({error:'请求来源无效'});
-        await lmcAuth.invalidateToken(cookieToken(req));reply.header('Set-Cookie',cookie('',0));return {success:true};
+        for(const token of cookieTokens(req)){
+            await lmcAuth.invalidateToken(token);
+        }
+        reply.header('Set-Cookie',cookie('',0));return {success:true};
     });
     app.post('/v1/auth',async(_req,reply)=>reply.code(410).send({error:'请使用 LMC 账号登录或在浏览器配对设备'}));
     app.post('/v1/auth/request',async(req,reply)=>{

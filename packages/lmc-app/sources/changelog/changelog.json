@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.9.6 — 同机多中心守护进程实时并发同步与集群负载汇总（Agent 1.2.269）",
+  "latestTitle": "Yulor 2.9.7 — 修复同主域多站点同名会话 Cookie 遮蔽导致钉钉与网页登录无反应",
   "entries": [
+    {
+      "title": "Yulor 2.9.7 — 修复同主域多站点同名会话 Cookie 遮蔽导致钉钉与网页登录无反应",
+      "summary": "2026-12-14 · 修复当浏览器同时保存同主域其他站点（如父域通配 Cookie）与当前 Yulor 中心签发的同名 `lmc_session` Cookie 时，按 RFC 6265 最旧优先顺序仅校验首个 Cookie 导致钉钉 OAuth 回调或网页重新登录后仍反复返回 `401`、停留在登录页无反应的问题。本次仅更新服务端与网页端版本同步，零数据库变更，Agent 保持 `1.2.269`。",
+      "markdown": "- **多 `lmc_session` Cookie 安全消歧与全量注销（`sessionCookies.ts` + `routes.ts` + `pendingApproval.ts`）**：\n  - 新增 `sessionCookies.ts`：`readSessionCookies` 按请求头顺序提取最多 8 个格式合法且去重的 `lmc_session` 候选令牌（畸形值不占配额），`resolveSessionCookieCredentials` 逐一在当前中心校验，自动忽略来自其他中心的无关父域令牌；同账号多个有效令牌优先采用最新的主机专属令牌，若出现不同账号在当前中心同时有效则严格 fail-closed 返回 `401`。\n  - `GET /v1/lmc/session` 改用多候选消歧并显式附带 `Cache-Control: no-store`，`POST /v1/lmc/logout` 同步吊销请求头内所有本中心有效令牌，`shouldRefusePendingRequest` 待审批门禁同步覆盖全部有效候选 Cookie 防止借父域 Cookie 遮蔽绕过。\n- **验证**：`lmc-server` 类型检查与 `sessionCookies.test.ts`、`pendingApproval.test.ts`、`dingtalk.spec.ts` 全部通过，经 Fable 5.2 独立复审并在多中心真实浏览器双 Cookie 场景实测核验。"
+    },
     {
       "title": "Yulor 2.9.6 — 同机多中心守护进程实时并发同步与集群负载汇总（Agent 1.2.269）",
       "summary": "2026-12-14 · 当同一台宿主机同时接入多个 Yulor 中心（如独立团队中心与个人中心）并共用同一批 CLI 订阅账号与网络出口时，Agent `1.2.269` 现通过宿主机本地隔离状态目录实时同步各中心的并发请求数与并发会话数，彻底避免多中心各自只看到一半并发负载；同步后的真实汇总数据同时驱动账号额度卡片、整机并发上限保护与动态算力集群调度评分。本次包含 Agent `1.2.269` 与网页端版本同步，零数据库变更。",
