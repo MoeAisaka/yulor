@@ -343,7 +343,7 @@ export class ApiMachineClient {
         this.rpcHandlerManager.registerHandler('spawn-lmc-session', spawnSessionHandler);
         this.rpcHandlerManager.registerHandler('shared-runtime', sharedRuntimeHandler(this.machine.id, this.token, spawnSession, isSessionRunning, getTotalLiveSessions, stopSession));
         this.rpcHandlerManager.registerHandler('shared-projects', sharedProjectsHandler());
-        this.rpcHandlerManager.registerHandler('shared-ssh', sharedSshHandler());
+        this.rpcHandlerManager.registerHandler('shared-ssh', sharedSshHandler(this.token));
         this.rpcHandlerManager.registerHandler('host-network-env', hostNetworkEnvHandler());
         this.rpcHandlerManager.registerHandler('shared-member-migrate', sharedMemberMigrateHandler(stopSession));
         this.rpcHandlerManager.registerHandler('spawn-happy-session', spawnSessionHandler);

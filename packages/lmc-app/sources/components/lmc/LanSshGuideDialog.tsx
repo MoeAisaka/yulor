@@ -24,7 +24,9 @@ import {
     type PortableSshProfile,
     type SharedMachineSummary,
 } from '@/sync/apiAccounts';
-import { useAllMachines } from '@/sync/storage';
+import { useAllMachines, useSetting } from '@/sync/storage';
+import { openBoundDeviceDownloadDirDialog } from './DownloadToMachineDialog';
+import { resolveBoundDeviceDownloadDir } from '@/utils/lmc/openSavedFileQuickActions';
 import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { LATEST_COMPANION_VERSION, isCompanionOutdated, resolveYulorTier } from '@/utils/lmc/yulorTier';
@@ -118,6 +120,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const locale = getDateLocale();
+    const storedSshDownloadDirs = useSetting('sshDeviceDownloadDirs');
     const zh = isChineseLanguage(getCurrentLanguage());
     const ownedMachines = useAllMachines({ includeOffline: true });
 
@@ -1162,10 +1165,23 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
                                                             {t('lmc.lanSsh.verifiedAt', { time: new Date(dev.verifiedAt).toLocaleString(locale) })}
                                                         </Text>
+                                                        <Text numberOfLines={1} style={{ fontSize: 11.5, fontFamily: monoFont, color: theme.colors.textSecondary }}>
+                                                            {zh ? '默认下载路径：' : 'Download folder: '}
+                                                            {resolveBoundDeviceDownloadDir(dev, storedSshDownloadDirs)}
+                                                        </Text>
                                                     </View>
                                                 </View>
 
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flexShrink: 1, maxWidth: '100%' }}>
+                                                    <SettingsButton
+                                                        testID={`lan-ssh-download-dir-${dev.alias}`}
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        icon="download-outline"
+                                                        disabled={testing || Boolean(companionBusy)}
+                                                        label={zh ? '默认下载路径' : 'Download folder'}
+                                                        onPress={() => openBoundDeviceDownloadDirDialog(dev)}
+                                                    />
                                                     {!compInstalled ? (
                                                         <SettingsButton
                                                             testID={`lan-ssh-install-companion-${dev.alias}`}

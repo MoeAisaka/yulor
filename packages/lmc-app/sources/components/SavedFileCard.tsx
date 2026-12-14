@@ -6,7 +6,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { openSavedFile } from '@/components/SavedFileDialog';
 import { openDownloadToMachineDialog } from '@/components/lmc/DownloadToMachineDialog';
 import { showToast } from '@/components/lmc/Toast';
-import { useAllMachines } from '@/sync/storage';
 import {
     copySavedFileLink,
     downloadSavedFileDirect,
@@ -33,8 +32,6 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
     const { theme } = useUnistyles();
     const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
     const zh = isChineseLanguage();
-    const boundMachines = useAllMachines({ includeOffline: true });
-    const hasBoundMachines = boundMachines.length > 0;
     const extLower = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase() ?? '';
     const extension = extLower ? extLower.toUpperCase() : '';
     const canOpenBrowserTab = Platform.OS === 'web' && BROWSER_TAB_EXTS.has(extLower);
@@ -146,15 +143,15 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                 void runAction(() => downloadSavedFileDirect(id));
             },
         },
-        ...(hasBoundMachines ? [{
+        {
             key: 'download-to-device',
-            icon: 'desktop-outline' as const,
-            label: zh ? '下载到指定设备…' : 'Save to device…',
+            icon: 'laptop-outline' as const,
+            label: zh ? '下载到绑定电脑…' : 'Save to bound PC…',
             onPress: () => {
                 setMenuAnchor(null);
                 openDownloadToMachineDialog({ fileId: id, fileName: name, fileSizeBytes: size });
             },
-        }] : []),
+        },
         {
             key: 'copy-link',
             icon: 'link-outline',

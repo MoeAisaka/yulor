@@ -151,14 +151,13 @@ describe('saved file overlay content', () => {
         await mount();
         expect(api.fileAssetBlob).not.toHaveBeenCalled();
         expect(JSON.stringify(renderer.toJSON())).toContain('File exceeds 16 MiB');
-        await press('Download');
+        await press('Download here');
         expect(api.downloadFileAsset).toHaveBeenCalledOnce();
     });
 
-    it('distinguishes Download here and Save to device when bound machines exist', async () => {
-        mockMachines.current = [{ id: 'm-1', active: true, metadata: { host: 'MacMini' } }];
+    it('distinguishes Download here and Save to bound PC', async () => {
         await mount();
-        await press('Save to device');
+        await press('Save to bound PC');
         expect(openDownloadDialogSpy).toHaveBeenCalledWith({ fileId: id, fileName: 'notes.md', fileSizeBytes: 100 });
         await press('Download here');
         expect(api.downloadFileAsset).toHaveBeenCalledOnce();

@@ -52,6 +52,12 @@ import {
     portableSshStore,
     type PortableSshProfile,
 } from './portableSsh';
+import {
+    MAX_SSH_RELAY_BODY_BYTES,
+    MAX_SSH_RELAY_FILE_BYTES,
+    sshFileRelayStore,
+    type SshRelayUploadReservation,
+} from './sshFileRelay';
 import { getAccountLiveSessionMemoryMap } from './userTelemetry';
 
 export interface SharedMachineResources {
@@ -1353,6 +1359,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
 
         interface AccessiblePortableHost {
             id: string;
+            ownerId: string;
             label: string;
             platform: string;
             active: boolean;
@@ -1431,6 +1438,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 const deviceRole = resolveEffectiveMachineRole(explicitRoles[machine.id], hasGrantsSet.has(machine.id));
                 byId.set(machine.id, {
                     id: machine.id,
+                    ownerId: machine.accountId,
                     label,
                     platform,
                     active: machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000,
@@ -1606,6 +1614,186 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     synced: Boolean(safe && safe.syncedHostIds.includes(h.id)),
                 })),
             };
+        });
+
+        async function resolvePortableDeviceRelayHost(
+            actorUserId: string,
+            alias: string,
+            preferredHostId?: string,
+        ): Promise<{ host: AccessiblePortableHost; deviceAlias: string }> {
+            const profile = portableSshStore.getProfile(actorUserId);
+            const matchedDevice = profile?.devices.find((d) => d.alias.toLowerCase() === alias.toLowerCase());
+            if (!profile || !matchedDevice) {
+                throw new AccessError(404, 'ssh_device_not_found', `当前账号未绑定名为「${alias}」的个人电脑`);
+            }
+            const hosts = await listAccessiblePortableHosts(actorUserId);
+            const onlineHosts = hosts.filter((h) => h.active);
+            if (onlineHosts.length === 0) {
+                throw new AccessError(503, 'no_online_relay_host', '当前没有可用的在线宿主机用于转发文件，请稍后重试');
+            }
+            const preferred = preferredHostId
+                ? onlineHosts.find((h) => h.id === preferredHostId)
+                : undefined;
+            const syncedPortable = onlineHosts.find(
+                (h) => h.portable && (profile.syncedHostVersions[h.id] ?? 0) >= profile.version,
+            );
+            const chosen = preferred ?? syncedPortable ?? onlineHosts[0];
+            return { host: chosen, deviceAlias: matchedDevice.alias };
+        }
+
+        scope.post('/v1/lmc/ssh/devices/:alias/browse-directories', { bodyLimit: 4096 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            const { alias } = z.object({
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            const input = z.object({
+                path: z.string().max(1024).optional(),
+                defaultDownloadDir: z.string().max(1024).optional(),
+                hostMachineId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+            }).strict().optional().parse(req.body ?? {});
+
+            const { host, deviceAlias } = await resolvePortableDeviceRelayHost(actor.userId, alias, input?.hostMachineId);
+            await ensureHostSyncedBeforeSshOp(actor.userId, host.id, 'web');
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                host.id,
+                {
+                    action: 'browse-device-directories',
+                    alias: deviceAlias,
+                    ...(input?.path ? { path: input.path } : {}),
+                    ...(input?.defaultDownloadDir ? { defaultDownloadDir: input.defaultDownloadDir } : {}),
+                },
+                20_000,
+                'web',
+            );
+            return { ...result, hostMachineId: host.id, hostLabel: host.label };
+        });
+
+        const saveFileUploadAdmissions = new WeakMap<object, { actor: Awaited<ReturnType<typeof identity>>; reservation: SshRelayUploadReservation }>();
+
+        scope.post('/v1/lmc/ssh/devices/:alias/save-file', {
+            bodyLimit: MAX_SSH_RELAY_BODY_BYTES,
+            onRequest: async (req, reply) => {
+                const actor = await identity(req.headers.authorization, ['web']);
+                const admission = sshFileRelayStore.reserveUpload(req.headers['content-length']);
+                if (!admission.ok) {
+                    throw new AccessError(
+                        admission.code === 'file_too_large' ? 413 : 503,
+                        admission.code,
+                        admission.code === 'file_too_large'
+                            ? '文件超过 48 MB 传输上限，请改用「下载到此设备」'
+                            : '当前文件传输中转繁忙，请稍后重试',
+                    );
+                }
+                const { reservation } = admission;
+                saveFileUploadAdmissions.set(req, { actor, reservation });
+                reply.raw.once('close', reservation.release);
+                reply.raw.once('finish', reservation.release);
+            },
+        }, async req => {
+            const admitted = saveFileUploadAdmissions.get(req);
+            const reservation = admitted?.reservation;
+            try {
+                const actor = admitted?.actor ?? await identity(req.headers.authorization, ['web']);
+                const { alias } = z.object({
+                    alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+                }).parse(req.params);
+                const input = z.object({
+                    name: z.string().min(1).max(260),
+                    contentBase64: z.string().min(1),
+                    targetDir: z.string().max(1024).optional(),
+                    defaultDownloadDir: z.string().max(1024).optional(),
+                    mode: z.enum(['save', 'reveal', 'open']).optional(),
+                    hostMachineId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+                }).strict().parse(req.body);
+
+                const estimatedBytes = Math.floor((input.contentBase64.length * 3) / 4);
+                const preCheck = sshFileRelayStore.canAccept(estimatedBytes, reservation?.id);
+                if (!preCheck.ok) {
+                    throw new AccessError(
+                        preCheck.code === 'file_too_large' ? 413 : 503,
+                        preCheck.code,
+                        preCheck.code === 'file_too_large'
+                            ? '文件超过 48 MB 传输上限，请改用「下载到此设备」'
+                            : '当前文件传输中转繁忙，请稍后重试',
+                    );
+                }
+                const buf = Buffer.from(input.contentBase64, 'base64');
+                if (buf.length > MAX_SSH_RELAY_FILE_BYTES) {
+                    throw new AccessError(413, 'file_too_large', '文件超过 48 MB 传输上限，请改用「下载到此设备」');
+                }
+
+                const { host, deviceAlias } = await resolvePortableDeviceRelayHost(actor.userId, alias, input.hostMachineId);
+                await ensureHostSyncedBeforeSshOp(actor.userId, host.id, 'web');
+                const staged = sshFileRelayStore.create({
+                    accountId: actor.userId,
+                    hostOwnerId: host.ownerId,
+                    machineId: host.id,
+                    alias: deviceAlias,
+                    buf,
+                    reservationId: reservation?.id,
+                });
+                if (!staged.ok) {
+                    throw new AccessError(
+                        staged.code === 'file_too_large' ? 413 : 503,
+                        staged.code,
+                        staged.code === 'file_too_large'
+                            ? '文件超过 48 MB 传输上限，请改用「下载到此设备」'
+                            : '当前文件传输中转繁忙，请稍后重试',
+                    );
+                }
+
+                try {
+                    const result = await callMachineSharedSshRpc(
+                        actor.userId,
+                        host.id,
+                        {
+                            action: 'save-file-to-device',
+                            alias: deviceAlias,
+                            name: input.name,
+                            downloadTicket: staged.ticket,
+                            ...(input.targetDir ? { targetDir: input.targetDir } : {}),
+                            ...(input.defaultDownloadDir ? { defaultDownloadDir: input.defaultDownloadDir } : {}),
+                            mode: input.mode ?? 'save',
+                        },
+                        65_000,
+                        'web',
+                    );
+                    await db.lmcAccessAudit.create({
+                        data: {
+                            actorId: actor.userId,
+                            kind: 'machine',
+                            targetId: host.id,
+                            action: 'device.ssh.save_file',
+                            after: {
+                                alias: deviceAlias,
+                                mode: input.mode ?? 'save',
+                                bytes: buf.length,
+                                ok: result.ok === true,
+                            },
+                        },
+                    }).catch(() => {});
+                    return result;
+                } finally {
+                    sshFileRelayStore.release(staged.ticket);
+                }
+            } finally {
+                reservation?.release();
+            }
+        });
+
+        scope.get('/v1/lmc/ssh/relay-file/:ticket', async (req, reply) => {
+            const actor = await identity(req.headers.authorization, ['device']);
+            const { ticket } = z.object({
+                ticket: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/),
+            }).parse(req.params);
+            const buf = sshFileRelayStore.consume(ticket, actor.userId);
+            if (!buf) {
+                throw new AccessError(404, 'relay_ticket_invalid', '中转文件凭证无效或已过期');
+            }
+            reply.header('Cache-Control', 'no-store');
+            reply.header('Content-Type', 'application/octet-stream');
+            return reply.send(buf);
         });
 
         scope.get('/v1/lmc/machines/:id/ssh', async req => {

@@ -1,148 +1,136 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    getFileAsset: vi.fn(),
-    downloadFileAsset: vi.fn(),
-    fileAssetBlob: vi.fn(),
-    machineRPC: vi.fn(),
-    machineSetDefaultDownloadDir: vi.fn(),
     showToast: vi.fn(),
+    getFileAsset: vi.fn(),
+    fileAssetBlob: vi.fn(),
+    downloadFileAsset: vi.fn(),
+    saveFileToBoundSshDevice: vi.fn(),
     applySettings: vi.fn(),
-    refreshMachines: vi.fn(() => Promise.resolve()),
-    state: {
-        machines: {} as Record<string, any>,
-        settings: {
-            machineDownloadDirs: {} as Record<string, string>,
-            lastDownloadMachineId: null as string | null,
-        },
+    settings: {
+        sshDeviceDownloadDirs: {} as Record<string, string>,
+        lastDownloadSshAlias: null as string | null,
     },
 }));
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
+vi.mock('@/components/lmc/Toast', () => ({ showToast: mocks.showToast }));
+vi.mock('@/text', () => ({ isChineseLanguage: () => false, t: (key: string) => key }));
 vi.mock('@/sync/apiFileAssets', () => ({
     getFileAsset: mocks.getFileAsset,
-    downloadFileAsset: mocks.downloadFileAsset,
     fileAssetBlob: mocks.fileAssetBlob,
+    downloadFileAsset: mocks.downloadFileAsset,
 }));
-vi.mock('@/sync/apiSocket', () => ({
-    apiSocket: { machineRPC: mocks.machineRPC },
-}));
-vi.mock('@/sync/ops', () => ({
-    machineSetDefaultDownloadDir: mocks.machineSetDefaultDownloadDir,
+vi.mock('@/sync/apiAccounts', () => ({
+    saveFileToBoundSshDevice: mocks.saveFileToBoundSshDevice,
 }));
 vi.mock('@/sync/storage', () => ({
-    storage: { getState: () => mocks.state },
+    storage: {
+        getState: () => ({
+            settings: mocks.settings,
+        }),
+    },
 }));
 vi.mock('@/sync/sync', () => ({
     sync: {
         applySettings: mocks.applySettings,
-        refreshMachines: mocks.refreshMachines,
     },
-}));
-vi.mock('@/components/lmc/Toast', () => ({
-    showToast: mocks.showToast,
-}));
-vi.mock('@/text', () => ({
-    isChineseLanguage: () => true,
-    t: (key: string) => key,
 }));
 
 import {
     downloadSavedFileDirect,
-    pickPreferredDownloadMachine,
-    resolveEffectiveMachineDownloadDir,
-    saveSavedFileToMachine,
+    pickPreferredBoundSshDevice,
+    resolveBoundDeviceDownloadDir,
+    saveSavedFileToBoundDevice,
 } from './openSavedFileQuickActions';
+import type { LanSshDeviceEntry } from '@/sync/apiAccounts';
 
-describe('openSavedFileQuickActions', () => {
+const winDev: LanSshDeviceEntry = {
+    alias: 'office-win',
+    host: '192.168.1.50',
+    port: 22,
+    username: 'alex',
+    os: 'windows',
+    verifiedAt: '2026-12-14T00:00:00Z',
+    lastTestStatus: 'ok',
+    companion: { installed: true, installedAt: '2026-12-14T00:00:00Z', port: 4199, version: '1.4.1', transport: 'ssh_tunnel' },
+};
+
+const macDev: LanSshDeviceEntry = {
+    alias: 'home-mac',
+    host: '192.168.1.60',
+    port: 22,
+    username: 'alex',
+    os: 'macos',
+    verifiedAt: '2026-12-14T00:00:00Z',
+    lastTestStatus: 'ok',
+};
+
+describe('openSavedFileQuickActions (bound personal SSH devices)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.state.machines = {
-            'm-mac': {
-                id: 'm-mac',
-                active: true,
-                metadata: {
-                    host: 'MacMini',
-                    platform: 'darwin',
-                    homeDir: '/Users/alice',
-                    defaultDownloadDir: '/Users/alice/Downloads/Custom',
-                },
-            },
-            'm-win': {
-                id: 'm-win',
-                active: true,
-                metadata: {
-                    host: 'WorkPC',
-                    platform: 'win32',
-                    homeDir: 'C:\\Users\\alice',
-                },
-            },
-        };
-        mocks.state.settings = { machineDownloadDirs: {}, lastDownloadMachineId: null };
+        mocks.settings.sshDeviceDownloadDirs = {};
+        mocks.settings.lastDownloadSshAlias = null;
+    });
+
+    it('resolves stored per-device download folders and sensible OS fallbacks', () => {
+        expect(resolveBoundDeviceDownloadDir(winDev, {})).toBe('C:\\Users\\alex\\Downloads\\Yulor');
+        expect(resolveBoundDeviceDownloadDir(macDev, {})).toBe('~/Downloads/Yulor');
+        expect(resolveBoundDeviceDownloadDir(winDev, { 'office-win': 'D:\\Reports' })).toBe('D:\\Reports');
+    });
+
+    it('picks last-used device first, then Companion-enabled device, then first device', () => {
+        expect(pickPreferredBoundSshDevice([macDev, winDev], 'home-mac')?.alias).toBe('home-mac');
+        expect(pickPreferredBoundSshDevice([macDev, winDev], null)?.alias).toBe('office-win');
+        expect(pickPreferredBoundSshDevice([macDev], null)?.alias).toBe('home-mac');
+        expect(pickPreferredBoundSshDevice([], null)).toBeNull();
+    });
+
+    it('saves file to bound SSH device, persists default folder when requested, and notifies', async () => {
         mocks.getFileAsset.mockResolvedValue({
-            manifest: { id: 'f-1', name: 'report.xlsx', mimeType: 'application/vnd.ms-excel', size: 1024, parts: [] },
-            key: new Uint8Array(32),
-            createdAt: 1,
+            manifest: { id: 'f1', name: 'report.xlsx', size: 12, mimeType: 'application/octet-stream' },
         });
-        mocks.fileAssetBlob.mockResolvedValue(new Blob(['hello']));
-    });
+        mocks.fileAssetBlob.mockResolvedValue(new Blob([new Uint8Array([1, 2, 3, 4])]));
+        mocks.saveFileToBoundSshDevice.mockResolvedValue({
+            ok: true,
+            path: 'D:\\Reports\\report.xlsx',
+            dir: 'D:\\Reports',
+            name: 'report.xlsx',
+            bytes: 4,
+            mode: 'reveal',
+            transport: 'companion',
+            actionApplied: true,
+        });
 
-    afterEach(() => {
-        vi.restoreAllMocks();
-    });
-
-    it('resolves effective download directory from machine metadata, synced preference, or OS fallback', () => {
-        expect(resolveEffectiveMachineDownloadDir(mocks.state.machines['m-mac'], {})).toBe('/Users/alice/Downloads/Custom');
-        expect(resolveEffectiveMachineDownloadDir(mocks.state.machines['m-win'], { 'm-win': 'D:\\Reports' })).toBe('D:\\Reports');
-        expect(resolveEffectiveMachineDownloadDir(mocks.state.machines['m-win'], {})).toBe('C:\\Users\\alice\\Downloads\\Yulor');
-    });
-
-    it('prefers remembered online machine when picking target machine', () => {
-        const picked = pickPreferredDownloadMachine(Object.values(mocks.state.machines), 'm-win');
-        expect(picked?.id).toBe('m-win');
-    });
-
-    it('triggers browser download directly with confirmation toast', async () => {
-        await downloadSavedFileDirect('f-1');
-        expect(mocks.downloadFileAsset).toHaveBeenCalledTimes(1);
-        expect(mocks.showToast).toHaveBeenCalledWith('已开始下载：report.xlsx', 'info');
-    });
-
-    it('pushes file to specified machine with custom targetDir, mode, and optional default persistence', async () => {
-        mocks.machineRPC.mockResolvedValue({ ok: true, path: 'D:\\Exports\\report.xlsx', mode: 'save' });
-        mocks.machineSetDefaultDownloadDir.mockResolvedValue({ ok: true, path: 'D:\\Exports' });
-
-        const res = await saveSavedFileToMachine('f-1', {
-            machineId: 'm-win',
-            targetDir: 'D:\\Exports',
-            mode: 'save',
+        const res = await saveSavedFileToBoundDevice('f1', {
+            device: winDev,
+            targetDir: 'D:\\Reports',
+            mode: 'reveal',
             saveAsDefault: true,
         });
 
-        expect(res).toEqual({
-            ok: true,
-            path: 'D:\\Exports\\report.xlsx',
-            machineName: 'WorkPC',
-            mode: 'save',
-        });
-        expect(mocks.machineRPC).toHaveBeenCalledWith('m-win', 'open-local-file', expect.objectContaining({
+        expect(res).toEqual({ ok: true, path: 'D:\\Reports\\report.xlsx', name: 'report.xlsx', notice: undefined });
+        expect(mocks.saveFileToBoundSshDevice).toHaveBeenCalledWith('office-win', expect.objectContaining({
             name: 'report.xlsx',
-            targetDir: 'D:\\Exports',
-            mode: 'save',
-            reveal: false,
+            targetDir: 'D:\\Reports',
+            mode: 'reveal',
         }));
-        expect(mocks.machineSetDefaultDownloadDir).toHaveBeenCalledWith('m-win', 'D:\\Exports');
         expect(mocks.applySettings).toHaveBeenCalledWith({
-            lastDownloadMachineId: 'm-win',
-            machineDownloadDirs: { 'm-win': 'D:\\Exports' },
+            lastDownloadSshAlias: 'office-win',
+            sshDeviceDownloadDirs: { 'office-win': 'D:\\Reports' },
         });
+        expect(mocks.showToast).toHaveBeenCalledWith(expect.stringContaining('office-win'), 'info');
     });
 
-    it('fails cleanly with error toast when target machine is offline', async () => {
-        mocks.state.machines['m-win'].active = false;
-        const res = await saveSavedFileToMachine('f-1', { machineId: 'm-win', targetDir: 'D:\\Exports', mode: 'save' });
-        expect(res.ok).toBe(false);
-        expect(mocks.machineRPC).not.toHaveBeenCalled();
-        expect(mocks.showToast).toHaveBeenCalled();
+    it('triggers browser download with confirmation toast', async () => {
+        mocks.getFileAsset.mockResolvedValue({
+            manifest: { id: 'f2', name: 'slides.pdf', size: 100, mimeType: 'application/pdf' },
+        });
+        mocks.downloadFileAsset.mockResolvedValue(undefined);
+
+        await downloadSavedFileDirect('f2');
+        expect(mocks.downloadFileAsset).toHaveBeenCalledTimes(1);
+        expect(mocks.showToast).toHaveBeenCalledWith('Download started: slides.pdf', 'info');
     });
 });

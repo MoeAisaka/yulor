@@ -78,6 +78,8 @@ export const SettingsSchema = z.object({
     pinnedMiniApps: z.array(PinnedMiniAppSchema).max(MAX_PINNED_MINI_APPS).describe('Interactive pages saved as mini-apps for the sidebar shelf'),
     machineDownloadDirs: z.record(z.string(), z.string()).describe('Per-machine preferred download directory overrides synced across browsers'),
     lastDownloadMachineId: z.string().nullable().describe('Most recently chosen target machine for saving published files'),
+    sshDeviceDownloadDirs: z.record(z.string(), z.string()).describe('Per bound LAN SSH device default download folder synced across browsers'),
+    lastDownloadSshAlias: z.string().nullable().describe('Most recently chosen bound LAN SSH device alias for saving published files'),
 
     // Drives the archive-visibility toggle: it hides archived sessions, not
     // merely disconnected ones. The key keeps its original name because these
@@ -193,6 +195,8 @@ export const settingsDefaults: Settings = {
     pinnedMiniApps: [],
     machineDownloadDirs: {},
     lastDownloadMachineId: null,
+    sshDeviceDownloadDirs: {},
+    lastDownloadSshAlias: null,
 
     hideInactiveSessions: true,
     sortSessionsByActivity: true,

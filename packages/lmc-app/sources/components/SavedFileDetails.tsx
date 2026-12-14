@@ -11,7 +11,7 @@ import { RichFilePreview } from '@/components/RichFilePreview';
 import { getFilePreviewKind, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { SettingsMenuHost, SettingsSelect } from '@/components/lmc/SettingsSelect';
 import { SegmentedTabs } from '@/components/lmc/SegmentedTabs';
-import { useAllMachines, useAllSessions } from '@/sync/storage';
+import { useAllSessions } from '@/sync/storage';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { getFileAsset, downloadFileAsset, fileAssetBlob, deliverFileAsset, getFileDeliveries, decryptFileReceipt, createFileShare, getFileShares, revokeFileShare, FILE_PREVIEW_LIMIT, type OpenFileAsset } from '@/sync/apiFileAssets';
 import type { FileDelivery, FileShare } from 'lmc-wire';
@@ -35,8 +35,6 @@ export function SavedFileDetails({ id }: { id: string }) {
     const [accountSharing, setAccountSharing] = React.useState(false);
     React.useEffect(() => { let active = true; void accountMe().then(v => { if (active) setAccountSharing(v.capabilities.fileSharing); }).catch(() => {}); return () => { active = false; }; }, []);
     const sessions = useAllSessions();
-    const machines = useAllMachines({ includeOffline: true });
-    const hasBoundMachines = machines.length > 0;
     const zh = isChineseLanguage();
     const [file, setFile] = React.useState<OpenFileAsset | null>(null);
     const [error, setError] = React.useState('');
@@ -124,12 +122,12 @@ export function SavedFileDetails({ id }: { id: string }) {
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
                     {accountSharing && !file.shared && button(t('lmc.savedFiles.accountSharing'), () => openResourceSharing('file', id))}
-                    {button(hasBoundMachines ? (zh ? '下载到此设备' : 'Download here') : t('lmc.savedFiles.download'), () => void run(downloadingLabel, async () => {
+                    {button(zh ? '下载到此设备' : 'Download here', () => void run(downloadingLabel, async () => {
                         controller.current = new AbortController(); setProgress(0);
                         await downloadFileAsset(file, bytes => { if (alive.current) setProgress(bytes); }, controller.current.signal);
                         if (alive.current) setNotice(t('lmc.savedFiles.savedByBrowser'));
                     }))}
-                    {hasBoundMachines && button(zh ? '下载到指定设备' : 'Save to device', () => {
+                    {button(zh ? '下载到绑定电脑' : 'Save to bound PC', () => {
                         openDownloadToMachineDialog({ fileId: id, fileName: file.manifest.name, fileSizeBytes: file.manifest.size });
                     })}
                     {button(t('lmc.savedFiles.copyLink'), () => void run(t('lmc.savedFiles.copying'), async () => {

@@ -1,135 +1,137 @@
-import * as React from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import React from 'react';
+import { ActivityIndicator, Platform, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { FileIcon } from '@/components/FileIcon';
-import { lmcSurfaceBorder } from '@/components/lmc/elevation';
-import { lmcColors } from '@/components/lmc/lmcColors';
-import { showToast } from '@/components/lmc/Toast';
 import { Modal } from '@/modal';
-import { useAllMachines, useMachine, useSetting } from '@/sync/storage';
+import { UtilityDialog } from '@/components/lmc/UtilityDialog';
+import { showToast } from '@/components/lmc/Toast';
+import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
 import {
-    machineBrowseDirectories,
-    machineSetDefaultDownloadDir,
-    type MachineBrowseDirectoryEntry,
-    type MachineBrowseQuickDir,
-} from '@/sync/ops';
+    SettingsBadge,
+    SettingsBanner,
+    SettingsButton,
+    SettingsCard,
+    useSettingsTokens,
+} from '@/components/lmc/settings/settingsPrimitives';
+import {
+    browseBoundSshDeviceDirectories,
+    fetchPortableSshProfile,
+    type BoundSshBrowseDirectoryEntry,
+    type BoundSshBrowseQuickDir,
+    type LanSshDeviceEntry,
+    type LanSshDeviceOs,
+} from '@/sync/apiAccounts';
+import { useSetting } from '@/sync/storage';
 import { sync } from '@/sync/sync';
+import { isChineseLanguage } from '@/text';
 import { fileSize } from '@/utils/fileSize';
-import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import {
-    pickPreferredDownloadMachine,
-    resolveEffectiveMachineDownloadDir,
-    resolveFallbackMachineDownloadDir,
-    saveSavedFileToMachine,
+    normalizeBoundSshAliasKey,
+    pickPreferredBoundSshDevice,
+    resolveBoundDeviceDownloadDir,
+    saveSavedFileToBoundDevice,
     type LocalSaveMode,
 } from '@/utils/lmc/openSavedFileQuickActions';
-import { isChineseLanguage, t } from '@/text';
 
-function normalizeCompare(input?: string | null): string {
-    return (input ?? '').trim().replace(/[\\/]+$/, '').toLowerCase();
+function deviceOsIcon(osKind: LanSshDeviceOs): keyof typeof Ionicons.glyphMap {
+    if (osKind === 'windows') return 'desktop-outline';
+    if (osKind === 'macos') return 'laptop-outline';
+    return 'terminal-outline';
 }
 
-function platformIconName(platform?: string | null): keyof typeof Ionicons.glyphMap {
-    if (platform === 'darwin') return 'laptop-outline';
-    if (platform === 'win32') return 'desktop-outline';
-    return 'server-outline';
+function quickDirIcon(id: string): keyof typeof Ionicons.glyphMap {
+    if (id === 'default-download') return 'star-outline';
+    if (id === 'downloads') return 'download-outline';
+    if (id === 'desktop') return 'desktop-outline';
+    if (id === 'documents') return 'document-text-outline';
+    if (id === 'home') return 'home-outline';
+    return 'folder-outline';
 }
 
-function RemoteDirectoryBrowser({
-    machineId,
-    online,
+function RemoteSshDirectoryBrowser({
+    alias,
+    defaultDownloadDir,
     targetPath,
     onSelectPath,
+    onResolvedDefaultDir,
     zh,
 }: {
-    machineId: string | null;
-    online: boolean;
+    alias: string;
+    defaultDownloadDir?: string;
     targetPath: string;
     onSelectPath: (nextPath: string) => void;
+    onResolvedDefaultDir?: (resolvedDir: string) => void;
     zh: boolean;
 }) {
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const muted = theme.dark ? 'rgba(255,255,255,0.05)' : '#F5F6F8';
-
+    const tokens = useSettingsTokens();
     const [loading, setLoading] = React.useState(false);
-    const [unsupported, setUnsupported] = React.useState(false);
     const [error, setError] = React.useState('');
     const [currentPath, setCurrentPath] = React.useState('');
     const [parentPath, setParentPath] = React.useState<string | null>(null);
-    const [quickDirs, setQuickDirs] = React.useState<MachineBrowseQuickDir[]>([]);
-    const [dirs, setDirs] = React.useState<MachineBrowseDirectoryEntry[]>([]);
+    const [quickDirs, setQuickDirs] = React.useState<BoundSshBrowseQuickDir[]>([]);
+    const [dirs, setDirs] = React.useState<BoundSshBrowseDirectoryEntry[]>([]);
     const [truncated, setTruncated] = React.useState(false);
+    const [transport, setTransport] = React.useState<'companion' | 'ssh' | null>(null);
     const requestSeqRef = React.useRef(0);
 
     const browse = React.useCallback(async (pathToOpen?: string) => {
-        if (!machineId || !online) return;
+        if (!alias) return;
         const seq = ++requestSeqRef.current;
         setLoading(true);
         setError('');
         try {
-            const res = await machineBrowseDirectories(machineId, pathToOpen);
+            const res = await browseBoundSshDeviceDirectories(alias, {
+                ...(pathToOpen ? { path: pathToOpen } : {}),
+                ...(defaultDownloadDir ? { defaultDownloadDir } : {}),
+            });
             if (seq !== requestSeqRef.current) return;
             setLoading(false);
             if (!res.ok) {
-                if (res.unsupported) {
-                    setUnsupported(true);
-                } else {
-                    setError(res.error);
-                }
+                setError(res.error || (zh ? '目录读取失败，可手动输入路径' : 'Failed to browse folders'));
                 return;
             }
-            setUnsupported(false);
             setCurrentPath(res.currentPath);
             setParentPath(res.parentPath);
             setQuickDirs(res.quickDirs);
             setDirs(res.dirs);
             setTruncated(res.truncated);
+            setTransport(res.transport ?? null);
+            if (!pathToOpen && res.defaultDownloadDir && onResolvedDefaultDir) {
+                onResolvedDefaultDir(res.defaultDownloadDir);
+            }
         } catch (err) {
             if (seq !== requestSeqRef.current) return;
             setLoading(false);
-            setError(err instanceof Error && err.message ? err.message : (zh ? '目录读取失败，请手动输入路径' : 'Failed to browse directories'));
+            setError(err instanceof Error && err.message ? err.message : (zh ? '目录读取失败，可手动输入路径' : 'Failed to browse folders'));
         }
-    }, [machineId, online, zh]);
+    }, [alias, defaultDownloadDir, onResolvedDefaultDir, zh]);
 
     React.useEffect(() => {
-        setUnsupported(false);
         setError('');
         setCurrentPath('');
         setParentPath(null);
         setQuickDirs([]);
         setDirs([]);
-        if (machineId && online) {
+        setTransport(null);
+        if (alias) {
             void browse(targetPath || undefined);
         }
-    // Re-browse automatically only when switching machines or coming online;
-    // manual typing updates targetPath without firing an RPC on every keystroke.
+    // Re-browse automatically only when switching bound PCs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [machineId, online]);
+    }, [alias]);
 
-    if (!machineId || !online) return null;
-
-    if (unsupported) {
-        return (
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 17 }}>
-                {zh
-                    ? '当前设备 Agent 版本暂不支持可视化浏览目录，可直接手动输入目标路径（升级 Agent 后支持点选目录）。'
-                    : 'This device Agent does not support folder browsing yet; type a target path directly.'}
-            </Text>
-        );
-    }
+    if (!alias) return null;
 
     return (
         <View style={{ gap: 8 }}>
             {quickDirs.length > 0 && (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                     {quickDirs.map((q) => {
-                        const active = normalizeCompare(targetPath) === normalizeCompare(q.path);
+                        const active = targetPath.trim() === q.path;
                         return (
                             <Pressable
                                 key={q.id}
@@ -142,23 +144,19 @@ function RemoteDirectoryBrowser({
                                 style={({ pressed }) => ({
                                     flexDirection: 'row',
                                     alignItems: 'center',
-                                    gap: 4,
+                                    gap: 5,
                                     paddingHorizontal: 9,
-                                    paddingVertical: 4,
+                                    paddingVertical: 5,
                                     borderRadius: 999,
                                     borderWidth: 1,
-                                    borderColor: active ? colors.brandInk : theme.colors.divider,
-                                    backgroundColor: active ? colors.brandSoft : muted,
+                                    borderColor: active ? tokens.tones.accent.border : tokens.border,
+                                    backgroundColor: active ? tokens.tones.accent.bg : theme.colors.surfaceHigh,
                                     opacity: pressed ? 0.72 : 1,
                                 })}
                             >
-                                <Ionicons
-                                    name={q.id === 'default-download' ? 'download-outline' : 'folder-outline'}
-                                    size={12}
-                                    color={active ? colors.brandInk : theme.colors.textSecondary}
-                                />
-                                <Text style={{ fontSize: 11.5, color: active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>
-                                    {zh ? q.label : q.labelEn}
+                                <Ionicons name={quickDirIcon(q.id)} size={12} color={active ? tokens.accent : theme.colors.textSecondary} />
+                                <Text style={{ fontSize: 12, color: active ? tokens.accent : theme.colors.text, ...Typography.default(active ? 'semiBold' : 'regular') }}>
+                                    {q.label}
                                 </Text>
                             </Pressable>
                         );
@@ -166,102 +164,144 @@ function RemoteDirectoryBrowser({
                 </View>
             )}
 
-            <View style={{ borderRadius: 12, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: muted, overflow: 'hidden' }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
-                    <Pressable
-                        testID="download-browse-up"
-                        accessibilityRole="button"
-                        disabled={!parentPath || loading}
-                        onPress={() => {
-                            if (!parentPath) return;
-                            onSelectPath(parentPath);
-                            void browse(parentPath);
-                        }}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 3,
-                            paddingHorizontal: 7,
-                            paddingVertical: 3,
-                            borderRadius: 7,
-                            backgroundColor: theme.colors.surface,
-                            opacity: !parentPath || loading ? 0.4 : pressed ? 0.72 : 1,
-                        })}
-                    >
-                        <Ionicons name="arrow-up-outline" size={12} color={theme.colors.text} />
-                        <Text style={{ fontSize: 11.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {zh ? '上一级' : 'Up'}
+            <View
+                style={{
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: tokens.border,
+                    backgroundColor: theme.colors.surfaceHigh,
+                    overflow: 'hidden',
+                }}
+            >
+                <View
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        borderBottomWidth: 1,
+                        borderBottomColor: tokens.border,
+                        backgroundColor: theme.colors.surface,
+                    }}
+                >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
+                        {parentPath && (
+                            <Pressable
+                                testID="download-browse-parent"
+                                accessibilityRole="button"
+                                onPress={() => {
+                                    onSelectPath(parentPath);
+                                    void browse(parentPath);
+                                }}
+                                style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                    paddingHorizontal: 7,
+                                    paddingVertical: 3,
+                                    borderRadius: 6,
+                                    backgroundColor: theme.colors.surfaceHigh,
+                                    opacity: pressed ? 0.72 : 1,
+                                })}
+                            >
+                                <Ionicons name="arrow-up-outline" size={13} color={theme.colors.text} />
+                                <Text style={{ fontSize: 11.5, color: theme.colors.text }}>
+                                    {zh ? '上一级' : 'Up'}
+                                </Text>
+                            </Pressable>
+                        )}
+                        <Text
+                            numberOfLines={1}
+                            style={{
+                                flex: 1,
+                                minWidth: 0,
+                                fontSize: 12,
+                                color: theme.colors.textSecondary,
+                                ...Typography.mono(),
+                            }}
+                        >
+                            {currentPath || targetPath || (zh ? '正在连接绑定电脑浏览目录…' : 'Connecting to bound PC…')}
                         </Text>
-                    </Pressable>
-                    <Text numberOfLines={1} ellipsizeMode="head" style={{ flex: 1, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
-                        {currentPath || targetPath || '~'}
-                    </Text>
+                        {transport && (
+                            <SettingsBadge
+                                label={transport === 'companion' ? 'Companion' : 'SSH'}
+                                tone={transport === 'companion' ? 'success' : 'neutral'}
+                            />
+                        )}
+                    </View>
                     <Pressable
+                        testID="download-browse-refresh"
                         accessibilityRole="button"
-                        disabled={loading}
-                        onPress={() => { void browse(targetPath || currentPath || undefined); }}
-                        style={({ pressed }) => ({
-                            width: 24,
-                            height: 24,
-                            borderRadius: 6,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            opacity: loading ? 0.45 : pressed ? 0.7 : 1,
-                        })}
+                        onPress={() => void browse(targetPath.trim() || undefined)}
+                        style={({ pressed }) => ({ padding: 4, opacity: pressed ? 0.65 : 1 })}
                     >
                         {loading
-                            ? <ActivityIndicator size="small" color={colors.brandInk} />
-                            : <Ionicons name="refresh-outline" size={13} color={theme.colors.textSecondary} />}
+                            ? <ActivityIndicator size="small" color={tokens.accent} />
+                            : <Ionicons name="refresh-outline" size={15} color={theme.colors.textSecondary} />}
                     </Pressable>
                 </View>
 
-                {!!error ? (
-                    <Text style={{ padding: 10, fontSize: 12, color: theme.colors.status.error }}>
-                        {error}
-                    </Text>
+                {error ? (
+                    <View style={{ padding: 10, gap: 4 }}>
+                        <Text style={{ fontSize: 12, color: tokens.tones.danger.fg }}>{error}</Text>
+                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                            {zh ? '可直接在上方手动输入保存目录（不存在的文件夹将在保存时自动创建）。' : 'You can type any folder path above; missing directories will be created automatically.'}
+                        </Text>
+                    </View>
+                ) : loading && dirs.length === 0 ? (
+                    <View style={{ padding: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <ActivityIndicator size="small" color={tokens.accent} />
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {zh ? '正在读取绑定电脑目录…' : 'Loading folders from bound PC…'}
+                        </Text>
+                    </View>
                 ) : dirs.length === 0 ? (
-                    <Text style={{ padding: 10, fontSize: 12, color: theme.colors.textSecondary }}>
-                        {loading
-                            ? (zh ? '正在读取子文件夹…' : 'Loading folders…')
-                            : (zh ? '当前目录下暂无子文件夹，可直接保存到此处或手动输入新文件夹名（将自动创建）。' : 'No subfolders here. Save directly or type a new folder path to create it.')}
-                    </Text>
+                    <View style={{ padding: 12 }}>
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {zh ? '当前目录下暂无子文件夹，可直接保存到此处或手动输入新文件夹名（将自动创建）。' : 'No subfolders here. Save directly or type a new folder path above.'}
+                        </Text>
+                    </View>
                 ) : (
-                    <ScrollView style={{ maxHeight: 164 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                        {dirs.map((entry) => {
-                            const selected = normalizeCompare(targetPath) === normalizeCompare(entry.path);
-                            return (
-                                <Pressable
-                                    key={entry.path}
-                                    testID={`download-dir-entry-${entry.name}`}
-                                    accessibilityRole="button"
-                                    onPress={() => {
-                                        onSelectPath(entry.path);
-                                        void browse(entry.path);
-                                    }}
-                                    style={({ pressed }) => ({
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 8,
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 7,
-                                        backgroundColor: selected
-                                            ? colors.brandSoft
-                                            : pressed
-                                                ? theme.colors.surfacePressed
-                                                : 'transparent',
-                                    })}
-                                >
-                                    <Ionicons name="folder-outline" size={14} color={selected ? colors.brandInk : theme.colors.textSecondary} />
-                                    <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: selected ? colors.brandInk : theme.colors.text }}>
-                                        {entry.name}
-                                    </Text>
-                                    <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} />
-                                </Pressable>
-                            );
-                        })}
+                    <ScrollView style={{ maxHeight: 168 }} contentContainerStyle={{ padding: 8, gap: 4 }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {dirs.map((d) => {
+                                const selected = targetPath.trim() === d.path;
+                                return (
+                                    <Pressable
+                                        key={d.path}
+                                        testID={`download-dir-item-${d.name}`}
+                                        accessibilityRole="button"
+                                        onPress={() => {
+                                            onSelectPath(d.path);
+                                            void browse(d.path);
+                                        }}
+                                        style={({ pressed }) => ({
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 5,
+                                            paddingHorizontal: 9,
+                                            paddingVertical: 6,
+                                            borderRadius: 8,
+                                            borderWidth: 1,
+                                            borderColor: selected ? tokens.tones.accent.border : tokens.border,
+                                            backgroundColor: selected ? tokens.tones.accent.bg : theme.colors.surface,
+                                            maxWidth: '100%',
+                                            opacity: pressed ? 0.72 : 1,
+                                        })}
+                                    >
+                                        <Ionicons name="folder-outline" size={13} color={selected ? tokens.accent : theme.colors.textSecondary} />
+                                        <Text numberOfLines={1} style={{ fontSize: 12.5, color: selected ? tokens.accent : theme.colors.text, flexShrink: 1 }}>
+                                            {d.name}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
                         {truncated && (
-                            <Text style={{ paddingHorizontal: 10, paddingVertical: 6, fontSize: 11, color: theme.colors.textSecondary }}>
-                                {zh ? '仅展示前 200 个文件夹，可直接手动输入完整路径。' : 'Showing first 200 folders; type full path if needed.'}
+                            <Text style={{ fontSize: 11, color: theme.colors.textSecondary, marginTop: 4 }}>
+                                {zh ? '目录较多，仅展示前 200 项，可在上方直接输入完整路径。' : 'Showing first 200 folders; type a full path above if needed.'}
                             </Text>
                         )}
                     </ScrollView>
@@ -280,525 +320,490 @@ export function DownloadToMachineDialog({
     fileId: string;
     fileName: string;
     fileSizeBytes?: number;
-    onClose?: () => void;
+    onClose: () => void;
 }) {
     const { theme } = useUnistyles();
-    const { width, height } = useWindowDimensions();
-    const insets = useSafeAreaInsets();
+    const tokens = useSettingsTokens();
     const zh = isChineseLanguage();
-    const machines = useAllMachines({ includeOffline: true });
-    const storedDownloadDirs = useSetting('machineDownloadDirs');
-    const lastDownloadMachineId = useSetting('lastDownloadMachineId');
+    const storedDownloadDirs = useSetting('sshDeviceDownloadDirs');
+    const lastAlias = useSetting('lastDownloadSshAlias');
 
-    const initialMachine = React.useMemo(
-        () => pickPreferredDownloadMachine(machines, lastDownloadMachineId),
-        [machines, lastDownloadMachineId],
-    );
-    const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(() => initialMachine?.id ?? null);
-    const selectedMachine = React.useMemo(
-        () => machines.find((m) => m.id === selectedMachineId) ?? initialMachine ?? null,
-        [machines, selectedMachineId, initialMachine],
-    );
-
-    const machineDefaultDir = React.useMemo(
-        () => resolveEffectiveMachineDownloadDir(selectedMachine, storedDownloadDirs),
-        [selectedMachine, storedDownloadDirs],
-    );
-
-    const [targetPath, setTargetPath] = React.useState<string>(() => machineDefaultDir);
+    const [loadingDevices, setLoadingDevices] = React.useState(true);
+    const [loadError, setLoadError] = React.useState('');
+    const [devices, setDevices] = React.useState<LanSshDeviceEntry[]>([]);
+    const [selectedAlias, setSelectedAlias] = React.useState('');
+    const [targetDir, setTargetDir] = React.useState('');
     const [mode, setMode] = React.useState<LocalSaveMode>('save');
     const [saveAsDefault, setSaveAsDefault] = React.useState(false);
-    const [submitting, setSubmitting] = React.useState(false);
+    const [saving, setSaving] = React.useState(false);
     const [error, setError] = React.useState('');
 
-    const prevMachineIdRef = React.useRef<string | null>(selectedMachine?.id ?? null);
     React.useEffect(() => {
-        const nextId = selectedMachine?.id ?? null;
-        if (nextId !== prevMachineIdRef.current) {
-            prevMachineIdRef.current = nextId;
-            setTargetPath(resolveEffectiveMachineDownloadDir(selectedMachine, storedDownloadDirs));
-            setSaveAsDefault(false);
-            setError('');
-        }
-    }, [selectedMachine, storedDownloadDirs]);
+        let active = true;
+        setLoadingDevices(true);
+        setLoadError('');
+        void fetchPortableSshProfile()
+            .then((res) => {
+                if (!active) return;
+                const list = res.profile?.devices ?? [];
+                setDevices(list);
+                const preferred = pickPreferredBoundSshDevice(list, lastAlias);
+                if (preferred) {
+                    setSelectedAlias(preferred.alias);
+                    setTargetDir(resolveBoundDeviceDownloadDir(preferred, storedDownloadDirs));
+                }
+            })
+            .catch((err) => {
+                if (!active) return;
+                setLoadError(err instanceof Error && err.message ? err.message : (zh ? '无法读取绑定设备列表' : 'Failed to load bound devices'));
+            })
+            .finally(() => {
+                if (active) setLoadingDevices(false);
+            });
+        return () => { active = false; };
+    // Load once when modal opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
-    const colors = lmcColors(theme);
-    const brand = colors.brandInk;
-    const muted = theme.dark ? 'rgba(255,255,255,0.06)' : '#F5F6F8';
-    const online = Boolean(selectedMachine?.active);
-    const pathDiffersFromDefault = Boolean(targetPath.trim()) && normalizeCompare(targetPath) !== normalizeCompare(machineDefaultDir);
+    const selectedDevice = React.useMemo(
+        () => devices.find((d) => d.alias === selectedAlias) ?? devices[0] ?? null,
+        [devices, selectedAlias],
+    );
 
-    const handleDownload = async () => {
-        if (!selectedMachine || !online || submitting) return;
-        const trimmed = targetPath.trim();
-        if (!trimmed) {
-            setError(zh ? '请输入保存目录路径' : 'Please enter a target folder path');
+    const handleSelectDevice = (device: LanSshDeviceEntry) => {
+        setSelectedAlias(device.alias);
+        setTargetDir(resolveBoundDeviceDownloadDir(device, storedDownloadDirs));
+        setError('');
+    };
+
+    const handleSubmit = async () => {
+        if (!selectedDevice || saving) return;
+        const cleanDir = targetDir.trim();
+        if (!cleanDir) {
+            setError(zh ? '请输入保存路径' : 'Please enter a target folder path');
             return;
         }
-        setSubmitting(true);
+        setSaving(true);
         setError('');
         try {
-            const res = await saveSavedFileToMachine(fileId, {
-                machineId: selectedMachine.id,
-                targetDir: trimmed,
+            const res = await saveSavedFileToBoundDevice(fileId, {
+                device: selectedDevice,
+                targetDir: cleanDir,
                 mode,
-                saveAsDefault: saveAsDefault && pathDiffersFromDefault,
+                saveAsDefault,
             });
-            if (!res.ok) {
+            if (res.ok) {
+                onClose();
+            } else {
                 setError(res.error);
-                return;
             }
-            onClose?.();
-        } catch (err) {
-            setError(err instanceof Error ? err.message : (zh ? '下载失败，请稍后重试' : 'Download failed'));
         } finally {
-            setSubmitting(false);
+            setSaving(false);
         }
     };
 
-    const modeOptions: Array<{ key: LocalSaveMode; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
-        { key: 'save', label: zh ? '仅保存' : 'Save only', icon: 'download-outline' },
-        { key: 'reveal', label: zh ? '打开文件夹' : 'Open folder', icon: 'folder-open-outline' },
-        { key: 'open', label: zh ? '默认软件打开' : 'Open with app', icon: 'open-outline' },
+    const modeOptions: Array<{ id: LocalSaveMode; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
+        { id: 'save', label: zh ? '仅保存' : 'Save only', icon: 'download-outline' },
+        { id: 'reveal', label: zh ? '打开文件夹' : 'Reveal', icon: 'folder-open-outline' },
+        { id: 'open', label: zh ? '默认软件打开' : 'Open app', icon: 'open-outline' },
     ];
 
-    return (
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 16 }}>
-            <View
-                testID="download-to-machine-dialog"
-                style={{
-                    width: Math.min(540, Math.max(0, width - insets.left - insets.right - 32)),
-                    maxHeight: Math.max(0, height - insets.top - insets.bottom - 48),
-                    borderRadius: 20,
-                    backgroundColor: theme.colors.surface,
-                    ...lmcSurfaceBorder(theme),
-                    overflow: 'hidden',
-                }}
-            >
-                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, gap: 14 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text style={{ color: theme.colors.text, fontSize: 17, lineHeight: 23, ...Typography.default('semiBold') }}>
-                                {zh ? '下载到指定设备' : 'Save to device'}
-                            </Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                                <FileIcon fileName={fileName} size={15} />
-                                <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.textSecondary, fontSize: 12.5 }}>
-                                    {fileName}{fileSizeBytes != null ? ` · ${fileSize(fileSizeBytes)}` : ''}
-                                </Text>
-                            </View>
-                        </View>
-                        <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('localFeatures.loginClose')}
-                            onPress={onClose}
-                            style={{ borderRadius: 12, width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
-                        >
-                            <Ionicons name="close-outline" size={21} color={theme.colors.textSecondary} />
-                        </Pressable>
-                    </View>
+    const hasCompanion = Boolean(selectedDevice?.companion?.installed);
+    const showSshOpenHint = Boolean(selectedDevice && !hasCompanion && mode !== 'save' && selectedDevice.os !== 'macos');
 
-                    {/* 1. Target Device */}
-                    <View style={{ gap: 6 }}>
-                        <Text style={{ color: theme.colors.text, fontSize: 13, ...Typography.default('semiBold') }}>
-                            {zh ? '目标设备' : 'Target device'}
+    const subtitleText = fileSizeBytes !== undefined ? `${fileName} · ${fileSize(fileSizeBytes)}` : fileName;
+
+    return (
+        <UtilityDialog
+            title={zh ? '下载到绑定电脑' : 'Save to Bound PC'}
+            maxWidth={560}
+            onClose={onClose}
+        >
+            <View style={{ gap: 12 }}>
+                <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
+                    {subtitleText}
+                </Text>
+                <ScrollView style={{ maxHeight: 500 }} contentContainerStyle={{ gap: 14, paddingBottom: 6 }}>
+                {loadingDevices ? (
+                    <View style={{ paddingVertical: 28, alignItems: 'center', gap: 10 }}>
+                        <ActivityIndicator size="small" color={tokens.accent} />
+                        <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                            {zh ? '正在加载账号已绑定的个人电脑…' : 'Loading your bound personal computers…'}
                         </Text>
-                        {machines.length === 0 ? (
-                            <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
-                                {zh ? '当前账号暂无已绑定设备，请使用「下载到此设备」。' : 'No bound devices found. Use Download here instead.'}
+                    </View>
+                ) : loadError ? (
+                    <SettingsBanner tone="danger" icon="alert-circle-outline" message={loadError} />
+                ) : devices.length === 0 ? (
+                    <SettingsCard style={{ gap: 12, padding: 16 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <Ionicons name="laptop-outline" size={22} color={tokens.accent} />
+                            <Text style={{ fontSize: 14.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {zh ? '当前账号尚未绑定个人电脑' : 'No personal computers bound yet'}
                             </Text>
-                        ) : (
+                        </View>
+                        <Text style={{ fontSize: 13, lineHeight: 19, color: theme.colors.textSecondary }}>
+                            {zh
+                                ? '通过免密 SSH 或 Yulor 增强组件（Companion）绑定你的常用电脑后，即可在手机或任意浏览器一键把文件保存到电脑指定文件夹，并自定义默认下载路径。'
+                                : 'Bind your office PC or laptop via passwordless LAN SSH or Yulor Companion to save files directly into custom folders from any browser or phone.'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                            <SettingsButton
+                                size="sm"
+                                variant="ghost"
+                                label={zh ? '稍后再说' : 'Later'}
+                                onPress={onClose}
+                            />
+                            <SettingsButton
+                                testID="download-go-bind-ssh"
+                                size="sm"
+                                variant="primary"
+                                icon="link-outline"
+                                label={zh ? '前往绑定个人电脑' : 'Bind a Computer'}
+                                onPress={() => {
+                                    onClose();
+                                    openLanSshGuide({ initialFocus: 'ssh' });
+                                }}
+                            />
+                        </View>
+                    </SettingsCard>
+                ) : (
+                    <>
+                        <View style={{ gap: 8 }}>
+                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh ? '选择账号绑定的电脑' : 'Choose bound computer'}
+                            </Text>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                                {machines.map((m) => {
-                                    const active = selectedMachine?.id === m.id;
-                                    const name = machineDisplayName(m, m.id.slice(-6));
+                                {devices.map((dev) => {
+                                    const active = selectedDevice?.alias === dev.alias;
+                                    const compReady = Boolean(dev.companion?.installed);
                                     return (
                                         <Pressable
-                                            key={m.id}
-                                            testID={`download-machine-${m.id}`}
-                                            accessibilityRole="radio"
-                                            accessibilityState={{ checked: active, disabled: !m.active }}
-                                            disabled={!m.active || submitting}
-                                            onPress={() => setSelectedMachineId(m.id)}
+                                            key={dev.alias}
+                                            testID={`download-machine-option-${dev.alias}`}
+                                            accessibilityRole="button"
+                                            accessibilityState={{ selected: active }}
+                                            onPress={() => handleSelectDevice(dev)}
                                             style={({ pressed }) => ({
                                                 flexDirection: 'row',
                                                 alignItems: 'center',
-                                                gap: 6,
-                                                paddingHorizontal: 10,
-                                                paddingVertical: 7,
+                                                gap: 7,
+                                                paddingHorizontal: 11,
+                                                paddingVertical: 8,
                                                 borderRadius: 10,
-                                                borderWidth: 1.5,
-                                                borderColor: active ? brand : theme.colors.divider,
-                                                backgroundColor: active ? colors.brandSoft : muted,
-                                                opacity: !m.active ? 0.45 : pressed ? 0.78 : 1,
+                                                borderWidth: 1,
+                                                borderColor: active ? tokens.tones.accent.border : tokens.border,
+                                                backgroundColor: active ? tokens.tones.accent.bg : theme.colors.surfaceHigh,
+                                                opacity: pressed ? 0.75 : 1,
                                             })}
                                         >
-                                            <View
-                                                style={{
-                                                    width: 6,
-                                                    height: 6,
-                                                    borderRadius: 3,
-                                                    backgroundColor: m.active ? '#16A34A' : theme.colors.textSecondary,
-                                                }}
+                                            <Ionicons
+                                                name={deviceOsIcon(dev.os)}
+                                                size={15}
+                                                color={active ? tokens.accent : theme.colors.textSecondary}
                                             />
-                                            <Ionicons name={platformIconName(m.metadata?.platform)} size={14} color={active ? brand : theme.colors.textSecondary} />
-                                            <Text numberOfLines={1} style={{ fontSize: 12.5, color: active ? brand : theme.colors.text, ...Typography.default('semiBold') }}>
-                                                {name}
-                                            </Text>
-                                            {!m.active && (
-                                                <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
-                                                    {zh ? '离线' : 'Offline'}
+                                            <View style={{ gap: 1 }}>
+                                                <Text style={{ fontSize: 13, color: active ? tokens.accent : theme.colors.text, ...Typography.default(active ? 'semiBold' : 'regular') }}>
+                                                    {dev.alias}
                                                 </Text>
-                                            )}
+                                                <Text style={{ fontSize: 10.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                                                    {dev.username}@{dev.host}
+                                                </Text>
+                                            </View>
+                                            <SettingsBadge
+                                                label={compReady ? 'Companion' : 'SSH'}
+                                                tone={compReady ? 'success' : 'neutral'}
+                                            />
                                         </Pressable>
                                     );
                                 })}
                             </View>
-                        )}
-                    </View>
+                        </View>
 
-                    {/* 2. Target Folder Input & Browser */}
-                    <View style={{ gap: 6 }}>
-                        <Text style={{ color: theme.colors.text, fontSize: 13, ...Typography.default('semiBold') }}>
-                            {zh ? '保存目录' : 'Destination folder'}
-                        </Text>
-                        <TextInput
-                            testID="download-target-dir-input"
-                            value={targetPath}
-                            onChangeText={(value) => { setTargetPath(value); setError(''); }}
-                            placeholder={zh ? '输入或点选目标目录，例如 ~/Downloads/Yulor' : 'Enter or browse a folder, e.g. ~/Downloads/Yulor'}
-                            placeholderTextColor={theme.colors.textSecondary}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            editable={!submitting}
-                            style={{
-                                color: theme.colors.text,
-                                fontSize: 13,
-                                ...Typography.mono(),
-                                minHeight: 40,
-                                paddingHorizontal: 11,
-                                paddingVertical: 8,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: theme.colors.divider,
-                                backgroundColor: theme.colors.input.background,
-                            }}
-                        />
-
-                        <RemoteDirectoryBrowser
-                            machineId={selectedMachine?.id ?? null}
-                            online={online}
-                            targetPath={targetPath}
-                            onSelectPath={(next) => { setTargetPath(next); setError(''); }}
-                            zh={zh}
-                        />
-
-                        {pathDiffersFromDefault && (
-                            <Pressable
-                                testID="download-save-as-default"
-                                accessibilityRole="checkbox"
-                                accessibilityState={{ checked: saveAsDefault }}
-                                onPress={() => setSaveAsDefault((v) => !v)}
-                                style={{ flexDirection: 'row', alignItems: 'center', gap: 7, paddingTop: 2 }}
-                            >
-                                <Ionicons
-                                    name={saveAsDefault ? 'checkbox' : 'square-outline'}
-                                    size={17}
-                                    color={saveAsDefault ? brand : theme.colors.textSecondary}
-                                />
-                                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
-                                    {zh ? '同时设为该设备的默认下载路径' : 'Also set as default download folder for this device'}
-                                </Text>
-                            </Pressable>
-                        )}
-                    </View>
-
-                    {/* 3. Post-download action */}
-                    <View style={{ gap: 6 }}>
-                        <Text style={{ color: theme.colors.text, fontSize: 13, ...Typography.default('semiBold') }}>
-                            {zh ? '下载后操作' : 'After saving'}
-                        </Text>
-                        <View style={{ flexDirection: 'row', gap: 6 }}>
-                            {modeOptions.map((opt) => {
-                                const selected = mode === opt.key;
-                                return (
+                        {selectedDevice && (
+                            <>
+                                <View style={{ gap: 6 }}>
+                                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {zh ? '保存目录（可手动输入或下方点选）' : 'Target folder (type or browse below)'}
+                                    </Text>
+                                    <TextInput
+                                        testID="download-target-dir-input"
+                                        value={targetDir}
+                                        onChangeText={(text) => { setTargetDir(text); setError(''); }}
+                                        autoCapitalize="none"
+                                        autoCorrect={false}
+                                        placeholder={selectedDevice.os === 'windows' ? 'C:\\Users\\name\\Downloads\\Yulor' : '~/Downloads/Yulor'}
+                                        placeholderTextColor={theme.colors.textSecondary}
+                                        style={{
+                                            borderWidth: 1,
+                                            borderColor: tokens.borderStrong,
+                                            borderRadius: 10,
+                                            paddingHorizontal: 12,
+                                            paddingVertical: Platform.OS === 'web' ? 9 : 10,
+                                            fontSize: 13,
+                                            color: theme.colors.text,
+                                            backgroundColor: theme.colors.surface,
+                                            ...Typography.mono(),
+                                        }}
+                                    />
                                     <Pressable
-                                        key={opt.key}
-                                        testID={`download-mode-${opt.key}`}
-                                        accessibilityRole="radio"
-                                        accessibilityState={{ checked: selected }}
-                                        onPress={() => setMode(opt.key)}
+                                        testID="download-save-as-default"
+                                        accessibilityRole="checkbox"
+                                        accessibilityState={{ checked: saveAsDefault }}
+                                        onPress={() => setSaveAsDefault((v) => !v)}
                                         style={({ pressed }) => ({
-                                            flex: 1,
                                             flexDirection: 'row',
                                             alignItems: 'center',
-                                            justifyContent: 'center',
-                                            gap: 5,
-                                            minHeight: 34,
-                                            paddingHorizontal: 8,
-                                            borderRadius: 9,
-                                            borderWidth: 1,
-                                            borderColor: selected ? brand : theme.colors.divider,
-                                            backgroundColor: selected ? colors.brandSoft : muted,
-                                            opacity: pressed ? 0.78 : 1,
+                                            gap: 7,
+                                            paddingVertical: 3,
+                                            alignSelf: 'flex-start',
+                                            opacity: pressed ? 0.72 : 1,
                                         })}
                                     >
-                                        <Ionicons name={opt.icon} size={13} color={selected ? brand : theme.colors.textSecondary} />
-                                        <Text numberOfLines={1} style={{ fontSize: 12, color: selected ? brand : theme.colors.text, ...Typography.default('semiBold') }}>
-                                            {opt.label}
+                                        <Ionicons
+                                            name={saveAsDefault ? 'checkbox' : 'square-outline'}
+                                            size={17}
+                                            color={saveAsDefault ? tokens.accent : theme.colors.textSecondary}
+                                        />
+                                        <Text style={{ fontSize: 12.5, color: theme.colors.text }}>
+                                            {zh ? '设为该电脑的默认下载路径' : 'Set as default folder for this PC'}
                                         </Text>
                                     </Pressable>
-                                );
-                            })}
-                        </View>
-                    </View>
+                                </View>
 
-                    {!!error && (
-                        <View style={{ backgroundColor: theme.dark ? 'rgba(220,38,38,0.16)' : 'rgba(220,38,38,0.08)', borderRadius: 10, padding: 10 }}>
-                            <Text style={{ color: theme.colors.status.error, fontSize: 12.5, lineHeight: 18 }}>
-                                {error}
-                            </Text>
-                        </View>
-                    )}
+                                <RemoteSshDirectoryBrowser
+                                    alias={selectedDevice.alias}
+                                    defaultDownloadDir={storedDownloadDirs?.[normalizeBoundSshAliasKey(selectedDevice.alias)]}
+                                    targetPath={targetDir}
+                                    onSelectPath={(next) => { setTargetDir(next); setError(''); }}
+                                    onResolvedDefaultDir={(resolved) => {
+                                        if (!storedDownloadDirs?.[normalizeBoundSshAliasKey(selectedDevice.alias)]) {
+                                            setTargetDir(resolved);
+                                        }
+                                    }}
+                                    zh={zh}
+                                />
 
-                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, paddingTop: 2 }}>
-                        <Pressable
-                            accessibilityRole="button"
-                            disabled={submitting}
-                            onPress={onClose}
-                            style={({ pressed }) => ({
-                                minHeight: 38,
-                                paddingHorizontal: 15,
-                                borderRadius: 10,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                backgroundColor: muted,
-                                opacity: submitting ? 0.5 : pressed ? 0.8 : 1,
-                            })}
-                        >
-                            <Text style={{ color: theme.colors.text, fontSize: 13, ...Typography.default('semiBold') }}>
-                                {t('common.cancel')}
-                            </Text>
-                        </Pressable>
-                        <Pressable
-                            testID="download-to-machine-submit"
-                            accessibilityRole="button"
-                            disabled={!online || submitting || !targetPath.trim()}
-                            onPress={() => { void handleDownload(); }}
-                            style={({ pressed }) => ({
-                                minHeight: 38,
-                                paddingHorizontal: 18,
-                                borderRadius: 10,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                flexDirection: 'row',
-                                gap: 6,
-                                backgroundColor: colors.brand,
-                                opacity: (!online || submitting || !targetPath.trim()) ? 0.45 : pressed ? 0.84 : 1,
-                            })}
-                        >
-                            {submitting && <ActivityIndicator size="small" color={colors.onBrand} />}
-                            <Text style={{ color: colors.onBrand, fontSize: 13, ...Typography.default('semiBold') }}>
-                                {submitting ? (zh ? '保存中…' : 'Saving…') : (zh ? '开始下载' : 'Save')}
-                            </Text>
-                        </Pressable>
-                    </View>
+                                <View style={{ gap: 6 }}>
+                                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {zh ? '保存后操作' : 'After saving'}
+                                    </Text>
+                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                        {modeOptions.map((opt) => {
+                                            const active = mode === opt.id;
+                                            return (
+                                                <Pressable
+                                                    key={opt.id}
+                                                    testID={`download-mode-${opt.id}`}
+                                                    accessibilityRole="radio"
+                                                    accessibilityState={{ selected: active }}
+                                                    onPress={() => setMode(opt.id)}
+                                                    style={({ pressed }) => ({
+                                                        flexDirection: 'row',
+                                                        alignItems: 'center',
+                                                        gap: 5,
+                                                        paddingHorizontal: 10,
+                                                        paddingVertical: 7,
+                                                        borderRadius: 9,
+                                                        borderWidth: 1,
+                                                        borderColor: active ? tokens.tones.accent.border : tokens.border,
+                                                        backgroundColor: active ? tokens.tones.accent.bg : theme.colors.surfaceHigh,
+                                                        opacity: pressed ? 0.72 : 1,
+                                                    })}
+                                                >
+                                                    <Ionicons name={opt.icon} size={14} color={active ? tokens.accent : theme.colors.textSecondary} />
+                                                    <Text style={{ fontSize: 12.5, color: active ? tokens.accent : theme.colors.text, ...Typography.default(active ? 'semiBold' : 'regular') }}>
+                                                        {opt.label}
+                                                    </Text>
+                                                </Pressable>
+                                            );
+                                        })}
+                                    </View>
+                                    {showSshOpenHint && (
+                                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, lineHeight: 16 }}>
+                                            {zh
+                                                ? '提示：当前电脑仅启用免密 SSH，保存后会落盘到指定目录；如需自动弹出文件夹或用默认软件打开，可在「设置 → 设备 → 我的局域网设备」安装增强组件（Companion）。'
+                                                : 'Note: SSH-only saves silently to disk. Install Yulor Companion in Settings to reveal or open files automatically.'}
+                                        </Text>
+                                    )}
+                                </View>
+                            </>
+                        )}
+
+                        {error ? <SettingsBanner tone="danger" icon="alert-circle-outline" message={error} /> : null}
+                    </>
+                )}
                 </ScrollView>
+                {selectedDevice && (
+                    <View
+                        style={{
+                            flexDirection: 'row',
+                            justifyContent: 'flex-end',
+                            gap: 10,
+                            paddingTop: 10,
+                            borderTopWidth: 1,
+                            borderTopColor: tokens.border,
+                        }}
+                    >
+                        <SettingsButton
+                            size="md"
+                            variant="ghost"
+                            label={zh ? '取消' : 'Cancel'}
+                            disabled={saving}
+                            onPress={onClose}
+                        />
+                        <SettingsButton
+                            testID="download-to-machine-submit"
+                            size="md"
+                            variant="primary"
+                            icon="download-outline"
+                            loading={saving}
+                            disabled={saving || !targetDir.trim()}
+                            label={saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '下载到此电脑' : 'Save to PC')}
+                            onPress={() => void handleSubmit()}
+                        />
+                    </View>
+                )}
             </View>
-        </KeyboardAvoidingView>
+        </UtilityDialog>
     );
 }
 
-export function DownloadDirDialog({ machineId, onClose }: { machineId: string; onClose?: () => void }) {
+export function BoundDeviceDownloadDirDialog({
+    device,
+    onClose,
+}: {
+    device: LanSshDeviceEntry;
+    onClose: () => void;
+}) {
     const { theme } = useUnistyles();
-    const { width, height } = useWindowDimensions();
-    const insets = useSafeAreaInsets();
+    const tokens = useSettingsTokens();
     const zh = isChineseLanguage();
-    const machine = useMachine(machineId);
-    const storedDownloadDirs = useSetting('machineDownloadDirs');
+    const storedDownloadDirs = useSetting('sshDeviceDownloadDirs');
+    const currentDefault = resolveBoundDeviceDownloadDir(device, storedDownloadDirs);
 
-    const currentPath = resolveEffectiveMachineDownloadDir(machine, storedDownloadDirs);
-    const fallbackPath = resolveFallbackMachineDownloadDir(machine);
-    const [targetPath, setTargetPath] = React.useState(currentPath);
-    const [submitting, setSubmitting] = React.useState(false);
+    const [pathInput, setPathInput] = React.useState(currentDefault);
     const [error, setError] = React.useState('');
 
-    const colors = lmcColors(theme);
-    const muted = theme.dark ? 'rgba(255,255,255,0.06)' : '#F5F6F8';
-    const online = Boolean(machine?.active);
-    const deviceName = machine ? machineDisplayName(machine, machine.id.slice(0, 8)) : machineId;
-    const unchanged = normalizeCompare(targetPath) === normalizeCompare(currentPath);
-
-    const handleSave = async () => {
-        if (submitting) return;
-        const trimmed = targetPath.trim();
-        if (!trimmed) {
-            setError(zh ? '请输入有效的默认下载目录路径' : 'Please enter a valid download folder path');
+    const handleSave = () => {
+        const next = pathInput.trim();
+        if (!next) {
+            setError(zh ? '请输入有效的绝对路径或以 ~ 开头的路径' : 'Enter an absolute path or a path starting with ~');
             return;
         }
-        setSubmitting(true);
-        setError('');
-        try {
-            let finalPath = trimmed;
-            if (online) {
-                const res = await machineSetDefaultDownloadDir(machineId, trimmed);
-                if (!res.ok) {
-                    setError(res.error);
-                    return;
-                }
-                finalPath = res.path;
-                void sync.refreshMachines().catch(() => {});
-            }
-            const nextDirs = { ...(storedDownloadDirs || {}), [machineId]: finalPath };
-            sync.applySettings({ machineDownloadDirs: nextDirs });
-            onClose?.();
-            showToast(zh ? `已更新默认下载路径：${finalPath}` : `Default download folder saved: ${finalPath}`, 'info');
-        } finally {
-            setSubmitting(false);
+        const isValidPosix = next.startsWith('/') || next === '~' || next.startsWith('~/');
+        const isValidWin = /^[A-Za-z]:[\\/]/.test(next) || next === '~' || next.startsWith('~\\') || next.startsWith('~/');
+        if ((device.os === 'windows' ? !isValidWin : !isValidPosix) || next.includes('\0') || next.startsWith('\\\\')) {
+            setError(
+                device.os === 'windows'
+                    ? (zh ? '请输入完整 Windows 路径（如 C:\\Users\\name\\Downloads）或 ~\\Downloads' : 'Enter a valid Windows path (e.g. C:\\Users\\name\\Downloads)')
+                    : (zh ? '请输入以 / 或 ~ 开头的有效目录路径' : 'Enter a valid path starting with / or ~'),
+            );
+            return;
         }
+        sync.applySettings({
+            sshDeviceDownloadDirs: {
+                ...(storedDownloadDirs ?? {}),
+                [normalizeBoundSshAliasKey(device.alias)]: next,
+            },
+        });
+        showToast(zh ? `已保存 ${device.alias} 默认下载路径：${next}` : `Default folder saved for ${device.alias}: ${next}`, 'info');
+        onClose();
     };
 
     return (
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 16 }}>
-            <View
-                testID="download-dir-dialog"
-                style={{
-                    width: Math.min(520, Math.max(0, width - insets.left - insets.right - 32)),
-                    maxHeight: Math.max(0, height - insets.top - insets.bottom - 48),
-                    borderRadius: 20,
-                    backgroundColor: theme.colors.surface,
-                    ...lmcSurfaceBorder(theme),
-                    overflow: 'hidden',
-                }}
-            >
-                <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, gap: 14 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <View style={{ flex: 1 }}>
-                            <Text style={{ color: theme.colors.text, fontSize: 17, lineHeight: 23, ...Typography.default('semiBold') }}>
-                                {zh ? '默认下载路径' : 'Default download folder'}
-                            </Text>
-                            <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, marginTop: 2 }}>
-                                {deviceName}
-                            </Text>
-                        </View>
-                        <Pressable accessibilityRole="button" accessibilityLabel={t('localFeatures.loginClose')} onPress={onClose} style={{ borderRadius: 12, width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
-                            <Ionicons name="close-outline" size={21} color={theme.colors.textSecondary} />
-                        </Pressable>
-                    </View>
+        <UtilityDialog
+            title={zh ? '默认下载路径' : 'Default download folder'}
+            maxWidth={540}
+            onClose={onClose}
+        >
+            <View style={{ gap: 12 }}>
+                <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                    {`${device.alias} · ${device.username}@${device.host}`}
+                </Text>
+                <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 12, paddingBottom: 4 }}>
+                <SettingsCard style={{ gap: 6, padding: 12 }}>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                        {zh ? '当前默认路径' : 'Current default folder'}
+                    </Text>
+                    <Text selectable style={{ fontSize: 13, color: theme.colors.text, ...Typography.mono() }}>
+                        {currentDefault}
+                    </Text>
+                </SettingsCard>
 
-                    <View style={{ backgroundColor: muted, borderRadius: 12, padding: 12, gap: 4 }}>
-                        <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                            {zh ? '当前默认路径' : 'Current folder'}
-                        </Text>
-                        <Text selectable style={{ color: theme.colors.text, fontSize: 12.5, ...Typography.mono() }}>
-                            {currentPath}
-                        </Text>
-                    </View>
+                <View style={{ gap: 6 }}>
+                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '设置新路径' : 'New default folder'}
+                    </Text>
+                    <TextInput
+                        testID="download-dir-input"
+                        value={pathInput}
+                        onChangeText={(text) => { setPathInput(text); setError(''); }}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        placeholder={device.os === 'windows' ? 'C:\\Users\\name\\Downloads\\Yulor' : '~/Downloads/Yulor'}
+                        placeholderTextColor={theme.colors.textSecondary}
+                        style={{
+                            borderWidth: 1,
+                            borderColor: tokens.borderStrong,
+                            borderRadius: 10,
+                            paddingHorizontal: 12,
+                            paddingVertical: Platform.OS === 'web' ? 9 : 10,
+                            fontSize: 13,
+                            color: theme.colors.text,
+                            backgroundColor: theme.colors.surface,
+                            ...Typography.mono(),
+                        }}
+                    />
+                </View>
 
-                    <View style={{ gap: 6 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                            <Text style={{ color: theme.colors.text, fontSize: 13, ...Typography.default('semiBold') }}>
-                                {zh ? '设置新路径' : 'New folder path'}
-                            </Text>
-                            {normalizeCompare(targetPath) !== normalizeCompare(fallbackPath) && (
-                                <Pressable onPress={() => { setTargetPath(fallbackPath); setError(''); }}>
-                                    <Text style={{ fontSize: 12, color: colors.brandInk, ...Typography.default('semiBold') }}>
-                                        {zh ? '恢复默认' : 'Reset default'}
-                                    </Text>
-                                </Pressable>
-                            )}
-                        </View>
-                        <TextInput
-                            testID="download-dir-input"
-                            value={targetPath}
-                            onChangeText={(value) => { setTargetPath(value); setError(''); }}
-                            placeholder={fallbackPath}
-                            placeholderTextColor={theme.colors.textSecondary}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            editable={!submitting}
-                            style={{
-                                color: theme.colors.text,
-                                fontSize: 13,
-                                ...Typography.mono(),
-                                minHeight: 40,
-                                paddingHorizontal: 11,
-                                paddingVertical: 8,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: theme.colors.divider,
-                                backgroundColor: theme.colors.input.background,
-                            }}
-                        />
-                        <RemoteDirectoryBrowser
-                            machineId={machineId}
-                            online={online}
-                            targetPath={targetPath}
-                            onSelectPath={(next) => { setTargetPath(next); setError(''); }}
-                            zh={zh}
-                        />
-                    </View>
+                <RemoteSshDirectoryBrowser
+                    alias={device.alias}
+                    defaultDownloadDir={storedDownloadDirs?.[normalizeBoundSshAliasKey(device.alias)]}
+                    targetPath={pathInput}
+                    onSelectPath={(next) => { setPathInput(next); setError(''); }}
+                    zh={zh}
+                />
 
-                    {!!error && (
-                        <View style={{ backgroundColor: theme.dark ? 'rgba(220,38,38,0.16)' : 'rgba(220,38,38,0.08)', borderRadius: 10, padding: 10 }}>
-                            <Text style={{ color: theme.colors.status.error, fontSize: 12.5, lineHeight: 18 }}>
-                                {error}
-                            </Text>
-                        </View>
-                    )}
-
-                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, paddingTop: 2 }}>
-                        <Pressable
-                            accessibilityRole="button"
-                            disabled={submitting}
-                            onPress={onClose}
-                            style={({ pressed }) => ({
-                                minHeight: 38,
-                                paddingHorizontal: 15,
-                                borderRadius: 10,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                backgroundColor: muted,
-                                opacity: submitting ? 0.5 : pressed ? 0.8 : 1,
-                            })}
-                        >
-                            <Text style={{ color: theme.colors.text, fontSize: 13, ...Typography.default('semiBold') }}>
-                                {t('common.cancel')}
-                            </Text>
-                        </Pressable>
-                        <Pressable
-                            testID="download-dir-submit"
-                            accessibilityRole="button"
-                            disabled={submitting || !targetPath.trim() || unchanged}
-                            onPress={() => { void handleSave(); }}
-                            style={({ pressed }) => ({
-                                minHeight: 38,
-                                paddingHorizontal: 18,
-                                borderRadius: 10,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                flexDirection: 'row',
-                                gap: 6,
-                                backgroundColor: colors.brand,
-                                opacity: (submitting || !targetPath.trim() || unchanged) ? 0.45 : pressed ? 0.84 : 1,
-                            })}
-                        >
-                            {submitting && <ActivityIndicator size="small" color={colors.onBrand} />}
-                            <Text style={{ color: colors.onBrand, fontSize: 13, ...Typography.default('semiBold') }}>
-                                {t('common.save')}
-                            </Text>
-                        </Pressable>
-                    </View>
+                {error ? <SettingsBanner tone="danger" icon="alert-circle-outline" message={error} /> : null}
                 </ScrollView>
+                <View
+                    style={{
+                        flexDirection: 'row',
+                        justifyContent: 'flex-end',
+                        gap: 10,
+                        paddingTop: 10,
+                        borderTopWidth: 1,
+                        borderTopColor: tokens.border,
+                    }}
+                >
+                    <SettingsButton size="md" variant="ghost" label={zh ? '取消' : 'Cancel'} onPress={onClose} />
+                    <SettingsButton
+                        testID="download-dir-submit"
+                        size="md"
+                        variant="primary"
+                        label={zh ? '保存' : 'Save'}
+                        onPress={handleSave}
+                    />
+                </View>
             </View>
-        </KeyboardAvoidingView>
+        </UtilityDialog>
     );
 }
 
-export function openDownloadToMachineDialog(params: { fileId: string; fileName: string; fileSizeBytes?: number }) {
-    Modal.show({ component: DownloadToMachineDialog, props: params, blurBackdrop: true });
+export function openDownloadToMachineDialog(opts: {
+    fileId: string;
+    fileName: string;
+    fileSizeBytes?: number;
+}): string {
+    return Modal.show({
+        component: DownloadToMachineDialog,
+        props: opts,
+    });
 }
 
-export function openDownloadDirDialog(machineId: string) {
-    Modal.show({ component: DownloadDirDialog, props: { machineId }, blurBackdrop: true });
+export function openBoundDeviceDownloadDirDialog(device: LanSshDeviceEntry): string {
+    return Modal.show({
+        component: BoundDeviceDownloadDirDialog,
+        props: { device },
+    });
 }

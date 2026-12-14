@@ -589,3 +589,84 @@ export const createInvitation = (preset?: OnboardingPreset) =>
             ? { method: 'POST', body: JSON.stringify({ preset }) }
             : { method: 'POST' },
     );
+
+export type BoundSshBrowseDirectoryEntry = {
+    name: string;
+    path: string;
+};
+
+export type BoundSshBrowseQuickDir = {
+    id: string;
+    label: string;
+    path: string;
+};
+
+export type BoundSshBrowseDirectoriesResponse =
+    | {
+        ok: true;
+        currentPath: string;
+        parentPath: string | null;
+        quickDirs: BoundSshBrowseQuickDir[];
+        dirs: BoundSshBrowseDirectoryEntry[];
+        truncated: boolean;
+        transport?: 'companion' | 'ssh';
+        defaultDownloadDir?: string;
+        hostMachineId?: string;
+        hostLabel?: string;
+    }
+    | {
+        ok: false;
+        error: string;
+        blocked?: boolean;
+    };
+
+export type BoundSshSaveFileResponse =
+    | {
+        ok: true;
+        path: string;
+        dir: string;
+        name: string;
+        bytes: number;
+        mode: 'save' | 'reveal' | 'open';
+        transport?: 'companion' | 'ssh';
+        actionApplied?: boolean;
+        notice?: string;
+    }
+    | {
+        ok: false;
+        error: string;
+        blocked?: boolean;
+    };
+
+export const browseBoundSshDeviceDirectories = (
+    alias: string,
+    payload: { path?: string; defaultDownloadDir?: string; hostMachineId?: string } = {},
+) =>
+    accountRequest<BoundSshBrowseDirectoriesResponse>(
+        '/v1/lmc/ssh/devices/' + encodeURIComponent(alias) + '/browse-directories',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(25_000),
+            body: JSON.stringify(payload),
+        },
+    );
+
+export const saveFileToBoundSshDevice = (
+    alias: string,
+    payload: {
+        name: string;
+        contentBase64: string;
+        targetDir?: string;
+        defaultDownloadDir?: string;
+        mode?: 'save' | 'reveal' | 'open';
+        hostMachineId?: string;
+    },
+) =>
+    accountRequest<BoundSshSaveFileResponse>(
+        '/v1/lmc/ssh/devices/' + encodeURIComponent(alias) + '/save-file',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(70_000),
+            body: JSON.stringify(payload),
+        },
+    );

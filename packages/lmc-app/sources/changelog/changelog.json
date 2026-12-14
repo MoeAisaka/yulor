@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.6 — 区分下载到此设备与指定设备（支持自定义默认路径）、仪表盘交互动效、额度卡齐整排版、侧栏版本等级徽标与顶栏/侧栏渐变优化",
+  "latestTitle": "Yulor 2.10.7 — 「下载到绑定电脑」直连账号绑定的个人 SSH / Companion 电脑并支持远程目录浏览与默认下载路径",
   "entries": [
+    {
+      "title": "Yulor 2.10.7 — 「下载到绑定电脑」直连账号绑定的个人 SSH / Companion 电脑并支持远程目录浏览与默认下载路径",
+      "summary": "2026-12-14 · 将文件卡片下载聚焦为最核心的两个场景——「下载到此设备」（当前浏览机）与「下载到绑定电脑…」（成员账号绑定的个人 LAN SSH / Companion 电脑），同步移除无需求的 Agent 宿主机默认下载路径入口：（1）服务端新增经一次性防重放中转票据的绑定电脑目录浏览与保存接口（支持 48 MB 大文件，零 Socket.IO 帧上限风险，严格按账号与宿主机归属隔离）；（2）Agent `1.2.272` 新增 `lanDeviceFileTransfer`（3.8 MB 以下优先走 Companion 隧道极速写入并支持保存后自动打开文件夹/默认软件，大文件与纯 SSH 设备走原子不覆盖写入）；（3）文件卡片、详情页与「设置 → 设备 → 我的局域网设备」全面支持按每台个人绑定电脑配置默认下载路径与实时浏览远程文件夹，未绑定电脑时提供一键绑定引导。本次更新服务端、Agent 与网页端，零数据库变更。",
+      "markdown": "- **服务端个人绑定电脑文件中转接口（`sshFileRelay.ts` + `deviceRuns.ts`）**：\n  - 新增 `POST /v1/lmc/ssh/devices/:alias/browse-directories`、`POST /v1/lmc/ssh/devices/:alias/save-file` 与一次性设备拉取接口 `GET /v1/lmc/ssh/relay-file/:ticket`；严格校验目标别名归属当前登录账号的 `portableSshStore`，192 位一次性随机票据绑定宿主机归属与 90 秒过期并设置 96 MB 全局内存上限，支持最大 48 MB 文件传输且不经过 Socket.IO 大帧。\n- **Agent `1.2.272` 绑定电脑双向目录浏览与原子写入（`lanDeviceFileTransfer.ts` + `sharedRuntime.ts` + `apiMachine.ts`）**：\n  - `shared-ssh` 新增 `browse-device-directories` 与 `save-file-to-device` 动作：已装 Companion 的电脑优先走加密隧道快速列目录与写入并可在桌面会话中直接打开文件夹/默认软件；大文件及纯 SSH 设备自动走 Windows PowerShell `FileMode.CreateNew` / POSIX `O_EXCL | O_NOFOLLOW` 原子写入，杜绝符号链接覆盖与同名覆盖。\n- **聚焦「下载到此设备」与「下载到绑定电脑…」（`DownloadToMachineDialog.tsx` + `openSavedFileQuickActions.ts` + `SavedFileCard.tsx` + `SavedFileDetails.tsx` + `LanSshGuideDialog.tsx` + `DevicesUpgradePane.tsx`）**：\n  - 移除宿主机卡片与详情页中无需求的默认下载路径配置项，把「默认下载路径」精准落位到「我的局域网设备」每台已绑定个人电脑卡片中，按设备别名跨端同步存储（`sshDeviceDownloadDirs`）。\n  - 卡片与详情页统一展示「下载到此设备」与「下载到绑定电脑…」；未绑定个人电脑时在弹窗内清晰引导一键前往绑定，已绑定设备支持远程浏览子目录、快捷目录芯片、勾选设为默认与 3 种保存后动作。\n- **验证**：`lmc-cli`、`lmc-server` 与 `lmc-app` 类型检查及新增单测全绿，经独立跨模型代码复审、四机 Agent `1.2.272` 升级与双中心实机验收。"
+    },
     {
       "title": "Yulor 2.10.6 — 区分下载到此设备与指定设备（支持自定义默认路径）、仪表盘交互动效、额度卡齐整排版、侧栏版本等级徽标与顶栏/侧栏渐变优化",
       "summary": "2026-12-14 · 六项体验与设备协作升级：（1）彻底修复会话文件卡片点击「下载到本地」偶发无响应的问题，将下载入口清晰拆分为「下载到此设备」与「下载到指定设备…」，新增支持远程目录浏览与保存方式的弹窗以及按设备配置「默认下载路径」的能力（同步升级 Agent `1.2.271`）；（2）用量仪表盘额度卡改用均衡 2×2 布局与三段式底部对齐骨架，全仪表盘控件补齐滑动胶囊、切页过渡与进度条动效；（3）消除会话顶栏在滚动至最顶部时对首条消息造成的虚化遮挡，并把侧栏滚动边缘渐变升级为 8 段平滑过渡；（4）成员列表展示顺序统一为「备注（用户名）」避免长账号名挤占真实姓名；（5）在侧栏与抽屉 Yulor 品牌字标旁新增精致克制、点击直达升档引导的版本等级徽标（基础版 / 进阶版 / 专业版）。本次更新 Agent 与网页端，零数据库变更。",

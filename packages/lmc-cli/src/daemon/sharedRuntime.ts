@@ -32,6 +32,10 @@ import {
     uninstallLanCompanionViaSsh,
     updateLanCompanionPolicyViaSsh,
 } from './lanCompanion';
+import {
+    browseBoundLanDeviceDirectories,
+    saveFileToBoundLanDevice,
+} from './lanDeviceFileTransfer';
 
 let runtime: SharedRuntime | null | undefined;
 let invalidRuntime = false;
@@ -134,7 +138,7 @@ export function sharedProjectsHandler() {
     };
 }
 
-export function sharedSshHandler() {
+export function sharedSshHandler(deviceToken?: string) {
     return async (input: unknown) => {
         const value = input as {
             action?: unknown;
@@ -154,6 +158,14 @@ export function sharedSshHandler() {
             publicKey?: unknown;
             fingerprint?: unknown;
             devices?: unknown;
+            path?: unknown;
+            targetDir?: unknown;
+            defaultDownloadDir?: unknown;
+            name?: unknown;
+            contentBase64?: unknown;
+            downloadTicket?: unknown;
+            mode?: unknown;
+            reveal?: unknown;
         } | null;
         if (!value || typeof value.accountId !== 'string' || !/^[\w-]{1,191}$/.test(value.accountId)) {
             throw new Error('Invalid shared SSH request');
@@ -343,6 +355,40 @@ export function sharedSshHandler() {
                 ...res,
                 ...(portable ? { _portableProfile: portable } : {}),
             };
+        }
+
+        if (action === 'browse-device-directories') {
+            if (typeof value.alias !== 'string' || !value.alias.trim()) {
+                throw new Error('Invalid bound device directory browse payload');
+            }
+            return await browseBoundLanDeviceDirectories({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+                path: typeof value.path === 'string' ? value.path : undefined,
+                defaultDownloadDir: typeof value.defaultDownloadDir === 'string' ? value.defaultDownloadDir : undefined,
+            });
+        }
+
+        if (action === 'save-file-to-device') {
+            if (typeof value.alias !== 'string' || !value.alias.trim() || typeof value.name !== 'string') {
+                throw new Error('Invalid bound device file save payload');
+            }
+            return await saveFileToBoundLanDevice({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+                name: value.name,
+                contentBase64: typeof value.contentBase64 === 'string' ? value.contentBase64 : undefined,
+                downloadTicket: typeof value.downloadTicket === 'string' ? value.downloadTicket : undefined,
+                deviceToken,
+                targetDir: typeof value.targetDir === 'string' ? value.targetDir : undefined,
+                defaultDownloadDir: typeof value.defaultDownloadDir === 'string' ? value.defaultDownloadDir : undefined,
+                mode: value.mode,
+                reveal: value.reveal,
+            });
         }
 
         throw new Error('Unsupported shared SSH action');
