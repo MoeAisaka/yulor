@@ -119,6 +119,54 @@ function bracketTrim(title: string) {
     return { marginLeft: -7 } as const;
 }
 
+type SidebarScrollFadesHandle = { update: (scrolledFromTop: number, remainingBelow: number) => void };
+
+/** Scroll distances over which each edge fade reaches full strength. */
+const SIDEBAR_FADE_TOP_RAMP = 24;
+const SIDEBAR_FADE_BOTTOM_RAMP = 28;
+const SIDEBAR_FADE_HEIGHT = 28;
+/** Eight stops of a smootherstep from 78 % ink: no slope break, so no bright Mach band at either end. */
+const SIDEBAR_FADE_STOPS = Array.from({ length: 8 }, (_, index) => {
+    const x = index / 7;
+    const eased = x * x * x * (x * (x * 6 - 15) + 10);
+    return { alpha: Number((78 * (1 - eased)).toFixed(1)), at: Number((x * 100).toFixed(1)) };
+});
+const sidebarFadeGradient = (direction: 'top' | 'bottom', color: string) =>
+    `linear-gradient(to ${direction}, ${SIDEBAR_FADE_STOPS.map(stop => `color-mix(in srgb, ${color} ${stop.alpha}%, transparent) ${stop.at}%`).join(', ')})`;
+const rampStrength = (distance: number, ramp: number) => Math.round(Math.max(0, Math.min(1, distance / ramp)) * 100) / 100;
+
+/** Web-only scroll edge fades. They own their strength so scrolling never re-renders the list. */
+const SidebarScrollFades = React.memo(React.forwardRef<SidebarScrollFadesHandle, { color: string }>(({ color }, ref) => {
+    const motion = usePersonalizationMotion();
+    const [strength, setStrength] = React.useState({ top: 0, bottom: 0 });
+    React.useImperativeHandle(ref, () => ({
+        update: (scrolledFromTop, remainingBelow) => {
+            const top = rampStrength(scrolledFromTop, SIDEBAR_FADE_TOP_RAMP);
+            const bottom = rampStrength(remainingBelow, SIDEBAR_FADE_BOTTOM_RAMP);
+            setStrength(previous => previous.top === top && previous.bottom === bottom ? previous : { top, bottom });
+        },
+    }), []);
+    const duration = motionDuration(motion, 120);
+    const fade = {
+        position: 'absolute', left: 0, right: 0, height: SIDEBAR_FADE_HEIGHT, zIndex: 4,
+        transition: duration > 0 ? `opacity ${duration}ms linear` : 'none',
+    } as const;
+    return (
+        <>
+            <View
+                testID="sidebar-scroll-fade-top"
+                pointerEvents="none"
+                style={{ ...fade, top: 0, opacity: strength.top, backgroundImage: sidebarFadeGradient('bottom', color) } as any}
+            />
+            <View
+                testID="sidebar-scroll-fade-bottom"
+                pointerEvents="none"
+                style={{ ...fade, bottom: 6, opacity: strength.bottom, backgroundImage: sidebarFadeGradient('top', color) } as any}
+            />
+        </>
+    );
+}));
+
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0 },
     scroll: { flex: 1 },
@@ -1002,14 +1050,12 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const showSelfSection = ownSessions.length > 0 || ownArchived.length > 0;
     const forceExpanded = Boolean(query.trim()) || statusFilter !== 'all';
     const filterCopy = getSessionStatusFilterCopy(getCurrentLanguage());
-    const [scrollEdgeFade, setScrollEdgeFade] = React.useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false });
     const scrollMetricsRef = React.useRef({ scrollTop: 0, clientHeight: 0, scrollHeight: 0 });
+    const scrollFadesRef = React.useRef<SidebarScrollFadesHandle>(null);
     const syncScrollEdgeFade = React.useCallback(() => {
         const { scrollTop, clientHeight, scrollHeight } = scrollMetricsRef.current;
         if (clientHeight <= 0 || scrollHeight <= 0) return;
-        const nextTop = scrollTop > 4;
-        const nextBottom = scrollHeight - clientHeight - scrollTop > 6;
-        setScrollEdgeFade((prev) => (prev.top === nextTop && prev.bottom === nextBottom ? prev : { top: nextTop, bottom: nextBottom }));
+        scrollFadesRef.current?.update(scrollTop, scrollHeight - clientHeight - scrollTop);
     }, []);
 
     const surfaceBg = theme.colors.surface;
@@ -1243,38 +1289,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     </View>
                 )}
             </ScrollView>
-            {Platform.OS === 'web' && (
-                <>
-                    <View
-                        pointerEvents="none"
-                        style={{
-                            position: 'absolute',
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            height: 22,
-                            zIndex: 4,
-                            opacity: scrollEdgeFade.top ? 1 : 0,
-                            transition: 'opacity 180ms ease',
-                            backgroundImage: `linear-gradient(to bottom, ${surfaceBg} 0%, color-mix(in srgb, ${surfaceBg} 76%, transparent) 46%, transparent 100%)`,
-                        } as any}
-                    />
-                    <View
-                        pointerEvents="none"
-                        style={{
-                            position: 'absolute',
-                            bottom: 6,
-                            left: 0,
-                            right: 0,
-                            height: 26,
-                            zIndex: 4,
-                            opacity: scrollEdgeFade.bottom ? 1 : 0,
-                            transition: 'opacity 180ms ease',
-                            backgroundImage: `linear-gradient(to top, ${surfaceBg} 0%, color-mix(in srgb, ${surfaceBg} 78%, transparent) 46%, transparent 100%)`,
-                        } as any}
-                    />
-                </>
-            )}
+            {Platform.OS === 'web' && <SidebarScrollFades ref={scrollFadesRef} color={surfaceBg} />}
             </View>
             {!hideSearch && searchPlacement === 'bottom' && (
                 <View style={{ paddingTop: 6, paddingBottom: 7 }}>

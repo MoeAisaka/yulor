@@ -289,7 +289,7 @@ describe('accountRequest & MembersDialog', () => {
             });
             expect(textContent()).toContain('已撤销');
 
-            // Edit and save admin remark on member -> displays in parentheses after username
+            // Edit and save admin remark on member -> remark leads, username follows in parentheses
             const noteButtons = buttons().filter((b: any) =>
                 b.findAllByType('Text').some((tNode: any) => tNode.children.join('') === '备注'),
             );
@@ -304,7 +304,7 @@ describe('accountRequest & MembersDialog', () => {
             await act(async () => {
                 findButton('保存')!.props.onPress();
             });
-            expect(textContent()).toContain('candidate-web-check（小铁）');
+            expect(textContent()).toContain('小铁（candidate-web-check）');
         } finally {
             if (tree) await act(async () => tree.unmount());
             vi.unstubAllGlobals();

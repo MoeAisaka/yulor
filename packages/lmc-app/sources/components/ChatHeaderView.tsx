@@ -27,6 +27,8 @@ import {
     MOBILE_STRONG_HEADER_SCRIM_UNDERLAP_OPACITY,
 } from './navigation/MobileHeaderScrim';
 import { t } from '@/text';
+import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
+import { motionDuration } from '@/sync/personalization';
 
 interface ChatHeaderViewProps {
     title: string;
@@ -48,7 +50,7 @@ interface ChatHeaderViewProps {
 }
 
 /** Height of the soft fade the Web header veil trails below its bar. */
-export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 76;
+export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 40;
 const CHAT_HEADER_FEATHER_STEPS = 8;
 
 /** C2-continuous easing (zero slope and curvature at both ends): no Mach band where the fade starts or stops. */
@@ -86,7 +88,7 @@ export function buildChatHeaderWebScrimStyles(barBottom: number, featherHeight: 
     maskStops.push('transparent 100%');
     const mask = `linear-gradient(to bottom, ${maskStops.join(', ')})`;
     const mix = (amount: number) => `color-mix(in srgb, ${surfaceColor} ${amount}%, transparent)`;
-    const backgroundImage = `linear-gradient(to bottom, ${surfaceColor} 0%, ${mix(86)} 30%, ${mix(58)} 62%, ${mix(25)} 100%)`;
+    const backgroundImage = `linear-gradient(to bottom, ${surfaceColor} 0%, ${mix(72)} 30%, ${mix(38)} 62%, ${mix(10)} 100%)`;
     return { top, height, totalHeight: top + height, maskImage: mask, WebkitMaskImage: mask, backgroundImage };
 }
 
@@ -105,6 +107,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     backdropVisible = false,
 }) => {
     const { theme } = useUnistyles();
+    const motion = usePersonalizationMotion();
     const insets = useSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const isTablet = useIsTablet();
@@ -149,10 +152,12 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
         const barHeight = isTablet ? DESKTOP_HEADER_HEIGHT : headerHeight;
         const barBottom = effectiveTopInset + barHeight;
         const scrim = buildChatHeaderWebScrimStyles(barBottom, CHAT_HEADER_WEB_FEATHER_HEIGHT, theme.colors.surface);
+        const scrimFade = motionDuration(motion, 200);
         return (
             // Solid opaque plate covers the safe area + header controls so iOS
             // WebKit samples an opaque top surface and never blurs controls;
-            // only the 76px skirt strictly below the bar carries the feather veil.
+            // only the short skirt strictly below the bar carries the feather
+            // veil, and only while transcript is scrolled up beneath it.
             <View style={[styles.container, { paddingTop: effectiveTopInset }]} pointerEvents="box-none">
                 <View
                     pointerEvents="none"
@@ -168,6 +173,8 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                         maskImage: scrim.maskImage,
                         WebkitMaskImage: scrim.WebkitMaskImage,
                         backgroundImage: scrim.backgroundImage,
+                        opacity: backdropVisible ? 1 : 0,
+                        transition: scrimFade > 0 ? `opacity ${scrimFade}ms ease` : 'none',
                     } as any]}
                 />
                 <View style={styles.contentWrapper}>
@@ -417,8 +424,8 @@ const styles = StyleSheet.create((theme) => ({
                 // Frosted glass strictly below barBottom; mask and tint come from
                 // buildChatHeaderWebScrimStyles. No transform here and zero overlap
                 // with header buttons/title above it.
-                backdropFilter: 'blur(16px) saturate(1.12)',
-                WebkitBackdropFilter: 'blur(16px) saturate(1.12)',
+                backdropFilter: 'blur(10px) saturate(1.08)',
+                WebkitBackdropFilter: 'blur(10px) saturate(1.08)',
             } as any,
             default: {},
         }),

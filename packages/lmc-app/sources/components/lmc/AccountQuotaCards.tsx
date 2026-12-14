@@ -1,4 +1,7 @@
-import { DashboardCard } from '@/components/usage/DashboardCard';
+import { DashboardCard, useSlidingPill } from '@/components/usage/DashboardCard';
+import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
+import { motionDuration } from '@/sync/personalization';
+import { SmoothCollapsible } from './SmoothCollapsible';
 import * as React from 'react';
 import { View, ActivityIndicator, TextInput, Platform, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -62,17 +65,24 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     headerMain: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 },
     headerSide: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto', flexShrink: 0 },
     meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 },
+    // Multi-column cards all carry this strip, so their meters start on one line.
+    metaStrip: { minHeight: 20, flexWrap: 'nowrap', overflow: 'hidden' },
     body: { marginTop: 10, gap: 10 },
     // In a multi-column row the cards share one height: the body takes the
     // slack so the details line and the footer sit on the same baseline.
     bodyFill: { flexGrow: 1 },
+    // Pinned under the body, so footers of one row share a baseline.
+    footer: { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
+    fableRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginTop: -4, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)' },
+    filterTrack: { flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 2, padding: 3, borderRadius: 16, backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.04)' },
+    filterChip: { borderColor: 'transparent', backgroundColor: 'transparent' },
     groupLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
     summary: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     summaryLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
     summaryFigure: { fontSize: 11, lineHeight: 16, ...Typography.default('semiBold') },
     plan: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 110, ...Typography.default() },
     slotPill: { fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: lmcColors(theme).brandSoft, maxWidth: 120, flexShrink: 1, ...Typography.default('semiBold') },
-    metaPill: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 130, ...Typography.default() },
+    metaPill: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 130, flexShrink: 1, ...Typography.default() },
     supplemental: { fontSize: 10, lineHeight: 16, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: theme.dark ? 'rgba(61,190,139,0.12)' : 'rgba(33,160,107,0.08)', ...Typography.default('semiBold') },
     sampled: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
     name: { color: theme.colors.text, fontSize: 14, lineHeight: 20, flexShrink: 0, ...Typography.default('semiBold') },
@@ -84,7 +94,6 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     columns: { flexDirection: 'row' },
     window: { flex: 1, minWidth: 0, gap: 4 },
     windowNext: { marginLeft: 10, paddingLeft: 10, borderLeftWidth: 1, borderLeftColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
-    details: { marginTop: 10, paddingTop: 8, gap: 6, borderTopWidth: 1, borderTopColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
     detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
     detailValue: { flex: 1, textAlign: 'right' },
     track: { height: 5, borderRadius: 3, backgroundColor: theme.dark ? '#404044' : '#E4E4E7', marginVertical: 2 },
@@ -132,6 +141,12 @@ export function quotaGridLayout({ count, containerWidth, platform = Platform.OS 
         container: { flexDirection: 'row', flexWrap: 'wrap', gap: QUOTA_GRID_GAP, alignItems: 'stretch' },
         card: { width: columnWidth, flexGrow: 0, flexShrink: 0, minWidth: 0 },
     };
+}
+
+/** Columns for `columns="auto"`. Four cards read as a 2×2 block, never three and a straggler. */
+export function quotaAutoColumns(cardCount: number, containerWidth: number): number {
+    const fit = containerWidth >= 950 ? 3 : containerWidth >= 620 ? 2 : 1;
+    return Math.min(fit, cardCount === 4 ? 2 : Math.max(1, cardCount));
 }
 
 /** Which cards a person opened or closed, kept for as long as the page lives so the menu reopens as they left it. */
@@ -221,12 +236,20 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         : allVisibleProviders.filter(p => p.engine === effectiveFilter);
     const hiddenCount = configurableEngines.filter(engine => isQuotaProviderHidden(engine, effectiveHidden)).length
         + (snapshot?.providers ?? []).filter(p => !isQuotaProviderHidden(p.engine, effectiveHidden) && isQuotaProviderHidden(quotaProviderHideKey(p), effectiveHidden)).length;
-    const autoCount = containerWidth >= 950 ? 3 : containerWidth >= 620 ? 2 : 1;
-    const count = columns === 'auto' ? Math.min(autoCount, Math.max(1, visibleProviders.length)) : columns;
+    const count = columns === 'auto' ? quotaAutoColumns(visibleProviders.length, containerWidth) : columns;
     const grid = quotaGridLayout({ count, containerWidth });
     const purple = theme.dark ? '#AC98E9' : '#9981CF';
     const warn = theme.dark ? '#E6AE66' : '#A16C24';
     const currentLang = getCurrentLanguage();
+    const motion = usePersonalizationMotion();
+    const barDuration = motionDuration(motion, 420);
+    // Web only: a new reading glides to its length instead of jumping.
+    const barMotion = Platform.OS === 'web' ? { transition: barDuration > 0
+        ? ['width', 'left', 'background-color'].map(property => `${property} ${barDuration}ms cubic-bezier(.22,1,.36,1)`).join(', ')
+        : 'none' } as ViewStyle : null;
+    const filterPill = useSlidingPill(effectiveFilter, motionDuration(motion, 220), {
+        borderRadius: 999, borderWidth: 1, borderColor: colors.brandInk, backgroundColor: colors.brandSoft,
+    });
     const retainedFailure = visibleProviders.some(p => p.refreshFailed && !!p.capturedAt);
     // Two windows share a card's width: its padding and border (22) and the rule between them (21) come off first.
     const tightColumns = (containerWidth / (typeof count === 'number' ? count : 1) - 43) / 2 < 125;
@@ -257,8 +280,8 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
             </View>
             <View accessibilityRole="progressbar" accessibilityLabel={label}
                 accessibilityValue={remaining === null ? { text: t('localFeatures.quotaUnknown') } : { min: 0, max: 100, now: remaining, text: formatQuotaPercent(remaining) }} style={styles.track}>
-                <View style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${remaining ?? 0}%`, backgroundColor: blocked ? quotaToneColor('unknown', theme.dark) : quotaToneColor(quotaTone(remaining), theme.dark), opacity: expired ? 0.4 : 1 }} />
-                {remaining !== null && !expired && overlay?.filter(s => s.width > 0).map((s, i) => <View key={i} style={{ position: 'absolute', height: 5, left: `${s.left}%`, width: `${s.width}%`, backgroundColor: s.color, borderRadius: 2 }} />)}
+                <View style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${remaining ?? 0}%`, backgroundColor: blocked ? quotaToneColor('unknown', theme.dark) : quotaToneColor(quotaTone(remaining), theme.dark), opacity: expired ? 0.4 : 1, ...barMotion }} />
+                {remaining !== null && !expired && overlay?.filter(s => s.width > 0).map((s, i) => <View key={i} style={{ position: 'absolute', height: 5, left: `${s.left}%`, width: `${s.width}%`, backgroundColor: s.color, borderRadius: 2, ...barMotion }} />)}
                 {pace && <View {...({ title: t('localFeatures.quotaPaceMarker', { floor: n(pace.floor) }) } as any)} accessibilityLabel={t('localFeatures.quotaPaceMarker', { floor: n(pace.floor) })} style={{ position: 'absolute', width: 2, height: 11, top: -3, left: `${pace.floor}%`, marginLeft: -1, borderRadius: 1, backgroundColor: theme.colors.text, opacity: 0.72 }} />}
             </View>
             <View style={styles.windowNotes}>
@@ -286,7 +309,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                 </View>
                 <View accessibilityRole="progressbar" accessibilityLabel={label}
                     accessibilityValue={{ min: 0, max: reading.limit, now: reading.busy, text: `${value} · ${limitNote}` }} style={styles.track}>
-                    <View testID={`${testID}-bar`} style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${Math.min(100, (reading.busy / reading.limit) * 100)}%`, backgroundColor: quotaToneColor(reading.tone, theme.dark) }} />
+                    <View testID={`${testID}-bar`} style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${Math.min(100, (reading.busy / reading.limit) * 100)}%`, backgroundColor: quotaToneColor(reading.tone, theme.dark), ...barMotion }} />
                 </View>
                 {/* Sessions online on this subscription are a different thing from requests in flight:
                     named apart, on the notes line so the card keeps its height. */}
@@ -423,7 +446,8 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         )}
         {/* Where cards fold, the list is already short; a second way to shorten it only adds height. */}
         {!managing && !collapsible && hasMultiAccountPool && uniqueVisibleEngines.length > 1 && (
-            <View style={styles.manageBar} testID="quota-engine-filter-bar">
+            <View ref={filterPill.containerRef} style={styles.filterTrack} testID="quota-engine-filter-bar">
+                {filterPill.pill}
                 {(['all', ...uniqueVisibleEngines] as const).map((item) => {
                     const active = effectiveFilter === item;
                     const itemCount = item === 'all'
@@ -435,15 +459,15 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     return (
                         <Pressable
                             key={item}
+                            ref={filterPill.itemRef(item)}
                             testID={`quota-filter-${item}`}
                             accessibilityRole="button"
                             accessibilityState={{ selected: active }}
                             onPress={() => setEngineFilter(item)}
                             style={({ pressed }) => [
                                 styles.manageChip,
-                                active
-                                    ? { backgroundColor: colors.brandSoft, borderColor: colors.brandInk }
-                                    : styles.manageChipActive,
+                                styles.filterChip,
+                                active && !filterPill.measured && { backgroundColor: colors.brandSoft, borderColor: colors.brandInk },
                                 pressed && { opacity: 0.75 },
                             ]}
                         >
@@ -532,13 +556,8 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     {canToggle && <Ionicons name={collapsed ? 'chevron-down' : 'chevron-up'} size={14} color={theme.colors.textSecondary} />}
                 </View>
             </View>;
-            return <DashboardCard key={cardKey} style={[styles.card, grid.card, collapsed && { alignSelf: 'flex-start' }]} testID={cardTestID}>
-                {canToggle
-                    ? <Pressable interaction="none" testID={`${cardTestID}-toggle`} accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
-                        accessibilityLabel={t(collapsed ? 'localFeatures.quotaExpandCard' : 'localFeatures.quotaCollapseCard', { name: p.accountLabel ? `${name} ${p.accountLabel}` : name })}
-                        onPress={() => toggleCollapsed(cardKey)} hitSlop={8}>{header}</Pressable>
-                    : header}
-                {!collapsed && hasMeta && <View style={styles.meta}>
+            const details = <>
+                {(hasMeta || count > 1) && <View testID={`${cardTestID}-meta`} style={[styles.meta, count > 1 && styles.metaStrip]}>
                     {p.egressLabel && <Text numberOfLines={1} style={styles.metaPill}>{p.egressLabel}</Text>}
                     {showSlotMeta && machineTag && <Text numberOfLines={1} style={styles.metaPill}>{machineTag}</Text>}
                     {engine === 'codex' && <Text testID="quota-supplemental" style={[styles.supplemental, { color: credits === '—' ? theme.colors.textSecondary : quotaToneColor(p?.usageCredits?.balance === 0 ? 'low' : 'good', theme.dark) }]}
@@ -556,7 +575,6 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         </Pressable>
                     )}
                 </View>}
-                {!collapsed && <>
                 {editingCardKey === cardKey && (
                     <View style={{ marginTop: 10, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)', backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#FFFFFF', gap: 6 }}>
                         <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
@@ -612,7 +630,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         </View>
                     </View>
                 )}
-                <View style={[styles.body, count > 1 && styles.bodyFill]}>
+                <View testID={`${cardTestID}-body`} style={[styles.body, count > 1 && styles.bodyFill]}>
                     {engine === 'agy' && p.status && p.status !== 'ready' && !retainedAgy && <Text testID="quota-agy-status" style={styles.note}>{t(`localFeatures.quotaStatus_${p.status}`)}</Text>}
                     {showMeters && quotaMeterGroups(p).map(group => {
                         const exhausted = exhaustedSlot(group.slots, now);
@@ -625,27 +643,36 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                             </View>
                         </View>;
                     })}
-                    {concurrency && renderConcurrency(concurrency, `${cardTestID}-concurrency`)}
-                </View>
-                {(engine === 'claude' || p?.resetCredits) && <View style={styles.details}>
-                {engine === 'claude' && <View style={styles.detailRow} testID="quota-fable-legend">
-                    <View style={styles.legend}>
-                        <View style={[styles.dot, { backgroundColor: share ? purple : theme.colors.textSecondary }]} />
-                        <Text style={styles.note} accessibilityLabel={`${t('localFeatures.quotaFable')}: ${fable?.remaining == null ? t('localFeatures.quotaUnknown') : formatQuotaPercent(fable.remaining)}. ${t('localFeatures.quotaFableConvention')}`}>
-                            Fable {formatQuotaPercent(fable?.remaining)}
+                    {engine === 'claude' && <View style={styles.fableRow} testID="quota-fable-legend">
+                        <View style={styles.legend}>
+                            <View style={[styles.dot, { backgroundColor: share ? purple : theme.colors.textSecondary }]} />
+                            <Text style={styles.note} accessibilityLabel={`${t('localFeatures.quotaFable')}: ${fable?.remaining == null ? t('localFeatures.quotaUnknown') : formatQuotaPercent(fable.remaining)}. ${t('localFeatures.quotaFableConvention')}`}>
+                                Fable {formatQuotaPercent(fable?.remaining)}
+                            </Text>
+                        </View>
+                        <Text style={[styles.note, styles.detailValue]}>
+                            {share ? <>{t('localFeatures.quotaFableShare', { points: n(share.need) })}{share.overflow > 0 && <Text style={{ color: warn }}> · {t('localFeatures.quotaFableGap', { points: n(share.overflow) })}</Text>}</> : fable?.remaining != null ? t('localFeatures.quotaFableSyncPending') : ''}
                         </Text>
-                    </View>
-                    <Text style={[styles.note, styles.detailValue]}>
-                        {share ? <>{t('localFeatures.quotaFableShare', { points: n(share.need) })}{share.overflow > 0 && <Text style={{ color: warn }}> · {t('localFeatures.quotaFableGap', { points: n(share.overflow) })}</Text>}</> : fable?.remaining != null ? t('localFeatures.quotaFableSyncPending') : ''}
-                    </Text>
+                    </View>}
+                    {p?.resetCredits && <View style={styles.detailRow}>
+                        <Text style={styles.note}>{t('localFeatures.quotaCredits', { count: p.resetCredits.count })}</Text>
+                        {p.resetCredits.expiresAt && <Text style={[styles.note, styles.detailValue]}>{t('localFeatures.quotaExpires', { date: date(p.resetCredits.expiresAt, now) })}</Text>}
+                    </View>}
+                    {renderProviderFooter?.(engine)}
+                </View>
+                {concurrency && <View testID={`${cardTestID}-footer`} style={styles.footer}>
+                    {renderConcurrency(concurrency, `${cardTestID}-concurrency`)}
                 </View>}
-                {p?.resetCredits && <View style={styles.detailRow}>
-                    <Text style={styles.note}>{t('localFeatures.quotaCredits', { count: p.resetCredits.count })}</Text>
-                    {p.resetCredits.expiresAt && <Text style={[styles.note, styles.detailValue]}>{t('localFeatures.quotaExpires', { date: date(p.resetCredits.expiresAt, now) })}</Text>}
-                </View>}
-                </View>}
-                {renderProviderFooter?.(engine)}
-                </>}
+            </>;
+            return <DashboardCard key={cardKey} style={[styles.card, grid.card, collapsed && { alignSelf: 'flex-start' }]} testID={cardTestID}>
+                {canToggle
+                    ? <Pressable interaction="none" testID={`${cardTestID}-toggle`} accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
+                        accessibilityLabel={t(collapsed ? 'localFeatures.quotaExpandCard' : 'localFeatures.quotaCollapseCard', { name: p.accountLabel ? `${name} ${p.accountLabel}` : name })}
+                        onPress={() => toggleCollapsed(cardKey)} hitSlop={8}>{header}</Pressable>
+                    : header}
+                {collapsible
+                    ? <SmoothCollapsible expanded={!collapsed} unmountWhenCollapsed style={{ flexGrow: 1 }}>{details}</SmoothCollapsible>
+                    : details}
             </DashboardCard>;
         })}
         </View>;

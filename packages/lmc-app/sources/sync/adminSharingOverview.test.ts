@@ -160,7 +160,7 @@ describe('adminSharingOverview', () => {
         });
     });
 
-    it('appends adminNote in parentheses to memberNameById when returned for admins', async () => {
+    it('leads memberNameById with adminNote and keeps the username in parentheses when returned for admins', async () => {
         accountMeMock.mockResolvedValueOnce({
             account: { id: 'admin-1', username: 'owner', role: 'admin', enabled: true, accessVersion: 1 },
         });
@@ -177,7 +177,7 @@ describe('adminSharingOverview', () => {
 
         const snap = getAdminSharingOverviewSnapshot();
         expect(snap.memberNameById['admin-1']).toBe('owner');
-        expect(snap.memberNameById['member-1']).toMatch(/^maotiezhu[（(]小铁[）)]$/);
+        expect(snap.memberNameById['member-1']).toMatch(/^小铁[（(]maotiezhu[）)]$/);
     });
 
     it('flags a pending account and never asks for the directory; admins are never pending', async () => {

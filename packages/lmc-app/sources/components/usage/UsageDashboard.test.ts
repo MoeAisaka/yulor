@@ -50,7 +50,10 @@ vi.mock('react-native-unistyles', () => ({
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: 'ProviderIcon' }));
-vi.mock('@/components/usage/DashboardCard', () => ({ DashboardCard: 'DashboardCard' }));
+vi.mock('@/components/usage/DashboardCard', async importOriginal => ({ ...(await importOriginal<object>()), DashboardCard: 'DashboardCard', DashboardChevron: 'DashboardChevron' }));
+const motionLevel = vi.hoisted(() => ({ current: 'full' as 'off' | 'gentle' | 'full' }));
+vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => motionLevel.current }));
+vi.mock('@/components/lmc/SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: { expanded: boolean; children: any }) => expanded ? children : null }));
 vi.mock('./QuotaEfficiencyCard', () => ({ QuotaEfficiencyCard: 'QuotaEfficiencyCard' }));
 vi.mock('./UsageSessionDetails', () => ({ UsageSessionDetails: 'UsageSessionDetails' }));
 vi.mock('./AiTrafficCard', () => ({ AiTrafficCard: 'AiTrafficCard' }));
@@ -129,6 +132,26 @@ describe('UsageDashboard concurrency & live memory KPI card', () => {
         });
         expect(tree.root.findByProps({ testID: 'usage-live-memory' }).children.join('')).toBe('—');
         await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+});
+
+describe('UsageDashboard sub-tab motion', () => {
+    it.each([['full', true], ['off', false]] as const)('animates a switched pane only when motion is %s', async (level, animated) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        motionLevel.current = level;
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(UsageDashboard, baseProps(0)));
+        });
+        const panel = () => tree.root.findAll((node: any) => node.type === 'View' && node.props.testID === 'usage-tab-panel')[0];
+        expect(panel().props.dataSet).toBeUndefined();
+        await act(async () => tree.root.findByProps({ testID: 'usage-tab-details' }).props.onPress());
+        expect(panel().props.dataSet).toEqual(animated ? { 'yulor-tab-panel': 'true', dir: 'right' } : undefined);
+        await act(async () => tree.root.findByProps({ testID: 'usage-tab-overview' }).props.onPress());
+        expect(panel().props.dataSet).toEqual(animated ? { 'yulor-tab-panel': 'true', dir: 'left' } : undefined);
+        await act(async () => tree.unmount());
+        motionLevel.current = 'full';
         vi.unstubAllGlobals();
     });
 });

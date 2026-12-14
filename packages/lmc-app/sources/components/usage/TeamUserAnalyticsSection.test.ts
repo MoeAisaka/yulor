@@ -84,7 +84,7 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         mockOverview.current = {
             loaded: true,
             memberNameById: {
-                'u-active': 'zhouzhenjie（镇杰）',
+                'u-active': '镇杰（zhouzhenjie）',
             },
         };
     });
@@ -114,9 +114,9 @@ describe('TeamUserAnalyticsSection member remark display', () => {
 
         const texts = tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
         // Active user prefers live synced memberNameById
-        expect(texts).toContain('zhouzhenjie（镇杰）');
+        expect(texts).toContain('镇杰（zhouzhenjie）');
         // Disabled user (absent from active directory) uses server adminNote from team-breakdown
-        expect(texts).toContain('candidate-web-check（测试号）');
+        expect(texts).toContain('测试号（candidate-web-check）');
         // Unannotated user remains plain username
         expect(texts).toContain('lyjly888');
 

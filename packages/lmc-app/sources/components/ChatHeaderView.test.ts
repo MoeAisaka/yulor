@@ -27,6 +27,7 @@ vi.mock('./navigation/MobileHeaderScrim', () => ({
     MOBILE_STRONG_HEADER_SCRIM_UNDERLAP_OPACITY: 1,
 }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => 'full' }));
 
 import { buildChatHeaderWebScrimStyles, CHAT_HEADER_WEB_FEATHER_HEIGHT } from './ChatHeaderView';
 import {
@@ -52,10 +53,10 @@ describe('buildChatHeaderWebScrimStyles', () => {
         { label: 'iPhone notch PWA with safe area + clearance', barBottom: 145 },
     ])('positions the frosted feather strictly below barBottom with zero control overlap: $label', ({ barBottom }) => {
         const out = buildChatHeaderWebScrimStyles(barBottom, CHAT_HEADER_WEB_FEATHER_HEIGHT, '#FAFAFA');
-        expect(CHAT_HEADER_WEB_FEATHER_HEIGHT).toBe(76);
+        expect(CHAT_HEADER_WEB_FEATHER_HEIGHT).toBe(40);
         expect(out.top).toBe(barBottom);
-        expect(out.height).toBe(76);
-        expect(out.totalHeight).toBe(barBottom + 76);
+        expect(out.height).toBe(40);
+        expect(out.totalHeight).toBe(barBottom + 40);
         expect(out.WebkitMaskImage).toBe(out.maskImage);
 
         const stops = parseMask(out.maskImage);
@@ -68,7 +69,7 @@ describe('buildChatHeaderWebScrimStyles', () => {
         expect(stops.at(-1)).toEqual({ alpha: 0, at: 100 });
 
         expect(out.backgroundImage.startsWith('linear-gradient(to bottom, #FAFAFA 0%, ')).toBe(true);
-        expect(out.backgroundImage).toContain('color-mix(in srgb, #FAFAFA 25%, transparent) 100%');
+        expect(out.backgroundImage).toContain('color-mix(in srgb, #FAFAFA 10%, transparent) 100%');
     });
 
     it('guards degenerate input', () => {

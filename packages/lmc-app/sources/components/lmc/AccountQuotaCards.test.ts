@@ -55,7 +55,10 @@ vi.mock('@/components/InteractionPressable', () => ({
 }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: 'ProviderIcon' }));
-vi.mock('@/components/usage/DashboardCard', () => ({ DashboardCard: 'DashboardCard' }));
+vi.mock('@/components/usage/DashboardCard', async importOriginal => ({ ...(await importOriginal<object>()), DashboardCard: 'DashboardCard' }));
+const motionLevel = vi.hoisted(() => ({ current: 'full' as 'off' | 'gentle' | 'full' }));
+vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => motionLevel.current }));
+vi.mock('./SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: { expanded: boolean; children: any }) => expanded ? children : null }));
 vi.mock('./lmcColors', () => ({ lmcColors: () => ({ brand: '#2B62CF', brandInk: '#70A7FF', placeholder: '#666' }) }));
 const machineRPC = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 vi.mock('@/sync/apiSocket', () => ({ apiSocket: { machineRPC } }));
@@ -102,7 +105,7 @@ vi.mock('@/text', () => ({
     },
 }));
 
-import { AccountQuotaCards, quotaGridLayout, QUOTA_GRID_GAP } from './AccountQuotaCards';
+import { AccountQuotaCards, quotaAutoColumns, quotaGridLayout, QUOTA_GRID_GAP } from './AccountQuotaCards';
 import { QuotaRings } from './QuotaRings';
 
 const now = Date.UTC(2026, 10, 24, 2, 0);
@@ -553,6 +556,46 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         await act(async () => tree.update(React.createElement(QuotaRings, { snapshot, now, availableWidth: 400 })));
         expect(tree.root.findAllByProps({ testID: 'avatar-quota-low-codex' })).toHaveLength(0);
         await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+});
+
+describe('AccountQuotaCards layout and motion', () => {
+    it('balances four cards as 2×2 wherever two columns fit', () => {
+        expect([619, 620, 950, 1380].map(width => quotaAutoColumns(4, width))).toEqual([1, 2, 2, 2]);
+        expect(quotaAutoColumns(3, 1000)).toBe(3);
+        expect(quotaAutoColumns(2, 1000)).toBe(2);
+        expect(quotaAutoColumns(5, 1000)).toBe(3);
+        expect(quotaAutoColumns(0, 1000)).toBe(1);
+    });
+
+    it('keeps one card anatomy: meta strip, growing meters body with the Fable line, concurrency last', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        storageState.hiddenQuotaProviders = [];
+        const [codex, claude] = snapshot.providers;
+        const counted: AccountQuotaSnapshot = { refreshing: false, providers: [
+            { ...codex, concurrency: { busy: 1, live: 1 } },
+            { ...claude, concurrency: { busy: 2, live: 3 } },
+        ] };
+        const render = () => create(React.createElement(AccountQuotaCards, {
+            snapshot: counted, loading: false, failed: false, available: true, now, onRefresh: vi.fn(), columns: 2,
+        } as any));
+        let tree: any;
+        for (const [level, moving] of [['full', true], ['off', false]] as const) {
+            motionLevel.current = level;
+            await act(async () => { tree = render(); });
+            for (const id of ['quota-codex', 'quota-claude']) {
+                const card = tree.root.findByProps({ testID: id });
+                const zones = card.findAll((node: any) => node.type === 'View' && [`${id}-meta`, `${id}-body`, `${id}-footer`].includes(node.props.testID));
+                expect(zones.map((node: any) => node.props.testID)).toEqual([`${id}-meta`, `${id}-body`, `${id}-footer`]);
+                expect(card.findByProps({ testID: `${id}-body` }).props.style).toEqual(expect.arrayContaining([expect.objectContaining({ flexGrow: 1 })]));
+            }
+            expect(tree.root.findByProps({ testID: 'quota-claude-body' }).findAllByProps({ testID: 'quota-fable-legend' })).toHaveLength(1);
+            const bar = tree.root.findByProps({ testID: 'quota-claude-concurrency-bar' });
+            expect(bar.props.style.transition.startsWith('width ')).toBe(moving);
+            await act(async () => tree.unmount());
+        }
+        motionLevel.current = 'full';
         vi.unstubAllGlobals();
     });
 });
