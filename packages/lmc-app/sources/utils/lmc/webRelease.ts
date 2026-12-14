@@ -11,11 +11,19 @@ import { create } from 'zustand';
 export const RELEASE_CHECK_INTERVAL_MS = 5 * 60_000;
 export const RELEASE_SNOOZE_MS = 60 * 60_000;
 
-/** The marker publish-web writes into index.html (accepts both canonical `lmc-release` and legacy `lmc-web-release`). */
+/**
+ * Extracts a build release token from HTML: canonical `lmc-release` meta tag,
+ * legacy `lmc-web-release`, or fallback to the content-hashed Expo Web entry script.
+ */
 export function parseReleaseMarker(html: string): string | null {
     const tag = /<meta\b[^>]*\bname=["']lmc-release["'][^>]*>/i.exec(html)?.[0]
         ?? /<meta\b[^>]*\bname=["']lmc-web-release["'][^>]*>/i.exec(html)?.[0];
-    return tag ? (/\bcontent=["']([^"']+)["']/i.exec(tag)?.[1] ?? null) : null;
+    const fromMeta = tag ? (/\bcontent=["']([^"']+)["']/i.exec(tag)?.[1] ?? null) : null;
+    if (fromMeta) return fromMeta;
+    const bodyMatch = /<body\b[^>]*>([\s\S]*)/i.exec(html);
+    const searchTarget = bodyMatch ? bodyMatch[1] : html;
+    const scriptMatch = /<script\b[^>]*\bsrc=["'][^"']*\/_expo\/static\/js\/web\/(index-[a-f0-9]+\.js)["']/i.exec(searchTarget);
+    return scriptMatch ? `bundle:${scriptMatch[1]}` : null;
 }
 
 export interface ReleaseSnooze { release: string; at: number }
@@ -64,12 +72,23 @@ export async function checkWebRelease(fetcher: Fetcher, now: () => number = Date
 
 let watching = false;
 
+function readLoadedDocumentMarker(): string | null {
+    if (typeof document === 'undefined') return null;
+    const fromMeta = document.querySelector('meta[name="lmc-release"]')?.getAttribute('content')
+        ?? document.querySelector('meta[name="lmc-web-release"]')?.getAttribute('content')
+        ?? null;
+    if (fromMeta) return fromMeta;
+    const scriptEl = document.body?.querySelector('script[src*="/_expo/static/js/web/index-"][defer]')
+        ?? document.body?.querySelector('script[src*="/_expo/static/js/web/index-"]');
+    const scriptSrc = scriptEl?.getAttribute('src') ?? '';
+    const scriptMatch = /\/_expo\/static\/js\/web\/(index-[a-f0-9]+\.js)(?:[?#]|$)/i.exec(scriptSrc);
+    return scriptMatch ? `bundle:${scriptMatch[1]}` : null;
+}
+
 /** Web only, once per page: check every five minutes and whenever the tab comes back to the front. */
 export function startWebReleaseWatch(): void {
     if (watching || typeof document === 'undefined' || typeof fetch !== 'function') return;
-    const loaded = document.querySelector('meta[name="lmc-release"]')?.getAttribute('content')
-        ?? document.querySelector('meta[name="lmc-web-release"]')?.getAttribute('content')
-        ?? null;
+    const loaded = readLoadedDocumentMarker();
     // A page with no marker (a development build) has nothing to compare against.
     if (!loaded) return;
     watching = true;

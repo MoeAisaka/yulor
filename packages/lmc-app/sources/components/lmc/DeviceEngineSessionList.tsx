@@ -10,7 +10,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useProfile, useSessionUnread, useSetting } from '@/sync/storage';
+import { useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useProfile, useSessionUnread, useSetting, useUnreadSessionIds } from '@/sync/storage';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { partitionSessionsByAccount, shouldUseMemberSessionsFolder, summarizeAccountSessionGroups, type LmcAccountSessionGroup, type SessionShareLabel } from '@/utils/lmc/accountSessionGroups';
@@ -88,7 +88,17 @@ import { AccountSettingsRow } from './AccountSettingsRow';
 import { DingtalkLinkPrompt } from './dingtalk/DingtalkLinkPrompt';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
-import { t } from '@/text';
+import { t, getCurrentLanguage } from '@/text';
+import { SessionStatusFilterBar } from './SessionStatusFilterBar';
+import {
+    countSessionsByStatusFilter,
+    getSessionStatusFilterCopy,
+    getSessionStatusFilterLabel,
+    matchesSessionStatusFilter,
+    type SessionStatusFilter,
+} from '@/utils/lmc/sessionStatusFilter';
+
+let lastSessionStatusFilter: SessionStatusFilter = 'all';
 
 const TOGGLE_SIZE = 44;
 
@@ -923,19 +933,44 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const selectedSessionId = useSelectedSessionId();
     const [ownQuery, setQuery] = React.useState('');
     const query = controlledQuery ?? ownQuery;
+    const [statusFilter, setStatusFilterState] = React.useState<SessionStatusFilter>(() => lastSessionStatusFilter);
+    const setStatusFilter = React.useCallback((next: SessionStatusFilter) => {
+        lastSessionStatusFilter = next;
+        setStatusFilterState(next);
+    }, []);
+    const unreadSessionIds = useUnreadSessionIds();
     const sharingOverview = useAdminSharingOverview(sessions.length);
+
+    const anyWorking = React.useMemo(
+        () => sessions.some((s) => (
+            (s.thinking && s.presence === 'online')
+            || (s.active && s.metadata?.orchestration?.role === 'hub' && (s.metadata.orchestration.board?.some((entry) => entry.state === 'dispatched') ?? false))
+        )),
+        [sessions],
+    );
+    const now = useTicker(anyWorking);
+    const workingNowBucket = Math.floor(now / 15_000) * 15_000;
+    const workingHubIds = React.useMemo(
+        () => collectWorkingHubIds(sessions, workingNowBucket),
+        [sessions, workingNowBucket],
+    );
 
     const lockedSessionIds = useSetting('lockedSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const lockedUnlocked = useLockedChatsStore((state) => state.unlocked);
-    const { ownSessions, ownArchived, ownAttentionCount, multiShared, accountGroups, shareLabelBySessionId, lockedSessions } = React.useMemo(() => {
+    const { ownSessions, ownArchived, ownAttentionCount, multiShared, accountGroups, shareLabelBySessionId, lockedSessions, statusCounts } = React.useMemo(() => {
         const isArchived = listArchiveRule(machines);
         const lockedSet = new Set(lockedSessionIds);
         const visibleSessions = sessions.filter((s) => !isHiddenWorkerSession(s) && !(s.metadata?.isSideChat && !s.shared));
         const lockedList = visibleSessions.filter((s) => lockedSet.has(s.id));
         const unlockedList = visibleSessions.filter((s) => !lockedSet.has(s.id));
         const q = query.trim().toLowerCase();
-        const visible = q ? unlockedList.filter((s) => getSessionName(s).toLowerCase().includes(q) || (s.metadata?.path ?? '').toLowerCase().includes(q)) : unlockedList;
+        const searchMatched = q ? unlockedList.filter((s) => getSessionName(s).toLowerCase().includes(q) || (s.metadata?.path ?? '').toLowerCase().includes(q)) : unlockedList;
+        const filterCtx = { unreadIds: unreadSessionIds, workingHubIds };
+        const counts = countSessionsByStatusFilter(searchMatched, { ...filterCtx, isArchived });
+        const visible = statusFilter === 'all'
+            ? searchMatched
+            : searchMatched.filter((s) => !isArchived(s) && matchesSessionStatusFilter(s, statusFilter, filterCtx));
         const partitioned = partitionSessionsByAccount({
             sessions: visible,
             isAdmin: sharingOverview.isAdmin,
@@ -955,8 +990,9 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             accountGroups: partitioned.accountGroups,
             shareLabelBySessionId: partitioned.shareLabelBySessionId,
             lockedSessions: lockedList,
+            statusCounts: counts,
         };
-    }, [sessions, machines, query, lockedSessionIds, sharingOverview]);
+    }, [sessions, machines, query, statusFilter, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview]);
 
     const selfSectionId = sharingOverview.accountId || 'self';
     const selfTitle = getDisplayName(profile) || sharingOverview.accountUsername || 'Yulor';
@@ -964,20 +1000,8 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         || (sharingOverview.accountId ? sharingOverview.memberAvatarById[sharingOverview.accountId] : null)
         || null;
     const showSelfSection = ownSessions.length > 0 || ownArchived.length > 0;
-
-    const anyWorking = React.useMemo(
-        () => sessions.some((s) => (
-            (s.thinking && s.presence === 'online')
-            || (s.active && s.metadata?.orchestration?.role === 'hub' && (s.metadata.orchestration.board?.some((entry) => entry.state === 'dispatched') ?? false))
-        )),
-        [sessions],
-    );
-    const now = useTicker(anyWorking);
-    const workingNowBucket = Math.floor(now / 15_000) * 15_000;
-    const workingHubIds = React.useMemo(
-        () => collectWorkingHubIds(sessions, workingNowBucket),
-        [sessions, workingNowBucket],
-    );
+    const forceExpanded = Boolean(query.trim()) || statusFilter !== 'all';
+    const filterCopy = getSessionStatusFilterCopy(getCurrentLanguage());
     const [scrollEdgeFade, setScrollEdgeFade] = React.useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false });
     const scrollMetricsRef = React.useRef({ scrollTop: 0, clientHeight: 0, scrollHeight: 0 });
     const syncScrollEdgeFade = React.useCallback(() => {
@@ -988,13 +1012,17 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         setScrollEdgeFade((prev) => (prev.top === nextTop && prev.bottom === nextBottom ? prev : { top: nextTop, bottom: nextBottom }));
     }, []);
 
-    const compactTop = Boolean(hideSearch || searchPlacement === 'bottom');
     const surfaceBg = theme.colors.surface;
     return (
         <View style={styles.root}>
             {!hideSearch && searchPlacement === 'top' && (
                 <SessionSearchRow query={query} onQueryChange={setQuery} onNavigate={onNavigate} />
             )}
+            <SessionStatusFilterBar
+                value={statusFilter}
+                counts={statusCounts}
+                onChange={setStatusFilter}
+            />
             {/* The bar moves to the left edge, clear of the row's ⋮ button:
                 the scroller runs RTL and the content is flipped back. */}
             <View style={{ flex: 1, minHeight: 0, position: 'relative' }}>
@@ -1007,11 +1035,10 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     // Centred in the card's gutter — flush left it grazed the
                     // border, flush right it grazed the member avatars — and held
                     // clear of the top and bottom so it follows the card's radius.
-                    Platform.OS === 'web' && ({ direction: 'rtl', marginLeft: -4, marginTop: compactTop ? 0 : 6, marginBottom: 6 } as any),
+                    Platform.OS === 'web' && ({ direction: 'rtl', marginLeft: -4, marginTop: 0, marginBottom: 6 } as any),
                 ]}
                 contentContainerStyle={[
                     { paddingBottom: contentPaddingBottom },
-                    compactTop && { marginTop: -8 },
                     Platform.OS === 'web' && ({ direction: 'ltr', paddingLeft: 4 } as any),
                 ]}
                 scrollEventThrottle={32}
@@ -1045,7 +1072,31 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     </View>
                 )}
                 {isDataReady && !showSelfSection && !multiShared && accountGroups.length === 0 && (
-                    <Text style={styles.empty}>{query ? t('lmc.list.noMatches') : t('lmc.list.noDevices')}</Text>
+                    <View style={{ alignItems: 'center', paddingVertical: 20, paddingHorizontal: 16, gap: 10 }}>
+                        <Text style={[styles.empty, { padding: 0 }]}>
+                            {statusFilter !== 'all'
+                                ? filterCopy.emptyForFilter(getSessionStatusFilterLabel(statusFilter, filterCopy))
+                                : (query ? t('lmc.list.noMatches') : t('lmc.list.noDevices'))}
+                        </Text>
+                        {statusFilter !== 'all' && (
+                            <Pressable
+                                testID="session-status-filter-empty-reset"
+                                accessibilityRole="button"
+                                onPress={() => setStatusFilter('all')}
+                                style={({ pressed }) => ({
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 5,
+                                    borderRadius: 999,
+                                    backgroundColor: colors.subtle,
+                                    opacity: pressed ? 0.7 : 1,
+                                })}
+                            >
+                                <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {filterCopy.showAll}
+                                </Text>
+                            </Pressable>
+                        )}
+                    </View>
                 )}
                 {isDataReady && showSelfSection && (
                     <AccountSessionsSection
@@ -1065,7 +1116,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         onNavigate={onNavigate}
                         shareLabelBySessionId={shareLabelBySessionId}
                         workingHubIds={workingHubIds}
-                        forceExpanded={Boolean(query.trim())}
+                        forceExpanded={forceExpanded}
                     />
                 )}
                 {isDataReady && multiShared && (
@@ -1083,7 +1134,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         onNavigate={onNavigate}
                         shareLabelBySessionId={shareLabelBySessionId}
                         workingHubIds={workingHubIds}
-                        forceExpanded={Boolean(query.trim())}
+                        forceExpanded={forceExpanded}
                     />
                 )}
                 {isDataReady && (
@@ -1097,7 +1148,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                             onNavigate={onNavigate}
                             shareLabelBySessionId={shareLabelBySessionId}
                             workingHubIds={workingHubIds}
-                            forceExpanded={Boolean(query.trim())}
+                            forceExpanded={forceExpanded}
                         />
                     ) : (
                         accountGroups.map((acctGroup) => (
@@ -1117,12 +1168,12 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                                 onNavigate={onNavigate}
                                 shareLabelBySessionId={shareLabelBySessionId}
                                 workingHubIds={workingHubIds}
-                                forceExpanded={Boolean(query.trim())}
+                                forceExpanded={forceExpanded}
                             />
                         ))
                     )
                 )}
-                {lockedSessions.length > 0 && !query.trim() && (
+                {lockedSessions.length > 0 && !query.trim() && statusFilter === 'all' && (
                     <View style={{ marginTop: 4 }} testID="locked-chats-section">
                         <View style={styles.deviceHeader}>
                             <Pressable
@@ -1198,7 +1249,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         pointerEvents="none"
                         style={{
                             position: 'absolute',
-                            top: compactTop ? 0 : 6,
+                            top: 0,
                             left: 0,
                             right: 0,
                             height: 22,

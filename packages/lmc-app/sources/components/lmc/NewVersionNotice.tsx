@@ -49,7 +49,7 @@ export const NewVersionNotice = React.memo(function NewVersionNotice() {
                 onPress={() => window.location.reload()}
                 style={({ pressed }) => ({ borderRadius: 14, paddingHorizontal: 12, paddingVertical: 5, backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 })}
             >
-                <Text style={{ fontSize: 13, lineHeight: 18, color: '#FFFFFF', ...Typography.default('semiBold') }}>{t('lmc.list.newVersionRefresh')}</Text>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>{t('lmc.list.newVersionRefresh')}</Text>
             </Pressable>
             <Pressable
                 testID="new-version-later"

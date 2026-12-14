@@ -65,7 +65,7 @@ export interface ClusterNode {
     modelCatalogs: Partial<Record<ClusterEngine, unknown>>;
     concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
     memory?: { totalBytes: number; availableBytes: number };
-    pools: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; fiveHourRemainingPct?: number; activeSessions?: number; busyRequests?: number }>>;
+    pools: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; sevenDayResetsAt?: number; fiveHourRemainingPct?: number; activeSessions?: number; busyRequests?: number }>>;
     externalHosts?: AccountQuotaExternalHostConcurrency[];
     egress?: ClusterNodeEgress;
     activeRuns: number;
@@ -81,14 +81,29 @@ function num(value: unknown): number | undefined {
 
 const SAFE_POOL_ID_RE = /^[A-Za-z0-9._-]{1,191}$/;
 
-/** Extracts 7d/5h remaining % from either `AccountQuotaWindow` (`remaining`) or `UsageLimits` (`utilization` = % used). */
-function windowsRemaining(raw: unknown): { sevenDayRemainingPct?: number; fiveHourRemainingPct?: number } {
+function parseTimestampMs(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        return value > 1e9 && value < 1e11 ? Math.round(value * 1000) : Math.round(value);
+    }
+    if (typeof value === 'string' && value.trim().length > 0) {
+        const parsed = Date.parse(value.trim());
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return undefined;
+}
+
+/** Extracts 7d/5h remaining % and 7d reset timestamp from either `AccountQuotaWindow` (`remaining`) or `UsageLimits` (`utilization` = % used). */
+function windowsRemaining(raw: unknown): { sevenDayRemainingPct?: number; sevenDayResetsAt?: number; fiveHourRemainingPct?: number } {
     const obj = rec(raw);
-    const out: { sevenDayRemainingPct?: number; fiveHourRemainingPct?: number } = {};
+    const out: { sevenDayRemainingPct?: number; sevenDayResetsAt?: number; fiveHourRemainingPct?: number } = {};
     const collect = (windows: unknown[]) => {
         for (const w of windows) {
             const win = rec(w);
             if (!win) continue;
+            if (win.id === 'seven_day' && out.sevenDayResetsAt === undefined) {
+                const resets = parseTimestampMs(win.resetsAt ?? win.resets_at);
+                if (resets !== undefined) out.sevenDayResetsAt = resets;
+            }
             const rem = num(win.remaining);
             const used = num(win.utilization);
             const pct = rem !== undefined
@@ -110,9 +125,9 @@ function windowsRemaining(raw: unknown): { sevenDayRemainingPct?: number; fiveHo
     return out;
 }
 
-/** Extracts remaining % per engine from a live `AccountQuotaSnapshot`. */
-function snapshotQuotaByEngine(snapshot: AccountQuotaSnapshot | null | undefined): Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; fiveHourRemainingPct?: number }>> {
-    const out: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; fiveHourRemainingPct?: number }>> = {};
+/** Extracts remaining % and weekly reset timestamp per engine from a live `AccountQuotaSnapshot`. */
+function snapshotQuotaByEngine(snapshot: AccountQuotaSnapshot | null | undefined): Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; sevenDayResetsAt?: number; fiveHourRemainingPct?: number }>> {
+    const out: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; sevenDayResetsAt?: number; fiveHourRemainingPct?: number }>> = {};
     if (!snapshot || !Array.isArray(snapshot.providers)) return out;
     for (const provider of snapshot.providers) {
         const eng = provider?.engine;
@@ -120,10 +135,11 @@ function snapshotQuotaByEngine(snapshot: AccountQuotaSnapshot | null | undefined
         const win = windowsRemaining(provider);
         const rawPool = (provider as { poolId?: unknown }).poolId;
         const poolId = typeof rawPool === 'string' && SAFE_POOL_ID_RE.test(rawPool) ? rawPool : undefined;
-        if (poolId || win.sevenDayRemainingPct !== undefined || win.fiveHourRemainingPct !== undefined) {
+        if (poolId || win.sevenDayRemainingPct !== undefined || win.sevenDayResetsAt !== undefined || win.fiveHourRemainingPct !== undefined) {
             out[eng] = {
                 ...(poolId ? { poolId } : {}),
                 ...(win.sevenDayRemainingPct !== undefined ? { sevenDayRemainingPct: win.sevenDayRemainingPct } : {}),
+                ...(win.sevenDayResetsAt !== undefined ? { sevenDayResetsAt: win.sevenDayResetsAt } : {}),
                 ...(win.fiveHourRemainingPct !== undefined ? { fiveHourRemainingPct: win.fiveHourRemainingPct } : {}),
             };
         }
@@ -152,13 +168,15 @@ export function parseClusterPools(
         const rawPool = entry?.poolId ?? cliSlot?.poolId ?? fromLive?.poolId;
         const poolId = typeof rawPool === 'string' && SAFE_POOL_ID_RE.test(rawPool) ? rawPool : undefined;
         const seven = num(entry?.sevenDayRemainingPct) ?? fromLive?.sevenDayRemainingPct ?? fromWindows.sevenDayRemainingPct;
+        const sevenResetsAt = parseTimestampMs(entry?.sevenDayResetsAt) ?? fromLive?.sevenDayResetsAt ?? fromWindows.sevenDayResetsAt;
         const five = num(entry?.fiveHourRemainingPct) ?? fromLive?.fiveHourRemainingPct ?? fromWindows.fiveHourRemainingPct;
         const activeSessions = num(entry?.activeSessions);
         const busyRequests = num(entry?.busyRequests);
-        if (poolId || seven !== undefined || five !== undefined || activeSessions !== undefined || busyRequests !== undefined) {
+        if (poolId || seven !== undefined || sevenResetsAt !== undefined || five !== undefined || activeSessions !== undefined || busyRequests !== undefined) {
             pools[eng] = {
                 ...(poolId ? { poolId } : {}),
                 ...(seven !== undefined ? { sevenDayRemainingPct: seven } : {}),
+                ...(sevenResetsAt !== undefined ? { sevenDayResetsAt: sevenResetsAt } : {}),
                 ...(five !== undefined ? { fiveHourRemainingPct: five } : {}),
                 ...(activeSessions !== undefined ? { activeSessions } : {}),
                 ...(busyRequests !== undefined ? { busyRequests } : {}),
@@ -500,7 +518,11 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
             active: n.active,
             cliAvailability: n.cliAvailability,
             poolId: pool?.poolId ?? null,
-            quota: { sevenDayRemainingPct: pool?.sevenDayRemainingPct ?? null, fiveHourRemainingPct: pool?.fiveHourRemainingPct ?? null },
+            quota: {
+                sevenDayRemainingPct: pool?.sevenDayRemainingPct ?? null,
+                sevenDayResetsAt: pool?.sevenDayResetsAt ?? null,
+                fiveHourRemainingPct: pool?.fiveHourRemainingPct ?? null,
+            },
             poolActiveSessions: poolAgg?.activeSessions ?? pool?.activeSessions ?? 0,
             poolBusyRequests: poolAgg?.busyRequests ?? pool?.busyRequests ?? 0,
             machineActiveSessions: n.activeRuns,

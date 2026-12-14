@@ -13,6 +13,12 @@ describe('new web version notice', () => {
         expect(parseReleaseMarker(`<meta name="lmc-release" content="${V3}" /><meta name="lmc-web-release" content="${V2}" />`)).toBe(V3);
         expect(parseReleaseMarker('<html><head><meta name="viewport" content="width=device-width"></head></html>')).toBeNull();
     });
+    it('falls back to the content-hashed web entry bundle when no meta marker is present', () => {
+        expect(parseReleaseMarker('<html><body><script src="/_expo/static/js/web/index-4821991389e9c7b4f5f2d627cab5284f.js" defer></script></body></html>'))
+            .toBe('bundle:index-4821991389e9c7b4f5f2d627cab5284f.js');
+        expect(parseReleaseMarker(`${page(V2)}<script src="/_expo/static/js/web/index-4821991389e9c7b4f5f2d627cab5284f.js"></script>`))
+            .toBe(V2);
+    });
     it('shows only when the server has a different release than the page loaded', () => {
         const base = { snoozed: null, now: 0 };
         expect(shouldShowReleaseNotice({ ...base, loaded: V1, deployed: V2 })).toBe(true);

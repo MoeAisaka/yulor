@@ -11,6 +11,30 @@ let html = await readFile(join(source, 'index.html'), 'utf8');
 // SPA exports can omit +html.tsx; retain explicit browser/home-screen icons.
 if (!html.includes('rel="icon"')) html = html.replace('</head>', '<link rel="icon" href="/favicon.ico?v=musubi1" /></head>');
 if (!html.includes('rel="apple-touch-icon"')) html = html.replace('</head>', '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=musubi1" /></head>');
+// Stamp canonical <meta name="lmc-release"> so open tabs detect new web releases reliably.
+let releaseMarker = (process.env.LMC_RELEASE_MARKER || '').trim();
+if (!releaseMarker) {
+    try {
+        releaseMarker = (await readFile(join(source, 'yulor-build-marker.txt'), 'utf8')).trim().split(/\r?\n/)[0]?.trim() || '';
+    } catch {
+        // Fallback below when no explicit build marker file is present.
+    }
+}
+if (!releaseMarker) {
+    const entryMatch = /\/_expo\/static\/js\/web\/(index-[a-f0-9]+)\.js/i.exec(html);
+    releaseMarker = entryMatch
+        ? `web-${entryMatch[1]}`
+        : `web-${createHash('sha256').update(html).digest('hex').slice(0, 12)}`;
+}
+const safeReleaseMarker = releaseMarker.replace(/[&"<>]/g, '');
+if (safeReleaseMarker) {
+    const metaTag = `<meta name="lmc-release" content="${safeReleaseMarker}" />`;
+    if (/<meta\b[^>]*\bname=["']lmc-release["'][^>]*>/i.test(html)) {
+        html = html.replace(/<meta\b[^>]*\bname=["']lmc-release["'][^>]*>/i, metaTag);
+    } else if (html.includes('</head>')) {
+        html = html.replace('</head>', `${metaTag}</head>`);
+    }
+}
 if (!html.toString().includes('<html')) throw new Error('Missing Web build HTML');
 await mkdir(target, { recursive: true });
 // Publish every exported resource before HTML; retain old content hashes.

@@ -1761,6 +1761,10 @@ export function useSessionUnread(id: string): boolean {
     return storage((state) => state.unreadSessionIds.has(id));
 }
 
+export function useUnreadSessionIds(): ReadonlySet<string> {
+    return storage((state) => state.unreadSessionIds);
+}
+
 export function useProjects(): Record<string, Project> {
     return storage(useShallow((state) => state.projects));
 }

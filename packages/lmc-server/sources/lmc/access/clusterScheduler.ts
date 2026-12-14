@@ -172,7 +172,7 @@ export interface ClusterCandidate {
     cliAvailability: Partial<Record<ClusterEngine, boolean>>;
     /** Subscription pool the engine on this host bills against, if known. */
     poolId?: string | null;
-    quota?: { sevenDayRemainingPct?: number | null; fiveHourRemainingPct?: number | null } | null;
+    quota?: { sevenDayRemainingPct?: number | null; sevenDayResetsAt?: number | null; fiveHourRemainingPct?: number | null } | null;
     poolActiveSessions?: number;
     poolBusyRequests?: number;
     machineActiveSessions?: number;
@@ -195,13 +195,14 @@ export interface ClusterSelectionInput {
     modelMode?: string | null;
     currentMachineId?: string | null;
     preferredMachineId?: string | null;
+    now?: number;
 }
 
 export interface ClusterScoredCandidate {
     machineId: string;
     score: number;
     quotaPct: number;
-    components: { quota: number; load: number; egress: number; memory: number; affinity: number };
+    components: { quota: number; resetUrgency: number; load: number; egress: number; memory: number; affinity: number };
 }
 
 export interface ClusterSelectionResult {
@@ -225,6 +226,30 @@ export function quotaScoreOf(c: ClusterCandidate): number {
     if (seven !== null) return seven;
     if (five !== null) return five;
     return 50;
+}
+
+const DAY_MS = 86_400_000;
+const MAX_PLAUSIBLE_RESET_HORIZON_MS = 10 * DAY_MS;
+
+/**
+ * Weekly-quota reset urgency score in [0, 100]: prioritizes burning healthy weekly quota
+ * that is about to reset sooner (`remaining / daysLeft` vs steady 7-day pace), while tapering
+ * safely down when 7d or 5h remaining headroom is tight (<25%) and staying neutral (50) when
+ * reset timing is missing or stale.
+ */
+export function resetUrgencyScoreOf(c: ClusterCandidate, now: number = Date.now()): number {
+    const seven = finitePct(c.quota?.sevenDayRemainingPct);
+    const resetsAt = c.quota?.sevenDayResetsAt;
+    if (seven === null || typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return 50;
+    const remainingMs = resetsAt - now;
+    if (remainingMs <= 0 || remainingMs > MAX_PLAUSIBLE_RESET_HORIZON_MS) return 50;
+    const daysLeft = clamp(remainingMs / DAY_MS, 0.25, 7);
+    const paceRatio = (seven / 100) * (7 / daysLeft);
+    const raw = 100 * (paceRatio / (paceRatio + 1));
+    const sevenSafety = clamp(seven / 25, 0, 1);
+    const five = finitePct(c.quota?.fiveHourRemainingPct);
+    const fiveSafety = five === null ? 1 : clamp(five / 25, 0.1, 1);
+    return Math.round(clamp(raw * sevenSafety * fiveSafety, 0, 100) * 100) / 100;
 }
 
 function loadScoreOf(c: ClusterCandidate): number {
@@ -276,9 +301,10 @@ function modelMatches(c: ClusterCandidate, modelMode: string): boolean {
 
 /**
  * Pure, deterministic cluster host selection.
- * Weights: quota 40% · concurrency 25% · egress 15% · memory 10% · affinity/hysteresis 10%.
+ * Weights: quota 32% · weekly reset urgency 10% · concurrency 24% · egress 15% · memory 9% · affinity/hysteresis 10%.
  */
 export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectionResult {
+    const now = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now();
     const excluded: Record<string, string> = {};
     let eligible: ClusterCandidate[] = [];
     for (const c of input.candidates) {
@@ -311,6 +337,7 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
 
     const scored = eligible.map((c) => {
         const quota = quotaScoreOf(c);
+        const resetUrgency = resetUrgencyScoreOf(c, now);
         const load = loadScoreOf(c);
         const egress = egressScoreOf(c);
         const memory = memScoreOf(c);
@@ -321,13 +348,13 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
             const egressWeak = c.egress?.status === 'degraded';
             if (!pressured && !egressWeak) affinity = 100;
         }
-        const base = 0.4 * quota + 0.25 * load + 0.15 * egress + 0.1 * memory;
+        const base = 0.32 * quota + 0.1 * resetUrgency + 0.24 * load + 0.15 * egress + 0.09 * memory;
         const raw = base + 0.1 * affinity;
         // Affinity capped at +12 for an existing idle session.
         const score = Math.round(clamp(Math.min(raw, base + 12), 0, 100) * 100) / 100;
         return {
             candidate: c,
-            scored: { machineId: c.machineId, score, quotaPct: quota, components: { quota, load, egress, memory, affinity } },
+            scored: { machineId: c.machineId, score, quotaPct: quota, components: { quota, resetUrgency, load, egress, memory, affinity } },
         };
     });
 

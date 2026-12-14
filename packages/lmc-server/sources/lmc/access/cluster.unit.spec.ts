@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { clusterStore, clusterStorePath, DEFAULT_CLUSTER_SETTINGS } from './clusterStore';
 import {
     createClusterBreakerRegistry,
+    resetUrgencyScoreOf,
     selectClusterHost,
     shouldRebalanceClusterSession,
     type ClusterCandidate,
@@ -430,5 +431,93 @@ describe('egress-aware cluster scheduling, breakers, and signal fusion', () => {
         expect(stale.engines.claude?.status).toBe('degraded');
         expect(stale.engines.claude?.error).toBe('egress_apply_failed');
         expect(stale.checkedAt).toBeUndefined();
+    });
+});
+
+describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
+    const NOW = Date.parse('2026-12-14T08:00:00Z');
+    const DAY = 86_400_000;
+
+    it('prefers burning healthy weekly quota that resets sooner over slightly higher long-horizon quota', () => {
+        const soon = cand('soon', {
+            quota: { sevenDayRemainingPct: 60, fiveHourRemainingPct: 80, sevenDayResetsAt: NOW + DAY },
+        });
+        const later = cand('later', {
+            quota: { sevenDayRemainingPct: 68, fiveHourRemainingPct: 80, sevenDayResetsAt: NOW + 6 * DAY },
+        });
+        expect(resetUrgencyScoreOf(soon, NOW)).toBeGreaterThan(resetUrgencyScoreOf(later, NOW) + 25);
+        const res = selectClusterHost({
+            engine: 'agy',
+            candidates: [later, soon],
+            activeBreakers: new Set(),
+            settings,
+            now: NOW,
+        });
+        expect(res.best?.machineId).toBe('soon');
+        expect(res.best?.components.resetUrgency).toBeGreaterThan(75);
+    });
+
+    it('protects near-empty weekly or 5h pools even when reset is imminent, and stays neutral without resetsAt', () => {
+        const nearEmpty7d = cand('empty7d', {
+            quota: { sevenDayRemainingPct: 8, fiveHourRemainingPct: 90, sevenDayResetsAt: NOW + 0.5 * DAY },
+        });
+        const tight5h = cand('tight5h', {
+            quota: { sevenDayRemainingPct: 60, fiveHourRemainingPct: 10, sevenDayResetsAt: NOW + 0.5 * DAY },
+        });
+        const healthyLater = cand('healthy', {
+            quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80, sevenDayResetsAt: NOW + 6 * DAY },
+        });
+        const unknown = cand('unknown', {
+            quota: { sevenDayRemainingPct: 60, fiveHourRemainingPct: 60 },
+        });
+        expect(resetUrgencyScoreOf(nearEmpty7d, NOW)).toBeLessThan(25);
+        expect(resetUrgencyScoreOf(tight5h, NOW)).toBeLessThan(40);
+        expect(resetUrgencyScoreOf(unknown, NOW)).toBe(50);
+        expect(resetUrgencyScoreOf(cand('past', { quota: { sevenDayRemainingPct: 60, sevenDayResetsAt: NOW - 1000 } }), NOW)).toBe(50);
+
+        const res = selectClusterHost({
+            engine: 'claude',
+            candidates: [nearEmpty7d, tight5h, healthyLater],
+            activeBreakers: new Set(),
+            settings,
+            now: NOW,
+        });
+        expect(res.best?.machineId).toBe('healthy');
+    });
+
+    it('parses sevenDayResetsAt from numeric ms, seconds, and ISO strings in parseClusterPools', () => {
+        const iso = '2026-12-18T07:42:00.000Z';
+        const expectedMs = Date.parse(iso);
+        const pools = parseClusterPools(
+            {},
+            {},
+            {
+                providers: [
+                    {
+                        engine: 'claude',
+                        poolId: 'claude-1',
+                        windows: [
+                            { id: 'seven_day', remaining: 70, resetsAt: iso, durationMins: 10080, pending: false },
+                            { id: 'five_hour', remaining: 85, resetsAt: null, durationMins: 300, pending: false },
+                        ],
+                    },
+                    {
+                        engine: 'agy',
+                        poolId: 'agy-1',
+                        groups: [
+                            {
+                                id: 'gemini',
+                                windows: [
+                                    { id: 'seven_day', remaining: 84, resetsAt: expectedMs, durationMins: 10080, pending: false },
+                                    { id: 'five_hour', remaining: 80, resetsAt: null, durationMins: 300, pending: false },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            } as never,
+        );
+        expect(pools.claude?.sevenDayResetsAt).toBe(expectedMs);
+        expect(pools.agy?.sevenDayResetsAt).toBe(expectedMs);
     });
 });

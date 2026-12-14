@@ -1,0 +1,455 @@
+import * as React from 'react';
+import { Modal as RNModal, Platform, View, useWindowDimensions } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { getCurrentLanguage } from '@/text';
+import {
+    SESSION_STATUS_FILTERS,
+    computeFilterPopoverPosition,
+    getSessionStatusFilterCopy,
+    getSessionStatusFilterLabel,
+    type PopoverAnchorRect,
+    type SessionStatusFilter,
+    type SessionStatusFilterCounts,
+} from '@/utils/lmc/sessionStatusFilter';
+import { lmcColors } from './lmcColors';
+import { lmcElevation, lmcSurfaceBorder } from './elevation';
+
+const MENU_WIDTH = 204;
+const ESTIMATED_MENU_HEIGHT = 186;
+const MENU_Z_INDEX = 12000;
+
+const styles = StyleSheet.create((theme) => ({
+    bar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 6,
+        paddingLeft: 10,
+        paddingRight: 4,
+        paddingTop: 2,
+        paddingBottom: 4,
+        minHeight: 30,
+    },
+    currentBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minHeight: 26,
+        paddingHorizontal: 6,
+        marginLeft: -6,
+        borderRadius: 8,
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    currentLabel: {
+        fontSize: 12.5,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
+    },
+    currentLabelActive: {
+        color: theme.colors.text,
+        ...Typography.default('semiBold'),
+    },
+    currentCount: {
+        fontSize: 11.5,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
+    },
+    actions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+        flexShrink: 0,
+    },
+    iconBtn: {
+        width: 28,
+        height: 28,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    menuCard: {
+        width: MENU_WIDTH,
+        borderRadius: 18,
+        padding: 6,
+        gap: 2,
+        backgroundColor: theme.colors.surface,
+    },
+    menuRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        minHeight: 40,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 12,
+    },
+    iconSlot: {
+        width: 18,
+        height: 18,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+    },
+    rowLabel: {
+        flex: 1,
+        minWidth: 0,
+        fontSize: 14,
+        lineHeight: 19,
+        color: theme.colors.text,
+        ...Typography.default(),
+    },
+    rowLabelSelected: {
+        ...Typography.default('semiBold'),
+    },
+    rowCount: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        flexShrink: 0,
+        ...Typography.default(),
+    },
+    checkSlot: {
+        width: 18,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+    },
+}));
+
+const StatusFilterIcon = React.memo(({ filter, size = 15, activeSpin = false }: {
+    filter: SessionStatusFilter;
+    size?: number;
+    activeSpin?: boolean;
+}) => {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    if (filter === 'all') {
+        return <Ionicons name="filter-outline" size={size} color={theme.colors.text} />;
+    }
+    if (filter === 'ready') {
+        const dot = Math.max(8, Math.round(size * 0.6));
+        return (
+            <View
+                style={{
+                    width: dot,
+                    height: dot,
+                    borderRadius: dot / 2,
+                    backgroundColor: colors.brand,
+                }}
+            />
+        );
+    }
+    if (filter === 'attention') {
+        return <Ionicons name="flag-outline" size={size} color={colors.attention} />;
+    }
+    const ring = Math.max(13, Math.round(size * 0.92));
+    const thick = 1.75;
+    return (
+        <View
+            {...(Platform.OS === 'web' && activeSpin ? { dataSet: { lmcRingAnim: 'spin' } } : {})}
+            style={{
+                width: ring,
+                height: ring,
+                borderRadius: ring / 2,
+                borderWidth: thick,
+                borderColor: theme.colors.textSecondary,
+                borderTopColor: 'transparent',
+                borderLeftColor: 'transparent',
+            }}
+        />
+    );
+});
+
+export interface SessionStatusFilterBarProps {
+    value: SessionStatusFilter;
+    counts: SessionStatusFilterCounts;
+    onChange: (next: SessionStatusFilter) => void;
+}
+
+export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: SessionStatusFilterBarProps) => {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const windowSize = useWindowDimensions();
+    const copy = getSessionStatusFilterCopy(getCurrentLanguage());
+    const [open, setOpen] = React.useState(false);
+    const [focusedIdx, setFocusedIdx] = React.useState(0);
+    const [anchor, setAnchor] = React.useState<PopoverAnchorRect | null>(null);
+    const [menuHeight, setMenuHeight] = React.useState(ESTIMATED_MENU_HEIGHT);
+    const triggerRef = React.useRef<View>(null);
+    const labelBtnRef = React.useRef<View>(null);
+    const menuRef = React.useRef<View>(null);
+
+    const close = React.useCallback(() => setOpen(false), []);
+
+    const openMenu = React.useCallback(() => {
+        if (open) {
+            setOpen(false);
+            return;
+        }
+        const node = triggerRef.current as any;
+        if (Platform.OS === 'web' && node && typeof node.getBoundingClientRect === 'function') {
+            const rect = node.getBoundingClientRect();
+            setAnchor({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+            setOpen(true);
+            return;
+        }
+        if (node && typeof node.measureInWindow === 'function') {
+            node.measureInWindow((x: number, y: number, width: number, height: number) => {
+                setAnchor({ left: x, top: y, right: x + width, bottom: y + height });
+                setOpen(true);
+            });
+            return;
+        }
+        setAnchor({ left: 16, top: 80, right: 44, bottom: 108 });
+        setOpen(true);
+    }, [open]);
+
+    React.useEffect(() => {
+        if (open) {
+            setFocusedIdx(Math.max(0, SESSION_STATUS_FILTERS.indexOf(value)));
+        }
+    }, [open, value]);
+
+    React.useEffect(() => {
+        if (!open || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setOpen(false);
+                return;
+            }
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const delta = e.key === 'ArrowDown' ? 1 : -1;
+                setFocusedIdx((idx) => (idx + delta + SESSION_STATUS_FILTERS.length) % SESSION_STATUS_FILTERS.length);
+                return;
+            }
+            if (e.key === 'Enter' || e.key === ' ') {
+                const activeEl = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+                const menuEl = menuRef.current as unknown as HTMLElement | null;
+                if (activeEl && menuEl && menuEl.contains(activeEl) && activeEl.getAttribute('role') === 'menuitem') {
+                    return;
+                }
+                e.preventDefault();
+                const picked = SESSION_STATUS_FILTERS[focusedIdx];
+                if (picked) {
+                    onChange(picked);
+                    setOpen(false);
+                }
+            }
+        };
+        const onPointerDown = (e: PointerEvent) => {
+            const target = e.target as Node | null;
+            const menuEl = menuRef.current as unknown as HTMLElement | null;
+            const triggerEl = triggerRef.current as unknown as HTMLElement | null;
+            const labelEl = labelBtnRef.current as unknown as HTMLElement | null;
+            if (menuEl && target && menuEl.contains(target)) return;
+            if (triggerEl && target && triggerEl.contains(target)) return;
+            if (labelEl && target && labelEl.contains(target)) return;
+            setOpen(false);
+        };
+        const onResize = () => setOpen(false);
+        window.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('resize', onResize);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('resize', onResize);
+        };
+    }, [open, focusedIdx, onChange]);
+
+    const position = React.useMemo(() => {
+        if (!anchor) return { left: 12, top: 80 };
+        const vw = Platform.OS === 'web' && typeof window !== 'undefined' ? window.innerWidth : windowSize.width;
+        const vh = Platform.OS === 'web' && typeof window !== 'undefined' ? window.innerHeight : windowSize.height;
+        return computeFilterPopoverPosition(
+            anchor,
+            { width: MENU_WIDTH, height: menuHeight },
+            { width: vw, height: vh },
+        );
+    }, [anchor, menuHeight, windowSize.width, windowSize.height]);
+
+    const handleSelect = React.useCallback((next: SessionStatusFilter) => {
+        onChange(next);
+        setOpen(false);
+    }, [onChange]);
+
+    const isFiltered = value !== 'all';
+    const currentLabel = getSessionStatusFilterLabel(value, copy);
+
+    const menuContent = (
+        <View
+            ref={menuRef}
+            testID="session-status-filter-menu"
+            accessibilityRole="menu"
+            onLayout={(e) => {
+                const h = Math.round(e.nativeEvent.layout.height);
+                if (h > 40 && Math.abs(h - menuHeight) >= 2) setMenuHeight(h);
+            }}
+            style={[
+                styles.menuCard,
+                lmcSurfaceBorder(theme),
+                lmcElevation(theme, 3),
+                {
+                    position: Platform.OS === 'web' ? ('fixed' as any) : 'absolute',
+                    left: position.left,
+                    top: position.top,
+                    zIndex: MENU_Z_INDEX,
+                },
+            ]}
+        >
+            {SESSION_STATUS_FILTERS.map((option, idx) => {
+                const selected = option === value;
+                const focused = Platform.OS === 'web' && idx === focusedIdx;
+                const label = getSessionStatusFilterLabel(option, copy);
+                const count = counts[option];
+                return (
+                    <Pressable
+                        key={option}
+                        testID={`session-status-filter-option-${option}`}
+                        accessibilityRole="menuitem"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={label}
+                        onPress={() => handleSelect(option)}
+                        onFocus={Platform.OS === 'web' ? () => setFocusedIdx(idx) : undefined}
+                        style={({ pressed }) => [
+                            styles.menuRow,
+                            (selected || focused) && { backgroundColor: colors.subtle },
+                            Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed },
+                        ]}
+                    >
+                        <View style={styles.iconSlot}>
+                            <StatusFilterIcon
+                                filter={option}
+                                size={15}
+                                activeSpin={option === 'working' && count > 0}
+                            />
+                        </View>
+                        <Text
+                            numberOfLines={1}
+                            style={[styles.rowLabel, selected && styles.rowLabelSelected]}
+                        >
+                            {label}
+                        </Text>
+                        {option !== 'all' && count > 0 && (
+                            <Text style={styles.rowCount}>{count}</Text>
+                        )}
+                        <View style={styles.checkSlot}>
+                            {selected && (
+                                <Ionicons name="checkmark" size={16} color={theme.colors.text} />
+                            )}
+                        </View>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+
+    let webPortal: React.ReactPortal | null = null;
+    if (open && Platform.OS === 'web' && typeof document !== 'undefined' && document.body) {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { createPortal } = require('react-dom') as typeof import('react-dom');
+        webPortal = createPortal(menuContent, document.body);
+    }
+
+    return (
+        <View style={styles.bar} testID="session-status-filter-bar">
+            <View ref={labelBtnRef} collapsable={false} style={{ flexShrink: 1, minWidth: 0 }}>
+                <Pressable
+                    testID="session-status-filter-label"
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: open }}
+                    accessibilityLabel={copy.filterTooltip}
+                    onPress={openMenu}
+                    style={({ pressed }) => [
+                        styles.currentBtn,
+                        Platform.OS !== 'web' && pressed && { opacity: 0.7 },
+                    ]}
+                >
+                    {isFiltered && (
+                        <StatusFilterIcon
+                            filter={value}
+                            size={13}
+                            activeSpin={value === 'working' && counts.working > 0}
+                        />
+                    )}
+                    <Text
+                        numberOfLines={1}
+                        style={[styles.currentLabel, isFiltered && styles.currentLabelActive]}
+                    >
+                        {currentLabel}
+                    </Text>
+                    {isFiltered && (
+                        <Text style={styles.currentCount}>{counts[value]}</Text>
+                    )}
+                </Pressable>
+            </View>
+
+            <View style={styles.actions}>
+                {isFiltered && (
+                    <Pressable
+                        testID="session-status-filter-clear"
+                        accessibilityRole="button"
+                        accessibilityLabel={copy.clearFilter}
+                        tooltip={copy.clearFilter}
+                        onPress={() => onChange('all')}
+                        style={({ pressed }) => [
+                            styles.iconBtn,
+                            pressed && { opacity: 0.65 },
+                        ]}
+                    >
+                        <Ionicons name="close-circle" size={15} color={colors.tertiary} />
+                    </Pressable>
+                )}
+                <View ref={triggerRef} collapsable={false}>
+                    <Pressable
+                        testID="session-status-filter-trigger"
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: open }}
+                        accessibilityLabel={copy.filterTooltip}
+                        tooltip={copy.filterTooltip}
+                        onPress={openMenu}
+                        style={({ pressed }) => [
+                            styles.iconBtn,
+                            (open || isFiltered) && { backgroundColor: colors.brandSoft },
+                            pressed && { opacity: 0.7 },
+                        ]}
+                    >
+                        <Ionicons
+                            name={isFiltered ? 'funnel' : 'funnel-outline'}
+                            size={15}
+                            color={isFiltered || open ? colors.brandInk : theme.colors.textSecondary}
+                        />
+                    </Pressable>
+                </View>
+            </View>
+
+            {Platform.OS === 'web' ? webPortal : (
+                <RNModal
+                    visible={open}
+                    transparent
+                    animationType="fade"
+                    onRequestClose={close}
+                >
+                    <View style={{ flex: 1 }}>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={copy.closeMenu}
+                            onPress={close}
+                            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                        />
+                        {menuContent}
+                    </View>
+                </RNModal>
+            )}
+        </View>
+    );
+});
