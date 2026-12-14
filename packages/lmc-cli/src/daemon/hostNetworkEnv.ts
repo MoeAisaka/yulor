@@ -882,7 +882,28 @@ export function saveHostNetworkProfile(profile: HostNetworkProfile, lmcHomeDir?:
         };
     }
     writeFileAtomic0600(profilePath, JSON.stringify(toStore, null, 2) + '\n');
+    notifyHostNetworkEgressChanged();
     return toStore;
+}
+
+const hostNetworkEgressListeners = new Set<() => void>();
+
+/** Subscribe to local host proxy / Clash egress updates so the daemon can re-probe immediately. */
+export function onHostNetworkEgressChanged(listener: () => void): () => void {
+    hostNetworkEgressListeners.add(listener);
+    return () => {
+        hostNetworkEgressListeners.delete(listener);
+    };
+}
+
+function notifyHostNetworkEgressChanged(): void {
+    for (const listener of hostNetworkEgressListeners) {
+        try {
+            listener();
+        } catch {
+            // Never break profile saves or egress RPCs.
+        }
+    }
 }
 
 export function buildFrpcToml(
@@ -3177,6 +3198,7 @@ export function hostNetworkEnvHandler(opts: { lmcHomeDir?: string; deps?: AuditD
                     clashNode,
                     clashSecret: clashSecret || undefined,
                 });
+                notifyHostNetworkEgressChanged();
 
                 const appliedActions: string[] = ['switched_clash_proxy'];
                 let nextProfile = existing;

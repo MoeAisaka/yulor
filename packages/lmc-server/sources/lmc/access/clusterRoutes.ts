@@ -5,7 +5,14 @@ import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole } from './policy';
 import { clusterStore, ClusterSettingsPatchSchema, MACHINE_CLUSTER_MODES } from './clusterStore';
-import { clusterBreakers, CLUSTER_HEALTH_SIGNAL_KINDS, selectClusterHost, type ClusterEngine } from './clusterScheduler';
+import {
+    clusterBreakers,
+    CLUSTER_HEALTH_SIGNAL_KINDS,
+    engineBreakerKey,
+    machineBreakerKey,
+    selectClusterHost,
+    type ClusterEngine,
+} from './clusterScheduler';
 import {
     cleanupStaleClusterVaults,
     ClusterSyncPushBodySchema,
@@ -123,7 +130,15 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             const nodes = await loadClusterNodes();
             const allowedEngines = await resolveClusterAllowedEngines(actor.userId);
             const online = nodes.filter((n) => n.active);
-            const availableEngines = SHARED_MACHINE_ENGINES.filter((eng) => online.some((n) => n.cliAvailability[eng]));
+            const activeBreakerKeys = clusterBreakers.activeKeys();
+            const availableEngines = SHARED_MACHINE_ENGINES.filter((eng) => online.some((n) => {
+                if (!n.cliAvailability[eng]) return false;
+                if (activeBreakerKeys.has(machineBreakerKey(n.machineId))) return false;
+                if (activeBreakerKeys.has(engineBreakerKey(n.machineId, eng))) return false;
+                const egressStatus = n.egress?.engines[eng]?.status;
+                if (egressStatus === 'unreachable' || egressStatus === 'region_restricted') return false;
+                return true;
+            }));
             if (actor.role === 'admin' || actor.role === 'co_admin') {
                 return {
                     role: 'admin' as const,
@@ -145,6 +160,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                         ...(n.concurrencyLimits ? { concurrencyLimits: n.concurrencyLimits } : {}),
                         ...(n.memory ? { memory: n.memory } : {}),
                         pools: n.pools,
+                        ...(n.egress ? { egress: n.egress } : {}),
                     })),
                 };
             }
@@ -229,6 +245,9 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 if (body.kind === 'recovered' && (body.scope === 'machine' || !body.engine)) {
                     throw new AccessError(403, 'device_token_required', '仅宿主机守护进程可重置主机级熔断状态');
                 }
+                if ((body.kind === 'egress_unreachable' || body.kind === 'region_restricted') && !body.engine) {
+                    throw new AccessError(403, 'device_token_required', '会话凭据上报网络出口异常必须指定所属引擎');
+                }
                 if (body.poolId && body.engine) {
                     const nodes = await loadClusterNodes();
                     const hostNode = nodes.find((n) => n.machineId === body.machineId);
@@ -300,10 +319,16 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 preferredMachineId: actor.role === 'admin' ? (body.preferredMachineId ?? null) : null,
             });
             if (selection.ranked.length === 0) {
+                const reasons = Object.values(selection.excluded);
+                const egressBlocked = reasons.length > 0 && reasons.every((r) => (
+                    r === 'egress_unreachable' || r === 'egress_region_restricted' || r === 'engine_breaker' || r === 'offline' || r === 'cli_missing'
+                )) && reasons.some((r) => r === 'egress_unreachable' || r === 'egress_region_restricted');
                 throw new AccessError(
                     503,
-                    'no_cluster_node',
-                    '暂无可用的健康集群节点，请稍后重试',
+                    egressBlocked ? 'cluster_egress_unavailable' : 'no_cluster_node',
+                    egressBlocked
+                        ? '当前集群节点的该引擎网络出口均不可达或地区受限，请检查出口状态后重试'
+                        : '暂无可用的健康集群节点，请稍后重试',
                     actor.role === 'admin' || actor.role === 'co_admin' ? { excluded: selection.excluded } : undefined,
                 );
             }

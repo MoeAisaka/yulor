@@ -6,6 +6,8 @@ import { registerEngineLogin } from './registerEngineLogin';
 import { startMachineSystemDiagnostics } from './machineSystemDiagnostics';
 import { startMachineResources } from './machineResources';
 import { startAiTraffic } from './aiTraffic';
+import { startEgressHealth } from './egressHealth';
+import { reportClusterHealthSignal } from './clusterTurnDeltaSync';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
 import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
 import { reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
@@ -1984,6 +1986,22 @@ export async function startDaemon(): Promise<void> {
         }
       },
     });
+    const egressHealthController = startEgressHealth({
+      lmcHomeDir: configuration.lmcHomeDir,
+      engines: () => (['claude', 'codex', 'agy'] as const).filter((eng) => startupMachineMetadata.cliAvailability?.[eng] === true),
+      publish: egressHealth => apiMachine.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), egressHealth })),
+      onSignal: event => {
+        reportClusterHealthSignal({
+          serverUrl: configuration.serverUrl,
+          token: credentials.token,
+          kind: event.kind,
+          machineId,
+          engine: event.engine,
+          ...(event.scope ? { scope: event.scope } : {}),
+        });
+      },
+    });
+    const stopEgressHealth = () => egressHealthController.stop();
     const stopRoutineRunner = startDaemonRoutineRunner({
       token: credentials.token,
       getLiveSessionIds: () => getCurrentChildren().map(s => s.happySessionId).filter((id): id is string => Boolean(id)),
@@ -2213,6 +2231,7 @@ export async function startDaemon(): Promise<void> {
       stopSystemDiagnostics();
       stopResources();
       stopAiTraffic();
+      stopEgressHealth();
       stopRoutineRunner();
       stopQuotaSnapshotPublisher();
       machineCapabilitiesPublisher.stop();
@@ -2349,6 +2368,7 @@ export async function startDaemon(): Promise<void> {
       stopSystemDiagnostics();
       stopResources();
       stopAiTraffic();
+      stopEgressHealth();
       stopRoutineRunner();
       stopQuotaSnapshotPublisher();
       machineCapabilitiesPublisher.stop();

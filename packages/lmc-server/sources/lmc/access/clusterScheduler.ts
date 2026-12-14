@@ -7,11 +7,14 @@ import type { ClusterSettings } from './clusterStore';
 
 export type ClusterEngine = 'claude' | 'codex' | 'agy';
 export type ClusterBreakerScope = 'machine' | 'engine' | 'pool';
+export type ClusterEgressStatus = 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown';
 export type ClusterHealthSignalKind =
     | 'host_unreachable'
     | 'start_failed'
     | 'concurrency_limit'
     | 'cli_unavailable'
+    | 'egress_unreachable'
+    | 'region_restricted'
     | 'auth_failed'
     | 'quota_exhausted'
     | 'rate_limited'
@@ -19,6 +22,7 @@ export type ClusterHealthSignalKind =
 
 export const CLUSTER_HEALTH_SIGNAL_KINDS: readonly ClusterHealthSignalKind[] = [
     'host_unreachable', 'start_failed', 'concurrency_limit', 'cli_unavailable',
+    'egress_unreachable', 'region_restricted',
     'auth_failed', 'quota_exhausted', 'rate_limited', 'recovered',
 ];
 
@@ -27,6 +31,8 @@ const SIGNAL_SCOPE: Record<Exclude<ClusterHealthSignalKind, 'recovered'>, { scop
     start_failed: { scope: 'machine', cooldownMs: 45_000 },
     concurrency_limit: { scope: 'machine', cooldownMs: 30_000 },
     cli_unavailable: { scope: 'engine', cooldownMs: 120_000 },
+    egress_unreachable: { scope: 'engine', cooldownMs: 90_000 },
+    region_restricted: { scope: 'engine', cooldownMs: 300_000 },
     rate_limited: { scope: 'pool', cooldownMs: 90_000 },
     quota_exhausted: { scope: 'pool', cooldownMs: 600_000 },
     auth_failed: { scope: 'pool', cooldownMs: 900_000 },
@@ -69,6 +75,8 @@ export function breakerKeyForSignal(signal: ClusterHealthSignal): { key: string;
     let scope: ClusterBreakerScope;
     if (signal.kind === 'recovered') {
         scope = signal.scope ?? (signal.poolId && signal.engine ? 'pool' : signal.engine ? 'engine' : 'machine');
+    } else if (signal.kind === 'egress_unreachable' && !signal.engine) {
+        scope = 'machine';
     } else {
         scope = SIGNAL_SCOPE[signal.kind].scope;
     }
@@ -126,6 +134,14 @@ export function createClusterBreakerRegistry(now: () => number = Date.now) {
             }
             return breakers.delete(key) ? 1 : 0;
         },
+        /** Clears a breaker when a newer healthy probe (`freshAt > trippedAt`) supersedes an earlier fault. */
+        clearIfOlderThan(key: string, freshAt: number, reasons?: readonly ClusterHealthSignalKind[]): boolean {
+            const entry = breakers.get(key);
+            if (!entry) return false;
+            if (reasons && !reasons.includes(entry.reason)) return false;
+            if (freshAt <= entry.trippedAt) return false;
+            return breakers.delete(key);
+        },
         list(): ClusterBreakerEntry[] {
             prune();
             return Array.from(breakers.values()).sort((a, b) => a.key.localeCompare(b.key));
@@ -140,6 +156,13 @@ export type ClusterBreakerRegistry = ReturnType<typeof createClusterBreakerRegis
 
 /** Process-wide registry shared by routes and resume integration. */
 export const clusterBreakers = createClusterBreakerRegistry();
+
+export interface ClusterCandidateEgress {
+    status: ClusterEgressStatus;
+    latencyMs?: number | null;
+    error?: string | null;
+    label?: string | null;
+}
 
 export interface ClusterCandidate {
     machineId: string;
@@ -158,6 +181,8 @@ export interface ClusterCandidate {
     activeAccountOnMachine?: number;
     maxSharedAccount?: number;
     memory?: { totalBytes: number; availableBytes: number } | null;
+    /** Outbound network egress connectivity for this engine on this host. */
+    egress?: ClusterCandidateEgress | null;
     /** Non-empty model catalog for the engine, if reported. */
     modelCatalog?: readonly string[] | null;
 }
@@ -176,7 +201,7 @@ export interface ClusterScoredCandidate {
     machineId: string;
     score: number;
     quotaPct: number;
-    components: { quota: number; load: number; memory: number; affinity: number };
+    components: { quota: number; load: number; egress: number; memory: number; affinity: number };
 }
 
 export interface ClusterSelectionResult {
@@ -215,6 +240,18 @@ function memScoreOf(c: ClusterCandidate): number {
     return clamp((c.memory.availableBytes / total) * 100, 0, 100);
 }
 
+/** Outbound network egress quality score in [0, 100]. */
+export function egressScoreOf(c: ClusterCandidate): number {
+    const status = c.egress?.status ?? 'unknown';
+    if (status === 'unreachable' || status === 'region_restricted') return 0;
+    if (status === 'degraded') return 35;
+    if (status === 'unknown') return 70;
+    const ms = c.egress?.latencyMs;
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return 90;
+    if (ms <= 300) return 100;
+    return clamp(100 - ((ms - 300) / 2700) * 25, 75, 100);
+}
+
 /** Returns a hard-filter failure reason, or null when the candidate is eligible. */
 export function hardFilterReason(c: ClusterCandidate, engine: ClusterEngine, breakers: ReadonlySet<string>): string | null {
     if (c.mode !== 'cluster') return 'not_cluster';
@@ -223,6 +260,8 @@ export function hardFilterReason(c: ClusterCandidate, engine: ClusterEngine, bre
     if (breakers.has(machineBreakerKey(c.machineId))) return 'machine_breaker';
     if (breakers.has(engineBreakerKey(c.machineId, engine))) return 'engine_breaker';
     if (c.poolId && breakers.has(poolBreakerKey(engine, c.poolId))) return 'pool_breaker';
+    if (c.egress?.status === 'unreachable') return 'egress_unreachable';
+    if (c.egress?.status === 'region_restricted') return 'egress_region_restricted';
     if ((c.maxMachineTotal ?? 0) > 0 && (c.activeMachineTotal ?? 0) >= (c.maxMachineTotal ?? 0)) return 'machine_full';
     if ((c.maxSharedAccount ?? 0) > 0 && (c.activeAccountOnMachine ?? 0) >= (c.maxSharedAccount ?? 0)) return 'account_full';
     return null;
@@ -237,7 +276,7 @@ function modelMatches(c: ClusterCandidate, modelMode: string): boolean {
 
 /**
  * Pure, deterministic cluster host selection.
- * Weights: quota 45% · concurrency 30% · memory 15% · affinity/hysteresis 10%.
+ * Weights: quota 40% · concurrency 25% · egress 15% · memory 10% · affinity/hysteresis 10%.
  */
 export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectionResult {
     const excluded: Record<string, string> = {};
@@ -273,19 +312,22 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
     const scored = eligible.map((c) => {
         const quota = quotaScoreOf(c);
         const load = loadScoreOf(c);
+        const egress = egressScoreOf(c);
         const memory = memScoreOf(c);
         let affinity = 0;
         const isAffine = c.machineId === input.currentMachineId || (!input.currentMachineId && c.machineId === input.preferredMachineId);
         if (isAffine) {
             const pressured = quota < input.settings.lowQuotaFloorPct && bestPeerQuota >= input.settings.rebalancePeerMinQuotaPct;
-            if (!pressured) affinity = 100;
+            const egressWeak = c.egress?.status === 'degraded';
+            if (!pressured && !egressWeak) affinity = 100;
         }
-        const raw = 0.45 * quota + 0.3 * load + 0.15 * memory + 0.1 * affinity;
+        const base = 0.4 * quota + 0.25 * load + 0.15 * egress + 0.1 * memory;
+        const raw = base + 0.1 * affinity;
         // Affinity capped at +12 for an existing idle session.
-        const score = Math.round(clamp(Math.min(raw, 0.45 * quota + 0.3 * load + 0.15 * memory + 12), 0, 100) * 100) / 100;
+        const score = Math.round(clamp(Math.min(raw, base + 12), 0, 100) * 100) / 100;
         return {
             candidate: c,
-            scored: { machineId: c.machineId, score, quotaPct: quota, components: { quota, load, memory, affinity } },
+            scored: { machineId: c.machineId, score, quotaPct: quota, components: { quota, load, egress, memory, affinity } },
         };
     });
 
@@ -304,7 +346,7 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
     return { best: ranked[0] ?? null, ranked, excluded };
 }
 
-export type ClusterRebalanceReason = 'current_unhealthy' | 'quota_pressure' | 'score_delta' | null;
+export type ClusterRebalanceReason = 'current_unhealthy' | 'egress_degraded' | 'quota_pressure' | 'score_delta' | null;
 
 export interface ClusterRebalanceDecision {
     rebalance: boolean;
@@ -332,6 +374,15 @@ export function shouldRebalanceClusterSession(
     const currentScored = selection.ranked.find((r) => r.machineId === input.currentMachineId) ?? null;
     if (!input.settings.rebalanceIdleSessions || !bestPeer || !currentScored) {
         return { rebalance: false, reason: null, target: null, currentScore: currentScored?.score ?? null, currentFailure: null };
+    }
+    if (current?.egress?.status === 'degraded') {
+        const bestPeerCandidate = input.candidates.find((c) => c.machineId === bestPeer.machineId);
+        const peerLatency = bestPeerCandidate?.egress?.latencyMs;
+        const peerFast = peerLatency == null || peerLatency <= 1_800;
+        const delta = bestPeer.score - currentScored.score;
+        if (bestPeerCandidate?.egress?.status === 'ok' && peerFast && bestPeer.quotaPct >= input.settings.lowQuotaFloorPct && delta >= 8) {
+            return { rebalance: true, reason: 'egress_degraded', target: bestPeer, currentScore: currentScored.score, currentFailure: null };
+        }
     }
     if (currentScored.quotaPct < input.settings.lowQuotaFloorPct && bestPeer.quotaPct >= input.settings.rebalancePeerMinQuotaPct) {
         return { rebalance: true, reason: 'quota_pressure', target: bestPeer, currentScore: currentScored.score, currentFailure: null };

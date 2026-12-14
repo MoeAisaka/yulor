@@ -220,9 +220,32 @@ export type AiTrafficDay = z.infer<typeof AiTrafficDaySchema>
 export const AiTrafficSchema = z.object({ updatedAt: z.number(), days: z.record(z.string(), AiTrafficDaySchema) })
 export type AiTraffic = z.infer<typeof AiTrafficSchema>
 
+/** Sanitized per-engine outbound egress connectivity sample (no IPs, URLs or secrets; see egressHealth.ts). */
+export const EgressEngineSampleSchema = z.object({
+  status: z.enum(['ok', 'degraded', 'unreachable', 'region_restricted']),
+  latencyMs: z.number().optional(),
+  statusCode: z.number().optional(),
+  consecutiveFailures: z.number().optional(),
+  error: z.string().max(64).optional()
+})
+export type EgressEngineSample = z.infer<typeof EgressEngineSampleSchema>
+
+export const DaemonEgressHealthSchema = z.object({
+  checkedAt: z.number(),
+  overall: z.enum(['ok', 'degraded', 'unreachable']),
+  proxyConfigured: z.boolean(),
+  engines: z.object({
+    claude: EgressEngineSampleSchema.optional(),
+    codex: EgressEngineSampleSchema.optional(),
+    agy: EgressEngineSampleSchema.optional()
+  })
+})
+export type DaemonEgressHealth = z.infer<typeof DaemonEgressHealthSchema>
+
 export const DaemonStateSchema = z.object({
   resources: MachineResourcesSchema.optional().catch(undefined),
   aiTraffic: AiTrafficSchema.optional().catch(undefined),
+  egressHealth: DaemonEgressHealthSchema.optional().catch(undefined),
   status: z.union([
     z.enum(['running', 'shutting-down']),
     z.string() // Forward compatibility

@@ -11,6 +11,8 @@ export type ClusterBreakerCopyReason =
     | 'start_failed'
     | 'concurrency_limit'
     | 'cli_unavailable'
+    | 'egress_unreachable'
+    | 'region_restricted'
     | 'auth_failed'
     | 'quota_exhausted'
     | 'rate_limited';
@@ -47,6 +49,12 @@ export interface V290Copy {
         breakerPool: (engine: string, pool: string) => string;
         breakerRemaining: (seconds: number) => string;
         reasons: Record<ClusterBreakerCopyReason, string>;
+        egressTitle: string;
+        egressOk: string;
+        egressDegraded: string;
+        egressUnreachable: string;
+        egressRegionRestricted: string;
+        egressUnknown: string;
     };
     access: {
         title: string;
@@ -108,10 +116,18 @@ const en: V290Copy = {
             start_failed: 'Failed to start',
             concurrency_limit: 'Concurrency limit reached',
             cli_unavailable: 'CLI unavailable',
+            egress_unreachable: 'Network egress unreachable',
+            region_restricted: 'Egress region restricted',
             auth_failed: 'Sign-in failed',
             quota_exhausted: 'Quota exhausted',
             rate_limited: 'Rate limited',
         },
+        egressTitle: 'Network egress',
+        egressOk: 'Connected',
+        egressDegraded: 'Degraded',
+        egressUnreachable: 'Unreachable',
+        egressRegionRestricted: 'Region blocked',
+        egressUnknown: 'Checking',
     },
     access: {
         title: 'Dynamic compute cluster access',
@@ -173,10 +189,18 @@ const zhHans: V290Copy = {
             start_failed: '启动失败',
             concurrency_limit: '并发已满',
             cli_unavailable: 'CLI 不可用',
+            egress_unreachable: '网络出口不可达',
+            region_restricted: '出口地区受限',
             auth_failed: '订阅认证失败',
             quota_exhausted: '额度耗尽',
             rate_limited: '触发限流',
         },
+        egressTitle: '节点网络出口',
+        egressOk: '出口正常',
+        egressDegraded: '出口波动',
+        egressUnreachable: '出口不可达',
+        egressRegionRestricted: '地区受限',
+        egressUnknown: '待探测',
     },
     access: {
         title: '动态算力集群接入',
@@ -238,10 +262,18 @@ const zhTW: V290Copy = {
             start_failed: '啟動失敗',
             concurrency_limit: '並行數已滿',
             cli_unavailable: 'CLI 無法使用',
+            egress_unreachable: '網路出口無法連線',
+            region_restricted: '出口地區受限',
             auth_failed: '訂閱認證失敗',
             quota_exhausted: '額度用盡',
             rate_limited: '觸發限流',
         },
+        egressTitle: '節點網路出口',
+        egressOk: '出口正常',
+        egressDegraded: '出口波動',
+        egressUnreachable: '出口無法連線',
+        egressRegionRestricted: '地區受限',
+        egressUnknown: '待偵測',
     },
     access: {
         title: '動態運算叢集接入',
@@ -328,10 +360,18 @@ const ja: V290Copy = {
             start_failed: '起動に失敗しました',
             concurrency_limit: '同時実行の上限',
             cli_unavailable: 'CLI を利用できません',
+            egress_unreachable: '出口ネットワークに接続できません',
+            region_restricted: '出口地域が制限されています',
             auth_failed: '認証に失敗しました',
             quota_exhausted: '利用枠を使い切りました',
             rate_limited: 'レート制限中',
         },
+        egressTitle: 'ノード出口接続',
+        egressOk: '接続正常',
+        egressDegraded: '不安定',
+        egressUnreachable: '接続不可',
+        egressRegionRestricted: '地域制限',
+        egressUnknown: '確認中',
     },
     access: {
         title: '計算クラスターの利用',
@@ -393,10 +433,18 @@ const de: V290Copy = {
             start_failed: 'Start fehlgeschlagen',
             concurrency_limit: 'Parallelitätsgrenze erreicht',
             cli_unavailable: 'CLI nicht verfügbar',
+            egress_unreachable: 'Netzwerk-Egress nicht erreichbar',
+            region_restricted: 'Egress-Region gesperrt',
             auth_failed: 'Anmeldung fehlgeschlagen',
             quota_exhausted: 'Kontingent aufgebraucht',
             rate_limited: 'Ratenbegrenzt',
         },
+        egressTitle: 'Netzwerk-Egress',
+        egressOk: 'Verbunden',
+        egressDegraded: 'Instabil',
+        egressUnreachable: 'Nicht erreichbar',
+        egressRegionRestricted: 'Region gesperrt',
+        egressUnknown: 'Prüfung läuft',
     },
     access: {
         title: 'Zugriff auf den Rechen-Cluster',
@@ -458,10 +506,18 @@ const es: V290Copy = {
             start_failed: 'Error al iniciar',
             concurrency_limit: 'Límite de concurrencia alcanzado',
             cli_unavailable: 'CLI no disponible',
+            egress_unreachable: 'Salida de red inaccesible',
+            region_restricted: 'Región de salida restringida',
             auth_failed: 'Error de autenticación',
             quota_exhausted: 'Cuota agotada',
             rate_limited: 'Limitado por frecuencia',
         },
+        egressTitle: 'Salida de red',
+        egressOk: 'Conectado',
+        egressDegraded: 'Inestable',
+        egressUnreachable: 'Inaccesible',
+        egressRegionRestricted: 'Región bloqueada',
+        egressUnknown: 'Comprobando',
     },
     access: {
         title: 'Acceso al clúster de cómputo',
@@ -523,10 +579,18 @@ const fr: V290Copy = {
             start_failed: 'Échec du démarrage',
             concurrency_limit: 'Limite de parallélisme atteinte',
             cli_unavailable: 'CLI indisponible',
+            egress_unreachable: 'Sortie réseau injoignable',
+            region_restricted: 'Région de sortie restreinte',
             auth_failed: 'Échec d’authentification',
             quota_exhausted: 'Quota épuisé',
             rate_limited: 'Débit limité',
         },
+        egressTitle: 'Sortie réseau',
+        egressOk: 'Connecté',
+        egressDegraded: 'Instable',
+        egressUnreachable: 'Injoignable',
+        egressRegionRestricted: 'Région bloquée',
+        egressUnknown: 'Vérification',
     },
     access: {
         title: 'Accès à la grappe de calcul',
@@ -588,10 +652,18 @@ const ru: V290Copy = {
             start_failed: 'Не удалось запустить',
             concurrency_limit: 'Достигнут предел параллельности',
             cli_unavailable: 'CLI недоступен',
+            egress_unreachable: 'Сетевой выход недоступен',
+            region_restricted: 'Регион выхода ограничен',
             auth_failed: 'Ошибка авторизации',
             quota_exhausted: 'Квота исчерпана',
             rate_limited: 'Ограничение частоты',
         },
+        egressTitle: 'Сетевой выход',
+        egressOk: 'Доступен',
+        egressDegraded: 'Нестабилен',
+        egressUnreachable: 'Недоступен',
+        egressRegionRestricted: 'Регион ограничен',
+        egressUnknown: 'Проверка',
     },
     access: {
         title: 'Доступ к вычислительному кластеру',

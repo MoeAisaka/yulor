@@ -907,17 +907,30 @@ export async function pullAndRestoreClusterSync(input: PullAndRestoreInput): Pro
 
 export type ClusterHealthSignalKind =
     | 'host_unreachable' | 'start_failed' | 'concurrency_limit' | 'cli_unavailable'
+    | 'egress_unreachable' | 'region_restricted'
     | 'auth_failed' | 'quota_exhausted' | 'rate_limited' | 'recovered';
 
 /**
- * Classifies an engine error message into a pool-scoped health signal, if any.
+ * Classifies an engine error message into a cluster health signal, if any.
  * Deliberately requires explicit error/status markers so ordinary assistant prose mentioning words
- * like "quota" or "authentication" never false-triggers a subscription pool breaker.
+ * like "quota", "region", or "authentication" never false-triggers a breaker.
  */
 export function classifyClusterHealthError(message: string): ClusterHealthSignalKind | null {
     const m = message.toLowerCase();
     if (/\bhttp\s*401\b|\bstatus\s*401\b|\b401\s+unauthorized\b|invalid[ _-]?api[ _-]?key|authentication_error|oauth[ _-]?token[^\n]{0,32}(expired|invalid|revoked)/.test(m)) {
         return 'auth_failed';
+    }
+    if (/unsupported_country_region_territory|not available in your (?:country|region)|country, region, or territory not supported|service is not available in your (?:country|region)|\bhttp\s*451\b|\bstatus\s*451\b/.test(m)) {
+        return 'region_restricted';
+    }
+    const mentionsLoopback = /\b(?:127\.0\.0\.1|localhost|::1)\b/.test(m);
+    const mentionsProxy = /\bproxy\b|proxyconnect|tunneling socket/.test(m);
+    if (
+        /antigravity proxy unavailable|tunneling socket could not be established|proxyconnect tcp|client network socket disconnected|request failed:[^\n]{0,160}(?:\beof\b|\btimeout\b|\btimed out\b|connection refused|network is unreachable|no such host)/.test(m)
+        || /\b(?:enetunreach|ehostunreach|enotfound|err_tls_cert_altname_invalid|unable to verify the first certificate)\b/.test(m)
+        || (/\b(?:econnrefused|etimedout|econnreset)\b/.test(m) && (!mentionsLoopback || mentionsProxy))
+    ) {
+        return 'egress_unreachable';
     }
     if (/\bhttp\s*429\b|\bstatus\s*429\b|rate[ _-]?limit(?:_error|\s+exceeded|\s+reached)|too many requests/.test(m)) {
         return 'rate_limited';
@@ -936,6 +949,7 @@ export function reportClusterHealthSignal(input: {
     machineId: string;
     engine?: ClusterSyncEngine;
     poolId?: string;
+    scope?: 'machine' | 'engine' | 'pool';
     http?: ClusterSyncHttp;
 }): void {
     const http = input.http ?? axiosClusterHttp;
@@ -946,6 +960,7 @@ export function reportClusterHealthSignal(input: {
             machineId: input.machineId,
             ...(input.engine ? { engine: input.engine } : {}),
             ...(input.poolId && SAFE_ID.test(input.poolId) ? { poolId: input.poolId } : {}),
+            ...(input.scope ? { scope: input.scope } : {}),
         },
         { Authorization: `Bearer ${input.token}` },
     ).catch(() => {});

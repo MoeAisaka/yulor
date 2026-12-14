@@ -200,14 +200,23 @@ describe('cluster turn delta sync', () => {
         expect(classifyClusterHealthError('HTTP 401 Unauthorized')).toBe('auth_failed');
         expect(classifyClusterHealthError('429 Too Many Requests')).toBe('rate_limited');
         expect(classifyClusterHealthError('You have hit your usage limit')).toBe('quota_exhausted');
-        expect(classifyClusterHealthError('Let us design the authentication and quota module cleanly')).toBeNull();
+        expect(classifyClusterHealthError('Error: unsupported_country_region_territory')).toBe('region_restricted');
+        expect(classifyClusterHealthError('This service is not available in your region')).toBe('region_restricted');
+        expect(classifyClusterHealthError('proxy connect ECONNREFUSED 127.0.0.1:47336')).toBe('egress_unreachable');
+        expect(classifyClusterHealthError('connect ECONNREFUSED 127.0.0.1:3000')).toBeNull();
+        expect(classifyClusterHealthError('request failed: typeof response invalid')).toBeNull();
+        expect(classifyClusterHealthError('Antigravity proxy unavailable on localhost.')).toBe('egress_unreachable');
+        expect(classifyClusterHealthError('API error: request failed: Post "https://daily-cloudcode-pa.googleapis.com/...": EOF')).toBe('egress_unreachable');
+        expect(classifyClusterHealthError('Let us design the authentication, region, and quota module cleanly')).toBeNull();
         expect(classifyClusterHealthError('syntax error')).toBeNull();
         const vault = fakeVault();
         reportClusterHealthSignal({ serverUrl: 'http://s', token: 't', kind: 'quota_exhausted', machineId: 'm1', engine: 'claude', poolId: 'p1', http: vault.http });
+        reportClusterHealthSignal({ serverUrl: 'http://s', token: 't', kind: 'recovered', machineId: 'm1', engine: 'claude', scope: 'engine', http: vault.http });
         const failing: ClusterSyncHttp = { post: async () => { throw new Error('down'); }, get: async () => ({ status: 500, data: null }) };
         expect(() => reportClusterHealthSignal({ serverUrl: 'http://s', token: 't', kind: 'rate_limited', machineId: 'm1', http: failing })).not.toThrow();
         await new Promise((r) => setTimeout(r, 0));
         expect(vault.posts[0].body).toEqual({ kind: 'quota_exhausted', machineId: 'm1', engine: 'claude', poolId: 'p1' });
+        expect(vault.posts[1].body).toEqual({ kind: 'recovered', machineId: 'm1', engine: 'claude', scope: 'engine' });
     });
 
     it('preserves turns on A -> B -> A host return via incremental sinceSeq restore inside isolated member profile', async () => {

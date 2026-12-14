@@ -8,7 +8,7 @@ import type { ClusterOverviewState } from '@/hooks/useClusterOverview';
 import { Modal } from '@/modal';
 import { resetClusterBreakers, updateClusterSettings } from '@/sync/apiCluster';
 import { getCurrentLanguage, t } from '@/text';
-import { describeClusterBreaker, summarizeClusterNodes } from '@/utils/lmc/clusterOverview';
+import { describeClusterBreaker, presentClusterNodeEgress, summarizeClusterNodes } from '@/utils/lmc/clusterOverview';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from '../settings/settingsPrimitives';
@@ -117,6 +117,47 @@ export function ClusterOverviewCard({
                                 accessibilityLabel={copy.overview.rebalanceTitle}
                                 onValueChange={(next: boolean) => void changeRebalance(next)}
                             />
+                        </View>
+                    )}
+
+                    {view.nodes.some((node) => node.mode === 'cluster' && node.active && node.egress && node.egress.overall !== 'unknown') && (
+                        <View
+                            testID="cluster-egress-health-list"
+                            style={{ gap: 6, borderTopWidth: 1, borderTopColor: tokens.divider, paddingTop: 10 }}
+                        >
+                            <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {copy.overview.egressTitle}
+                            </Text>
+                            {view.nodes
+                                .filter((node) => node.mode === 'cluster' && node.active && node.egress && node.egress.overall !== 'unknown')
+                                .map((node) => {
+                                    const pres = presentClusterNodeEgress(node.egress, copy, (eng) => SHARED_ENGINE_LABELS[eng]);
+                                    return (
+                                        <View
+                                            key={node.machineId}
+                                            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
+                                        >
+                                            <View style={{ flexShrink: 1, minWidth: 0, gap: 1 }}>
+                                                <Text
+                                                    numberOfLines={1}
+                                                    style={{ fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}
+                                                >
+                                                    {machineName(node.machineId)}
+                                                </Text>
+                                                {pres.detail && (
+                                                    <Text style={{ fontSize: 11, lineHeight: 15, color: theme.colors.textSecondary }}>
+                                                        {pres.detail}
+                                                    </Text>
+                                                )}
+                                            </View>
+                                            <SettingsBadge
+                                                label={pres.badgeLabel}
+                                                tone={pres.tone}
+                                                icon={pres.tone === 'success' ? 'wifi-outline' : pres.tone === 'neutral' ? 'globe-outline' : 'warning-outline'}
+                                            />
+                                        </View>
+                                    );
+                                })}
                         </View>
                     )}
 

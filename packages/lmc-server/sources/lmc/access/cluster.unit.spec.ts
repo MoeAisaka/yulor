@@ -20,7 +20,7 @@ import {
 import { memberPolicyStore, normalizeClusterAccess, resolveEffectiveMemberPolicy, MemberGovernancePolicyPatchSchema } from './memberPolicies';
 import { hasCustomOnboardingPolicy, normalizeOnboardingPreset } from './onboarding';
 import { allowsRuntimeHttp } from './runtimeScope';
-import { parseClusterPools } from './clusterRuntime';
+import { parseClusterEgress, parseClusterPools } from './clusterRuntime';
 
 let dataDir = '';
 const prevDataDir = process.env.DATA_DIR;
@@ -309,5 +309,126 @@ describe('parseClusterPools live metadata & quota snapshot integration', () => {
         );
         expect(pools.claude).toMatchObject({ poolId: 'claude-sub-1', sevenDayRemainingPct: 82, fiveHourRemainingPct: 91 });
         expect(pools.agy).toMatchObject({ poolId: 'agy-sub-1', sevenDayRemainingPct: 64, fiveHourRemainingPct: 75 });
+    });
+});
+
+describe('egress-aware cluster scheduling, breakers, and signal fusion', () => {
+    it('isolates egress_unreachable and region_restricted per engine and supports machine-wide egress outage', () => {
+        let now = 2_000_000;
+        const reg = createClusterBreakerRegistry(() => now);
+        reg.record({ kind: 'egress_unreachable', machineId: 'm1', engine: 'agy' });
+        expect(reg.isTripped('engine:m1:agy')).toBe(true);
+        expect(reg.isTripped('engine:m1:claude')).toBe(false);
+        expect(reg.isTripped('machine:m1')).toBe(false);
+
+        reg.record({ kind: 'region_restricted', machineId: 'm2', engine: 'agy' });
+        expect(reg.isTripped('engine:m2:agy')).toBe(true);
+
+        // Machine-wide egress_unreachable when engine is omitted
+        reg.record({ kind: 'egress_unreachable', machineId: 'm3' });
+        expect(reg.isTripped('machine:m3')).toBe(true);
+
+        now += 91_000;
+        expect(reg.isTripped('engine:m1:agy')).toBe(false);
+        expect(reg.isTripped('machine:m3')).toBe(false);
+        expect(reg.isTripped('engine:m2:agy')).toBe(true); // 300s cooldown
+
+        // Newer healthy probe auto-heals an earlier egress_unreachable breaker, but not region_restricted
+        reg.record({ kind: 'egress_unreachable', machineId: 'm4', engine: 'claude' });
+        expect(reg.clearIfOlderThan('engine:m4:claude', now - 10, ['egress_unreachable'])).toBe(false);
+        expect(reg.clearIfOlderThan('engine:m4:claude', now + 50, ['egress_unreachable'])).toBe(true);
+        expect(reg.isTripped('engine:m4:claude')).toBe(false);
+        expect(reg.clearIfOlderThan('engine:m2:agy', now + 50, ['egress_unreachable'])).toBe(false);
+        expect(reg.isTripped('engine:m2:agy')).toBe(true);
+    });
+
+    it('hard-excludes unreachable/region_restricted egress and ranks ok > unknown > degraded', () => {
+        const res = selectClusterHost({
+            engine: 'agy',
+            candidates: [
+                cand('bad', { quota: { sevenDayRemainingPct: 100 }, egress: { status: 'unreachable', error: 'proxy_refused' } }),
+                cand('geo', { quota: { sevenDayRemainingPct: 100 }, egress: { status: 'region_restricted', error: 'quota_region_restricted' } }),
+                cand('deg', { quota: { sevenDayRemainingPct: 65 }, egress: { status: 'degraded', latencyMs: 3200 } }),
+                cand('legacy', { quota: { sevenDayRemainingPct: 65 }, egress: { status: 'unknown' } }),
+                cand('good', { quota: { sevenDayRemainingPct: 65 }, egress: { status: 'ok', latencyMs: 220 } }),
+            ],
+            activeBreakers: new Set(),
+            settings,
+        });
+        expect(res.excluded).toMatchObject({ bad: 'egress_unreachable', geo: 'egress_region_restricted' });
+        expect(res.ranked.map((r) => r.machineId)).toEqual(['good', 'legacy', 'deg']);
+        expect(res.best?.components.egress).toBe(100);
+    });
+
+    it('immediately fails over off unreachable/region_restricted egress even with rebalanceIdleSessions=false, and moves off degraded when enabled', () => {
+        const noAuto = { ...settings, rebalanceIdleSessions: false };
+        const hardMove = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [
+                cand('cur', { egress: { status: 'region_restricted' } }),
+                cand('peer', { egress: { status: 'ok', latencyMs: 400 } }),
+            ],
+            activeBreakers: new Set(),
+            settings: noAuto,
+            currentMachineId: 'cur',
+        });
+        expect(hardMove).toMatchObject({ rebalance: true, reason: 'current_unhealthy', currentFailure: 'egress_region_restricted' });
+        expect(hardMove.target?.machineId).toBe('peer');
+
+        const degradedMove = shouldRebalanceClusterSession({
+            engine: 'claude',
+            candidates: [
+                cand('cur', { quota: { sevenDayRemainingPct: 70 }, egress: { status: 'degraded', latencyMs: 3500 } }),
+                cand('peer', { quota: { sevenDayRemainingPct: 70 }, egress: { status: 'ok', latencyMs: 250 } }),
+            ],
+            activeBreakers: new Set(),
+            settings: { ...settings, rebalanceIdleSessions: true },
+            currentMachineId: 'cur',
+        });
+        expect(degradedMove).toMatchObject({ rebalance: true, reason: 'egress_degraded' });
+        expect(degradedMove.target?.machineId).toBe('peer');
+    });
+
+    it('fuses daemonState.egressHealth, live quota region_restricted, and traffic egress apply failures cleanly', () => {
+        const now = 10_000_000;
+        const fused = parseClusterEgress({
+            daemonState: {
+                egressHealth: {
+                    checkedAt: now - 30_000,
+                    overall: 'ok',
+                    proxyConfigured: true,
+                    engines: {
+                        claude: { status: 'ok', latencyMs: 420 },
+                        codex: { status: 'degraded', latencyMs: 3100, error: 'high_latency' },
+                        agy: { status: 'ok', latencyMs: 510 },
+                    },
+                },
+            },
+            metadata: { cliAccounts: { claude: { egress: 'UK-1' } } },
+            liveQuotaSnapshot: {
+                providers: [
+                    { engine: 'agy', status: 'region_restricted', capturedAt: now - 60_000, windows: [] },
+                ],
+            } as never,
+            trafficProfile: { id: 'eg1', name: 'UK-卡2', mode: 'proxy', createdAt: '', updatedAt: '' },
+            cliAvailability: { claude: true, codex: true, agy: true },
+            now,
+        });
+        expect(fused.label).toBe('UK-卡2');
+        expect(fused.overall).toBe('degraded');
+        expect(fused.engines.claude).toMatchObject({ status: 'ok', latencyMs: 420, label: 'UK-卡2' });
+        expect(fused.engines.codex).toMatchObject({ status: 'degraded', error: 'high_latency' });
+        expect(fused.engines.agy).toMatchObject({ status: 'region_restricted', error: 'quota_region_restricted' });
+
+        // Stale daemon probe (>180s) falls back to binding failed -> degraded or unknown
+        const stale = parseClusterEgress({
+            daemonState: { egressHealth: { checkedAt: now - 300_000, overall: 'unreachable', proxyConfigured: true, engines: { claude: { status: 'unreachable' } } } },
+            trafficBinding: { egressId: 'eg1', updatedAt: '', lastApplyStatus: 'failed' },
+            cliAvailability: { claude: true },
+            now,
+        });
+        expect(stale.engines.claude?.status).toBe('degraded');
+        expect(stale.engines.claude?.error).toBe('egress_apply_failed');
+        expect(stale.checkedAt).toBeUndefined();
     });
 });

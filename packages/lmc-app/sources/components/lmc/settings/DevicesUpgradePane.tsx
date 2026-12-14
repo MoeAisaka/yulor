@@ -44,6 +44,8 @@ import { updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiClu
 import { useClusterOverview } from '@/hooks/useClusterOverview';
 import { ClusterOverviewCard } from '@/components/lmc/cluster/ClusterOverviewCard';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
+import { presentClusterNodeEgress, type ClusterNodeEgressView } from '@/utils/lmc/clusterOverview';
+import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { machineStopDaemon } from '@/sync/ops';
 import { sync } from '@/sync/sync';
 import { getServerUrl } from '@/sync/serverConfig';
@@ -349,6 +351,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                             {machines.map((machine, idx) => {
                                 const binding = egressBindings[machine.id] ?? null;
                                 const boundEgress = binding ? (egressById[binding.egressId] ?? null) : null;
+                                const clusterNode = clusterOverview.view?.nodes.find((node) => node.machineId === machine.id) ?? null;
                                 return (
                                     <DeviceCard
                                         key={machine.id}
@@ -357,6 +360,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                         savingRole={savingRoleId === machine.id}
                                         onChangeRole={(nextRole) => void handleRoleChange(machine.id, nextRole)}
                                         clusterMode={clusterOverview.unavailable || !clusterOverview.view ? null : (clusterModes[machine.id] ?? 'pinned')}
+                                        clusterEgress={clusterNode?.egress ?? null}
                                         savingClusterMode={savingModeId === machine.id}
                                         onChangeClusterMode={(mode) => void handleClusterModeChange(machine.id, mode)}
                                         egresses={trafficEgresses}
@@ -774,6 +778,7 @@ function DeviceCard({
     savingRole,
     onChangeRole,
     clusterMode,
+    clusterEgress,
     savingClusterMode,
     onChangeClusterMode,
     egresses,
@@ -794,6 +799,7 @@ function DeviceCard({
     onChangeRole: (next: MachineDeviceRole) => void;
     /** Null while the cluster API is unavailable or still loading. */
     clusterMode: MachineClusterMode | null;
+    clusterEgress: ClusterNodeEgressView | null;
     savingClusterMode: boolean;
     onChangeClusterMode: (next: MachineClusterMode) => void;
     egresses: TrafficEgressProfile[];
@@ -812,7 +818,11 @@ function DeviceCard({
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const zh = isChineseLanguage(getCurrentLanguage());
-    const modeCopy = getV290Copy(getCurrentLanguage()).mode;
+    const v290Copy = getV290Copy(getCurrentLanguage());
+    const modeCopy = v290Copy.mode;
+    const egressPres = clusterMode === 'cluster' && machine.active && clusterEgress && clusterEgress.overall !== 'unknown'
+        ? presentClusterNodeEgress(clusterEgress, v290Copy, (eng) => SHARED_ENGINE_LABELS[eng])
+        : null;
     const [stopping, setStopping] = React.useState(false);
 
     const name = machineDisplayName(machine, machine.id.slice(0, 8));
@@ -891,16 +901,25 @@ function DeviceCard({
                         {boundEgress && (
                             <SettingsBadge
                                 label={boundEgress.name}
-                                tone={egressBinding?.lastApplyStatus === 'failed'
-                                    ? 'warning'
-                                    : egressBinding?.lastApplyStatus === 'applied'
-                                        ? 'success'
-                                        : 'neutral'}
+                                tone={egressPres && (egressPres.tone === 'danger' || egressPres.tone === 'warning')
+                                    ? egressPres.tone
+                                    : egressBinding?.lastApplyStatus === 'failed'
+                                        ? 'warning'
+                                        : egressBinding?.lastApplyStatus === 'applied'
+                                            ? 'success'
+                                            : 'neutral'}
                                 icon={boundEgress.mode === 'clash'
                                     ? 'git-network-outline'
                                     : boundEgress.mode === 'proxy'
                                         ? 'globe-outline'
                                         : 'pricetag-outline'}
+                            />
+                        )}
+                        {!boundEgress && egressPres && (egressPres.tone === 'danger' || egressPres.tone === 'warning') && (
+                            <SettingsBadge
+                                label={egressPres.badgeLabel}
+                                tone={egressPres.tone}
+                                icon="warning-outline"
                             />
                         )}
                         {clusterMode === 'cluster' && (

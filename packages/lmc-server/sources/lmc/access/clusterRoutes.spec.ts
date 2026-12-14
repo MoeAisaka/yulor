@@ -55,6 +55,7 @@ vi.mock('./clusterRuntime', async (importOriginal) => {
         buildClusterCandidates: async (nodes: any[], engine: string) => nodes.map((n) => ({
             machineId: n.machineId, mode: 'cluster', active: true, cliAvailability: { claude: true, codex: true, agy: true },
             poolId: n.pools?.[engine]?.poolId ?? null,
+            egress: n.egress?.engines?.[engine] ?? null,
         })),
         rebalanceClusterRun: vi.fn(async () => null),
     };
@@ -235,5 +236,74 @@ describe('cluster routes fail-closed', () => {
         const fenced = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/sync/s1/push', headers: auth('member-session'), payload: { ...pushBody, kind: 'append', byteOffset: 4 } });
         expect(fenced.statusCode).toBe(409);
         expect(fenced.json().code).toBe('stale_lease');
+    });
+
+    it('exposes node egress in overview, hides egress-blocked engines, and returns 503 cluster_egress_unavailable', async () => {
+        const a = app();
+        mocks.nodes = [{
+            machineId: 'node1',
+            ownerId: 'admin',
+            name: 'Node-1',
+            platform: 'linux',
+            active: true,
+            lastActiveAt: Date.now(),
+            cliAvailability: { claude: true, codex: true, agy: true },
+            modelCatalogs: {},
+            pools: { claude: { poolId: 'p1' } },
+            egress: {
+                overall: 'degraded',
+                checkedAt: Date.now(),
+                label: 'UK-2',
+                engines: {
+                    claude: { status: 'ok', latencyMs: 320, label: 'UK-2' },
+                    codex: { status: 'unreachable', error: 'proxy_refused', label: 'UK-2' },
+                    agy: { status: 'region_restricted', error: 'quota_region_restricted', label: 'UK-2' },
+                },
+            },
+            activeRuns: 0,
+        }];
+        const overview = await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('admin-web') });
+        expect(overview.statusCode).toBe(200);
+        expect(overview.json().availableEngines).toEqual(['claude']);
+        expect(overview.json().nodes[0].egress).toMatchObject({ overall: 'degraded', label: 'UK-2' });
+
+        // Creating a codex run fails closed with explicit cluster_egress_unavailable
+        const blocked = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/runs',
+            headers: auth('admin-web'),
+            payload: { requestId: '33333333-2222-4333-8444-555555555555', engine: 'codex' },
+        });
+        expect(blocked.statusCode).toBe(503);
+        expect(blocked.json().code).toBe('cluster_egress_unavailable');
+
+        // Session token cannot open a machine-wide egress breaker by omitting engine
+        const badSessionEgress = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/health-signal',
+            headers: auth('member-session'),
+            payload: { kind: 'egress_unreachable', machineId: 'node1' },
+        });
+        expect(badSessionEgress.statusCode).toBe(403);
+        expect(badSessionEgress.json().code).toBe('device_token_required');
+
+        // Device token can report egress_unreachable and recover engine scope cleanly
+        const trip = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/health-signal',
+            headers: auth('admin-device'),
+            payload: { kind: 'egress_unreachable', machineId: 'node1', engine: 'claude' },
+        });
+        expect(trip.statusCode).toBe(200);
+        expect(clusterBreakers.list().map((b) => b.key)).toContain('engine:node1:claude');
+
+        const rec = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/health-signal',
+            headers: auth('admin-device'),
+            payload: { kind: 'recovered', machineId: 'node1', engine: 'claude', scope: 'engine' },
+        });
+        expect(rec.statusCode).toBe(200);
+        expect(clusterBreakers.list()).toHaveLength(0);
     });
 });

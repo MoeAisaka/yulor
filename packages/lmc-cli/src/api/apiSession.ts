@@ -284,13 +284,14 @@ export class ApiSessionClient extends EventEmitter {
     private metadata: Metadata | null;
     private lastKeepAliveThinking = false;
     private clusterSyncer: ClusterTurnSyncer | null | undefined;
-    /** Trips the 3D pool breaker on auth/quota/rate-limit errors surfaced by a cluster-managed engine (non-blocking). */
+    /** Trips the 3D engine/pool breaker on network/region/auth/quota/rate-limit errors surfaced by a cluster-managed engine (non-blocking). */
     private reportClusterHealth(message: string): void {
         const run = getSharedRuntime();
         if (!run || run.sessionId !== this.sessionId || run.clusterManaged !== true) return;
         const kind = classifyClusterHealthError(message);
         if (!kind) return;
-        const poolId = typeof run.metadata.clusterPoolId === 'string' ? run.metadata.clusterPoolId : undefined;
+        const isPoolScoped = kind === 'auth_failed' || kind === 'quota_exhausted' || kind === 'rate_limited';
+        const poolId = isPoolScoped && typeof run.metadata.clusterPoolId === 'string' ? run.metadata.clusterPoolId : undefined;
         reportClusterHealthSignal({
             serverUrl: configuration.serverUrl,
             token: run.token,

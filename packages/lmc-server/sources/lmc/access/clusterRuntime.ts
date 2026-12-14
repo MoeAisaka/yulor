@@ -9,21 +9,42 @@ import { decryptResourceJson } from './resourceCrypto';
 import { clusterStore } from './clusterStore';
 import {
     clusterBreakers,
+    engineBreakerKey,
     shouldRebalanceClusterSession,
     selectClusterHost,
     HEARTBEAT_FRESH_MS,
     type ClusterCandidate,
+    type ClusterEgressStatus,
     type ClusterEngine,
     type ClusterRebalanceReason,
 } from './clusterScheduler';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { requireSessionAction } from './execution';
+import { trafficEgressStore, type MachineTrafficEgressBinding, type StoredTrafficEgressProfile } from './trafficEgress';
 
 /**
  * v2.9.0 compute-cluster runtime glue: loads live cluster node state, picks hosts, and rebinds
  * idle cluster sessions across nodes with `leaseEpoch` fencing.
  */
+
+export const EGRESS_FRESH_MS = 180_000;
+export const QUOTA_REGION_FRESH_MS = 900_000;
+
+export interface ClusterNodeEgressEngine {
+    status: ClusterEgressStatus;
+    latencyMs?: number;
+    error?: string;
+    label?: string;
+}
+
+export interface ClusterNodeEgress {
+    overall: 'ok' | 'degraded' | 'unreachable' | 'unknown';
+    checkedAt?: number;
+    proxyConfigured?: boolean;
+    label?: string;
+    engines: Partial<Record<ClusterEngine, ClusterNodeEgressEngine>>;
+}
 
 export interface ClusterNode {
     machineId: string;
@@ -38,6 +59,7 @@ export interface ClusterNode {
     concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
     memory?: { totalBytes: number; availableBytes: number };
     pools: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; fiveHourRemainingPct?: number; activeSessions?: number; busyRequests?: number }>>;
+    egress?: ClusterNodeEgress;
     activeRuns: number;
 }
 
@@ -138,6 +160,107 @@ export function parseClusterPools(
     return pools;
 }
 
+const SAFE_EGRESS_ERROR_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const VALID_EGRESS_STATUS = new Set<ClusterEgressStatus>(['ok', 'degraded', 'unreachable', 'region_restricted', 'unknown']);
+
+/**
+ * Fuses live daemon egress probe (`daemonState.egressHealth`), live quota snapshot region flags,
+ * and bound Traffic Egress apply status into a normalized per-engine egress view.
+ * Tolerant of legacy agents that do not publish `egressHealth` (returns `'unknown'`).
+ */
+export function parseClusterEgress(opts: {
+    daemonState: unknown;
+    metadata?: unknown;
+    liveQuotaSnapshot?: AccountQuotaSnapshot | null;
+    trafficBinding?: MachineTrafficEgressBinding | null;
+    trafficProfile?: StoredTrafficEgressProfile | null;
+    cliAvailability?: Partial<Record<ClusterEngine, boolean>>;
+    now?: number;
+}): ClusterNodeEgress {
+    const now = opts.now ?? Date.now();
+    const state = rec(opts.daemonState);
+    const meta = rec(opts.metadata);
+    const cliAccounts = rec(meta?.cliAccounts);
+    const rawHealth = rec(state?.egressHealth);
+    const checkedAt = num(rawHealth?.checkedAt);
+    const probeFresh = checkedAt !== undefined && now - checkedAt <= EGRESS_FRESH_MS && checkedAt <= now + 60_000;
+    const rawEngines = probeFresh ? rec(rawHealth?.engines) : null;
+    const proxyConfigured = probeFresh && typeof rawHealth?.proxyConfigured === 'boolean' ? rawHealth.proxyConfigured : undefined;
+
+    const quotaRegionBlocked = new Set<ClusterEngine>();
+    const quotaLabelByEngine: Partial<Record<ClusterEngine, string>> = {};
+    if (opts.liveQuotaSnapshot && Array.isArray(opts.liveQuotaSnapshot.providers)) {
+        for (const provider of opts.liveQuotaSnapshot.providers) {
+            const eng = provider?.engine;
+            if (eng !== 'claude' && eng !== 'codex' && eng !== 'agy') continue;
+            if (typeof provider.egressLabel === 'string' && provider.egressLabel.trim()) {
+                quotaLabelByEngine[eng] = provider.egressLabel.trim().slice(0, 48);
+            }
+            const capturedAt = typeof provider.capturedAt === 'number' ? provider.capturedAt : 0;
+            if (provider.status === 'region_restricted' && capturedAt > 0 && now - capturedAt <= QUOTA_REGION_FRESH_MS) {
+                quotaRegionBlocked.add(eng);
+            }
+        }
+    }
+
+    const hostLabel = opts.trafficProfile?.name?.trim() || undefined;
+    const bindingFailed = opts.trafficBinding?.lastApplyStatus === 'failed';
+    const engines: Partial<Record<ClusterEngine, ClusterNodeEgressEngine>> = {};
+
+    for (const eng of SHARED_MACHINE_ENGINES) {
+        const cliSlot = rec(cliAccounts?.[eng]);
+        const engLabel = hostLabel
+            ?? (typeof cliSlot?.egress === 'string' && cliSlot.egress.trim() ? cliSlot.egress.trim().slice(0, 48) : undefined)
+            ?? quotaLabelByEngine[eng];
+        const sample = rec(rawEngines?.[eng]);
+        const rawStatus = typeof sample?.status === 'string' && VALID_EGRESS_STATUS.has(sample.status as ClusterEgressStatus)
+            ? sample.status as ClusterEgressStatus
+            : null;
+        const latencyMs = num(sample?.latencyMs);
+        const rawErr = typeof sample?.error === 'string' && SAFE_EGRESS_ERROR_RE.test(sample.error) ? sample.error : undefined;
+
+        let status: ClusterEgressStatus = 'unknown';
+        let error: string | undefined;
+        if (quotaRegionBlocked.has(eng)) {
+            status = 'region_restricted';
+            error = 'quota_region_restricted';
+        } else if (rawStatus && rawStatus !== 'unknown') {
+            status = rawStatus;
+            error = rawErr;
+        } else if (bindingFailed) {
+            status = 'degraded';
+            error = 'egress_apply_failed';
+        }
+
+        engines[eng] = {
+            status,
+            ...(latencyMs !== undefined && latencyMs >= 0 ? { latencyMs: Math.round(latencyMs) } : {}),
+            ...(error ? { error } : {}),
+            ...(engLabel ? { label: engLabel } : {}),
+        };
+    }
+
+    const activeEngines = SHARED_MACHINE_ENGINES.filter((eng) => opts.cliAvailability ? opts.cliAvailability[eng] === true : true);
+    const scope = activeEngines.length > 0 ? activeEngines : [...SHARED_MACHINE_ENGINES];
+    const statuses = scope.map((eng) => engines[eng]?.status ?? 'unknown');
+    const hardDown = statuses.filter((s) => s === 'unreachable' || s === 'region_restricted');
+    let overall: ClusterNodeEgress['overall'] = 'unknown';
+    if (hardDown.length === statuses.length && statuses.length > 0) overall = 'unreachable';
+    else if (hardDown.length > 0 || statuses.includes('degraded')) overall = 'degraded';
+    else if (statuses.includes('ok')) overall = 'ok';
+
+    const derivedLabel = hostLabel
+        ?? Object.values(engines).map((e) => e?.label).find((l): l is string => Boolean(l));
+
+    return {
+        overall,
+        ...(probeFresh && checkedAt !== undefined ? { checkedAt } : {}),
+        ...(proxyConfigured !== undefined ? { proxyConfigured } : {}),
+        ...(derivedLabel ? { label: derivedLabel } : {}),
+        engines,
+    };
+}
+
 /** Loads every `cluster`-mode machine owned by an enabled admin, with decrypted live state. */
 export async function loadClusterNodes(): Promise<ClusterNode[]> {
     const ids = clusterStore.listClusterMachineIds();
@@ -160,6 +283,8 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
         runsByMachineEngine.set(`${r.machineId}:${r.engine}`, r._count._all);
     }
     const cachedQuotaByMachine = getCachedTeamQuotaByMachine();
+    const trafficBindings = trafficEgressStore.getAllBindings();
+    const trafficProfilesById = new Map(trafficEgressStore.listEgresses().map((p) => [p.id, p]));
     const nodes: ClusterNode[] = [];
     for (const machine of machines) {
         if (!adminOwners.has(machine.accountId)) continue;
@@ -205,6 +330,25 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
         const availableBytes = num(memory?.availableBytes) ?? -1;
         const host = typeof metadata.host === 'string' && metadata.host.trim() ? metadata.host.trim() : undefined;
         const displayName = typeof metadata.displayName === 'string' && metadata.displayName.trim() ? metadata.displayName.trim() : undefined;
+        const liveQuota = cachedQuotaByMachine.get(machine.id) ?? null;
+        const binding = trafficBindings[machine.id] ?? null;
+        const profile = binding ? (trafficProfilesById.get(binding.egressId) ?? null) : null;
+        const parsedEgress = parseClusterEgress({
+            daemonState,
+            metadata,
+            liveQuotaSnapshot: liveQuota,
+            trafficBinding: binding,
+            trafficProfile: profile,
+            cliAvailability,
+        });
+        // Auto-heal an earlier session-raised `egress_unreachable` breaker once a newer daemon probe confirms `ok`.
+        if (parsedEgress.checkedAt !== undefined) {
+            for (const eng of SHARED_MACHINE_ENGINES) {
+                if (parsedEgress.engines[eng]?.status === 'ok') {
+                    clusterBreakers.clearIfOlderThan(engineBreakerKey(machine.id, eng), parsedEgress.checkedAt, ['egress_unreachable']);
+                }
+            }
+        }
         nodes.push({
             machineId: machine.id,
             ownerId: machine.accountId,
@@ -219,7 +363,8 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
                 ? { concurrencyLimits: { accountLimit: limits.sharedAccount, machineTotalLimit: limits.machineTotal } }
                 : {}),
             ...(totalBytes > 0 && availableBytes >= 0 ? { memory: { totalBytes, availableBytes } } : {}),
-            pools: parseClusterPools(daemonState, metadata, cachedQuotaByMachine.get(machine.id) ?? null),
+            pools: parseClusterPools(daemonState, metadata, liveQuota),
+            egress: parsedEgress,
             activeRuns: runsByMachine.get(machine.id) ?? 0,
         });
     }
@@ -279,6 +424,7 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
             activeAccountOnMachine: byMachine.get(n.machineId) ?? 0,
             maxSharedAccount: n.concurrencyLimits?.accountLimit ?? 0,
             memory: n.memory ?? null,
+            egress: n.egress?.engines[engine] ?? null,
             modelCatalog: catalogIds(n.modelCatalogs[engine]),
         };
     });
@@ -358,6 +504,10 @@ export async function rebalanceClusterRun(input: {
         }
         if (!targetNode.active || !targetNode.cliAvailability[engine]) {
             throw new AccessError(409, 'target_unavailable', '目标节点当前离线或未就绪所选引擎');
+        }
+        const targetEgressStatus = targetNode.egress?.engines[engine]?.status;
+        if (targetEgressStatus === 'unreachable' || targetEgressStatus === 'region_restricted') {
+            throw new AccessError(409, 'target_egress_unavailable', '目标节点所选引擎的网络出口不可达或地区受限');
         }
         ranked = [input.targetMachineId];
         reason = 'manual';

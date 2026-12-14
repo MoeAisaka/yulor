@@ -7,6 +7,22 @@ import type { ClusterOverviewResponse, ClusterSettings, MachineClusterMode } fro
 import { SHARED_MACHINE_ENGINES, type SharedMachineEngine } from './machineEngineGrants';
 import type { ClusterBreakerCopyReason, V290Copy } from './v290Copy';
 
+export type ClusterEgressStatus = 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown';
+export type ClusterEgressOverall = 'ok' | 'degraded' | 'unreachable' | 'unknown';
+
+export type ClusterNodeEgressEngineView = {
+    status: ClusterEgressStatus;
+    latencyMs: number | null;
+    error: string | null;
+};
+
+export type ClusterNodeEgressView = {
+    overall: ClusterEgressOverall;
+    checkedAt: number | null;
+    label: string | null;
+    engines: Partial<Record<SharedMachineEngine, ClusterNodeEgressEngineView>>;
+};
+
 export type ClusterNodeView = {
     machineId: string;
     name: string | null;
@@ -15,6 +31,7 @@ export type ClusterNodeView = {
     activeSessions: number;
     busyRequests: number;
     engines: SharedMachineEngine[];
+    egress: ClusterNodeEgressView | null;
 };
 
 export type ClusterBreakerView = {
@@ -49,10 +66,38 @@ const REASONS: readonly ClusterBreakerCopyReason[] = [
     'start_failed',
     'concurrency_limit',
     'cli_unavailable',
+    'egress_unreachable',
+    'region_restricted',
     'auth_failed',
     'quota_exhausted',
     'rate_limited',
 ];
+
+const EGRESS_STATUSES: readonly ClusterEgressStatus[] = ['ok', 'degraded', 'unreachable', 'region_restricted', 'unknown'];
+const EGRESS_OVERALLS: readonly ClusterEgressOverall[] = ['ok', 'degraded', 'unreachable', 'unknown'];
+
+function readNodeEgress(raw: unknown): ClusterNodeEgressView | null {
+    if (!isRecord(raw)) return null;
+    const overall = EGRESS_OVERALLS.find((s) => s === raw.overall) ?? 'unknown';
+    const rawEngines = isRecord(raw.engines) ? raw.engines : {};
+    const engines: Partial<Record<SharedMachineEngine, ClusterNodeEgressEngineView>> = {};
+    for (const eng of SHARED_MACHINE_ENGINES) {
+        const entry = rawEngines[eng];
+        if (!isRecord(entry)) continue;
+        const status = EGRESS_STATUSES.find((s) => s === entry.status) ?? 'unknown';
+        engines[eng] = {
+            status,
+            latencyMs: typeof entry.latencyMs === 'number' && Number.isFinite(entry.latencyMs) ? Math.max(0, Math.round(entry.latencyMs)) : null,
+            error: text(entry.error),
+        };
+    }
+    return {
+        overall,
+        checkedAt: typeof raw.checkedAt === 'number' && Number.isFinite(raw.checkedAt) ? raw.checkedAt : null,
+        label: text(raw.label),
+        engines,
+    };
+}
 
 /** `machine:<id>`, `engine:<machineId>:<engine>` or `pool:<engine>:<poolId>`. */
 export function parseClusterBreakerKey(key: string): Pick<ClusterBreakerView, 'scope' | 'machineId' | 'engine' | 'poolId'> | null {
@@ -85,6 +130,7 @@ function readNode(raw: unknown): ClusterNodeView | null {
         activeSessions: count(raw.activeRuns),
         busyRequests: pools.reduce((sum, pool) => sum + count(pool.busyRequests), 0),
         engines: SHARED_MACHINE_ENGINES.filter((engine) => availability[engine] === true),
+        egress: readNodeEgress(raw.egress),
     };
 }
 
@@ -150,4 +196,59 @@ export function describeClusterBreaker(
         breaker.reason ? copy.overview.reasons[breaker.reason] : null,
         seconds > 0 ? copy.overview.breakerRemaining(seconds) : null,
     ].filter(Boolean).join(' · ');
+}
+
+export type ClusterNodeEgressPresentation = {
+    tone: 'success' | 'warning' | 'danger' | 'neutral';
+    badgeLabel: string;
+    detail: string | null;
+};
+
+/** Compact, single-line egress connectivity status for one cluster node. */
+export function presentClusterNodeEgress(
+    egress: ClusterNodeEgressView | null | undefined,
+    copy: V290Copy,
+    engineLabel: (engine: SharedMachineEngine) => string,
+): ClusterNodeEgressPresentation {
+    if (!egress || egress.overall === 'unknown') {
+        return { tone: 'neutral', badgeLabel: copy.overview.egressUnknown, detail: egress?.label ?? null };
+    }
+    const affected: string[] = [];
+    let minLatency: number | null = null;
+    for (const eng of SHARED_MACHINE_ENGINES) {
+        const sample = egress.engines[eng];
+        if (!sample) continue;
+        if (sample.status === 'region_restricted') {
+            affected.push(`${engineLabel(eng)} ${copy.overview.egressRegionRestricted}`);
+        } else if (sample.status === 'unreachable') {
+            affected.push(`${engineLabel(eng)} ${copy.overview.egressUnreachable}`);
+        } else if (sample.status === 'degraded') {
+            affected.push(`${engineLabel(eng)} ${copy.overview.egressDegraded}`);
+        } else if (sample.status === 'ok' && sample.latencyMs !== null) {
+            minLatency = minLatency === null ? sample.latencyMs : Math.min(minLatency, sample.latencyMs);
+        }
+    }
+    if (egress.overall === 'unreachable') {
+        const allRegion = SHARED_MACHINE_ENGINES
+            .map((e) => egress.engines[e]?.status)
+            .filter((s) => s && s !== 'unknown')
+            .every((s) => s === 'region_restricted');
+        return {
+            tone: 'danger',
+            badgeLabel: allRegion ? copy.overview.egressRegionRestricted : copy.overview.egressUnreachable,
+            detail: [egress.label, ...affected].filter(Boolean).join(' · ') || null,
+        };
+    }
+    if (egress.overall === 'degraded') {
+        return {
+            tone: 'warning',
+            badgeLabel: copy.overview.egressDegraded,
+            detail: [egress.label, ...affected].filter(Boolean).join(' · ') || null,
+        };
+    }
+    return {
+        tone: 'success',
+        badgeLabel: minLatency !== null ? `${copy.overview.egressOk} · ${minLatency}ms` : copy.overview.egressOk,
+        detail: egress.label,
+    };
 }

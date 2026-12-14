@@ -29,7 +29,10 @@ import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { clusterStore } from './clusterStore';
 import { readVaultMeta } from './clusterSessionSync';
-import { rebalanceClusterRun } from './clusterRuntime';
+import { parseClusterEgress, rebalanceClusterRun } from './clusterRuntime';
+import { clusterBreakers, engineBreakerKey, machineBreakerKey } from './clusterScheduler';
+import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
+import { trafficEgressStore } from './trafficEgress';
 import type { AccountRole } from './policy';
 import { transferProvenanceStore } from './transferProvenance';
 import { parseRuntimeScope } from './runtimeScope';
@@ -810,6 +813,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             let clusterTotal = 0;
             const clusterAvailable = new Set<SharedMachineEngine>();
             const clusterCatalogs: Partial<Record<SharedMachineEngine, unknown>> = {};
+            const activeClusterBreakers = clusterBreakers.activeKeys();
+            const cachedQuotaByMachine = getCachedTeamQuotaByMachine();
+            const trafficBindings = trafficEgressStore.getAllBindings();
+            const trafficProfilesById = new Map(trafficEgressStore.listEgresses().map((p) => [p.id, p]));
             for (const entry of entries) {
                 const rawActions = entry.rawActions;
                 if (!rawActions.includes('read')) continue;
@@ -888,9 +895,25 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 if (entry.source !== 'grant') {
                     clusterTotal += 1;
                     if (isMachineActive) clusterOnline += 1;
+                    const binding = trafficBindings[machine.id] ?? null;
+                    const profile = binding ? (trafficProfilesById.get(binding.egressId) ?? null) : null;
+                    const nodeEgress = isMachineActive
+                        ? parseClusterEgress({
+                            daemonState,
+                            metadata,
+                            liveQuotaSnapshot: cachedQuotaByMachine.get(machine.id) ?? null,
+                            trafficBinding: binding,
+                            trafficProfile: profile,
+                            cliAvailability: filteredCliAvailability,
+                        })
+                        : null;
+                    const machineTripped = activeClusterBreakers.has(machineBreakerKey(machine.id));
                     for (const eng of allowedEngines) {
                         allowedClusterEngines.add(eng);
-                        if (isMachineActive && filteredCliAvailability?.[eng]) {
+                        const engEgress = nodeEgress?.engines[eng]?.status;
+                        const egressBlocked = engEgress === 'unreachable' || engEgress === 'region_restricted';
+                        const engineTripped = activeClusterBreakers.has(engineBreakerKey(machine.id, eng));
+                        if (isMachineActive && filteredCliAvailability?.[eng] && !machineTripped && !engineTripped && !egressBlocked) {
                             clusterAvailable.add(eng);
                             if (clusterCatalogs[eng] === undefined && rawCatalogs?.[eng] !== undefined) clusterCatalogs[eng] = rawCatalogs[eng];
                         }

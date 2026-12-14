@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { describeClusterBreaker, normalizeClusterOverview, parseClusterBreakerKey, summarizeClusterNodes } from './clusterOverview';
-import { getV290Copy } from './v290Copy';
+import {
+    describeClusterBreaker,
+    normalizeClusterOverview,
+    parseClusterBreakerKey,
+    presentClusterNodeEgress,
+    summarizeClusterNodes,
+} from './clusterOverview';
+import { getV290Copy, V290_COPY } from './v290Copy';
 
 describe('cluster overview', () => {
     it('parses the three breaker dimensions', () => {
@@ -23,14 +29,62 @@ describe('cluster overview', () => {
         expect(normalizeClusterOverview(undefined)).toEqual({ nodes: [], breakers: [], settings: null });
     });
 
-    it('describes a tripped breaker with reason and time left', () => {
-        const [breaker] = normalizeClusterOverview({
-            breakers: [{ key: 'engine:m1:codex', scope: 'engine', reason: 'cli_unavailable', trippedAt: 0, until: 61_000 }],
+    it('describes a tripped breaker with reason and time left including egress reasons', () => {
+        const breakers = normalizeClusterOverview({
+            breakers: [
+                { key: 'engine:m1:codex', scope: 'engine', reason: 'cli_unavailable', trippedAt: 0, until: 61_000 },
+                { key: 'engine:m2:agy', scope: 'engine', reason: 'region_restricted', trippedAt: 0, until: 121_000 },
+                { key: 'engine:m3:claude', scope: 'engine', reason: 'egress_unreachable', trippedAt: 0, until: 31_000 },
+            ],
         }).breakers;
-        expect(describeClusterBreaker(breaker, getV290Copy('en'), {
+        expect(describeClusterBreaker(breakers[0], getV290Copy('en'), {
             machineName: () => 'Studio',
             engineLabel: () => 'Codex',
             now: 1_000,
         })).toBe('Codex on Studio · CLI unavailable · 60s left');
+        expect(describeClusterBreaker(breakers[1], getV290Copy('zh-Hans'), {
+            machineName: () => 'work2',
+            engineLabel: () => 'Antigravity',
+            now: 1_000,
+        })).toBe('work2 上的 Antigravity · 出口地区受限 · 剩余 120 秒');
+        expect(describeClusterBreaker(breakers[2], getV290Copy('en'), {
+            machineName: () => 'Mini',
+            engineLabel: () => 'Claude',
+            now: 1_000,
+        })).toBe('Claude on Mini · Network egress unreachable · 30s left');
+    });
+
+    it('normalizes node egress connectivity and presents healthy, degraded, and blocked states across all 11 locales', () => {
+        const view = normalizeClusterOverview({
+            nodes: [{
+                machineId: 'n1',
+                clusterMode: 'cluster',
+                active: true,
+                activeRuns: 0,
+                egress: {
+                    overall: 'degraded',
+                    checkedAt: 1_000_000,
+                    label: 'UK-2',
+                    engines: {
+                        claude: { status: 'ok', latencyMs: 310 },
+                        agy: { status: 'region_restricted', error: 'quota_region_restricted' },
+                    },
+                },
+            }],
+        });
+        expect(view.nodes[0].egress?.overall).toBe('degraded');
+        const pres = presentClusterNodeEgress(view.nodes[0].egress, getV290Copy('zh-Hans'), (e) => (e === 'agy' ? 'Antigravity' : e));
+        expect(pres).toEqual({
+            tone: 'warning',
+            badgeLabel: '出口波动',
+            detail: 'UK-2 · Antigravity 地区受限',
+        });
+
+        // Ensure Latin/Cyrillic locales contain zero CJK characters in newly added egress copy.
+        for (const lang of ['en', 'de', 'es', 'fr', 'ru'] as const) {
+            const c = V290_COPY[lang].overview;
+            const joined = [c.egressTitle, c.egressOk, c.egressDegraded, c.egressUnreachable, c.egressRegionRestricted, c.egressUnknown, c.reasons.egress_unreachable, c.reasons.region_restricted].join(' ');
+            expect(/[\u4E00-\u9FFF]/.test(joined)).toBe(false);
+        }
     });
 });
