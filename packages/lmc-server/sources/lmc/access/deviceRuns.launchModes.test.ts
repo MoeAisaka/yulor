@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveSharedRuntimeLaunchModes } from './deviceRuns';
+import { buildSharedSwitchMetadataPatch, resolveSharedRuntimeLaunchModes } from './deviceRuns';
 
 describe('resolveSharedRuntimeLaunchModes', () => {
     it('prefers live decrypted metadata picks over initial sharedLaunch values on refresh/resume', () => {
@@ -71,5 +71,80 @@ describe('resolveSharedRuntimeLaunchModes', () => {
             permissionMode: 'bypassPermissions',
             fastMode: false,
         });
+    });
+});
+
+describe('buildSharedSwitchMetadataPatch', () => {
+    it('arms pendingHandoff, clears only target native id, updates launch modes, and builds full rollbackPatch', () => {
+        const currentMeta: Record<string, unknown> = {
+            flavor: 'agy',
+            agyConversationId: 'conv-agy-1',
+            claudeSessionId: 'stale-claude-0',
+            modelMode: 'gemini-4-neon',
+            effortLevel: 'high',
+            permissionMode: 'yolo',
+            sharedLaunch: { project: 'demo', modelMode: 'gemini-4-neon', effortLevel: 'high', permissionMode: 'yolo' },
+            clusterManaged: true,
+            clusterLeaseEpoch: 3,
+        };
+        const { nextMeta, rollbackPatch } = buildSharedSwitchMetadataPatch(currentMeta, {
+            fromEngine: 'agy',
+            toEngine: 'claude',
+            modelMode: 'claude-opus-5-5',
+            permissionMode: 'bypassPermissions',
+            fallbackBriefing: '## Goal\nContinue work on Claude',
+            now: 1_700_000_000_000,
+        });
+
+        // Keeps `flavor` as outgoing engine so arriving runner detects switched=true.
+        expect(nextMeta.flavor).toBe('agy');
+        // Keeps outgoing native ID intact for rollback while clearing stale target ID.
+        expect(nextMeta.agyConversationId).toBe('conv-agy-1');
+        expect(nextMeta.claudeSessionId).toBeUndefined();
+        expect(nextMeta.modelMode).toBe('claude-opus-5-5');
+        expect(nextMeta.effortLevel).toBeNull();
+        expect(nextMeta.permissionMode).toBe('bypassPermissions');
+        expect(nextMeta.sharedLaunch).toEqual({
+            project: 'demo',
+            modelMode: 'claude-opus-5-5',
+            effortLevel: null,
+            permissionMode: 'bypassPermissions',
+        });
+        expect(nextMeta.clusterLeaseEpoch).toBe(4);
+        expect(nextMeta.sessionConfigState).toBe('verifying');
+        expect(nextMeta.engineThreadHistory).toEqual([
+            { engine: 'Antigravity', flavor: 'agy', id: 'conv-agy-1', endedAt: 1_700_000_000_000 },
+        ]);
+        expect(nextMeta.pendingHandoff).toEqual({
+            from: 'Antigravity',
+            fromFlavor: 'agy',
+            source: 'compiled',
+            briefing: '## Goal\nContinue work on Claude',
+            priorThread: { engine: 'Antigravity', id: 'conv-agy-1' },
+        });
+        expect(rollbackPatch).toMatchObject({
+            modelMode: 'gemini-4-neon',
+            effortLevel: 'high',
+            permissionMode: 'yolo',
+            claudeSessionId: 'stale-claude-0',
+            clusterLeaseEpoch: 3,
+            pendingHandoff: undefined,
+        });
+    });
+
+    it('falls back to default briefing when empty and ignores invalid permissionMode fail-closed', () => {
+        const { nextMeta } = buildSharedSwitchMetadataPatch(
+            { flavor: 'claude', permissionMode: 'default' },
+            {
+                fromEngine: 'claude',
+                toEngine: 'agy',
+                modelMode: 'gemini-4-neon',
+                permissionMode: 'not-a-valid-mode',
+                fallbackBriefing: '   ',
+                now: 1_700_000_000_000,
+            },
+        );
+        expect(nextMeta.permissionMode).toBe('default');
+        expect((nextMeta.pendingHandoff as { briefing?: string }).briefing).toContain('read_session_transcript');
     });
 });

@@ -56,3 +56,17 @@ describe('engineForModelKey', () => {
     const agyAndCodex = engineModelGroups('agy', metadata, t, null, ['agy', 'codex'])!;
     expect(agyAndCodex.map((g) => g.engine)).toEqual(['agy', 'codex']);
  });
+
+ it('offers server-mediated engine switch groups for sharedDevice sessions even without runner engineHandoff flag', () => {
+    const metadata = {
+        sharedDevice: true,
+        modelCatalogs: {
+            agy: { models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['medium', 'high'], defaultEffort: 'high' }] },
+        },
+    } as any;
+    const groups = engineModelGroups('agy', metadata, t, 'gemini-4-neon', ['agy', 'claude'])!;
+    expect(groups.map((g) => g.engine)).toEqual(['agy', 'claude']);
+    expect(groups[0].current).toBe(true);
+    expect(groups[1].current).toBe(false);
+    expect(groups[1].models.some((m) => m.key.startsWith('claude-'))).toBe(true);
+ });

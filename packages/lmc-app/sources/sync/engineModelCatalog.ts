@@ -37,11 +37,12 @@ export function engineModelGroups(
     modelPolicy?: EffectiveMemberPolicy | null,
 ): EngineModelGroup[] | null {
     if (flavor !== 'claude' && flavor !== 'codex' && flavor !== 'agy') return null;
-    if (flavor === 'agy' && !metadata?.sessionCapabilities?.engineHandoff) return null;
+    const supportsAgyHandoff = Boolean(metadata?.sessionCapabilities?.engineHandoff || metadata?.sharedDevice);
+    if (flavor === 'agy' && !supportsAgyHandoff) return null;
     const allowedSet = allowedEngines ? new Set<SwitchableEngine>(allowedEngines) : null;
     if (allowedSet && !allowedSet.has(flavor)) return null;
     const engines: SwitchableEngine[] = ['claude', 'codex'];
-    if (metadata?.sessionCapabilities?.engineHandoff && metadata.modelCatalogs?.agy?.models.length) engines.push('agy');
+    if (supportsAgyHandoff && metadata?.modelCatalogs?.agy?.models.length) engines.push('agy');
     if (!engines.includes(flavor)) engines.unshift(flavor);
     const filteredEngines = allowedSet ? engines.filter((engine) => allowedSet.has(engine)) : engines;
     return ([flavor, ...filteredEngines.filter(engine => engine !== flavor)] as SwitchableEngine[]).map(engine => ({

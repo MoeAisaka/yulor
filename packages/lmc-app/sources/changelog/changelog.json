@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.9.3 — 根治共享会话断连后发消息无响应与 409 重试风暴、Linux 守护进程升级保活子会话及设备列表账号标签去重（Agent 1.2.267）",
+  "latestTitle": "Yulor 2.9.4 — 解锁成员共享会话内一键切换引擎并修复钉钉授权回跳弹窗静默丢失",
   "entries": [
+    {
+      "title": "Yulor 2.9.4 — 解锁成员共享会话内一键切换引擎并修复钉钉授权回跳弹窗静默丢失",
+      "summary": "2026-12-14 · 两项高频交互修复与全员能力补齐：（1）解锁成员共享设备与集群会话内直接通过 `< 模型` 菜单一键切换已授权的 CLI 引擎（Claude Code / Codex / Antigravity），服务端中转严格执行属主校验、目标引擎与模型策略鉴权，自动携带整理后的上下文交接并支持失败全量回滚，无需重建会话；（2）修复网页端首次挂载时 `ModalProvider` 注册晚于子组件 `DingtalkResultHandler` 导致的竞态，避免钉钉绑定或登录回跳结果提示（如账号已绑定冲突、绑定成功等）被静默吞掉。本次仅更新服务端与网页端，零数据库变更，Agent 保持 `1.2.267`。",
+      "markdown": "- **成员共享/集群会话内一键切换引擎（`deviceRuns.ts` + `SessionView.tsx` + `engineModelCatalog.ts` + `sessionConfiguration.ts`）**：\n  - 服务端新增 `POST /v1/lmc/runtime/:id/switch-engine`（严格白名单校验、`64 KiB` 请求上限、仅限网页令牌与会话本人）：校验目标引擎宿主机/集群授权及成员模型策略，先确认宿主机在线再优雅停止旧引擎，整理会话交接摘要写入 `pendingHandoff` 并保留旧引擎历史线程记录，仅清空目标引擎旧原生线程 ID，随后拉起目标引擎（含 `replaceZombie` 兜底与失败按 `launchId` 全量回滚）。\n  - 集群认领链路（`POST /v1/lmc/device-runs/:id/claim`）新增 `vault.engine === run.engine` 校验，切换引擎后保持 `clusterLeaseEpoch` 单调递增且跳过跨引擎旧仓还原，避免不同引擎线程格式互相干扰，回滚时旧同步仓完好无损。\n  - 网页端开放成员共享会话在宿主机已确认具备两个及以上授权引擎时的 `< 模型` 跨引擎分组切换（加载完成前保持默认隐藏），直连主账号逻辑不变。\n- **修复钉钉回跳结果弹窗在首次挂载时被静默吞掉（`ModalManager.ts` + `ModalProvider.tsx` + `DingtalkResultHandler.tsx` + `useDingtalkMe.ts`）**：\n  - `ModalManager` 新增有界预初始化提示队列（最多 10 条 FIFO），在 `ModalProvider` 完成回调注册前发出的 `Modal.alert` 不再被静默丢弃，注册瞬间按顺序弹出；`ModalProvider` 同步改为同构 `useLayoutEffect` 先于子组件被动 `useEffect` 完成注册。\n  - `DingtalkResultHandler` 在遇到 `already_bound` 时同步刷新本地绑定状态；`useDingtalkMe` 新增单调序号防乱序覆写。\n- **验证**：`lmc-server` 与 `lmc-app` 类型检查及新增单测（60/60）全部通过，经 Fable 5.2 独立复审并在真实浏览器核验。"
+    },
     {
       "title": "Yulor 2.9.3 — 根治共享会话断连后发消息无响应与 409 重试风暴、Linux 守护进程升级保活子会话及设备列表账号标签去重（Agent 1.2.267）",
       "summary": "2026-12-14 · 端到端根治共享/集群成员会话意外断开后发消息出现绿气泡却无响应的问题：（1）Linux `systemd --user` 守护进程单元显式声明 `KillMode=process`，升级或重启守护进程不再连带杀死活跃会话；（2）服务端对运行器 `session-scoped` 断连新增 45 秒宽限校验并在确认离线后即时置灰会话且缩短兜底超时至 3 分钟，同时在 `/v3/sessions/:id/messages` 区分返回 `409 session_offline` 与结构化错误码；（3）前端发件箱遇到 `409 session_offline` 自动拉起共享会话并静默重发，遇到不可重试 `4xx` 立即终止死循环、撤回未发气泡并自动回填草稿箱与错误提示；（4）修复「设置 → 设备」列表当三引擎共用同一订阅账号与出口标签时文案重复拼接三遍的问题。本次包含服务端、网页端与 Agent `1.2.267` 更新，零数据库结构变更。",

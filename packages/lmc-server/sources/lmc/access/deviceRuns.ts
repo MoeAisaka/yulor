@@ -293,6 +293,182 @@ export async function patchSharedSessionRefreshMetadata(
     }
 }
 
+const SWITCH_ENGINE_LABELS: Record<'claude' | 'codex' | 'agy', string> = {
+    claude: 'Claude Code',
+    codex: 'Codex',
+    agy: 'Antigravity',
+};
+
+const SWITCH_NATIVE_ID_KEY: Record<'claude' | 'codex' | 'agy', 'claudeSessionId' | 'codexThreadId' | 'agyConversationId'> = {
+    claude: 'claudeSessionId',
+    codex: 'codexThreadId',
+    agy: 'agyConversationId',
+};
+
+export type SharedSwitchMetadataInput = {
+    fromEngine: 'claude' | 'codex' | 'agy';
+    toEngine: 'claude' | 'codex' | 'agy';
+    modelMode?: string | null;
+    permissionMode?: string | null;
+    fallbackBriefing?: string | null;
+    now: number;
+};
+
+/**
+ * Pure metadata transition for server-mediated shared-device engine switching.
+ * Preserves `flavor` as `fromEngine` so the arriving runner's `refreshSessionRuntimeMetadata`
+ * detects `switched = true`, clears only the target engine's stale native thread ID, arms
+ * `pendingHandoff`, appends `engineThreadHistory`, and returns a `rollbackPatch` that restores
+ * all touched fields if dispatch fails.
+ */
+export function buildSharedSwitchMetadataPatch(
+    currentMeta: Record<string, unknown>,
+    input: SharedSwitchMetadataInput,
+): { nextMeta: Record<string, unknown>; rollbackPatch: Record<string, unknown> } {
+    const nextMeta: Record<string, unknown> = { ...currentMeta };
+    const fromLabel = SWITCH_ENGINE_LABELS[input.fromEngine];
+    const fromNativeKey = SWITCH_NATIVE_ID_KEY[input.fromEngine];
+    const toNativeKey = SWITCH_NATIVE_ID_KEY[input.toEngine];
+    const rawPriorId = currentMeta[fromNativeKey];
+    const priorId = typeof rawPriorId === 'string' && rawPriorId.trim() ? rawPriorId.trim() : null;
+
+    const existingHistory = Array.isArray(currentMeta.engineThreadHistory)
+        ? currentMeta.engineThreadHistory.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+        : [];
+    const nextHistory = [...existingHistory];
+    if (priorId && !nextHistory.some((entry) => entry.id === priorId)) {
+        nextHistory.push({
+            engine: fromLabel,
+            flavor: input.fromEngine,
+            id: priorId,
+            endedAt: input.now,
+        });
+    }
+    const cappedHistory = nextHistory.slice(-24);
+
+    const trimmedBriefing = typeof input.fallbackBriefing === 'string'
+        ? input.fallbackBriefing.trim().slice(0, 32_000)
+        : '';
+    const defaultBriefing = [
+        `[handoff from ${fromLabel}]`,
+        'This session was switched from the previous engine. Call read_session_transcript to inspect the full conversation history before continuing.',
+    ].join('\n\n');
+    const briefing = trimmedBriefing || defaultBriefing;
+
+    const safePermissionMode = typeof input.permissionMode === 'string' && SHARED_PERMISSION_MODE_SET.has(input.permissionMode.trim())
+        ? input.permissionMode.trim()
+        : undefined;
+    const normalizedModel = typeof input.modelMode === 'string' && input.modelMode.trim()
+        ? input.modelMode.trim()
+        : null;
+
+    const prevLaunch = currentMeta.sharedLaunch && typeof currentMeta.sharedLaunch === 'object' && !Array.isArray(currentMeta.sharedLaunch)
+        ? { ...(currentMeta.sharedLaunch as Record<string, unknown>) }
+        : {};
+    const nextLaunch: Record<string, unknown> = {
+        ...prevLaunch,
+        modelMode: normalizedModel,
+        effortLevel: null,
+        ...(safePermissionMode ? { permissionMode: safePermissionMode } : {}),
+    };
+
+    const rollbackPatch: Record<string, unknown> = {
+        modelMode: Object.prototype.hasOwnProperty.call(currentMeta, 'modelMode') ? currentMeta.modelMode : undefined,
+        effortLevel: Object.prototype.hasOwnProperty.call(currentMeta, 'effortLevel') ? currentMeta.effortLevel : undefined,
+        permissionMode: Object.prototype.hasOwnProperty.call(currentMeta, 'permissionMode') ? currentMeta.permissionMode : undefined,
+        sharedLaunch: Object.prototype.hasOwnProperty.call(currentMeta, 'sharedLaunch') ? currentMeta.sharedLaunch : undefined,
+        engineThreadHistory: Object.prototype.hasOwnProperty.call(currentMeta, 'engineThreadHistory') ? currentMeta.engineThreadHistory : undefined,
+        [toNativeKey]: Object.prototype.hasOwnProperty.call(currentMeta, toNativeKey) ? currentMeta[toNativeKey] : undefined,
+        pendingHandoff: undefined,
+    };
+
+    nextMeta.engineThreadHistory = cappedHistory;
+    nextMeta.pendingHandoff = {
+        from: fromLabel,
+        fromFlavor: input.fromEngine,
+        source: 'compiled',
+        briefing,
+        ...(priorId ? { priorThread: { engine: fromLabel, id: priorId } } : {}),
+    };
+    delete nextMeta[toNativeKey];
+    nextMeta.modelMode = normalizedModel;
+    nextMeta.effortLevel = null;
+    if (safePermissionMode) nextMeta.permissionMode = safePermissionMode;
+    nextMeta.sharedLaunch = nextLaunch;
+    if (currentMeta.clusterManaged === true) {
+        const prevEpoch = typeof currentMeta.clusterLeaseEpoch === 'number'
+            && Number.isInteger(currentMeta.clusterLeaseEpoch)
+            && currentMeta.clusterLeaseEpoch >= 1
+            ? currentMeta.clusterLeaseEpoch
+            : 1;
+        rollbackPatch.clusterLeaseEpoch = Object.prototype.hasOwnProperty.call(currentMeta, 'clusterLeaseEpoch')
+            ? currentMeta.clusterLeaseEpoch
+            : undefined;
+        nextMeta.clusterLeaseEpoch = prevEpoch + 1;
+    }
+    nextMeta.lifecycleState = 'running';
+    delete nextMeta.archivedBy;
+    delete nextMeta.archiveReason;
+    nextMeta.sessionConfigState = 'verifying';
+    delete nextMeta.sessionConfigStage;
+    nextMeta.sessionConfigUpdatedAt = input.now;
+
+    return { nextMeta, rollbackPatch };
+}
+
+async function transformSharedSessionMetadata<T>(
+    sessionId: string,
+    accountId: string,
+    transform: (currentMeta: Record<string, unknown>) => { nextMeta: Record<string, unknown>; result: T },
+): Promise<T | null> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const updated = await db.$transaction(async tx => {
+            const current = await tx.session.findUnique({
+                where: { id: sessionId },
+                select: { id: true, accountId: true, metadata: true, metadataVersion: true, dataEncryptionKey: true },
+            });
+            if (!current || current.accountId !== accountId || !current.dataEncryptionKey) {
+                return null;
+            }
+            return lmcAuth.withResourceKey(
+                tx,
+                { accountId, ownerKey: current.dataEncryptionKey, keyMode: 'sealed' },
+                async key => {
+                    const decrypted = decryptResourceJson(key, current.metadata);
+                    const currentMeta: Record<string, unknown> = decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)
+                        ? { ...(decrypted as Record<string, unknown>) }
+                        : {};
+                    const { nextMeta, result } = transform(currentMeta);
+                    const encryptedMeta = encryptResourceJson(key, nextMeta);
+                    const nextVersion = current.metadataVersion + 1;
+                    const cas = await tx.session.updateMany({
+                        where: { id: sessionId, metadataVersion: current.metadataVersion },
+                        data: { metadata: encryptedMeta, metadataVersion: nextVersion },
+                    });
+                    if (cas.count === 0) return 'conflict' as const;
+                    return { encryptedMeta, nextVersion, result };
+                },
+            );
+        });
+        if (updated === 'conflict') continue;
+        if (!updated) return null;
+        const updSeq = await allocateUserSeq(accountId);
+        eventRouter.emitUpdate({
+            userId: accountId,
+            payload: buildUpdateSessionUpdate(
+                sessionId,
+                updSeq,
+                randomKeyNaked(12),
+                { value: updated.encryptedMeta, version: updated.nextVersion },
+            ),
+            recipientFilter: { type: 'all-interested-in-session', sessionId },
+        });
+        void notifySharedSession(accountId, sessionId);
+        return updated.result;
+    }
+    return null;
+}
+
 export function resolveSharedRuntimeLaunchModes(
     decryptedMeta: Record<string, unknown> | null | undefined,
     launch: Record<string, unknown>,
@@ -1896,12 +2072,18 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                             const vault = readVaultMeta(sessionId);
                             if (vault) {
                                 clusterLeaseEpoch = Math.max(clusterLeaseEpoch ?? 0, vault.leaseEpoch);
-                                clusterSyncHint = {
-                                    hasVault: true,
-                                    headSeq: vault.headSeq,
-                                    ...(/^[a-zA-Z0-9._-]{1,128}$/.test(vault.nativeSessionId) ? { nativeSessionId: vault.nativeSessionId } : {}),
-                                    ...(vault.codexRelPath ? { codexRelPath: vault.codexRelPath } : {}),
-                                };
+                                if (vault.engine === run.engine) {
+                                    clusterSyncHint = {
+                                        hasVault: true,
+                                        headSeq: vault.headSeq,
+                                        ...(/^[a-zA-Z0-9._-]{1,128}$/.test(vault.nativeSessionId) ? { nativeSessionId: vault.nativeSessionId } : {}),
+                                        ...(vault.codexRelPath ? { codexRelPath: vault.codexRelPath } : {}),
+                                    };
+                                } else {
+                                    // Engine switched: keep leaseEpoch monotonic while skipping
+                                    // cross-engine vault restore; rollback preserves the old vault.
+                                    clusterSyncHint = { hasVault: false, headSeq: 0 };
+                                }
                             } else {
                                 clusterSyncHint = { hasVault: false, headSeq: 0 };
                             }
@@ -2117,11 +2299,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         sessionConfigUpdatedAt: Date.now(),
                     }).catch(() => {});
 
-                    await dispatchSharedDeviceRun(sessionId, { refresh: true });
+                    await dispatchSharedDeviceRun(sessionId, { refresh: true, replaceZombie: true });
 
                     await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
                         lifecycleState: 'running',
                         archivedBy: undefined,
+                        archiveReason: undefined,
                         sessionConfigState: 'applied',
                         sessionConfigStage: undefined,
                         sessionConfigError: undefined,
@@ -2150,6 +2333,204 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
 
             void runRefreshLifecycle();
             return { status: 'queued', type: 'success', sessionId };
+        });
+
+        const switchEngineBodySchema = z.object({
+            engine: z.enum(['claude', 'codex', 'agy']),
+            model: z.string().trim().min(1).max(160).optional(),
+            permissionMode: z.string().trim().min(1).max(64).optional(),
+            fallbackBriefing: z.string().max(32_000).optional(),
+        }).strict();
+
+        // Server-mediated in-session engine switch for shared-device member sessions:
+        // verifies ownership, target-engine authorization, and member model policy fail-closed,
+        // stops the outgoing runner, arms `pendingHandoff` with compiled transcript context,
+        // and relaunches on the target engine with full rollback on failure.
+        scope.post('/v1/lmc/runtime/:id/switch-engine', { bodyLimit: 65_536 }, async req => {
+            const actor = await identity(req.headers.authorization, 'web');
+            const { id: sessionId } = idSchema.parse(req.params);
+            const parsedBody = switchEngineBodySchema.safeParse(req.body);
+            if (!parsedBody.success) {
+                throw new AccessError(400, 'invalid_input', '切换引擎参数无效');
+            }
+            const body = parsedBody.data;
+            const launchId = randomUUID();
+            const requestedAt = Date.now();
+
+            const precheck = await accessTransaction(async tx => {
+                await requireSessionAction(tx, actor.userId, sessionId, 'configure');
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+                if (!run || run.accountId !== actor.userId) {
+                    throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                }
+                return { hostOwnerId: run.hostOwnerId, machineId: run.machineId };
+            });
+            // Confirm the host daemon is reachable outside the DB transaction before locking run state.
+            await sharedMachineTarget(precheck.hostOwnerId, precheck.machineId);
+
+            const prepared = await accessTransaction(async tx => {
+                const { session } = await requireSessionAction(tx, actor.userId, sessionId, 'configure');
+                if (session.accountId !== actor.userId) {
+                    throw new AccessError(403, 'owner_only', '仅会话所属账号可切换会话引擎');
+                }
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+                if (!run || run.accountId !== actor.userId) {
+                    throw new AccessError(404, 'not_found', '共享设备会话不存在');
+                }
+                if (run.engine !== 'claude' && run.engine !== 'codex' && run.engine !== 'agy') {
+                    throw new AccessError(400, 'unsupported_engine', '当前引擎不支持会话内切换');
+                }
+                if (run.engine === body.engine) {
+                    throw new AccessError(400, 'same_engine', '当前会话已在该引擎运行');
+                }
+                const access = await requireMachineExecution(tx, run.accountId, run.machineId, body.engine);
+                if (access.machine.accountId !== run.hostOwnerId) {
+                    throw new AccessError(409, 'device_changed', '设备归属已变化');
+                }
+                const actorAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
+                const actorRole = actorAccount?.role ?? 'member';
+                assertModelSelectionAllowed({
+                    role: actorRole,
+                    policy: resolveEffectiveMemberPolicy(run.accountId, actorRole),
+                    engine: body.engine,
+                    modelMode: body.model ?? null,
+                    effortLevel: null,
+                    fastMode: null,
+                });
+                if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) {
+                    throw new AccessError(409, 'start_in_progress', '会话正在刷新或切换中，请稍候再试');
+                }
+                await tx.lmcDeviceRun.update({
+                    where: { sessionId },
+                    data: { state: 'pending', launchId, policyVersion: access.version },
+                });
+                await tx.lmcAccessAudit.create({
+                    data: {
+                        actorId: actor.userId,
+                        kind: 'session',
+                        targetId: sessionId,
+                        action: 'device.session.switch_engine',
+                        before: { engine: run.engine },
+                        after: { engine: body.engine },
+                    },
+                });
+                return {
+                    runAccountId: run.accountId,
+                    fromEngine: run.engine as 'claude' | 'codex' | 'agy',
+                    dataEncryptionKey: session.dataEncryptionKey,
+                };
+            });
+
+            await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                lifecycleState: 'running',
+                archivedBy: undefined,
+                sessionConfigState: 'queued',
+                sessionConfigStage: 'preflight',
+                sessionConfigRequestedAt: requestedAt,
+                sessionConfigUpdatedAt: requestedAt,
+                sessionConfigError: undefined,
+                sessionConfigErrorKind: undefined,
+            }).catch(() => {});
+
+            const runSwitchLifecycle = async () => {
+                let rollbackPatch: Record<string, unknown> | null = null;
+                try {
+                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                        lifecycleState: 'running',
+                        archivedBy: undefined,
+                        sessionConfigState: 'refreshing',
+                        sessionConfigStage: undefined,
+                        sessionConfigUpdatedAt: Date.now(),
+                    }).catch(() => {});
+
+                    // Gracefully stop the outgoing shared runner if connected.
+                    let stoppedOldRunner = false;
+                    try {
+                        const oldTarget = await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
+                        if (prepared.dataEncryptionKey) {
+                            const killParams = await db.$transaction(tx => lmcAuth.withResourceKey(
+                                tx,
+                                { accountId: prepared.runAccountId, ownerKey: prepared.dataEncryptionKey!, keyMode: 'sealed' },
+                                key => encryptResourceJson(key, {}),
+                            ));
+                            await oldTarget.timeout(4_000).emitWithAck('rpc-request', { method: `${sessionId}:killSession`, params: killParams }).catch(() => {});
+                            stoppedOldRunner = true;
+                        }
+                    } catch {
+                        // Outgoing runner was already offline.
+                    }
+
+                    if (stoppedOldRunner) {
+                        const disconnectDeadline = Date.now() + 8_000;
+                        while (Date.now() < disconnectDeadline) {
+                            try {
+                                await sharedActionTarget(prepared.runAccountId, sessionId, 'killSession');
+                                await new Promise((r) => setTimeout(r, 250));
+                            } catch {
+                                break;
+                            }
+                        }
+                        await new Promise((r) => setTimeout(r, 600));
+                    }
+
+                    const switched = await db.lmcDeviceRun.updateMany({
+                        where: { sessionId, launchId, state: 'pending' },
+                        data: { engine: body.engine },
+                    });
+                    if (switched.count === 0) {
+                        return;
+                    }
+
+                    rollbackPatch = await transformSharedSessionMetadata(sessionId, prepared.runAccountId, (currentMeta) => {
+                        const built = buildSharedSwitchMetadataPatch(currentMeta, {
+                            fromEngine: prepared.fromEngine,
+                            toEngine: body.engine,
+                            modelMode: body.model ?? null,
+                            permissionMode: body.permissionMode ?? null,
+                            fallbackBriefing: body.fallbackBriefing ?? null,
+                            now: Date.now(),
+                        });
+                        return { nextMeta: built.nextMeta, result: built.rollbackPatch };
+                    });
+                    if (!rollbackPatch) {
+                        throw new AccessError(409, 'metadata_conflict', '更新会话切换状态失败，请重试');
+                    }
+
+                    await dispatchSharedDeviceRun(sessionId, { refresh: true, replaceZombie: true });
+
+                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                        lifecycleState: 'running',
+                        archivedBy: undefined,
+                        archiveReason: undefined,
+                        sessionConfigState: 'applied',
+                        sessionConfigStage: undefined,
+                        sessionConfigError: undefined,
+                        sessionConfigErrorKind: undefined,
+                        sessionConfigUpdatedAt: Date.now(),
+                    }).catch(() => {});
+                } catch (error) {
+                    const errMsg = error instanceof AccessError
+                        ? error.message
+                        : (error instanceof Error && error.message ? error.message.slice(0, 300) : '切换引擎失败，请稍后重试');
+                    await db.lmcDeviceRun.updateMany({
+                        where: { sessionId, launchId },
+                        data: { engine: prepared.fromEngine, state: 'inactive' },
+                    }).catch(() => {});
+                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                        ...(rollbackPatch ?? {}),
+                        lifecycleState: 'running',
+                        archivedBy: undefined,
+                        sessionConfigState: 'error',
+                        sessionConfigStage: undefined,
+                        sessionConfigError: errMsg,
+                        sessionConfigErrorKind: 'relaunch',
+                        sessionConfigUpdatedAt: Date.now(),
+                    }).catch(() => {});
+                }
+            };
+
+            void runSwitchLifecycle();
+            return { status: 'refreshing', type: 'success', sessionId, fromEngine: prepared.fromEngine, toEngine: body.engine };
         });
         // Server-mediated rewind-point listing for members' own sessions on shared
         // or cluster devices: verifies ownership and machine/engine authorization,

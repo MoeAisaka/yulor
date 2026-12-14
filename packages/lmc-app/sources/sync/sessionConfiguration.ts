@@ -163,9 +163,46 @@ export async function switchSessionEngine(sessionId: string, engine: SwitchableE
     const session = storage.getState().sessions[sessionId];
     const current = session?.metadata?.flavor;
     if (!session?.metadata || !isSwitchableEngine(current)) throw new Error(t('localFeatures.legacySessionConfig'));
+    if (current === engine) return { status: 'queued' as const };
+    if (session.metadata.sharedDevice) {
+        if (session.thinking) {
+            const zh = isChineseLanguage(getCurrentLanguage());
+            throw new Error(zh ? '当前回合仍在执行中，请等回复结束后再切换引擎' : 'Wait for the current turn to finish before switching engines.');
+        }
+        if (submitting.has(sessionId) || refreshProgress(session.metadata, Date.now(), session).pending) return { status: 'queued' as const };
+        submitting.add(sessionId);
+        try {
+            const messages = storage.getState().sessionMessages[sessionId]?.messages ?? [];
+            const fallbackBriefing = formatHandoffBriefing(compileHandoff(messages), ENGINE_NAMES[current], 'compiled');
+            const catalog = withModelCatalogs(session.metadata, storage.getState().machines[session.metadata.machineId ?? '']?.metadata)?.modelCatalogs?.agy;
+            const model = engine === 'agy' ? findCatalogModel(catalog, modelKey) : undefined;
+            const defaultEffort = resolveAgyCatalogDefaultEffort(model);
+            const nativeModel = model?.effortModels && defaultEffort ? model.effortModels[defaultEffort] : modelKey;
+            const mappedPermission = mapPermissionMode(current, engine, permissionMode ?? session.permissionMode ?? session.metadata.permissionMode);
+            const response = await apiSocket.request(`/v1/lmc/runtime/${encodeURIComponent(sessionId)}/switch-engine`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    engine,
+                    ...(mappedPermission ? { permissionMode: mappedPermission } : {}),
+                    ...(nativeModel ? { model: nativeModel } : {}),
+                    fallbackBriefing,
+                }),
+                signal: AbortSignal.timeout(25_000),
+            });
+            const data = await response.json().catch(() => ({})) as { status?: string; error?: string; code?: string };
+            if (!response.ok) {
+                throw new Error(translateLmcServerMessage(data.error, data.code) || t('localFeatures.configFailed'));
+            }
+            if (modelKey) pendingEngineModel.set(sessionId, { engine, modelKey });
+            void sync.refreshSessions().catch(() => {});
+            return { status: (data.status === 'refreshing' ? 'refreshing' : 'queued') as 'queued' | 'refreshing' };
+        } finally {
+            submitting.delete(sessionId);
+        }
+    }
     if (!sessionCapabilities(session.metadata).refresh) throw new Error(t('localFeatures.legacySessionConfig'));
     if ((current === 'agy' || engine === 'agy') && !session.metadata.sessionCapabilities?.engineHandoff) throw new Error(t('localFeatures.legacySessionConfig'));
-    if (current === engine) return { status: 'queued' as const };
     if (submitting.has(sessionId) || refreshProgress(session.metadata, Date.now(), session).pending) return { status: 'queued' as const };
     submitting.add(sessionId);
     try {

@@ -1553,15 +1553,18 @@ export function SessionViewLoaded({
     const isFlavorAuthorizedOnSharedMachine = !sharedAllowedEngines
         || !isSwitchableEngine(flavor)
         || sharedAllowedEngines.includes(flavor);
-    // Only a live session on a switchable engine whose Agent can refresh itself:
-    // anything else would offer a switch no runner is able to carry out.
+    // Direct sessions use runner-mediated `configure-session`; shared-device member sessions
+    // use server-mediated `POST /v1/lmc/runtime/:id/switch-engine` once the host's authorized
+    // engine list confirms at least two switchable engines (fail-closed while loading).
+    const isSharedDeviceSession = Boolean(session.metadata?.sharedDevice);
     const canSwitchEngine = !isRig
         && !session.shared
-        && !session.metadata?.sharedDevice
-        && (!sharedAllowedEngines || sharedAllowedEngines.length > 1)
+        && (isSharedDeviceSession
+            ? Array.isArray(sharedAllowedEngines) && sharedAllowedEngines.length > 1
+            : (!sharedAllowedEngines || sharedAllowedEngines.length > 1))
         && isFlavorAuthorizedOnSharedMachine
         && isSwitchableEngine(session.metadata?.flavor)
-        && sessionCapabilities(session.metadata).refresh;
+        && (isSharedDeviceSession || sessionCapabilities(session.metadata).refresh);
     const currentAccount = useCurrentLmcAccount();
     const memberPolicy = currentAccount.effectivePolicy;
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');

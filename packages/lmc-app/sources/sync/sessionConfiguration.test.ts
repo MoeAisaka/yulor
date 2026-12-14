@@ -254,3 +254,41 @@ it('formats applied shared-device refresh distinctly from queued direct refresh'
     expect(formatSessionRefreshNotice('applied')).not.toBe('localFeatures.configQueued');
     expect(formatSessionRefreshNotice('queued')).toBe('localFeatures.configQueued');
 });
+
+it('routes shared-device engine switch to server runtime switch-engine and blocks while thinking', async()=>{
+    metadata.flavor='agy';
+    metadata.sharedDevice=true;
+    metadata.permissionMode='yolo';
+    session.thinking=true;
+    await expect(switchSessionEngine('s','claude','claude-opus-5-5')).rejects.toThrow('当前回合仍在执行中');
+    expect(req).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    session.thinking=false;
+    req.mockResolvedValueOnce({ok:true,json:async()=>({status:'refreshing'})});
+    await expect(switchSessionEngine('s','claude','claude-opus-5-5','yolo')).resolves.toEqual({status:'refreshing'});
+    expect(req).toHaveBeenCalledWith('/v1/lmc/runtime/s/switch-engine',expect.objectContaining({
+        method:'POST',
+        body:expect.any(String),
+    }));
+    const payload = JSON.parse(req.mock.calls[0][1].body);
+    expect(payload).toMatchObject({
+        engine:'claude',
+        model:'claude-opus-5-5',
+        permissionMode:'bypassPermissions',
+    });
+    expect(typeof payload.fallbackBriefing).toBe('string');
+    expect(rpc).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(refreshSessions).toHaveBeenCalledTimes(1);
+});
+
+it('surfaces server error when shared-device engine switch is rejected', async()=>{
+    metadata.flavor='agy';
+    metadata.sharedDevice=true;
+    req.mockResolvedValueOnce({
+        ok:false,
+        json:async()=>({error:'你没有在此设备上使用该 CLI 引擎的权限',code:'engine_forbidden'}),
+    });
+    await expect(switchSessionEngine('s','claude','claude-opus-5-5')).rejects.toThrow('你没有在此设备上使用该 CLI 引擎的权限');
+});

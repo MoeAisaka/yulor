@@ -9,22 +9,29 @@ import { sync } from '@/sync/sync';
  */
 let cache: { token: string; value: DingtalkMe | null } | null = null;
 let inflight: Promise<void> | null = null;
+let loadSeq = 0;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((fn) => fn());
 
 async function load(): Promise<void> {
+    const seq = ++loadSeq;
     const token = sync.getCredentials()?.token ?? '';
     try {
         const value = await dingtalkMe();
+        if (seq !== loadSeq) return;
         cache = { token, value };
     } catch {
+        if (seq !== loadSeq) return;
         cache = { token, value: null };
     }
     emit();
 }
 
 export function refreshDingtalkMe(): Promise<void> {
-    inflight = load().finally(() => { inflight = null; });
+    const run = load();
+    inflight = run.finally(() => {
+        if (inflight === run) inflight = null;
+    });
     return inflight;
 }
 

@@ -2,10 +2,13 @@ import { Platform, Alert } from 'react-native';
 import { t } from '@/text';
 import { AlertButton, ModalConfig, CustomModalConfig, IModal } from './types';
 
+const MAX_PENDING_ALERTS = 10;
+
 class ModalManagerClass implements IModal {
     private showModalFn: ((config: Omit<ModalConfig, 'id'>) => string) | null = null;
     private hideModalFn: ((id: string) => void) | null = null;
     private hideAllModalsFn: (() => void) | null = null;
+    private pendingAlerts: Array<Omit<ModalConfig, 'id'>> = [];
     private confirmResolvers: Map<string, (value: boolean) => void> = new Map();
     private promptResolvers: Map<string, (value: string | null) => void> = new Map();
 
@@ -17,6 +20,22 @@ class ModalManagerClass implements IModal {
         this.showModalFn = showModal;
         this.hideModalFn = hideModal;
         this.hideAllModalsFn = hideAllModals;
+        if (this.pendingAlerts.length > 0) {
+            const queued = this.pendingAlerts.splice(0, this.pendingAlerts.length);
+            for (const config of queued) {
+                showModal(config);
+            }
+        }
+    }
+
+    /** Test helper to reset registered provider callbacks and queued alerts. */
+    resetForTest() {
+        this.showModalFn = null;
+        this.hideModalFn = null;
+        this.hideAllModalsFn = null;
+        this.pendingAlerts = [];
+        this.confirmResolvers.clear();
+        this.promptResolvers.clear();
     }
 
     private generateId(): string {
@@ -25,18 +44,23 @@ class ModalManagerClass implements IModal {
 
     alert(title: string, message?: string, buttons?: AlertButton[]): void {
         if (Platform.OS === 'web') {
-            // Show custom web modal
-            if (!this.showModalFn) {
-                console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
-                return;
-            }
-
-            this.showModalFn({
+            const config = {
                 type: 'alert',
                 title,
                 message,
                 buttons: buttons || [{ text: t('common.ok') }]
-            } as Omit<ModalConfig, 'id'>);
+            } as Omit<ModalConfig, 'id'>;
+            // Child mount effects (e.g. OAuth callback handlers) run before ModalProvider's
+            // parent effect; buffer pre-init alerts instead of dropping them silently.
+            if (!this.showModalFn) {
+                if (this.pendingAlerts.length >= MAX_PENDING_ALERTS) {
+                    this.pendingAlerts.shift();
+                }
+                this.pendingAlerts.push(config);
+                return;
+            }
+
+            this.showModalFn(config);
         } else {
             // Use native alert
             Alert.alert(title, message, buttons);

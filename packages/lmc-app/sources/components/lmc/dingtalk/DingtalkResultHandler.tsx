@@ -25,6 +25,10 @@ export function DingtalkResultHandler() {
             Modal.alert(t('dingtalk.result.titleOk'), dingtalkMessage(code));
             return;
         }
+        if (code === 'already_bound') {
+            void refreshDingtalkMe();
+            invalidateAdminSharingOverview();
+        }
         Modal.alert(t('dingtalk.result.titleFailed'), dingtalkMessage(code));
     }, []);
     return null;

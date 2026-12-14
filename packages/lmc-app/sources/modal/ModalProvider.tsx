@@ -1,10 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import { ModalState, ModalConfig, ModalContextValue } from './types';
 import { Modal } from './ModalManager';
 import { WebAlertModal } from './components/WebAlertModal';
 import { WebPromptModal } from './components/WebPromptModal';
 import { CustomModal } from './components/CustomModal';
 import { isModalDismissible } from './modalDismissal';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const ModalContext = createContext<ModalContextValue | undefined>(undefined);
 
@@ -73,8 +75,8 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
         return true;
     }, [dismissModal, state.modals]);
 
-    // Initialize ModalManager with functions
-    useEffect(() => {
+    // Register before child passive effects fire (e.g. OAuth callback handlers on initial mount).
+    useIsomorphicLayoutEffect(() => {
         Modal.setFunctions(showModal, hideModal, hideAllModals);
     }, [showModal, hideModal, hideAllModals]);
 
