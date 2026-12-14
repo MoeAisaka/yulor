@@ -1,4 +1,5 @@
 import { readAgyQuota, unavailableAgy, retainAgyQuotaSample } from './antigravityQuota';
+import { hasLocalClaudeAuth, readClaudeQuota, retainClaudeQuotaSample, unavailableClaude } from './claudeQuota';
 import { readCodexCredits } from './codexCredits';
 import { createQuotaBackground } from './quotaBackground';
 import { readFile, stat, writeFile } from 'node:fs/promises';
@@ -34,7 +35,7 @@ function hasLocalCodexAuth(): boolean {
         return false;
     }
 }
-export const hasAccountQuotaSource = () => existsSync(settingsPath()) || hasLocalAgyInstall() || hasLocalCodexAuth();
+export const hasAccountQuotaSource = () => existsSync(settingsPath()) || hasLocalAgyInstall() || hasLocalCodexAuth() || hasLocalClaudeAuth();
 const record = (v: unknown): Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, any> : {};
 const finite = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
 const percent = (v: unknown) => { const n = finite(v); return n !== null && n >= 0 && n <= 100 ? n : null; };
@@ -133,14 +134,15 @@ async function readEffectiveQuotaSettings(): Promise<Record<string, any>> {
     }
     const agy = hasLocalAgyInstall();
     const codex = hasLocalCodexAuth();
-    if (!agy && !codex) {
+    const claude = hasLocalClaudeAuth();
+    if (!agy && !codex && !claude) {
         throw new Error('Invalid quota configuration');
     }
     return {
         providers: {
             agy: { enabled: agy },
             codex: { enabled: codex },
-            claude: { enabled: false },
+            claude: { enabled: claude },
         },
     };
 }
@@ -169,7 +171,7 @@ export function createSetQuotaSlotHandler(onChanged?: () => void) {
                 providers: {
                     agy: { enabled: hasLocalAgyInstall() },
                     codex: { enabled: hasLocalCodexAuth() },
-                    claude: { enabled: false },
+                    claude: { enabled: hasLocalClaudeAuth() },
                 },
             };
         }
@@ -264,6 +266,7 @@ export function createDashboardQuotaReader(
     readDashboard = readDashboardSources,
     readCredits = readCodexCredits,
     readAgy = readAgyQuota,
+    readClaude = readClaudeQuota,
 ) {
     const staleDashboard = (previous?: AccountQuotaSnapshot) => ({
         providers: (previous ?? projectAccountQuota(null)).providers.map(p => ({ ...p, stale: true, refreshFailed: true })),
@@ -275,6 +278,9 @@ export function createDashboardQuotaReader(
     const agyCache = createQuotaBackground<Awaited<ReturnType<typeof readAgy>>>(
         previous => previous?.status === 'ready' ? 300_000 : 30_000,
         previous => retainAgyQuotaSample(previous, unavailableAgy('unavailable')));
+    const claudeCache = createQuotaBackground<Awaited<ReturnType<typeof readClaude>>>(
+        previous => (previous && !previous.stale && !previous.refreshFailed) ? 300_000 : 60_000,
+        previous => retainClaudeQuotaSample(previous, unavailableClaude()));
     return async (force = false): Promise<AccountQuotaSnapshot> => {
         // Fail closed before probing anything if this device is not a source.
         const settings = await readSettings();
@@ -289,15 +295,20 @@ export function createDashboardQuotaReader(
         const codexEnabled = hasDashboardConnector
             ? record(providersCfg.codex).enabled !== false
             : record(providersCfg.codex).enabled === true;
-        if (!hasDashboardConnector && !agyEnabled && !codexEnabled) {
+        const claudeEnabled = hasDashboardConnector
+            ? record(providersCfg.claude).enabled !== false
+            : record(providersCfg.claude).enabled === true;
+        const useNativeClaude = !hasDashboardConnector && claudeEnabled;
+        if (!hasDashboardConnector && !agyEnabled && !codexEnabled && !useNativeClaude) {
             throw new Error('Invalid quota configuration');
         }
-        const [dashboard, credits, agy] = await Promise.all([
+        const [dashboard, credits, agy, claude] = await Promise.all([
             hasDashboardConnector
                 ? dashboardCache(() => readDashboard(settings), force)
                 : Promise.resolve({ value: { providers: [] as AccountQuotaProvider[] }, refreshing: false }),
             codexEnabled ? creditsCache(readCredits) : Promise.resolve({ value: null, refreshing: false }),
             agyEnabled ? agyCache(() => readAgy(force), force) : Promise.resolve({ value: undefined, refreshing: false }),
+            useNativeClaude ? claudeCache(() => readClaude(force), force) : Promise.resolve({ value: undefined, refreshing: false }),
         ]);
         const baseProviders: AccountQuotaProvider[] = hasDashboardConnector
             ? (dashboard.value ?? projectAccountQuota(null)).providers.map(p =>
@@ -317,9 +328,15 @@ export function createDashboardQuotaReader(
                 resetCredits: null,
             });
         }
+        if (useNativeClaude) {
+            baseProviders.push(claude.value ?? {
+                ...unavailableClaude(),
+                refreshFailed: false,
+            });
+        }
         const combined: AccountQuotaSnapshot = {
             providers: baseProviders,
-            refreshing: dashboard.refreshing || credits.refreshing || agy.refreshing,
+            refreshing: dashboard.refreshing || credits.refreshing || agy.refreshing || claude.refreshing,
         };
         if (agyEnabled) combined.providers.push(agy.value ?? {
             ...unavailableAgy(undefined), checkedAt: undefined, refreshFailed: false,

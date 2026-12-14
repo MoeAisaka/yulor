@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.9.4 — 解锁成员共享会话内一键切换引擎并修复钉钉授权回跳弹窗静默丢失",
+  "latestTitle": "Yulor 2.9.5 — 宿主机 Agent 原生跨平台 Claude 额度采集（Agent 1.2.268）",
   "entries": [
+    {
+      "title": "Yulor 2.9.5 — 宿主机 Agent 原生跨平台 Claude 额度采集（Agent 1.2.268）",
+      "summary": "2026-12-14 · 为宿主机 Agent `1.2.268` 补齐原生跨平台 Claude 订阅额度采集能力，Windows、Linux 与 macOS 宿主机无需额外外部面板连接器即可直接展示 Claude 的 5 小时、7 天主额度与 Fable 专项周额度；采集全程严格只读且遵循宿主机有效代理出口链路，并在本机维护共享只读缓存与 429 指数冷却以防触发限流。本次包含 Agent `1.2.268` 与网页端版本同步，零数据库变更。",
+      "markdown": "- **跨平台原生 Claude OAuth 只读额度采集（`daemon/claudeQuota.ts` + `daemon/accountQuota.ts`，Agent `1.2.268`）**：\n  - 新增 `claudeQuota.ts`：只读解析本机 `~/.claude/.credentials.json`（支持 `CLAUDE_CONFIG_DIR` 与 macOS Keychain 兜底），绝不修改或刷新 OAuth 凭据，令牌过期时自动短路并保留上次有效读数标为陈旧，零令牌落盘、零日志与命令行参数暴露。\n  - 严格复用 `resolveEngineEffectiveProxy` 代理出口优先级（支持直连、HTTP/HTTPS CONNECT 隧道及经 `curl -q -K -` 标准输入传入的 SOCKS5 代理），并兼容 Anthropic `/api/oauth/usage` 新版 `limits[]`（含 Fable 专项周池）与旧版 `five_hour` / `seven_day` 响应格式。\n  - 内置宿主机共享磁盘缓存（`~/.lmc/claude-quota-cache.json`，`0600` 原子写入与文件锁，5 分钟正常缓存、30 秒手动防抖）及 429/401/403 指数退避冷却（5 至 30 分钟且遵循 `Retry-After`，手动刷新亦遵守冷却），同机双守护进程共享同一采样避免重复请求；已配置外部面板连接器的宿主机保持原有来源不重复轮询，可通过 `LMC_QUOTA_AUTO_DISCOVER=0` 关闭自动发现。\n- **验证**：`lmc-cli` 类型检查、打包与 29 条额度及出口单测全部通过，经 Fable 5.2 独立复审并在 Windows 宿主机实机验证。"
+    },
     {
       "title": "Yulor 2.9.4 — 解锁成员共享会话内一键切换引擎并修复钉钉授权回跳弹窗静默丢失",
       "summary": "2026-12-14 · 两项高频交互修复与全员能力补齐：（1）解锁成员共享设备与集群会话内直接通过 `< 模型` 菜单一键切换已授权的 CLI 引擎（Claude Code / Codex / Antigravity），服务端中转严格执行属主校验、目标引擎与模型策略鉴权，自动携带整理后的上下文交接并支持失败全量回滚，无需重建会话；（2）修复网页端首次挂载时 `ModalProvider` 注册晚于子组件 `DingtalkResultHandler` 导致的竞态，避免钉钉绑定或登录回跳结果提示（如账号已绑定冲突、绑定成功等）被静默吞掉。本次仅更新服务端与网页端，零数据库变更，Agent 保持 `1.2.267`。",

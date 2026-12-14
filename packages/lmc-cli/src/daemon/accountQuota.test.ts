@@ -115,3 +115,63 @@ it('supports standalone agy-only quota reporting without a local dashboard confi
         egressLabel: 'JP-Proxy',
     });
 });
+
+it('supports standalone native Claude quota reporting without a local dashboard configPath and avoids double polling when dashboard exists', async () => {
+    const readDashboard = vi.fn(async () => projectAccountQuota(source(), now));
+    const readCredits = vi.fn(async () => null);
+    const readAgy = vi.fn();
+    const readClaude = vi.fn(async () => ({
+        engine: 'claude' as const,
+        plan: 'max',
+        capturedAt: now,
+        refreshFailed: false,
+        stale: false,
+        windows: [
+            { id: 'five_hour' as const, remaining: 95, resetsAt: now + 3_600_000, durationMins: 300, pending: false },
+            { id: 'seven_day' as const, remaining: 74, resetsAt: now + 86_400_000, durationMins: 10080, pending: false },
+            { id: 'fable_week' as const, remaining: 56, resetsAt: now + 86_400_000, durationMins: 10080, pending: false },
+        ],
+        resetCredits: null,
+    }));
+
+    const standaloneReader = createDashboardQuotaReader(
+        async () => ({
+            providers: {
+                claude: { enabled: true, poolId: 'claude-main', label: '主号 #1', egress: 'UK-卡1' },
+            },
+        }),
+        readDashboard,
+        readCredits,
+        readAgy,
+        readClaude,
+    );
+    const snap = await standaloneReader(true);
+    expect(readDashboard).not.toHaveBeenCalled();
+    expect(readClaude).toHaveBeenCalledTimes(1);
+    expect(snap.providers).toHaveLength(1);
+    expect(snap.providers[0]).toMatchObject({
+        engine: 'claude',
+        plan: 'max',
+        poolId: 'claude-main',
+        accountLabel: '主号 #1',
+        egressLabel: 'UK-卡1',
+    });
+
+    // When a local dashboard connector IS configured, keep using it without calling readClaude.
+    readClaude.mockClear();
+    const dashboardReader = createDashboardQuotaReader(
+        async () => ({
+            configPath: '/tmp/status-dashboard.json',
+            providers: {
+                claude: { enabled: true, poolId: 'claude-main' },
+            },
+        }),
+        readDashboard,
+        readCredits,
+        readAgy,
+        readClaude,
+    );
+    await dashboardReader(true);
+    expect(readDashboard).toHaveBeenCalledTimes(1);
+    expect(readClaude).not.toHaveBeenCalled();
+});
