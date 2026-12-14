@@ -440,8 +440,13 @@ const ChatListInternal = React.memo((props: {
             0,
             contentHeight - topSpacerHeight - (props.bottomContentInset ?? 0),
         );
-        const nextVisible = viewportHeight > 0
-            && nonSpacerContentHeight > offsetY + viewportHeight - props.headerOverlayHeight;
+        // Web: the header veil appears only once transcript has actually moved up
+        // under it. The distance still left to scroll to the top is measured
+        // directly, so the floating composer's inset cannot skew the answer and
+        // a chat at its top (or too short to scroll) shows no veil at all.
+        const nextVisible = viewportHeight > 0 && (Platform.OS === 'web'
+            ? contentHeight - offsetY - viewportHeight > Math.max(0, topSpacerHeight - props.headerOverlayHeight) + 1
+            : nonSpacerContentHeight > offsetY + viewportHeight - props.headerOverlayHeight);
         if (nextVisible === headerBackdropVisibleRef.current) {
             return;
         }

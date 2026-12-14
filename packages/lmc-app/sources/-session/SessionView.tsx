@@ -52,7 +52,7 @@ import {
     EffortLevel,
 } from '@/components/modelModeOptions';
 import { getSuggestions } from '@/components/autocomplete/suggestions';
-import { ChatHeaderView } from '@/components/ChatHeaderView';
+import { CHAT_HEADER_WEB_FEATHER_HEIGHT, ChatHeaderView } from '@/components/ChatHeaderView';
 import { HubWorkersHeaderPill } from '@/components/lmc/HubWorkersHeaderPill';
 import { MobileHeaderToolbox } from '@/components/lmc/MobileHeaderToolbox';
 import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
@@ -946,7 +946,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         sessionId={sessionId}
                         session={session}
                         topBannerInset={mobileBannerTopInset}
-                        onHeaderBackdropVisibilityChange={contentRunsUnderHeader && Platform.OS !== 'web'
+                        onHeaderBackdropVisibilityChange={contentRunsUnderHeader
                             ? setHeaderBackdropVisible
                             : undefined}
                     />
@@ -963,7 +963,7 @@ export const SessionView = React.memo((props: { id: string }) => {
 
             {/* Render the overlay header after the dynamic list so native blur samples its content.
                 Floating banners, the new-version pill, and overlays render after and above it (zIndex > 1000)
-                so the header's +76px frosted webScrim never blurs them. */}
+                so the header's frosted webScrim never blurs them. */}
             {!(isLandscape && deviceType === 'phone' && Platform.OS !== 'web') && (
                 <View {...(Platform.OS === 'web' ? { dataSet: { lmcSessionHeader: 'true' } } : {})} style={{
                     // Browsers can pan a page while restoring focus. The
@@ -1498,11 +1498,12 @@ export function SessionViewLoaded({
     const acknowledgedCliVersions = useLocalSetting('acknowledgedCliVersions');
     // Match AgentInput's viewport breakpoint, including a narrow web browser.
     const sessionInputHorizontalPadding = inputWindowWidth > 700 ? 12 : 8;
-    const chatListTopContentInset = embedded || (isLandscape && deviceType === 'phone')
+    const chatListTopContentInset = embedded || (isLandscape && deviceType === 'phone' && Platform.OS !== 'web')
         ? 12
-        // Web: clear the top bar (or the floating pills on a phone), plus air.
+        // Web: clear the top bar (or the floating pills on a phone), plus enough
+        // air that the first message rests clear of the header's feather veil.
         : Platform.OS === 'web'
-        ? effectiveTopInset + (isTablet ? DESKTOP_HEADER_HEIGHT + 4 : headerHeight + 16)
+        ? effectiveTopInset + (isTablet ? DESKTOP_HEADER_HEIGHT + 28 : headerHeight + 24)
         : deviceType === 'phone'
             ? safeArea.top
                 + MOBILE_GLASS_HEADER_HEIGHT
@@ -2159,7 +2160,9 @@ export function SessionViewLoaded({
                         topContentInset={chatListTopContentInset}
                         bottomContentInset={usesFloatingMobileDock ? bottomDockInset : undefined}
                         scrollButtonInset={usesFloatingMobileDock ? scrollButtonInset : undefined}
-                        headerOverlayHeight={effectiveTopInset + MOBILE_GLASS_HEADER_HEIGHT}
+                        headerOverlayHeight={Platform.OS === 'web'
+                            ? effectiveTopInset + (isTablet ? DESKTOP_HEADER_HEIGHT : headerHeight) + CHAT_HEADER_WEB_FEATHER_HEIGHT
+                            : effectiveTopInset + MOBILE_GLASS_HEADER_HEIGHT}
                         onHeaderBackdropVisibilityChange={onHeaderBackdropVisibilityChange}
                         onBottomDockVisibilityChange={usesFloatingMobileDock
                             ? handleChatBottomVisibilityChange

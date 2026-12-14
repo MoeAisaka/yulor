@@ -1,7 +1,10 @@
-import { DashboardCard } from '@/components/usage/DashboardCard';
+import { DashboardCard, DashboardChevron, useSlidingPill } from '@/components/usage/DashboardCard';
+import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
+import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
+import { motionDuration } from '@/sync/personalization';
 import { QuotaEfficiencyCard } from './QuotaEfficiencyCard';
 import * as React from 'react';
-import { ActivityIndicator, Platform, ScrollView, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, View, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import Svg, { Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -104,6 +107,7 @@ const styles = StyleSheet.create(theme => ({
     },
     scopeTab: { minHeight: 28, borderRadius: 8, paddingHorizontal: 11, paddingVertical: 4, justifyContent: 'center' },
     scopeTabActive: { backgroundColor: lmcColors(theme).brand },
+    periodTrack: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 2, padding: 3, borderRadius: 11, backgroundColor: lmcColors(theme).subtle },
     scopeBadge: {
         paddingHorizontal: 8,
         paddingVertical: 2,
@@ -195,6 +199,14 @@ function Legend() {
             ))}
         </View>
     );
+}
+
+/** Web-only CSS transition that follows the personalization motion level; `off` pins it to none. */
+function webTransition(duration: number, ...properties: string[]): ViewStyle | null {
+    if (Platform.OS !== 'web') return null;
+    return { transition: duration > 0
+        ? properties.map(property => `${property} ${duration}ms cubic-bezier(.22,1,.36,1)`).join(', ')
+        : 'none' } as ViewStyle;
 }
 
 /** Compact 30-minute activity sparkline embedded directly inside the Live Rate KPI card. */
@@ -425,6 +437,12 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const [selectedConcIdx, setSelectedConcIdx] = React.useState<number | null>(null);
     const [showAllModels, setShowAllModels] = React.useState(false);
     const [internalTab, setInternalTab] = React.useState<UsageDashboardTab>('overview');
+    const motion = usePersonalizationMotion();
+    const pillDuration = motionDuration(motion, 220);
+    const barMotion = webTransition(motionDuration(motion, 420), 'width', 'flex-grow', 'background-color');
+    // A label turning white waits for its pill rather than flashing ahead of it.
+    const pillTextMotion = webTransition(pillDuration, 'color');
+    const filterCardMotion = webTransition(motionDuration(motion, 200), 'background-color', 'border-color', 'opacity');
 
     const hasMembersTab = Boolean(props.teamBreakdown);
     const hasResourcesTab = props.aiTraffic !== undefined;
@@ -528,6 +546,18 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const selectedDeviceLabel = machineId
         ? (props.machineNames[machineId] ?? t('lmc.usage.deviceFallback', { id: machineId.slice(-6) }))
         : t('lmc.usage.allDevices');
+    const scopePill = useSlidingPill(props.viewScope ?? null, pillDuration, { borderRadius: 8, backgroundColor: colors.brand });
+    const periodPill = useSlidingPill(props.period, pillDuration, { borderRadius: 8, backgroundColor: colors.brand });
+    const tabPill = useSlidingPill(activeTab, pillDuration, { borderRadius: 9, backgroundColor: theme.colors.surface, ...lmcElevation(theme, 1) } as ViewStyle);
+    // The pane enters from the side its tab sits on; the first one shown simply appears.
+    const tabIndex = tabs.findIndex(tab => tab.id === activeTab);
+    const tabHistory = React.useRef<{ id: UsageDashboardTab; index: number; direction: 'left' | 'right' | null }>({ id: activeTab, index: tabIndex, direction: null });
+    if (tabHistory.current.id !== activeTab) {
+        tabHistory.current = { id: activeTab, index: tabIndex, direction: tabIndex > tabHistory.current.index ? 'right' : 'left' };
+    }
+    const tabEntrance = Platform.OS === 'web' && motion !== 'off' && tabHistory.current.direction
+        ? { dataSet: { 'yulor-tab-panel': 'true', dir: tabHistory.current.direction } }
+        : {};
     const { egressByMachine } = useTrafficEgresses(activeTab === 'resources' && Boolean(props.aiTraffic));
 
     return (
@@ -537,7 +567,8 @@ export function UsageDashboard(props: UsageDashboardProps) {
                 <View style={styles.spread}>
                     <View style={styles.row}>
                         {props.viewScope && props.onViewScope && (
-                            <View style={styles.scopeSwitch} testID="usage-view-scope-switch">
+                            <View ref={scopePill.containerRef} style={styles.scopeSwitch} testID="usage-view-scope-switch">
+                                {scopePill.pill}
                                 {([
                                     ['team', t('lmc.usage.viewScopeTeam')],
                                     ['mine', t('lmc.usage.viewScopeMine')],
@@ -546,14 +577,15 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                     return (
                                         <Pressable
                                             key={value}
+                                            ref={scopePill.itemRef(value)}
                                             testID={`usage-scope-${value}`}
                                             accessibilityRole="button"
                                             accessibilityState={{ selected: active }}
                                             accessibilityLabel={label}
                                             onPress={() => props.onViewScope?.(value)}
-                                            style={({ pressed }) => [styles.scopeTab, active && styles.scopeTabActive, pressed && { opacity: 0.75 }]}
+                                            style={({ pressed }) => [styles.scopeTab, active && !scopePill.measured && styles.scopeTabActive, pressed && { opacity: 0.75 }]}
                                         >
-                                            <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+                                            <Text style={[styles.chipText, active && styles.chipTextActive, pillTextMotion]}>{label}</Text>
                                         </Pressable>
                                     );
                                 })}
@@ -576,20 +608,37 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 <Text style={[styles.chipText, !!machineId && styles.chipTextActive]}>
                                     {t('lmc.usage.deviceFilterLabel', { name: selectedDeviceLabel })}
                                 </Text>
-                                <Ionicons name={devicePickerOpen ? 'chevron-up' : 'chevron-down'} size={13} color={machineId ? '#FFFFFF' : theme.colors.textSecondary} />
+                                <DashboardChevron expanded={devicePickerOpen} size={13} color={machineId ? '#FFFFFF' : theme.colors.textSecondary} />
                             </Pressable>
                         )}
                     </View>
                     <View style={styles.row}>
-                        {([
-                            ['5hours', t('lmc.usage.period5h')],
-                            ['today', t('lmc.usage.periodToday')],
-                            ['7days', t('lmc.usage.period7d')],
-                            ['30days', t('lmc.usage.period30d')],
-                            ['month', t('lmc.usage.periodMonth')],
-                        ] as const).map(([value, label]) => (
-                            <Choice key={value} label={label} selected={props.period === value} onPress={() => props.onPeriod(value)} />
-                        ))}
+                        <View ref={periodPill.containerRef} style={styles.periodTrack} testID="usage-period-selector">
+                            {periodPill.pill}
+                            {([
+                                ['5hours', t('lmc.usage.period5h')],
+                                ['today', t('lmc.usage.periodToday')],
+                                ['7days', t('lmc.usage.period7d')],
+                                ['30days', t('lmc.usage.period30d')],
+                                ['month', t('lmc.usage.periodMonth')],
+                            ] as const).map(([value, label]) => {
+                                const active = props.period === value;
+                                return (
+                                    <Pressable
+                                        key={value}
+                                        ref={periodPill.itemRef(value)}
+                                        testID={`usage-period-${value}`}
+                                        accessibilityRole="button"
+                                        accessibilityState={{ selected: active }}
+                                        accessibilityLabel={label}
+                                        onPress={() => props.onPeriod(value)}
+                                        style={({ pressed }) => [styles.scopeTab, active && !periodPill.measured && styles.scopeTabActive, pressed && { opacity: 0.75 }]}
+                                    >
+                                        <Text style={[styles.chipText, active && styles.chipTextActive, pillTextMotion]}>{label}</Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
                         <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.usage.refreshA11y')}
@@ -603,8 +652,8 @@ export function UsageDashboard(props: UsageDashboardProps) {
                     </View>
                 </View>
 
-                {devicePickerOpen && (machines.length > 1 || !!machineId) && (
-                    <View {...(Platform.OS === 'web' ? { dataSet: { 'yulor-disclosure': 'content' } } : {})} style={styles.row}>
+                {(machines.length > 1 || !!machineId) && (
+                    <SmoothCollapsible expanded={devicePickerOpen} unmountWhenCollapsed contentStyle={styles.row} testID="usage-device-filter-list">
                         <Choice
                             label={t('lmc.usage.allDevices')}
                             selected={!machineId}
@@ -618,7 +667,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 onPress={() => { setMachine(id); setDevicePickerOpen(false); }}
                             />
                         ))}
-                    </View>
+                    </SmoothCollapsible>
                 )}
 
                 {sessionId && (
@@ -788,7 +837,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                             {summary.cacheRate === null || !ready ? '—' : `${(summary.cacheRate * 100).toFixed(1)}%`}
                         </Text>
                         <View style={{ height: 4, borderRadius: 3, backgroundColor: colors.border }}>
-                            <View style={{ height: 4, borderRadius: 3, backgroundColor: palette.cacheRead, width: `${ready ? (summary.cacheRate ?? 0) * 100 : 0}%` }} />
+                            <View style={{ height: 4, borderRadius: 3, backgroundColor: palette.cacheRead, width: `${ready ? (summary.cacheRate ?? 0) * 100 : 0}%`, ...barMotion }} />
                         </View>
                         <Caption>
                             {t('lmc.usage.cacheReadWriteCompact', { read: display(summary.total.cacheRead), write: display(summary.total.cacheWrite) })}
@@ -803,8 +852,8 @@ export function UsageDashboard(props: UsageDashboardProps) {
                             ))}
                         </View>
                         <View style={{ height: 4, flexDirection: 'row', overflow: 'hidden', borderRadius: 3, backgroundColor: colors.border }}>
-                            <View style={{ flex: summary.total.input || 0.001, backgroundColor: palette.input }} />
-                            <View style={{ flex: summary.total.output || 0.001, backgroundColor: palette.output }} />
+                            <View style={{ flex: summary.total.input || 0.001, backgroundColor: palette.input, ...barMotion }} />
+                            <View style={{ flex: summary.total.output || 0.001, backgroundColor: palette.output, ...barMotion }} />
                         </View>
                         <Caption>
                             {ready && ioTotal > 0 ? `${t('lmc.usage.catInput')} ${inputPct}% · ${t('lmc.usage.catOutput')} ${outputPct}%` : '—'}
@@ -830,6 +879,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 style={({ pressed }) => [
                                     styles.engineFilter,
                                     !stackEngineFilters && styles.engineFilterColumn,
+                                    filterCardMotion,
                                     active && {
                                         borderColor: accent,
                                         backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : '#F8FAFF',
@@ -848,18 +898,20 @@ export function UsageDashboard(props: UsageDashboardProps) {
                 </View>
 
                 {/* 4. Focused Sub-Tabs replacing 6 stacked accordions */}
-                <View style={styles.subTabBar} testID="usage-subtabs" accessibilityRole="tablist">
+                <View ref={tabPill.containerRef} style={styles.subTabBar} testID="usage-subtabs" accessibilityRole="tablist">
+                    {tabPill.pill}
                     {tabs.map(tab => {
                         const active = activeTab === tab.id;
                         return (
                             <Pressable
                                 key={tab.id}
+                                ref={tabPill.itemRef(tab.id)}
                                 testID={`usage-tab-${tab.id}`}
                                 accessibilityRole="tab"
                                 accessibilityState={{ selected: active }}
                                 accessibilityLabel={tab.label}
                                 onPress={() => setActiveTab(tab.id)}
-                                style={({ pressed }) => [styles.subTab, active && styles.subTabActive, pressed && { opacity: 0.8 }]}
+                                style={({ pressed }) => [styles.subTab, active && !tabPill.measured && styles.subTabActive, pressed && { opacity: 0.8 }]}
                             >
                                 <Text numberOfLines={1} style={[styles.subTabText, active && styles.subTabTextActive]}>
                                     {tab.label}
@@ -869,210 +921,212 @@ export function UsageDashboard(props: UsageDashboardProps) {
                     })}
                 </View>
 
-                {/* Tab 1: Overview (Calendar + Trend + Model Breakdown) */}
-                {activeTab === 'overview' && (
-                    <View style={{ gap: 14 }}>
-                        {props.period === 'month' && (
-                            <DashboardCard {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
-                                <UsageCalendar
-                                    buckets={summary.buckets}
-                                    now={props.now}
-                                    monthOffset={monthOffset}
-                                    onMonth={offset => props.onMonth?.(offset)}
-                                    selectedAt={selectedBucket?.at ?? null}
-                                    onSelect={setSelectedAt}
-                                    collectedSince={props.collectedSince}
-                                    ready={ready}
-                                />
-                            </DashboardCard>
-                        )}
-                        {selectedBucket && (
-                            <View style={styles.spread} testID="usage-detail-scope">
-                                <Text style={styles.title}>
-                                    {t('lmc.usage.selectedBucketTitle', { label: bucketLabel, tokens: fmt(usageTotal(breakdown.total)), count: breakdown.count })}
-                                </Text>
-                                <Choice
-                                    label={props.period === 'month' ? t('lmc.usage.backToFullMonth') : t('lmc.usage.clearTimeFilter')}
-                                    onPress={() => setSelectedAt(null)}
-                                />
-                            </View>
-                        )}
-                        <View style={{ flexDirection: wide ? 'row' : 'column', gap: 14, alignItems: 'stretch' }}>
-                            <DashboardCard testID="usage-trend-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={card(wide, 2.2)}>
-                                <View style={styles.spread}>
-                                    <Text style={styles.title}>{t('lmc.usage.usageTrend')}</Text>
-                                    <Caption>
-                                        {props.period === '5hours'
-                                            ? t('lmc.usage.granularity15m')
-                                            : props.period === 'today'
-                                                ? t('lmc.usage.granularityHourly')
-                                                : t('lmc.usage.granularityDaily')}
-                                    </Caption>
-                                </View>
-                                <Legend />
-                                <Trend
-                                    buckets={summary.buckets}
-                                    daily={props.period !== 'today' && props.period !== '5hours'}
-                                    selected={selected < 0 ? null : selected}
-                                    onSelect={i => setSelectedAt(selected === i ? null : summary.buckets[i].at)}
-                                    emptyLabel={emptyChartLabel}
-                                />
-                                {!!summary.count && (
-                                    <Caption>
-                                        {selectedBucket
-                                            ? t('lmc.usage.selectedBucketCaption', {
-                                                time: new Date(selectedBucket.at).toLocaleString(locale),
-                                                tokens: fmt(usageTotal(selectedBucket.tokens)),
-                                                count: selectedBucket.count,
-                                            })
-                                            : t('lmc.usage.clickBarHint')}
-                                    </Caption>
-                                )}
-                            </DashboardCard>
-
-                            <DashboardCard testID="usage-model-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={card(wide, 1.1)}>
-                                <View style={styles.spread}>
+                <View key={activeTab} testID="usage-tab-panel" {...tabEntrance}>
+                    {/* Tab 1: Overview (Calendar + Trend + Model Breakdown) */}
+                    {activeTab === 'overview' && (
+                        <View style={{ gap: 14 }}>
+                            {props.period === 'month' && (
+                                <DashboardCard {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
+                                    <UsageCalendar
+                                        buckets={summary.buckets}
+                                        now={props.now}
+                                        monthOffset={monthOffset}
+                                        onMonth={offset => props.onMonth?.(offset)}
+                                        selectedAt={selectedBucket?.at ?? null}
+                                        onSelect={setSelectedAt}
+                                        collectedSince={props.collectedSince}
+                                        ready={ready}
+                                    />
+                                </DashboardCard>
+                            )}
+                            {selectedBucket && (
+                                <View style={styles.spread} testID="usage-detail-scope">
                                     <Text style={styles.title}>
-                                        {selectedBucket ? `${dayLabel} · ` : ''}{t('lmc.usage.modelDistribution')}
+                                        {t('lmc.usage.selectedBucketTitle', { label: bucketLabel, tokens: fmt(usageTotal(breakdown.total)), count: breakdown.count })}
                                     </Text>
-                                    {viewScopeBadge && (
-                                        <View testID="usage-model-scope-badge" style={[styles.scopeBadge, props.viewScope === 'team' && styles.scopeBadgeTeam]}>
-                                            <Text style={[styles.scopeBadgeText, props.viewScope === 'team' && styles.scopeBadgeTeamText]}>
-                                                {viewScopeBadge}
-                                            </Text>
-                                        </View>
-                                    )}
+                                    <Choice
+                                        label={props.period === 'month' ? t('lmc.usage.backToFullMonth') : t('lmc.usage.clearTimeFilter')}
+                                        onPress={() => setSelectedAt(null)}
+                                    />
                                 </View>
-                                {breakdown.models.length ? (
-                                    <View style={{ gap: 10 }}>
-                                        {(showAllModels ? breakdown.models : breakdown.models.slice(0, 5)).map(m => {
-                                            const mTok = usageTotal(m.tokens);
-                                            const pct = mTok / Math.max(1, usageTotal(breakdown.total)) * 100;
-                                            const barColor = ENGINE_COLORS[m.engines[0]] ?? palette.input;
-                                            return (
-                                                <View key={m.id} style={{ gap: 5 }}>
-                                                    <View style={styles.spread}>
-                                                        <Text numberOfLines={1} style={[styles.muted, { flex: 1, color: theme.colors.text }]}>{m.id}</Text>
-                                                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
-                                                            <Text style={[styles.text, { fontWeight: '600', fontVariant: ['tabular-nums'] }]}>{fmt(mTok)}</Text>
-                                                            <Text style={[styles.muted, { fontVariant: ['tabular-nums'], minWidth: 32, textAlign: 'right' }]}>
-                                                                {pct >= 1 ? `${Math.round(pct)}%` : '<1%'}
-                                                            </Text>
+                            )}
+                            <View style={{ flexDirection: wide ? 'row' : 'column', gap: 14, alignItems: 'stretch' }}>
+                                <DashboardCard testID="usage-trend-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={card(wide, 2.2)}>
+                                    <View style={styles.spread}>
+                                        <Text style={styles.title}>{t('lmc.usage.usageTrend')}</Text>
+                                        <Caption>
+                                            {props.period === '5hours'
+                                                ? t('lmc.usage.granularity15m')
+                                                : props.period === 'today'
+                                                    ? t('lmc.usage.granularityHourly')
+                                                    : t('lmc.usage.granularityDaily')}
+                                        </Caption>
+                                    </View>
+                                    <Legend />
+                                    <Trend
+                                        buckets={summary.buckets}
+                                        daily={props.period !== 'today' && props.period !== '5hours'}
+                                        selected={selected < 0 ? null : selected}
+                                        onSelect={i => setSelectedAt(selected === i ? null : summary.buckets[i].at)}
+                                        emptyLabel={emptyChartLabel}
+                                    />
+                                    {!!summary.count && (
+                                        <Caption>
+                                            {selectedBucket
+                                                ? t('lmc.usage.selectedBucketCaption', {
+                                                    time: new Date(selectedBucket.at).toLocaleString(locale),
+                                                    tokens: fmt(usageTotal(selectedBucket.tokens)),
+                                                    count: selectedBucket.count,
+                                                })
+                                                : t('lmc.usage.clickBarHint')}
+                                        </Caption>
+                                    )}
+                                </DashboardCard>
+
+                                <DashboardCard testID="usage-model-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={card(wide, 1.1)}>
+                                    <View style={styles.spread}>
+                                        <Text style={styles.title}>
+                                            {selectedBucket ? `${dayLabel} · ` : ''}{t('lmc.usage.modelDistribution')}
+                                        </Text>
+                                        {viewScopeBadge && (
+                                            <View testID="usage-model-scope-badge" style={[styles.scopeBadge, props.viewScope === 'team' && styles.scopeBadgeTeam]}>
+                                                <Text style={[styles.scopeBadgeText, props.viewScope === 'team' && styles.scopeBadgeTeamText]}>
+                                                    {viewScopeBadge}
+                                                </Text>
+                                            </View>
+                                        )}
+                                    </View>
+                                    {breakdown.models.length ? (
+                                        <View style={{ gap: 10 }}>
+                                            {(showAllModels ? breakdown.models : breakdown.models.slice(0, 5)).map(m => {
+                                                const mTok = usageTotal(m.tokens);
+                                                const pct = mTok / Math.max(1, usageTotal(breakdown.total)) * 100;
+                                                const barColor = ENGINE_COLORS[m.engines[0]] ?? palette.input;
+                                                return (
+                                                    <View key={m.id} style={{ gap: 5 }}>
+                                                        <View style={styles.spread}>
+                                                            <Text numberOfLines={1} style={[styles.muted, { flex: 1, color: theme.colors.text }]}>{m.id}</Text>
+                                                            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+                                                                <Text style={[styles.text, { fontWeight: '600', fontVariant: ['tabular-nums'] }]}>{fmt(mTok)}</Text>
+                                                                <Text style={[styles.muted, { fontVariant: ['tabular-nums'], minWidth: 32, textAlign: 'right' }]}>
+                                                                    {pct >= 1 ? `${Math.round(pct)}%` : '<1%'}
+                                                                </Text>
+                                                            </View>
+                                                        </View>
+                                                        <View style={{ height: 5, backgroundColor: colors.border, borderRadius: 3, overflow: 'hidden' }}>
+                                                            <View style={{ height: 5, width: `${Math.min(100, pct)}%`, backgroundColor: barColor, borderRadius: 3, ...barMotion }} />
                                                         </View>
                                                     </View>
-                                                    <View style={{ height: 5, backgroundColor: colors.border, borderRadius: 3, overflow: 'hidden' }}>
-                                                        <View style={{ height: 5, width: `${Math.min(100, pct)}%`, backgroundColor: barColor, borderRadius: 3 }} />
-                                                    </View>
-                                                </View>
-                                            );
-                                        })}
-                                    </View>
-                                ) : (
-                                    <Caption>{t('lmc.usage.noModelRecords')}</Caption>
-                                )}
-                                {breakdown.models.length > 5 && (
-                                    <Pressable accessibilityRole="button" onPress={() => setShowAllModels(v => !v)} style={{ alignSelf: 'flex-start', paddingVertical: 2 }}>
-                                        <Text style={[styles.muted, { color: colors.brandInk, fontWeight: '500' }]}>
-                                            {showAllModels ? t('lmc.usage.collapseModels') : t('lmc.usage.showAllModels', { count: breakdown.models.length })}
-                                        </Text>
-                                    </Pressable>
-                                )}
-                                <View style={styles.line} />
-                                <Caption>{t('lmc.usage.noCostEstimateNote')}</Caption>
-                            </DashboardCard>
-                        </View>
+                                                );
+                                            })}
+                                        </View>
+                                    ) : (
+                                        <Caption>{t('lmc.usage.noModelRecords')}</Caption>
+                                    )}
+                                    {breakdown.models.length > 5 && (
+                                        <Pressable accessibilityRole="button" onPress={() => setShowAllModels(v => !v)} style={{ alignSelf: 'flex-start', paddingVertical: 2 }}>
+                                            <Text style={[styles.muted, { color: colors.brandInk, fontWeight: '500' }]}>
+                                                {showAllModels ? t('lmc.usage.collapseModels') : t('lmc.usage.showAllModels', { count: breakdown.models.length })}
+                                            </Text>
+                                        </Pressable>
+                                    )}
+                                    <View style={styles.line} />
+                                    <Caption>{t('lmc.usage.noCostEstimateNote')}</Caption>
+                                </DashboardCard>
+                            </View>
 
-                        {/* Hourly Concurrency Distribution Card */}
-                        <DashboardCard testID="usage-hourly-concurrency-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
-                            <View style={styles.spread}>
-                                <View style={styles.row}>
-                                    <Text style={styles.title}>{t('lmc.usage.hourlyConcurrencyTitle')}</Text>
+                            {/* Hourly Concurrency Distribution Card */}
+                            <DashboardCard testID="usage-hourly-concurrency-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
+                                <View style={styles.spread}>
+                                    <View style={styles.row}>
+                                        <Text style={styles.title}>{t('lmc.usage.hourlyConcurrencyTitle')}</Text>
+                                        <Caption>
+                                            {props.period === 'today' || props.period === '5hours'
+                                                ? t('lmc.usage.hourlyConcurrencySubSingle')
+                                                : t('lmc.usage.hourlyConcurrencySubMulti')}
+                                        </Caption>
+                                    </View>
                                     <Caption>
-                                        {props.period === 'today' || props.period === '5hours'
-                                            ? t('lmc.usage.hourlyConcurrencySubSingle')
-                                            : t('lmc.usage.hourlyConcurrencySubMulti')}
+                                        {t('lmc.usage.concurrencyHourlySummary', {
+                                            peak: hourlyConcurrency.peakSessions,
+                                            avg: hourlyConcurrency.avgSessions,
+                                        })}
                                     </Caption>
                                 </View>
-                                <Caption>
-                                    {t('lmc.usage.concurrencyHourlySummary', {
-                                        peak: hourlyConcurrency.peakSessions,
-                                        avg: hourlyConcurrency.avgSessions,
-                                    })}
-                                </Caption>
-                            </View>
-                            <HourlyConcurrencyChart
-                                bars={hourlyConcurrency.bars}
-                                selectedIndex={selectedConcIdx}
-                                onSelect={idx => setSelectedConcIdx(prev => (prev === idx ? null : idx))}
-                                emptyLabel={emptyChartLabel}
-                            />
-                            {inspectedConcBar && (
-                                <Caption>
-                                    {t('lmc.usage.hourlyConcurrencyBarCaption', {
-                                        hour: `${String(inspectedConcBar.hourOfDay).padStart(2, '0')}:00`,
-                                        sessions: inspectedConcBar.sessions,
-                                        requests: inspectedConcBar.requests,
-                                    })}
-                                </Caption>
-                            )}
-                        </DashboardCard>
-                    </View>
-                )}
-
-                {/* Tab 2: Members (Admin-only, flat card — no double-border accordion) */}
-                {activeTab === 'members' && props.teamBreakdown && (
-                    <View testID="usage-team-breakdown-section">
-                        {props.teamBreakdown}
-                    </View>
-                )}
-
-                {/* Tab 3: Unified Details (By Session | By Hub | Call Log) */}
-                {activeTab === 'details' && (
-                    <DashboardCard testID="usage-session-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
-                        <UsageSessionDetails
-                            sessions={breakdown.sessions}
-                            records={detailRecords}
-                            roles={props.sessionRoles}
-                            names={props.sessionNames}
-                            sessionOwners={props.sessionOwners}
-                            ownedSessionIds={props.ownedSessionIds}
-                            total={usageTotal(breakdown.total)}
-                            ready={ready}
-                            scopeKey={`${props.viewScope ?? 'mine'}:${props.period}:${monthOffset}:${engine}:${machineId}:${sessionId}:${selectedAt}`}
-                            onSession={props.onSession}
-                            onFilterSession={id => {
-                                setSession(id);
-                                setActiveTab('overview');
-                            }}
-                        />
-                    </DashboardCard>
-                )}
-
-                {/* Tab 4: Traffic & Efficiency (Admin / Single-account) */}
-                {activeTab === 'resources' && hasResourcesTab && (
-                    <View style={{ gap: 14 }}>
-                        {props.aiTraffic && props.period !== '5hours' && props.period !== 'month' && (
-                            <DashboardCard testID="usage-traffic-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
-                                <AiTrafficCard
-                                    machines={props.aiTraffic}
-                                    period={props.period}
-                                    now={props.now}
-                                    machineId={machineId}
-                                    phone={phone}
-                                    egressByMachine={egressByMachine}
+                                <HourlyConcurrencyChart
+                                    bars={hourlyConcurrency.bars}
+                                    selectedIndex={selectedConcIdx}
+                                    onSelect={idx => setSelectedConcIdx(prev => (prev === idx ? null : idx))}
+                                    emptyLabel={emptyChartLabel}
                                 />
+                                {inspectedConcBar && (
+                                    <Caption>
+                                        {t('lmc.usage.hourlyConcurrencyBarCaption', {
+                                            hour: `${String(inspectedConcBar.hourOfDay).padStart(2, '0')}:00`,
+                                            sessions: inspectedConcBar.sessions,
+                                            requests: inspectedConcBar.requests,
+                                        })}
+                                    </Caption>
+                                )}
                             </DashboardCard>
-                        )}
-                        <View testID="usage-efficiency-section">
-                            <QuotaEfficiencyCard records={props.records} range={summary.range} machineNames={props.machineNames} quotaSnapshot={props.quotaSnapshot} />
                         </View>
-                    </View>
-                )}
+                    )}
 
-                {/* Tab 5: Device Health & Telemetry (CPU, Memory, Storage, Temperature) */}
-                {activeTab === 'devices' && hasDevicesTab && (
-                    <DeviceStatusPanel enabled={activeTab === 'devices'} width={width} />
-                )}
+                    {/* Tab 2: Members (Admin-only, flat card — no double-border accordion) */}
+                    {activeTab === 'members' && props.teamBreakdown && (
+                        <View testID="usage-team-breakdown-section">
+                            {props.teamBreakdown}
+                        </View>
+                    )}
+
+                    {/* Tab 3: Unified Details (By Session | By Hub | Call Log) */}
+                    {activeTab === 'details' && (
+                        <DashboardCard testID="usage-session-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
+                            <UsageSessionDetails
+                                sessions={breakdown.sessions}
+                                records={detailRecords}
+                                roles={props.sessionRoles}
+                                names={props.sessionNames}
+                                sessionOwners={props.sessionOwners}
+                                ownedSessionIds={props.ownedSessionIds}
+                                total={usageTotal(breakdown.total)}
+                                ready={ready}
+                                scopeKey={`${props.viewScope ?? 'mine'}:${props.period}:${monthOffset}:${engine}:${machineId}:${sessionId}:${selectedAt}`}
+                                onSession={props.onSession}
+                                onFilterSession={id => {
+                                    setSession(id);
+                                    setActiveTab('overview');
+                                }}
+                            />
+                        </DashboardCard>
+                    )}
+
+                    {/* Tab 4: Traffic & Efficiency (Admin / Single-account) */}
+                    {activeTab === 'resources' && hasResourcesTab && (
+                        <View style={{ gap: 14 }}>
+                            {props.aiTraffic && props.period !== '5hours' && props.period !== 'month' && (
+                                <DashboardCard testID="usage-traffic-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
+                                    <AiTrafficCard
+                                        machines={props.aiTraffic}
+                                        period={props.period}
+                                        now={props.now}
+                                        machineId={machineId}
+                                        phone={phone}
+                                        egressByMachine={egressByMachine}
+                                    />
+                                </DashboardCard>
+                            )}
+                            <View testID="usage-efficiency-section">
+                                <QuotaEfficiencyCard records={props.records} range={summary.range} machineNames={props.machineNames} quotaSnapshot={props.quotaSnapshot} />
+                            </View>
+                        </View>
+                    )}
+
+                    {/* Tab 5: Device Health & Telemetry (CPU, Memory, Storage, Temperature) */}
+                    {activeTab === 'devices' && hasDevicesTab && (
+                        <DeviceStatusPanel enabled={activeTab === 'devices'} width={width} />
+                    )}
+                </View>
 
                 {/* Compact single-line footer metadata */}
                 <View style={{ gap: 4, paddingBottom: 12 }}>

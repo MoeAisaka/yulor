@@ -66,9 +66,9 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(fadeRule).not.toContain('backdrop-filter');
 
         const chatHeader = src('components/ChatHeaderView.tsx');
-        expect(chatHeader).toContain("backdropFilter: 'blur(16px) saturate(1.12)'");
+        expect(chatHeader).toContain("backdropFilter: 'blur(10px) saturate(1.08)'");
         expect(chatHeader).toContain("maskStops.push('transparent 100%')");
-        expect(chatHeader).toContain('export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 76;');
+        expect(chatHeader).toContain('export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 40;');
         expect(chatHeader).toContain('buildChatHeaderWebScrimStyles(barBottom, CHAT_HEADER_WEB_FEATHER_HEIGHT, theme.colors.surface)');
         expect(chatHeader).toContain("lmcChatHeaderPlate: 'true'");
         expect(chatHeader).toContain("lmcChatBackdrop: 'true'");
