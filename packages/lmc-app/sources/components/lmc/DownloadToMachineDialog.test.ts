@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
         {
             id: 'm-2',
             active: true,
-            metadata: { host: 'Yukina-work', platform: 'win32', homeDir: 'C:\\Users\\alice' },
+            metadata: { host: 'Win-Desktop', platform: 'win32', homeDir: 'C:\\Users\\alice' },
         },
     ] as any[],
     machineDownloadDirs: {} as Record<string, string>,
