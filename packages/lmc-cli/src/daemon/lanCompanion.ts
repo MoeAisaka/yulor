@@ -3162,6 +3162,7 @@ async function writeLinuxClipboardRaw(text, env) {
     if (!linuxFindBin(bin)) continue;
     try {
       const proc = spawn(bin, args, { stdio: ['pipe', 'ignore', 'ignore'], env });
+      proc.stdin.on('error', () => {});
       proc.stdin.end(text, 'utf8');
       await new Promise((res, rej) => {
         proc.on('exit', (c) => (c === 0 ? res() : rej(new Error(bin + ' exit ' + c))));
@@ -3676,12 +3677,14 @@ async function handleClipboardWrite(policy, body) {
       const ps = '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $s = [Console]::In.ReadToEnd(); Set-Clipboard -Value $s';
       const encoded = Buffer.from(ps, 'utf16le').toString('base64');
       const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      proc.stdin.on('error', () => {});
       proc.stdin.end(text, 'utf8');
       await new Promise((res, rej) => { proc.on('exit', (c) => (c === 0 ? res() : rej(new Error('Set-Clipboard exit ' + c)))); proc.on('error', rej); });
       return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };
     }
     if (process.platform === 'darwin') {
       const proc = spawn('/usr/bin/pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+      proc.stdin.on('error', () => {});
       proc.stdin.end(text, 'utf8');
       await new Promise((res, rej) => { proc.on('exit', (c) => (c === 0 ? res() : rej(new Error('pbcopy exit ' + c)))); proc.on('error', rej); });
       return { ok: true, bytes: Buffer.byteLength(text, 'utf8') };

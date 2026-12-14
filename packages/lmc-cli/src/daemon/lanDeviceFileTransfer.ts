@@ -145,7 +145,7 @@ function parseMarkedJson(stdout: string): Record<string, unknown> | null {
     return null;
 }
 
-function runSshCommand(opts: {
+export function runSshCommand(opts: {
     configPath: string;
     alias: string;
     remoteCommand: string;
@@ -196,6 +196,13 @@ function runSshCommand(opts: {
         child.on('close', (code) => {
             clearTimeout(timer);
             resolve({ code: typeof code === 'number' ? code : -1, stdout, stderr, timedOut });
+        });
+        child.stdin.on('error', (err) => {
+            // Remote ssh or target script exiting before stdin drains emits EPIPE;
+            // absorb it here so the host daemon never hits uncaughtException.
+            if (!stderr) {
+                stderr = err.message || String(err);
+            }
         });
         if (opts.stdinText !== undefined) {
             child.stdin.end(opts.stdinText, 'utf8');

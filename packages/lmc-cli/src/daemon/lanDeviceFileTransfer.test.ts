@@ -9,6 +9,7 @@ import {
     buildWindowsBrowseScript,
     buildWindowsSaveScript,
     encodePowerShellCommand,
+    runSshCommand,
 } from './lanDeviceFileTransfer';
 
 describe('lanDeviceFileTransfer remote scripts', () => {
@@ -79,5 +80,33 @@ describe('lanDeviceFileTransfer remote scripts', () => {
         expect(savePs).toContain('ReparsePoint');
         expect(savePs).toContain('YULOR_JSON:');
         expect(encodePowerShellCommand(savePs).length).toBeLessThan(6000);
+    });
+
+    it('absorbs stdin EPIPE without crashing when ssh exits before an 8 MiB payload drains', async () => {
+        const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'yulor-ssh-epipe-'));
+        const cfgPath = path.join(tmpDir, 'ssh_config');
+        try {
+            await writeFile(cfgPath, [
+                'Host epipe-dead-host',
+                '  HostName 127.0.0.1',
+                '  Port 1',
+                '  User nobody',
+                '  BatchMode yes',
+                '  ConnectTimeout 2',
+                '',
+            ].join('\n'), { mode: 0o600 });
+            const bigPayload = 'A'.repeat(8 * 1024 * 1024);
+            const res = await runSshCommand({
+                configPath: cfgPath,
+                alias: 'epipe-dead-host',
+                remoteCommand: 'true',
+                stdinText: bigPayload,
+                timeoutMs: 10_000,
+            });
+            expect(res.code).not.toBe(0);
+            expect(res.timedOut).toBe(false);
+        } finally {
+            await rm(tmpDir, { recursive: true, force: true });
+        }
     });
 });
