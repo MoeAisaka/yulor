@@ -43,6 +43,7 @@ interface Settings {
   machineId?: string
   machineIdConfirmedByServer?: boolean
   defaultWorkspaceDir?: string
+  defaultDownloadDir?: string
   daemonAutoStartWhenRunningHappy?: boolean
   chromeMode?: boolean
   sandboxConfig?: SandboxConfig

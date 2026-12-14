@@ -1,5 +1,7 @@
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
+import { openDownloadDirDialog } from '@/components/lmc/DownloadToMachineDialog';
+import { resolveEffectiveMachineDownloadDir } from '@/utils/lmc/openSavedFileQuickActions';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from '@/components/lmc/ConcurrencySettingsDialog';
 import { openAdminMachineSessionsDialog } from '@/components/lmc/AdminMachineSessionsDialog';
 import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
@@ -39,7 +41,7 @@ import {
     type TrafficEgressProfile,
 } from '@/sync/apiTrafficEgress';
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
-import { useAllMachines } from '@/sync/storage';
+import { useAllMachines, useSetting } from '@/sync/storage';
 import { updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiCluster';
 import { formatMachineRevocationDrainNotice } from '@/utils/lmc/sessionDrainCopy';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
@@ -823,6 +825,7 @@ function DeviceCard({
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const zh = isChineseLanguage(getCurrentLanguage());
+    const storedDownloadDirs = useSetting('machineDownloadDirs');
     const v290Copy = getV290Copy(getCurrentLanguage());
     const modeCopy = v290Copy.mode;
     const egressPres = clusterMode === 'cluster' && machine.active && clusterEgress && clusterEgress.overall !== 'unknown'
@@ -1144,6 +1147,14 @@ function DeviceCard({
                         disabled={!online}
                         showChevron={online}
                         onPress={online ? () => openWorkspaceDirDialog(machine.id) : undefined}
+                    />
+                    <Item
+                        icon={<SettingsRowIcon name="download-outline" />}
+                        title={zh ? '默认下载路径' : 'Default download folder'}
+                        subtitle={resolveEffectiveMachineDownloadDir(machine, storedDownloadDirs)}
+                        detail={zh ? '设置' : 'Configure'}
+                        showChevron
+                        onPress={() => openDownloadDirDialog(machine.id)}
                     />
                     <Item
                         icon={<SettingsRowIcon name="speedometer-outline" />}

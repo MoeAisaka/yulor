@@ -2,6 +2,8 @@ import { iconActionFrame } from '@/components/interactionGeometry';
 import { DetailSummary } from '@/components/lmc/DetailSummary';
 import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
+import { openDownloadDirDialog } from '@/components/lmc/DownloadToMachineDialog';
+import { resolveEffectiveMachineDownloadDir } from '@/utils/lmc/openSavedFileQuickActions';
 import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
 import { DeviceCliAuthGroup } from '@/components/lmc/DeviceCliAuthSection';
 import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
@@ -16,7 +18,7 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Typography } from '@/constants/Typography';
-import { useSessions, useAllMachines, useMachine } from '@/sync/storage';
+import { useSessions, useAllMachines, useMachine, useSetting } from '@/sync/storage';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import type { Session } from '@/sync/storageTypes';
 import { machineStopDaemon, machineUpdateMetadata, machineDelete } from '@/sync/ops';
@@ -38,6 +40,7 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
     const router = useRouter();
     const sessions = useSessions();
     const machine = useMachine(machineId!);
+    const storedDownloadDirs = useSetting('machineDownloadDirs');
     const navigateToSession = useNavigateToSession();
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [isStoppingDaemon, setIsStoppingDaemon] = useState(false);
@@ -256,6 +259,14 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
                             disabled={!machineOnline}
                             showChevron={machineOnline}
                             onPress={machineOnline ? () => openWorkspaceDirDialog(machineId!) : undefined}
+                        />
+                        <Item
+                            title={zh ? '默认下载路径' : 'Default download folder'}
+                            subtitle={resolveEffectiveMachineDownloadDir(machine, storedDownloadDirs)}
+                            subtitleStyle={{ ...Typography.mono(), fontSize: 13 }}
+                            detail={zh ? '设置' : 'Configure'}
+                            showChevron
+                            onPress={() => openDownloadDirDialog(machineId!)}
                         />
                         <Item
                             title={zh ? 'Antigravity 会话存储' : 'Antigravity Storage'}

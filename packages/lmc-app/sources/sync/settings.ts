@@ -76,6 +76,8 @@ export const SettingsSchema = z.object({
     workspaceViewMode: z.enum(['engineering', 'concise']).describe('Tool work rendering: full engineering detail or plain-language concise summaries'),
     completionSoundEnabled: z.boolean().describe('Play a subtle chime when a session turn completes'),
     pinnedMiniApps: z.array(PinnedMiniAppSchema).max(MAX_PINNED_MINI_APPS).describe('Interactive pages saved as mini-apps for the sidebar shelf'),
+    machineDownloadDirs: z.record(z.string(), z.string()).describe('Per-machine preferred download directory overrides synced across browsers'),
+    lastDownloadMachineId: z.string().nullable().describe('Most recently chosen target machine for saving published files'),
 
     // Drives the archive-visibility toggle: it hides archived sessions, not
     // merely disconnected ones. The key keeps its original name because these
@@ -189,6 +191,8 @@ export const settingsDefaults: Settings = {
     workspaceViewMode: 'engineering',
     completionSoundEnabled: false,
     pinnedMiniApps: [],
+    machineDownloadDirs: {},
+    lastDownloadMachineId: null,
 
     hideInactiveSessions: true,
     sortSessionsByActivity: true,

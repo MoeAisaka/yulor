@@ -750,6 +750,7 @@ export const MachineMetadataSchema = z.object({
     lmcHomeDir: z.string().optional(),
     homeDir: z.string(), // User's home directory (matches CLI field name)
     defaultWorkspaceDir: z.string().optional(), // Configured single default workspace directory for new sessions
+    defaultDownloadDir: z.string().optional(), // Configured default download directory for files saved to this device
     // Optional fields that may be added in future versions
     username: z.string().optional(),
     arch: z.string().optional(),

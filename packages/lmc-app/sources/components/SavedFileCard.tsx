@@ -4,6 +4,14 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Ionicons } from '@expo/vector-icons';
 import { openSavedFile } from '@/components/SavedFileDialog';
+import { openDownloadToMachineDialog } from '@/components/lmc/DownloadToMachineDialog';
+import { showToast } from '@/components/lmc/Toast';
+import { useAllMachines } from '@/sync/storage';
+import {
+    copySavedFileLink,
+    downloadSavedFileDirect,
+    openSavedFileInBrowserTab,
+} from '@/utils/lmc/openSavedFileQuickActions';
 import { fileSize } from '@/utils/fileSize';
 import { useUnistyles } from 'react-native-unistyles';
 import { FileIcon } from '@/components/FileIcon';
@@ -25,6 +33,8 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
     const { theme } = useUnistyles();
     const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
     const zh = isChineseLanguage();
+    const boundMachines = useAllMachines({ includeOffline: true });
+    const hasBoundMachines = boundMachines.length > 0;
     const extLower = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase() ?? '';
     const extension = extLower ? extLower.toUpperCase() : '';
     const canOpenBrowserTab = Platform.OS === 'web' && BROWSER_TAB_EXTS.has(extLower);
@@ -93,10 +103,15 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
         setBusy(true);
         try {
             await fn();
+        } catch (error) {
+            const msg = error instanceof Error && error.message
+                ? error.message
+                : (zh ? '操作失败，请重试或打开文件详情页下载' : 'Action failed. Please retry or open file details.');
+            showToast(msg, 'error');
         } finally {
             setBusy(false);
         }
-    }, [busy]);
+    }, [busy, zh]);
 
     const handlePrimaryOpen = React.useCallback(() => {
         setMenuAnchor(null);
@@ -112,62 +127,40 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
         {
             key: 'preview',
             icon: 'eye-outline',
-            label: zh ? '应用内预览' : 'Preview in Yulor',
+            label: zh ? '应用内预览' : 'Preview',
             onPress: handlePrimaryOpen,
         },
         ...(canOpenBrowserTab ? [{
             key: 'browser-tab',
             icon: 'globe-outline' as const,
-            label: zh ? '浏览器新标签页打开' : 'Open in browser tab',
+            label: zh ? '新标签页打开' : 'Open in tab',
             onPress: () => {
-                void runAction(async () => {
-                    const mod = await import('@/utils/lmc/openSavedFileQuickActions');
-                    await mod.openSavedFileInBrowserTab(id);
-                });
+                void runAction(() => openSavedFileInBrowserTab(id));
             },
         }] : []),
         {
-            key: 'local-open',
-            icon: 'open-outline',
-            label: zh ? '用本机默认软件打开' : 'Open with default app',
-            onPress: () => {
-                void runAction(async () => {
-                    const mod = await import('@/utils/lmc/openSavedFileQuickActions');
-                    await mod.openSavedFileLocally(id, { reveal: false });
-                });
-            },
-        },
-        {
-            key: 'local-reveal',
-            icon: 'folder-open-outline',
-            label: zh ? '拉回并在文件夹中显示' : 'Save & reveal in folder',
-            onPress: () => {
-                void runAction(async () => {
-                    const mod = await import('@/utils/lmc/openSavedFileQuickActions');
-                    await mod.openSavedFileLocally(id, { reveal: true });
-                });
-            },
-        },
-        {
             key: 'download',
             icon: 'download-outline',
-            label: zh ? '下载到本地' : 'Download',
+            label: zh ? '下载到此设备' : 'Download here',
             onPress: () => {
-                void runAction(async () => {
-                    const mod = await import('@/utils/lmc/openSavedFileQuickActions');
-                    await mod.downloadSavedFileDirect(id);
-                });
+                void runAction(() => downloadSavedFileDirect(id));
             },
         },
+        ...(hasBoundMachines ? [{
+            key: 'download-to-device',
+            icon: 'desktop-outline' as const,
+            label: zh ? '下载到指定设备…' : 'Save to device…',
+            onPress: () => {
+                setMenuAnchor(null);
+                openDownloadToMachineDialog({ fileId: id, fileName: name, fileSizeBytes: size });
+            },
+        }] : []),
         {
             key: 'copy-link',
             icon: 'link-outline',
             label: zh ? '复制链接' : 'Copy link',
             onPress: () => {
-                void runAction(async () => {
-                    const mod = await import('@/utils/lmc/openSavedFileQuickActions');
-                    await mod.copySavedFileLink(id);
-                });
+                void runAction(() => copySavedFileLink(id));
             },
         },
     ];

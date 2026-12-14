@@ -17,8 +17,11 @@ vi.mock('@/components/FileIcon', () => ({ FileIcon: () => null }));
 vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: 'MarkdownView' }));
 vi.mock('@/components/lmc/SettingsSelect', () => ({ SettingsMenuHost: 'SettingsMenuHost', SettingsSelect: 'SettingsSelect' }));
 vi.mock('@/components/lmc/SegmentedTabs', () => ({ SegmentedTabs: 'SegmentedTabs' }));
-vi.mock('@/sync/storage', () => ({ useAllSessions: () => [] }));
+const mockMachines = vi.hoisted(() => ({ current: [] as any[] }));
+const openDownloadDialogSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/storage', () => ({ useAllSessions: () => [], useAllMachines: () => mockMachines.current }));
 vi.mock('@/sync/apiAccounts', () => ({ accountMe: vi.fn(() => Promise.resolve({ capabilities: { fileSharing: false } })) }));
+vi.mock('@/components/lmc/DownloadToMachineDialog', () => ({ openDownloadToMachineDialog: openDownloadDialogSpy }));
 vi.mock('@/components/lmc/ResourceSharingDialog', () => ({ openResourceSharing: vi.fn() }));
 
 import { SavedFileDetails } from './SavedFileDetails';
@@ -37,6 +40,7 @@ async function press(label: string) {
 }
 beforeEach(() => {
     vi.clearAllMocks();
+    mockMachines.current = [];
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', { location: { origin: 'https://lmc.example:8443', href: 'https://lmc.example:8443/session/chat' } });
     vi.stubGlobal('navigator', { clipboard: { writeText: clipboard } });
@@ -148,6 +152,15 @@ describe('saved file overlay content', () => {
         expect(api.fileAssetBlob).not.toHaveBeenCalled();
         expect(JSON.stringify(renderer.toJSON())).toContain('File exceeds 16 MiB');
         await press('Download');
+        expect(api.downloadFileAsset).toHaveBeenCalledOnce();
+    });
+
+    it('distinguishes Download here and Save to device when bound machines exist', async () => {
+        mockMachines.current = [{ id: 'm-1', active: true, metadata: { host: 'MacMini' } }];
+        await mount();
+        await press('Save to device');
+        expect(openDownloadDialogSpy).toHaveBeenCalledWith({ fileId: id, fileName: 'notes.md', fileSizeBytes: 100 });
+        await press('Download here');
         expect(api.downloadFileAsset).toHaveBeenCalledOnce();
     });
 });

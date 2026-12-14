@@ -165,6 +165,7 @@ export const MachineMetadataSchema = z.object({
   lmcCliVersion: z.string().optional(),
   homeDir: z.string(),
   defaultWorkspaceDir: z.string().optional(),
+  defaultDownloadDir: z.string().optional(),
   happyHomeDir: z.string(),
   lmcHomeDir: z.string().optional(),
   happyLibDir: z.string(),

@@ -102,7 +102,12 @@ import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSo
 import { createEngineConcurrencyTracker, engineFromFlavor, type EngineConcurrency } from './engineConcurrency';
 import { computeHostKey, createHostConcurrencyBridge, fetchCenterPoolPeersHttp } from './hostConcurrency';
 import { createDeviceMetricsHandler } from './deviceMetrics';
-import { saveAndOpenLocalFile } from './localFileOpen';
+import {
+  browseMachineDirectories,
+  resolveMachineDefaultDownloadDir,
+  saveAndOpenLocalFile,
+  updateMachineDefaultDownloadDir,
+} from './localFileOpen';
 import { createPoeBalanceReader } from './poeBalance';
 import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
 import {
@@ -1359,6 +1364,10 @@ export async function startDaemon(): Promise<void> {
       daemonSettings.defaultWorkspaceDir,
       os.homedir(),
     );
+    let currentDefaultDownloadDir = resolveMachineDefaultDownloadDir(
+      daemonSettings.defaultDownloadDir,
+      os.homedir(),
+    );
     if (daemonSettings.defaultWorkspaceDir && !existsSync(currentDefaultWorkspaceDir)) {
       try {
         mkdirSync(currentDefaultWorkspaceDir, { recursive: true });
@@ -1369,6 +1378,7 @@ export async function startDaemon(): Promise<void> {
     const startupMachineMetadata: MachineMetadata = {
       ...initialMachineMetadata,
       defaultWorkspaceDir: currentDefaultWorkspaceDir,
+      defaultDownloadDir: currentDefaultDownloadDir,
       engineLogin: { claude: true, codex: true, agy: Boolean(findAgyBin()) },
     };
 
@@ -1622,8 +1632,41 @@ export async function startDaemon(): Promise<void> {
         name?: unknown;
         contentBase64?: unknown;
         reveal?: unknown;
+        targetDir?: unknown;
+        mode?: unknown;
       };
-      return saveAndOpenLocalFile(req);
+      return saveAndOpenLocalFile(req, { downloadsDir: currentDefaultDownloadDir });
+    });
+    apiMachine.registerDeviceHandler('set-default-download-dir', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
+      const result = await updateMachineDefaultDownloadDir({
+        targetPath: req.path,
+        hostHomeDir: os.homedir(),
+      });
+      if (!result.ok) {
+        return result;
+      }
+      currentDefaultDownloadDir = result.path;
+      await updateSettings((s) => ({
+        ...s,
+        defaultDownloadDir: result.path,
+      }));
+      await apiMachine.updateMachineMetadata((m) => ({
+        ...m!,
+        defaultDownloadDir: result.path,
+      }));
+      return result;
+    });
+    apiMachine.registerDeviceHandler('browse-directories', async (params: unknown) => {
+      const req = (params && typeof params === 'object' ? params : {}) as {
+        path?: unknown;
+        includeHidden?: unknown;
+      };
+      return browseMachineDirectories(req, {
+        hostHomeDir: os.homedir(),
+        defaultDownloadDir: currentDefaultDownloadDir,
+        defaultWorkspaceDir: currentDefaultWorkspaceDir,
+      });
     });
     apiMachine.registerDeviceHandler('poe-balance', createPoeBalanceReader());
     apiMachine.registerDeviceHandler('probe-migration-source', async (params: unknown) => {

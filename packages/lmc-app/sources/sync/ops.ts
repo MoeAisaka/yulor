@@ -889,6 +889,86 @@ export async function machineSetDefaultWorkspaceDir(
     }
 }
 
+export type MachineSetDefaultDownloadDirResult =
+    | { ok: true; path: string }
+    | { ok: false; error: string };
+
+export async function machineSetDefaultDownloadDir(
+    machineId: string,
+    targetPath: string,
+): Promise<MachineSetDefaultDownloadDirResult> {
+    try {
+        const result = await apiSocket.machineRPC<MachineSetDefaultDownloadDirResult, { path: string }>(
+            machineId,
+            'set-default-download-dir',
+            { path: targetPath },
+        );
+        if (result && typeof result === 'object' && 'ok' in result) {
+            return result;
+        }
+        return { ok: false, error: t('localFeatures.workspaceDirUpgradeRequired') };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (/method not found|unknown|unsupported/i.test(message)) {
+            return { ok: false, error: t('localFeatures.workspaceDirUpgradeRequired') };
+        }
+        return { ok: false, error: message || t('common.error') };
+    }
+}
+
+export type MachineBrowseDirectoryEntry = {
+    name: string;
+    path: string;
+};
+
+export type MachineBrowseQuickDir = {
+    id: string;
+    label: string;
+    labelEn: string;
+    path: string;
+};
+
+export type MachineBrowseDirectoriesResult =
+    | {
+        ok: true;
+        currentPath: string;
+        parentPath: string | null;
+        homeDir: string;
+        defaultDownloadDir: string;
+        platform: string;
+        quickDirs: MachineBrowseQuickDir[];
+        dirs: MachineBrowseDirectoryEntry[];
+        truncated: boolean;
+    }
+    | {
+        ok: false;
+        unsupported?: boolean;
+        error: string;
+    };
+
+export async function machineBrowseDirectories(
+    machineId: string,
+    targetPath?: string,
+): Promise<MachineBrowseDirectoriesResult> {
+    try {
+        const result = await apiSocket.machineRPC<MachineBrowseDirectoriesResult, { path?: string }>(
+            machineId,
+            'browse-directories',
+            targetPath ? { path: targetPath } : {},
+        );
+        if (result && typeof result === 'object' && 'ok' in result) {
+            return result;
+        }
+        return { ok: false, unsupported: true, error: t('localFeatures.workspaceDirUpgradeRequired') };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (/method not found|unknown|unsupported/i.test(message)) {
+            return { ok: false, unsupported: true, error: t('localFeatures.workspaceDirUpgradeRequired') };
+        }
+        return { ok: false, error: message || t('common.error') };
+    }
+}
+
 export type MachineSetConcurrencyLimitsResult =
     | { ok: true; limits: { sharedAccount: number; owner: number; machineTotal: number } }
     | { ok: false; error: string };
