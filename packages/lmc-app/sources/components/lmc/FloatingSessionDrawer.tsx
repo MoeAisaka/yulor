@@ -4,6 +4,8 @@ import { useWindowDimensions, View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { YulorLogoEasterEgg } from './YulorLogoEasterEgg';
+import { YulorTierBrandBadge } from './YulorTierCard';
+import { openYulorTierDialog } from './YulorTierDialog';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, runOnJS } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -51,9 +53,15 @@ const styles = StyleSheet.create((theme) => ({
         height: 36,
         marginBottom: 2,
     },
-    brandText: {
+    brandIdentity: {
         flex: 1,
         minWidth: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    brandText: {
+        flexShrink: 0,
         fontSize: 15,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
@@ -155,7 +163,13 @@ export const FloatingSessionDrawer = React.memo(() => {
                 >
                     <View style={styles.brandRow}>
                         <YulorLogoEasterEgg size={24} borderRadius={7} />
-                        <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
+                        <View style={styles.brandIdentity}>
+                            <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
+                            <YulorTierBrandBadge
+                                testID="drawer-yulor-tier-badge"
+                                onPress={() => { close(); openYulorTierDialog(); }}
+                            />
+                        </View>
                         <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
                         <Pressable
                             testID="drawer-routines-button"

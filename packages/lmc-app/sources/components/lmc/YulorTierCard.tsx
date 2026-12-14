@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -28,6 +28,93 @@ export const YulorTierPill = React.memo(function YulorTierPill({ tier }: { tier?
     if (!resolved) return null;
     const copy = getYulorTierCopy(getCurrentLanguage());
     return <SettingsBadge label={copy.tiers[resolved].badge} tone={YULOR_TIER_TONE[resolved]} />;
+});
+
+/**
+ * Restrained inline edition pill beside the sidebar/drawer `Yulor` wordmark.
+ * Opens the tier progression & upgrade guide on click while harmonizing with the
+ * active personalization accent and light/dark surfaces.
+ */
+export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
+    onPress,
+    tier,
+    testID = 'sidebar-yulor-tier-badge',
+}: {
+    /** Lets a host (e.g., mobile drawer) close itself before opening the tier dialog. */
+    onPress?: () => void;
+    /** Optional explicit tier override for tests or previews. */
+    tier?: YulorTierId;
+    testID?: string;
+}) {
+    const tokens = useSettingsTokens();
+    const store = useYulorTier({ enabled: tier === undefined });
+    const resolved = tier ?? (store.loaded ? store.summary.tier : null);
+    if (!resolved) return null;
+
+    const copy = getYulorTierCopy(getCurrentLanguage());
+    const tone = YULOR_TIER_TONE[resolved];
+    const palette = tokens.tones[tone];
+    const hasCompanionUpdate = tier === undefined && store.loaded && store.summary.outdatedCompanionCount > 0;
+    const tierText = copy.tiers[resolved];
+    const actionHint = tier === undefined && store.loaded ? copy.cta[store.summary.primaryAction] : copy.dialogTitle;
+    const tooltipText = `${tierText.title} · ${actionHint}`;
+
+    return (
+        <Pressable
+            testID={testID}
+            interaction="control"
+            accessibilityRole="button"
+            accessibilityLabel={tooltipText}
+            tooltip={tooltipText}
+            tooltipPlacement="bottom"
+            onPress={onPress ?? (() => openYulorTierDialog())}
+            style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                height: 20,
+                paddingHorizontal: 7,
+                borderRadius: tokens.radius.pill,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.bg,
+                flexShrink: 1,
+                minWidth: 0,
+                opacity: pressed ? 0.72 : 1,
+                ...(Platform.OS === 'web'
+                    ? ({
+                        cursor: 'pointer',
+                        transition: 'background-color 150ms ease, border-color 150ms ease, opacity 150ms ease',
+                    } as ViewStyle)
+                    : null),
+            })}
+        >
+            {resolved !== 'basic' && (
+                <View
+                    style={{
+                        width: 4.5,
+                        height: 4.5,
+                        borderRadius: 3,
+                        backgroundColor: hasCompanionUpdate ? tokens.tones.warning.fg : palette.fg,
+                        flexShrink: 0,
+                    }}
+                />
+            )}
+            <Text
+                numberOfLines={1}
+                style={{
+                    fontSize: 10.5,
+                    lineHeight: 14,
+                    letterSpacing: 0.15,
+                    color: palette.fg,
+                    flexShrink: 1,
+                    ...Typography.default('semiBold'),
+                }}
+            >
+                {tierText.badge}
+            </Text>
+        </Pressable>
+    );
 });
 
 /**

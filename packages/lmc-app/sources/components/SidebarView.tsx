@@ -5,6 +5,7 @@ import { InteractionPressable as Pressable } from './InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { YulorIcon } from './lmc/YulorIcon';
 import { YulorLogoEasterEgg } from './lmc/YulorLogoEasterEgg';
+import { YulorTierBrandBadge } from './lmc/YulorTierCard';
 import { t } from '@/text';
 import { openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
 import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
@@ -56,9 +57,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingRight: 2,
         height: 40,
     },
-    brandText: {
+    brandIdentity: {
         flex: 1,
         minWidth: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    brandText: {
+        flexShrink: 0,
         fontSize: 15,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
@@ -115,7 +122,10 @@ export const SidebarView = React.memo(() => {
             >
                 <View style={styles.brandRow}>
                     <YulorLogoEasterEgg size={26} borderRadius={8} />
-                    <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
+                    <View style={styles.brandIdentity}>
+                        <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
+                        <YulorTierBrandBadge />
+                    </View>
                     <View style={styles.brandActions}>
                         <Pressable
                             testID="sidebar-review-queue-button"
