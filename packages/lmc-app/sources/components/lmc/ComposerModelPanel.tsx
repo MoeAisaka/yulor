@@ -78,21 +78,31 @@ export function measureEngineTabRect(tabNode: unknown, containerNode: unknown): 
     return null;
 }
 
+const SmoothHeightMeasureContext = React.createContext<(() => void) | null>(null);
+
 function useWebTransitionArmed() {
     const [armed, setArmed] = React.useState(false);
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
-        if (typeof requestAnimationFrame !== 'function') {
+        let done = false;
+        const arm = () => {
+            if (done) return;
+            done = true;
             setArmed(true);
-            return;
-        }
+        };
         let innerId = 0;
-        const outerId = requestAnimationFrame(() => {
-            innerId = requestAnimationFrame(() => setArmed(true));
-        });
+        let outerId = 0;
+        if (typeof requestAnimationFrame === 'function') {
+            outerId = requestAnimationFrame(() => {
+                innerId = requestAnimationFrame(arm);
+            });
+        }
+        const fallbackTimer = setTimeout(arm, 50);
         return () => {
-            cancelAnimationFrame(outerId);
-            if (innerId) cancelAnimationFrame(innerId);
+            done = true;
+            if (outerId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(outerId);
+            if (innerId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(innerId);
+            clearTimeout(fallbackTimer);
         };
     }, []);
     return armed;
@@ -104,22 +114,26 @@ function SmoothPopoverHeight(props: { children: React.ReactNode; contentKey: str
     const [height, setHeight] = React.useState<number | undefined>(undefined);
     const armed = useWebTransitionArmed();
 
+    const measure = React.useCallback(() => {
+        if (Platform.OS !== 'web') return;
+        const el = innerRef.current;
+        if (!el) return;
+        const next = el.offsetHeight || el.scrollHeight;
+        if (next > 0) {
+            setHeight((prev) => (prev !== undefined && Math.abs(prev - next) < 0.5 ? prev : next));
+        }
+    }, []);
+
     useIsomorphicLayoutEffect(() => {
         if (Platform.OS !== 'web') return;
         const el = innerRef.current;
         if (!el) return;
-        const measure = () => {
-            const next = el.offsetHeight || el.scrollHeight;
-            if (next > 0) {
-                setHeight((prev) => (prev !== undefined && Math.abs(prev - next) < 0.5 ? prev : next));
-            }
-        };
         measure();
         if (typeof ResizeObserver === 'undefined') return;
         const observer = new ResizeObserver(measure);
         observer.observe(el);
         return () => observer.disconnect();
-    }, [props.contentKey]);
+    }, [measure, props.contentKey]);
 
     if (Platform.OS !== 'web') {
         return <View>{props.children}</View>;
@@ -127,20 +141,22 @@ function SmoothPopoverHeight(props: { children: React.ReactNode; contentKey: str
 
     const duration = motionDuration(motion, TAB_SLIDE_DURATION_MS);
     return (
-        <div
-            data-testid="composer-model-height-box"
-            data-yulor-smooth-height="true"
-            style={{
-                height: height !== undefined ? `${height}px` : undefined,
-                overflow: 'hidden',
-                transition: armed && duration > 0 ? `height ${duration}ms ${SLIDE_EASING_CSS}` : 'none',
-                willChange: armed && duration > 0 ? 'height' : undefined,
-            }}
-        >
-            <div ref={innerRef} style={{ width: '100%', display: 'flow-root' }}>
-                {props.children}
+        <SmoothHeightMeasureContext.Provider value={measure}>
+            <div
+                data-testid="composer-model-height-box"
+                data-yulor-smooth-height="true"
+                style={{
+                    height: height !== undefined ? `${height}px` : undefined,
+                    overflow: 'hidden',
+                    transition: armed && duration > 0 ? `height ${duration}ms ${SLIDE_EASING_CSS}` : 'none',
+                    willChange: armed && duration > 0 ? 'height' : undefined,
+                }}
+            >
+                <div ref={innerRef} style={{ width: '100%', display: 'flow-root' }}>
+                    {props.children}
+                </div>
             </div>
-        </div>
+        </SmoothHeightMeasureContext.Provider>
     );
 }
 
@@ -890,6 +906,7 @@ function ModelList(props: {
 }) {
     const { theme } = useUnistyles();
     const listStyle = useDrillIn(14, true);
+    const notifyOuterHeight = React.useContext(SmoothHeightMeasureContext);
     const tabsId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
     const [browsedEngine, setBrowsedEngine] = React.useState<SwitchableEngine | undefined>(() => props.groups?.find(group => group.current)?.engine);
     const visibleGroup = props.groups?.find(group => group.engine === browsedEngine) ?? props.groups?.[0];
@@ -949,6 +966,7 @@ function ModelList(props: {
                 <StableTabPanels
                     fitContent
                     animateHeight={false}
+                    onHeightCommit={notifyOuterHeight ?? undefined}
                     selected={visibleGroup.engine}
                     idPrefix={`composer-model-${tabsId}`}
                     testID="composer-model-engine-panels"

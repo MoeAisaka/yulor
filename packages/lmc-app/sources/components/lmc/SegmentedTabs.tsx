@@ -110,6 +110,7 @@ export function StableTabPanels<T extends string>({
     testID,
     fitContent = false,
     animateHeight = true,
+    onHeightCommit,
 }: {
     items: Panel<T>[];
     selected: T;
@@ -119,10 +120,14 @@ export function StableTabPanels<T extends string>({
     fitContent?: boolean;
     /** When false, fitContent updates height synchronously without its own CSS height transition (e.g. when an outer shell owns height animation). */
     animateHeight?: boolean;
+    /** Fires synchronously in layout phase right after a new fitContent height is committed to the DOM. */
+    onHeightCommit?: (height: number) => void;
 }) {
     const motion = usePersonalizationMotion();
     const index = Math.max(0, items.findIndex(item => item.value === selected));
     const activePanel = React.useRef<HTMLDivElement | null>(null);
+    const onHeightCommitRef = React.useRef(onHeightCommit);
+    onHeightCommitRef.current = onHeightCommit;
     const [activeHeight, setActiveHeight] = React.useState<number>();
     const [transitionReady, setTransitionReady] = React.useState(false);
     React.useLayoutEffect(() => {
@@ -140,19 +145,31 @@ export function StableTabPanels<T extends string>({
         observer.observe(panel);
         return () => observer.disconnect();
     }, [selected, fitContent, items.length]);
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || !fitContent || activeHeight === undefined) return;
+        onHeightCommitRef.current?.(activeHeight);
+    }, [activeHeight, fitContent]);
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
-        if (typeof requestAnimationFrame !== 'function') {
+        let done = false;
+        const arm = () => {
+            if (done) return;
+            done = true;
             setTransitionReady(true);
-            return;
-        }
+        };
         let innerId = 0;
-        const outerId = requestAnimationFrame(() => {
-            innerId = requestAnimationFrame(() => setTransitionReady(true));
-        });
+        let outerId = 0;
+        if (typeof requestAnimationFrame === 'function') {
+            outerId = requestAnimationFrame(() => {
+                innerId = requestAnimationFrame(arm);
+            });
+        }
+        const fallbackTimer = setTimeout(arm, 50);
         return () => {
-            cancelAnimationFrame(outerId);
-            if (innerId) cancelAnimationFrame(innerId);
+            done = true;
+            if (outerId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(outerId);
+            if (innerId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(innerId);
+            clearTimeout(fallbackTimer);
         };
     }, []);
     if (Platform.OS !== 'web') return <View>{items[index]?.children}</View>;
