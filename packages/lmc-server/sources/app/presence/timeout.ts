@@ -7,12 +7,12 @@ import { buildMachineActivityEphemeral, buildSessionActivityEphemeral, eventRout
 export function startTimeout() {
     forever('session-timeout', async () => {
         while (true) {
-            // Find timed out sessions
+            // Find timed out sessions (CLI sends keepAlive every 2s, DB flushes every ~30-35s)
             const sessions = await db.session.findMany({
                 where: {
                     active: true,
                     lastActiveAt: {
-                        lte: new Date(Date.now() - 1000 * 60 * 10) // 10 minutes
+                        lte: new Date(Date.now() - 1000 * 60 * 3) // 3 minutes
                     }
                 }
             });

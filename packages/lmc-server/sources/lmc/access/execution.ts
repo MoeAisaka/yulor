@@ -51,9 +51,20 @@ export async function sharedActionTarget(ownerId: string, sessionId: string, met
     if (targets.length !== 1) throw new AccessError(409, 'agent_unavailable', 'Agent 未连接、版本不支持或存在重复运行，请先处理');
     return targets[0];
 }
-export async function requireCollaborationAgent(ownerId: string, sessionId: string) {
-    const sockets = io ? await io.in(`user:${ownerId}:session:${sessionId}`).timeout(3000).fetchSockets() : [];
-    if (!sockets.some(socket => socket.data.userId === ownerId && socket.data.clientType === 'session-scoped' && socket.data.collaborationProtocol === 1 && socket.data.authKind !== 'web')) {
+export async function requireCollaborationAgent(ownerId: string, sessionId: string, retryDelayMs = 1_200) {
+    const fetchRunners = async () => {
+        const sockets = io ? await io.in(`user:${ownerId}:session:${sessionId}`).timeout(3000).fetchSockets() : [];
+        return sockets.filter(socket => socket.data.userId === ownerId && socket.data.clientType === 'session-scoped' && socket.data.authKind !== 'web');
+    };
+    let runnerSockets = await fetchRunners();
+    if (runnerSockets.length === 0 && io && retryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        runnerSockets = await fetchRunners();
+    }
+    if (runnerSockets.length === 0) {
+        throw new AccessError(409, 'session_offline', '当前会话已断开，请恢复会话后再发送');
+    }
+    if (!runnerSockets.some(socket => socket.data.collaborationProtocol === 1)) {
         throw new AccessError(409, 'agent_upgrade_required', '请先连接支持多人协作的新版 Agent');
     }
 }

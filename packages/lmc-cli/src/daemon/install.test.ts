@@ -36,6 +36,7 @@ describe('cross-platform user-level daemon auto-start builders', () => {
         });
 
         expect(unit).toContain('[Unit]');
+        expect(unit).toContain('KillMode=process');
         expect(unit).toContain('ExecStart=/usr/bin/node "/home/dev/my folder/bin/yulor.mjs" daemon start-sync');
         expect(unit).toContain('Restart=always');
         expect(unit).toContain('WantedBy=default.target');

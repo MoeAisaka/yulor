@@ -60,6 +60,12 @@ import {
 import type { MessageSentSource } from '@/track';
 import { getCachedLmcIdentity, lmcIdentity, verifyLmcIdentity } from '@/auth/lmcAuth';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
+import {
+    canAttemptOutboxAutoResume,
+    classifyOutboxHttpError,
+    collectRecoverableOutboxDraft,
+    OUTBOX_POST_RESUME_RETRY_DELAYS_MS,
+} from './outboxErrorPolicy';
 import { buildSessionsFetchPlan, computeMissingSharedSessionIds } from './sessionFetchStrategy';
 import { getServerUrl } from './serverConfig';
 import { config } from '@/config';
@@ -86,7 +92,7 @@ import { beginAttachmentUpload } from './attachmentUploadState';
 import { encryptBlob } from '@/encryption/blob';
 import { readFileBytes } from '@/utils/readFileBytes';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { isRigMetadataV1, rigCanUseAttachments, usesControlledSessionUi } from './rig';
 import { clearProjectAvatar, fetchProjects as fetchProjectRecords } from './apiProjects';
 import { decryptProjectRecord, loadProjectAvatar, uploadProjectAvatar, type DecryptedProjectRecord, type ProjectAvatarUploadInput } from './projects';
@@ -118,6 +124,7 @@ type V3PostSessionMessagesResponse = {
 type OutboxMessage = {
     localId: string;
     content: string;
+    draftText?: string;
 };
 
 type SendMessageOptions = {
@@ -197,6 +204,7 @@ class Sync {
     // advanced downward by loadOlderMessages.
     private sessionOldestSeq = new Map<string, number>();
     private pendingOutbox = new Map<string, OutboxMessage[]>();
+    private lastOutboxAutoResumeAt = new Map<string, number>();
     private sessionMessageQueue = new Map<string, NormalizedMessage[]>();
     private sessionQueueProcessing = new Set<string>();
     private sessionMessageLocks = new Map<string, AsyncLock>();
@@ -1150,7 +1158,8 @@ class Sync {
         }
         pending.push({
             localId,
-            content: encryptedRawRecord
+            content: encryptedRawRecord,
+            ...(text.trim() ? { draftText: text } : {}),
         });
         trackMessageSent(source, session.metadata);
 
@@ -1593,6 +1602,7 @@ class Sync {
         this.sendAbortControllers.get(sessionId)?.abort();
         this.sendAbortControllers.delete(sessionId);
         this.pendingOutbox.delete(sessionId);
+        this.lastOutboxAutoResumeAt.delete(sessionId);
         this.sessionLastSeq.delete(sessionId);
         this.sessionLifecycles.delete(sessionId);
         this.sessionOldestSeq.delete(sessionId);
@@ -2478,58 +2488,150 @@ class Sync {
         }
 
         const batch = pending.slice();
+        const requestBody = JSON.stringify({
+            messages: batch.map((message) => ({
+                localId: message.localId,
+                content: message.content
+            }))
+        });
         const controller = new AbortController();
         this.sendAbortControllers.set(sessionId, controller);
+
+        const parseErrorBody = async (res: Response): Promise<{ code?: string; message?: string }> => {
+            if (res.status < 400 || res.status >= 500) return {};
+            try {
+                const errBody = await res.json() as { code?: unknown; error?: unknown };
+                return {
+                    code: typeof errBody?.code === 'string' ? errBody.code : undefined,
+                    message: typeof errBody?.error === 'string' ? errBody.error : undefined,
+                };
+            } catch {
+                return {};
+            }
+        };
+
+        const dropPermanentOutboxBatch = async (errMessage?: string, errCode?: string, refreshSessions?: boolean) => {
+            pending.splice(0, batch.length);
+            storage.getState().removeLocalMessages(sessionId, batch.map((m) => m.localId));
+            const recoveredDraft = collectRecoverableOutboxDraft(batch);
+            if (recoveredDraft && !storage.getState().sessions[sessionId]?.draft?.trim()) {
+                storage.getState().updateSessionDraft(sessionId, recoveredDraft);
+            }
+            const msg = translateLmcServerMessage(errMessage, errCode) || errMessage || t('lmc.sharing.actionFailed');
+            void import('@/components/lmc/Toast').then((m) => m.showToast(msg, 'error')).catch(() => {});
+            if (refreshSessions) {
+                this.sessionsSync.invalidate();
+            }
+            if (pending.length === 0) {
+                this.pendingOutbox.delete(sessionId);
+            }
+            if (!this.hasPendingOutboxMessages()) {
+                this.clearBackgroundSendWatchdog();
+                await this.cancelBackgroundSendTimeoutNotification();
+                this.backgroundSendStartedAt = null;
+            }
+        };
+
         try {
-            const response = await apiSocket.request(`/v3/sessions/${sessionId}/messages`, {
+            let response = await apiSocket.request(`/v3/sessions/${sessionId}/messages`, {
                 method: 'POST',
-                body: JSON.stringify({
-                    messages: batch.map((message) => ({
-                        localId: message.localId,
-                        content: message.content
-                    }))
-                }),
+                body: requestBody,
                 headers: {
                     'Content-Type': 'application/json'
                 },
                 signal: controller.signal
             });
             if (!response.ok) {
-                let errCode: string | undefined;
-                let errMessage: string | undefined;
-                if (response.status === 400 || response.status === 403) {
-                    try {
-                        const errBody = await response.json() as { code?: unknown; error?: unknown };
-                        if (typeof errBody?.code === 'string') errCode = errBody.code;
-                        if (typeof errBody?.error === 'string') errMessage = errBody.error;
-                    } catch {
-                        // Ignore non-JSON error payloads
+                let parsed = await parseErrorBody(response);
+                const currentSession = storage.getState().sessions[sessionId];
+                const canAutoResumeSharedDevice = Boolean(currentSession?.metadata?.sharedDevice && !currentSession.shared);
+                let action = classifyOutboxHttpError({
+                    status: response.status,
+                    code: parsed.code,
+                    canAutoResumeSharedDevice,
+                });
+
+                if (action === 'auto_resume') {
+                    const now = Date.now();
+                    if (canAttemptOutboxAutoResume(this.lastOutboxAutoResumeAt.get(sessionId), now)) {
+                        this.lastOutboxAutoResumeAt.set(sessionId, now);
+                        const zh = isChineseLanguage(getCurrentLanguage());
+                        void import('@/components/lmc/Toast').then((m) => m.showToast(
+                            zh ? '会话连接已断开，正在自动恢复并重发…' : 'Session disconnected; auto-resuming and resending…',
+                            'info',
+                        )).catch(() => {});
+
+                        const resumeAbort = new AbortController();
+                        const onOuterAbort = () => resumeAbort.abort();
+                        controller.signal.addEventListener('abort', onOuterAbort, { once: true });
+                        const resumeTimer = setTimeout(() => resumeAbort.abort(), 90_000);
+                        let resumeResponse: Response | null = null;
+                        try {
+                            resumeResponse = await apiSocket.request(`/v1/lmc/runtime/${encodeURIComponent(sessionId)}/resume`, {
+                                method: 'POST',
+                                signal: resumeAbort.signal,
+                            });
+                        } catch {
+                            resumeResponse = null;
+                        } finally {
+                            clearTimeout(resumeTimer);
+                            controller.signal.removeEventListener('abort', onOuterAbort);
+                        }
+
+                        if (controller.signal.aborted) {
+                            throw new Error(`Aborted message send for ${sessionId}`);
+                        }
+
+                        if (resumeResponse?.ok) {
+                            for (const waitMs of OUTBOX_POST_RESUME_RETRY_DELAYS_MS) {
+                                await delay(waitMs);
+                                if (controller.signal.aborted) {
+                                    throw new Error(`Aborted message send for ${sessionId}`);
+                                }
+                                response = await apiSocket.request(`/v3/sessions/${sessionId}/messages`, {
+                                    method: 'POST',
+                                    body: requestBody,
+                                    headers: {
+                                        'Content-Type': 'application/json'
+                                    },
+                                    signal: controller.signal
+                                });
+                                if (response.ok) {
+                                    break;
+                                }
+                                parsed = await parseErrorBody(response);
+                                if (!(response.status === 409 && parsed.code === 'session_offline')) {
+                                    break;
+                                }
+                            }
+                        } else if (resumeResponse) {
+                            const resumeErr = await parseErrorBody(resumeResponse);
+                            if (resumeErr.message || resumeErr.code) {
+                                parsed = resumeErr;
+                            }
+                        }
+                    }
+
+                    if (!response.ok) {
+                        action = classifyOutboxHttpError({
+                            status: response.status,
+                            code: parsed.code,
+                            canAutoResumeSharedDevice: false,
+                        });
                     }
                 }
-                const PERMANENT_POLICY_BLOCKS = new Set([
-                    'prompt_policy_blocked',
-                    'prompt_blocked',
-                    'model_forbidden',
-                    'effort_forbidden',
-                    'fast_mode_forbidden',
-                    'policy_unverifiable',
-                ]);
-                if (errCode && PERMANENT_POLICY_BLOCKS.has(errCode)) {
-                    pending.splice(0, batch.length);
-                    storage.getState().removeLocalMessages(sessionId, batch.map((m) => m.localId));
-                    const msg = translateLmcServerMessage(errMessage, errCode) || errMessage || t('lmc.sharing.actionFailed');
-                    void import('@/components/lmc/Toast').then((m) => m.showToast(msg, 'error')).catch(() => {});
-                    if (pending.length === 0) {
-                        this.pendingOutbox.delete(sessionId);
+
+                if (!response.ok) {
+                    if (action === 'drop_permanent') {
+                        await dropPermanentOutboxBatch(
+                            parsed.message,
+                            parsed.code,
+                            response.status === 409 || response.status === 403 || response.status === 404,
+                        );
+                        return;
                     }
-                    if (!this.hasPendingOutboxMessages()) {
-                        this.clearBackgroundSendWatchdog();
-                        await this.cancelBackgroundSendTimeoutNotification();
-                        this.backgroundSendStartedAt = null;
-                    }
-                    return;
+                    throw new Error(`Failed to send messages for ${sessionId}: ${response.status}`);
                 }
-                throw new Error(`Failed to send messages for ${sessionId}: ${response.status}`);
             }
 
             const data = await response.json() as V3PostSessionMessagesResponse;

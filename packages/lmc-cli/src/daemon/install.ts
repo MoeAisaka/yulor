@@ -104,6 +104,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+KillMode=process
 Type=simple
 WorkingDirectory=${opts.homeDir}
 Environment="PATH=${opts.pathEnv.replace(/"/g, '\\"')}"

@@ -144,7 +144,7 @@ export function v3SessionRoutes(app: Fastify) {
                 await accessTransaction(tx => authorizeDeviceRun(tx, sessionId));
                 await requireCollaborationAgent(userId, sessionId);
             } catch (error) {
-                if (error instanceof AccessError) return reply.code(error.status).send({ error: error.message });
+                if (error instanceof AccessError) return reply.code(error.status).send({ error: error.message, code: error.code });
                 throw error;
             }
         }

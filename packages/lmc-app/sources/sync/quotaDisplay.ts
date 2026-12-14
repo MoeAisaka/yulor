@@ -378,8 +378,12 @@ export function summarizeMachineCliAccounts(cliAccounts: CliAccountsMetadata | n
     for (const engine of QUOTA_PROVIDER_ORDER) {
         const slot = cliAccounts[engine];
         if (!slot) continue;
-        const name = slot.label ?? slot.poolId ?? quotaProviderDisplayName(engine);
-        segments.push(slot.egress ? `${name} (${slot.egress})` : name);
+        const name = (slot.label?.trim() || slot.poolId?.trim() || quotaProviderDisplayName(engine));
+        const egress = slot.egress?.trim();
+        const text = egress ? `${name} (${egress})` : name;
+        if (!segments.includes(text)) {
+            segments.push(text);
+        }
     }
     return segments.length > 0 ? segments.join(' · ') : null;
 }

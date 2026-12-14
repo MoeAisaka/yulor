@@ -2,7 +2,10 @@ import { authRevocations } from '@/lmc/auth';
 import { createHash } from 'node:crypto';
 import { onShutdown } from "@/utils/shutdown";
 import { Fastify } from "./types";
-import { buildMachineActivityEphemeral, ClientConnection, eventRouter } from "@/app/events/eventRouter";
+import { buildMachineActivityEphemeral, buildSessionActivityEphemeral, ClientConnection, eventRouter } from "@/app/events/eventRouter";
+import { activityCache } from "@/app/presence/sessionCache";
+import { createSessionDisconnectGraceTracker } from "@/app/presence/sessionDisconnectGrace";
+import { clearSessionTelemetrySample } from "@/lmc/access/userTelemetry";
 import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-streams-adapter";
 import { Redis } from "ioredis";
@@ -57,6 +60,47 @@ export function startSocket(app: Fastify) {
         // connectionStateRecovery: {
         //     maxDisconnectionDuration: 2 * 60 * 1000,
         // },
+    });
+
+    // Track unexpected `session-scoped` CLI runner disconnects (crash, SIGKILL, host restart)
+    // with a short grace window so dead sessions stop looking active in ~15s instead of waiting
+    // for the periodic timeout sweeper.
+    const sessionDisconnectGrace = createSessionDisconnectGraceTracker({
+        hasLiveRunnerSocket: async (targetUserId, targetSessionId) => {
+            const sockets = await io.in(`user:${targetUserId}:session:${targetSessionId}`).timeout(3000).fetchSockets();
+            return sockets.some((s) => (
+                s.data.userId === targetUserId
+                && s.data.clientType === 'session-scoped'
+                && s.data.authKind !== 'web'
+            ));
+        },
+        markSessionInactive: async (targetUserId, targetSessionId) => {
+            const activeRun = await db.lmcDeviceRun.findUnique({
+                where: { sessionId: targetSessionId },
+                select: { state: true },
+            });
+            if (activeRun && (activeRun.state === 'pending' || activeRun.state === 'claimed')) {
+                return;
+            }
+            activityCache.clearSessionUpdates(targetSessionId);
+            clearSessionTelemetrySample(targetSessionId);
+            const now = Date.now();
+            const updated = await db.session.updateMany({
+                where: { id: targetSessionId, accountId: targetUserId, active: true },
+                data: { active: false },
+            });
+            if (updated.count > 0) {
+                eventRouter.emitEphemeral({
+                    userId: targetUserId,
+                    payload: buildSessionActivityEphemeral(targetSessionId, false, now, false),
+                    recipientFilter: { type: 'user-scoped-only' },
+                });
+                log({ module: 'websocket' }, `Marked session ${targetSessionId} inactive after runner disconnect grace`);
+            }
+        },
+        onError: (targetSessionId, error) => {
+            log({ module: 'websocket', level: 'warn' }, `Session disconnect grace check failed for ${targetSessionId}: ${error}`);
+        },
     });
 
     // Multi-process support: attach Redis streams adapter when REDIS_URL is set
@@ -226,6 +270,10 @@ export function startSocket(app: Fastify) {
             };
         }
         eventRouter.addConnection(userId, connection);
+        if (connection.connectionType === 'session-scoped' && socket.data.authKind !== 'web') {
+            sessionDisconnectGrace.cancel(connection.sessionId);
+            activityCache.resumeSessionUpdates(connection.sessionId);
+        }
         if (connection.connectionType === 'user-scoped' && socket.data.authKind === 'web') socket.join(`user:${userId}:web-ui`);
         websocketConnectionsGauge.inc({ type: connection.connectionType, ...labels });
 
@@ -271,6 +319,11 @@ export function startSocket(app: Fastify) {
                     recipientFilter: { type: 'user-scoped-only' }
                 });
             }
+
+            // Reconcile session online status quickly if a CLI runner drops without session-end
+            if (connection.connectionType === 'session-scoped' && socket.data.authKind !== 'web') {
+                sessionDisconnectGrace.schedule(userId, connection.sessionId);
+            }
         });
 
         // Handlers
@@ -288,6 +341,7 @@ export function startSocket(app: Fastify) {
     });
 
     onShutdown('api', async () => {
+        sessionDisconnectGrace.clearAll();
         await io.close();
     });
 }
