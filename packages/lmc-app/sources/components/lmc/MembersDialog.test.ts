@@ -318,7 +318,7 @@ describe('accountRequest & MembersDialog', () => {
                 id: 'm-1',
                 active: true,
                 metadata: {
-                    host: 'Yukina-work',
+                    host: 'Workstation-A',
                     modelCatalogs: {
                         agy: {
                             models: [

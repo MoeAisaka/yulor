@@ -5,7 +5,7 @@ import { createWorkerUnreportedTurnGuard } from './workerUnreportedTurn';
 function makeWorkerMetadata(state: 'dispatched' | 'done' = 'dispatched'): Metadata {
     return {
         path: '/work/repo',
-        host: 'Yukina-work',
+        host: 'Workstation-A',
         modelMode: 'gemini-4-neon',
         effortLevel: 'high',
         orchestration: {
@@ -108,7 +108,7 @@ describe('createWorkerUnreportedTurnGuard', () => {
     it('never bursts historical dispatched tasks: reports only the active turn task and stays silent on non-task turns', async () => {
         const makeMultiTaskBoard = (): Metadata => ({
             path: '/work/repo',
-            host: 'Yukina-work',
+            host: 'Workstation-A',
             modelMode: 'gemini-4-neon',
             effortLevel: 'high',
             orchestration: {

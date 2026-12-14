@@ -507,7 +507,7 @@ export const ALL_MEMBER_GLOBAL_RULES_MD = [
     '<!-- PRODUCT-REQUIREMENTS-ROUTING END -->',
     '',
     '<!-- MYSQL-RELAY-DDL-PRECHECK v1 BEGIN -->',
-    'Before authoring or revising MySQL / DataWorks relay-table DDL: lock the full end-to-end upstream primary key, enum, sync mode, and timestamp semantics first; enforce InnoDB minimal-index discipline (avoid redundant trailing `, id` in secondary indexes and justify write amplification on large bulk-write tables); separate initial backfill from daily incremental updates.',
+    'Before authoring or revising MySQL / ETL relay-table DDL: lock the full end-to-end upstream primary key, enum, sync mode, and timestamp semantics first; enforce InnoDB minimal-index discipline (avoid redundant trailing `, id` in secondary indexes and justify write amplification on large bulk-write tables); separate initial backfill from daily incremental updates.',
     '<!-- MYSQL-RELAY-DDL-PRECHECK END -->',
     '',
     '<!-- RESPONSIVE-VISUAL-LAYOUT v1 BEGIN -->',

@@ -742,7 +742,7 @@ describe('await_report and queued report cleanup', () => {
             {
                 orchestration: {
                     role: 'hub',
-                    workers: [{ sessionId: 'W-remote', boundAt: 1, by: 'auto', machine: 'Yukina-work', directory: 'C:\\Work', agent: 'agy', title: '【实测】remote' }],
+                    workers: [{ sessionId: 'W-remote', boundAt: 1, by: 'auto', machine: 'Workstation-A', directory: 'C:\\Work', agent: 'agy', title: '【实测】remote' }],
                 },
             } as unknown as Metadata,
             {
@@ -763,7 +763,7 @@ describe('await_report and queued report cleanup', () => {
         expect(remoteRes.text).toContain('auto-wake request');
         const orch = remotePort.metadata()?.orchestration;
         const reqs = orch?.role === 'hub' ? (orch.spawnRequests ?? []) : [];
-        expect(reqs.some((r) => r.resumeSessionId === 'W-remote' && r.machine === 'Yukina-work' && r.state === 'pending')).toBe(true);
+        expect(reqs.some((r) => r.resumeSessionId === 'W-remote' && r.machine === 'Workstation-A' && r.state === 'pending')).toBe(true);
     });
 
     it('launches cross-machine workers directly via spawnRemote without writing spawnRequests (including worktree and dormant wake)', async () => {

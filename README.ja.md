@@ -114,7 +114,32 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.3.0` マイルストーン新機能（`Agent 1.2.248`）**：**ヘッドレス・クロスホスト協調**（ブラウザ不要でサーバーRPC経由のリモートワーカー起動/自動復帰およびGit Worktree隔離）、**マルチアカウント枠のゼロ設定自動検出＆デバイス稼働モニター**（macOS/Linux/WindowsのCPU・メモリ・ストレージ・温度）、安全なローカル既定アプリ起動対応の**フローティング `Open ▾` ファイルカード**、**組み込み読み取り専用 MySQL/PostgreSQL Direct SQL MCP**、**Yulor Companion v1.4.1** バックグラウンド制御、キューメッセージのインライン編集、差分セッション同期。
+> **`v2.10.6` マイルストーン新機能（`Agent 1.2.271`）**：**動的コンピュートクラスター＆グレースフル・ドレイン**（クォータ残量・週次リセット期限・同時実行数・ネットワーク出口健全性による自動振り分けと AES-256-GCM 差分同期ボールト／5分間進行中ターン保護）、**右サイド3タブ・ワークベンチ**（ファイル／変更差分／ワーカー、Markdown インラインレビュー、Office/PDF/SVG/HTML プレビュー、コンテキスト内訳バー＆デスクトップツールチップ）、**スマートファイル配信**（「この端末にダウンロード」とリモートフォルダ参照・既定保存先対応の「指定デバイスに保存…」を分離）、**2×2 整列クォータカード＆滑らかなダッシュボードモーション**、**サイドバー状態フィルタ＆エディションバッジ**、および**オプションのセルフホスト DingTalk SSO**（既定オフ・ハードコード資格情報ゼロ・管理者ワンクリック承認）。
+
+### ✨ インタラクティブ・デモ
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ 動的クラスター＆無停止ドレイン" width="100%" /><br />
+      <sub><strong>⚡ 動的クラスター＆無停止ドレイン</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 3タブ・ワークベンチ＆レビュー" width="100%" /><br />
+      <sub><strong>🧭 3タブ・ワークベンチ＆レビュー</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 スマート配信＆リモート保存先" width="100%" /><br />
+      <sub><strong>📦 スマート配信＆リモート保存先</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 2×2 クォータ＆チーム承認" width="100%" /><br />
+      <sub><strong>📊 2×2 クォータ＆チーム承認</strong></sub>
+    </td>
+  </tr>
+</table>
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

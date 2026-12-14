@@ -114,7 +114,32 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.3.0` 里程碑新特性（`Agent 1.2.248`）**：**无前端直连跨设备编排**（关掉网页照样跨机拉起/自动唤醒执行节点与远程 Git Worktree）、**多账号订阅池零配置自动发现与「设备状态」硬件监控页签**（macOS/Linux/Windows 实时 CPU/内存/存储/温度）、**会话文件卡片「打开 ▾」浮层菜单与安全本机默认软件打开**、**内置只读 MySQL/PostgreSQL 直连 SQL MCP**、**Yulor Companion v1.4.1** 后台无打扰控制、排队消息行内编辑与增量会话同步。
+> **`v2.10.6` 里程碑新特性（`Agent 1.2.271`）**：**动态算力集群与优雅排空**（按额度余量、周重置时效、并发上限与出口健康度自动调度，配合 AES-256-GCM 回合增量同步仓与 5 分钟在途回合保护无感跨机接续）、**右侧三页签工作台**（文件 / 改动 / 执行节点、Markdown 批注评审、Office/PDF/SVG/HTML 预览、上下文分项条与桌面悬停浮层）、**智能文件交付**（区分「下载到此设备」与「下载到指定设备…」，支持远程目录浏览与按设备配置默认下载路径）、**2×2 齐整额度卡与仪表盘丝滑动效**、**侧栏状态筛选与品牌等级徽标**，以及**可选自托管钉钉 SSO 登录**（默认关闭、零硬编码凭据、管理面板盲加密配置与一键默认审批）。
+
+### ✨ 核心体验动图速览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ 动态算力集群与优雅排空" width="100%" /><br />
+      <sub><strong>⚡ 动态算力集群与优雅排空</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 右侧工作台、批注与上下文" width="100%" /><br />
+      <sub><strong>🧭 右侧工作台、批注与上下文</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 智能文件交付与远程目录保存" width="100%" /><br />
+      <sub><strong>📦 智能文件交付与远程目录保存</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 2×2 额度卡、动效与企业 SSO" width="100%" /><br />
+      <sub><strong>📊 2×2 额度卡、动效与企业 SSO</strong></sub>
+    </td>
+  </tr>
+</table>
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

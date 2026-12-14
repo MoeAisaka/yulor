@@ -187,15 +187,15 @@ describe('multi-machine CLI account hints', () => {
             claude: { poolId: 'claude-max', label: 'Claude Max' },
         })).toBe('Claude Max · Gemini #1 (UK)');
         expect(summarizeMachineCliAccounts({
-            codex: { poolId: 'main-1', label: '主号 #1', egress: 'UK-卡1' },
-            claude: { poolId: 'main-1', label: '主号 #1', egress: 'UK-卡1' },
-            agy: { poolId: 'main-1', label: ' 主号 #1 ', egress: ' UK-卡1 ' },
-        })).toBe('主号 #1 (UK-卡1)');
+            codex: { poolId: 'main-1', label: '主号 #1', egress: 'EU-Line1' },
+            claude: { poolId: 'main-1', label: '主号 #1', egress: 'EU-Line1' },
+            agy: { poolId: 'main-1', label: ' 主号 #1 ', egress: ' EU-Line1 ' },
+        })).toBe('主号 #1 (EU-Line1)');
         expect(summarizeMachineCliAccounts({
-            codex: { poolId: 'main-1', label: '主号 #1', egress: 'UK-卡1' },
-            claude: { poolId: 'main-1', label: '主号 #1', egress: 'UK-卡1' },
-            agy: { poolId: 'corp-2', label: '公司 #2', egress: 'UK-卡2' },
-        })).toBe('主号 #1 (UK-卡1) · 公司 #2 (UK-卡2)');
+            codex: { poolId: 'main-1', label: '主号 #1', egress: 'EU-Line1' },
+            claude: { poolId: 'main-1', label: '主号 #1', egress: 'EU-Line1' },
+            agy: { poolId: 'corp-2', label: '公司 #2', egress: 'EU-Line2' },
+        })).toBe('主号 #1 (EU-Line1) · 公司 #2 (EU-Line2)');
     });
 });
 

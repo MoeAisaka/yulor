@@ -114,13 +114,49 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.3.0` 里程碑新特性（`Agent 1.2.248`）**：**无前端直连跨设备编排**（关掉网页照样跨机拉起/自动唤醒执行节点与远程 Git Worktree）、**多账号订阅池零配置自动发现与「设备状态」硬件监控页签**（macOS/Linux/Windows 实时 CPU/内存/存储/温度）、**会话文件卡片「打开 ▾」浮层菜单与安全本机默认软件打开**、**内置只读 MySQL/PostgreSQL 直连 SQL MCP**、**Yulor Companion v1.4.1** 后台无打扰控制、排队消息行内编辑与增量会话同步。
+> **`v2.10.6` 里程碑新特性（`Agent 1.2.271`）**：**动态算力集群与优雅排空**（按额度余量、周重置时效、并发上限与出口健康度自动调度，配合 AES-256-GCM 回合增量同步仓与 5 分钟在途回合保护无感跨机接续）、**右侧三页签工作台**（文件 / 改动 / 执行节点、Markdown 批注评审、Office/PDF/SVG/HTML 预览、上下文分项条与桌面悬停浮层）、**智能文件交付**（区分「下载到此设备」与「下载到指定设备…」，支持远程目录浏览与按设备配置默认下载路径）、**2×2 齐整额度卡与仪表盘丝滑动效**、**侧栏状态筛选与品牌等级徽标**，以及**可选自托管钉钉 SSO 登录**（默认关闭、零硬编码凭据、管理面板盲加密配置与一键默认审批）。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
 ## ✨ 核心体验动图速览
 
 <table>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>⚡ 动态算力集群与无感优雅排空</h3>
+      <p>新建会话选择<strong>自动 · 算力集群</strong>即可按额度余量、周限重置时效、并发上限与网络出口状态自动择优分发；每轮通过 <strong>AES-256-GCM 增量同步仓</strong>实时留存原生线程，节点熔断或撤权时自动完成在途保护并平滑迁移，<strong>零回合丢失</strong>。</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="Yulor 动态算力集群演示：综合额度、并发、出口与重置时效自动评分调度，节点撤权后无感排空迁移" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/workbench-stage-review.webp" alt="Yulor 右侧三页签工作台演示：文件浏览、Markdown 批注评审、执行节点状态与上下文窗口分项明细" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>🧭 右侧三页签工作台、文档批注与上下文透视</h3>
+      <p>在会话右侧直接切换<strong>文件 / 改动 / 执行节点</strong>三页签，支持 <strong>Markdown 批注评审</strong>一键发给 Agent 修改、Office / PDF / SVG / HTML 原生预览、多节点并行复审状态监控，以及<strong>上下文分项占用条</strong>（缓存 / 对话 / 工具 / 系统）。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>📦 智能文件交付与远程自定义下载路径</h3>
+      <p>文件卡片清晰区分<strong>下载到此设备</strong>（浏览器直下）与<strong>下载到指定设备…</strong>：弹窗选定在线机器后可实时浏览远程目录、自由修改路径、一键设为设备默认下载路径，并按需选择仅保存、打开文件夹或默认软件打开（原子 <code>O_EXCL | O_NOFOLLOW</code> 写入防覆盖）。</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/smart-file-delivery.webp" alt="Yulor 智能文件交付演示：清晰区分下载到此设备与指定设备，支持远程目录浏览与自定义默认路径" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/quota-dashboard-motion.webp" alt="Yulor 用量仪表盘演示：2x2 齐整额度卡、滑动周期胶囊、多中心并发互通与一键默认成员审批" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>📊 2×2 额度卡、仪表盘动效与可选企业 SSO</h3>
+      <p>多账号订阅池以均衡 <strong>2×2 网格与底部齐平并发基线</strong>清晰呈现，全仪表盘控件配备平滑滑动动效；管理端内置<strong>可选钉钉 SSO</strong>（默认关闭、零硬编码、自动生成回调地址、离职自动停权与<strong>新成员一键默认审批</strong>），第三方自托管按需即开即用。</p>
+    </td>
+  </tr>
   <tr>
     <td width="44%" valign="middle">
       <h3>🎯 隔离浏览器「元素吸管」Design Mode</h3>

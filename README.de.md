@@ -114,7 +114,32 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **Neu in `v2.3.0` (`Agent 1.2.248`)**: **Headless-Cross-Host-Orchestrierung** (Remote-Worker & Git-Worktrees direkt per Server-RPC ohne geoeffneten Browser starten/wecken), **Multi-Account-Kontingent-Auto-Discovery & Live-Geraetestatus-Tab** (CPU/RAM/Speicher/Temperatur fuer macOS, Linux & Windows), **Floating-`Open ▾`-Dateikartenmenue** mit sicherem lokalem Start in der Standard-App, **integrierter schreibgeschuetzter MySQL/PostgreSQL Direct SQL MCP**, **Yulor Companion v1.4.1** Hintergrundsteuerung, Inline-Bearbeitung wartender Nachrichten und `changedSince`-Delta-Sync.
+> **Neu in `v2.10.6` (`Agent 1.2.271`)**: **Dynamischer Compute-Cluster & Graceful Session Drain** (automatisches Routing nach Kontingent, Wochen-Reset-Horizont, Parallelitaet & Egress-Status mit AES-256-GCM-Delta-Vault und Schutz laufender Zuege), **3-Tab-Workbench-Stage** (Dateien / Aenderungen / Worker, Inline-Markdown-Review, Office-/PDF-/SVG-/HTML-Vorschau, Kontext-Aufschluesselung & Desktop-Tooltips), **Smarte Dateiauslieferung** (klar getrennt zwischen Browser-Download und Geraete-Speichern mit Remote-Ordnerbrowser & Standard-Downloadpfaden), **2×2-Kontingentkarten & fluessige Dashboard-Bewegung**, **Statusfilter & Editions-Badge**, sowie **optionales selbstgehostetes DingTalk-SSO** (standardmaessig deaktiviert, keine fest einprogrammierten Zugangsdaten, 1-Klick-Standardfreigabe).
+
+### ✨ Interaktive Vorschau
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ Dynamischer Cluster & Drain" width="100%" /><br />
+      <sub><strong>⚡ Dynamischer Cluster & Drain</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 3-Tab-Stage, Review & Kontext" width="100%" /><br />
+      <sub><strong>🧭 3-Tab-Stage, Review & Kontext</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 Dateiauslieferung & Remote-Ordner" width="100%" /><br />
+      <sub><strong>📦 Dateiauslieferung & Remote-Ordner</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 2×2-Quotas & 1-Klick-Freigabe" width="100%" /><br />
+      <sub><strong>📊 2×2-Quotas & 1-Klick-Freigabe</strong></sub>
+    </td>
+  </tr>
+</table>
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -588,7 +588,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                             <TextInput
                                 value={editEgress}
                                 onChangeText={setEditEgress}
-                                placeholder={currentLang.startsWith('zh') ? '出口标签（如 UK-卡3）' : 'Egress (e.g. UK-SIM3)'}
+                                placeholder={currentLang.startsWith('zh') ? '出口标签（如 US-Line1）' : 'Egress (e.g. US-Line1)'}
                                 placeholderTextColor={theme.colors.textSecondary}
                                 style={{ flex: 1, minWidth: 100, fontSize: 12, color: theme.colors.text, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)' }}
                             />

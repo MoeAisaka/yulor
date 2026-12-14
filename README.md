@@ -114,13 +114,49 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **New in `v2.3.0` (`Agent 1.2.248`)**: **Headless Cross-Machine Orchestration** (spawn/wake remote workers & Git worktrees directly via server RPC with zero open browser tabs), **Multi-Account Quota Auto-Discovery & Live Device Health Tab** (CPU/RAM/Storage/Temp across macOS, Linux & Windows), **Floating `Open ▾` File Card Menu** with safe local default-app launch, **Built-in Read-Only MySQL/PostgreSQL Direct SQL MCP**, **Yulor Companion v1.4.1** background-first control, inline queued-message editing, and `changedSince` delta session sync.
+> **New in `v2.10.6` (`Agent 1.2.271`)**: **Dynamic Compute Cluster &amp; Graceful Session Drain** (auto-balanced scheduling by quota headroom, weekly reset horizon, concurrency caps &amp; egress health, backed by an AES-256-GCM turn-delta sync vault and 5-minute in-flight turn protection), **3-Tab Right Stage Workbench** (Files / Changes / Workers, Markdown inline review, Office/PDF/SVG/HTML previews, Context Window Breakdown &amp; desktop hover tooltips), **Smart File Delivery** (`Download here` vs. `Save to device...` with live remote folder browsing &amp; per-machine default download folders), **2×2 Aligned Quota Grid &amp; Fluid Dashboard Motion**, **Sidebar Status Filter &amp; Clickable Tier Badge**, plus **Optional Self-Hosted DingTalk SSO** (off by default, zero hardcoded credentials, admin-configured sealed secret &amp; 1-click default member approval).
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
 ## ✨ See It in Action
 
 <table>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>⚡ Dynamic Compute Cluster &amp; Graceful Drain</h3>
+      <p>Pick <strong>Auto · Compute Cluster</strong> to route sessions dynamically across online hosts by quota headroom, weekly reset horizon, concurrency limits, and egress health—while an <strong>AES-256-GCM turn-delta vault</strong> keeps native threads intact across failovers and device revocations with zero dropped turns.</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="Yulor Dynamic Compute Cluster demo: scoring nodes by quota, concurrency, egress health, and weekly reset horizon, then draining an active session seamlessly across hosts" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/workbench-stage-review.webp" alt="Yulor Right Stage Workbench demo: Files, Markdown Review inline annotations, live Workers status, and segmented Context Window Breakdown" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>🧭 3-Tab Stage Workbench, Markdown Review &amp; Context</h3>
+      <p>Inspect <strong>Files</strong>, leave inline annotations in <strong>Markdown Review</strong> mode, preview Office / PDF / SVG / HTML artifacts, monitor bound <strong>Workers</strong> side-by-side, and track live <strong>Context Window Breakdown</strong> (Cache / Chat / Tools / System) without leaving your chat.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="44%" valign="middle">
+      <h3>📦 Smart File Delivery &amp; Remote Folder Save</h3>
+      <p>Every published file card cleanly separates <strong>Download here</strong> (instant browser download) from <strong>Save to device…</strong>—pick any online host, browse remote folders live, set per-machine default download paths, and choose Save only, Reveal in folder, or Open with default app (atomic <code>O_EXCL | O_NOFOLLOW</code> writes).</p>
+    </td>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/smart-file-delivery.webp" alt="Yulor Smart File Delivery demo: file card menu separating Download here and Save to device with live remote folder browsing and default folder setting" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="56%" valign="middle">
+      <img src="docs/images/features/quota-dashboard-motion.webp" alt="Yulor Usage Dashboard demo: 2x2 aligned quota cards, sliding period pills, cross-center concurrency sync, and 1-click default member approval" width="100%" />
+    </td>
+    <td width="44%" valign="middle">
+      <h3>📊 2×2 Quota Grid, Fluid Motion &amp; Enterprise SSO</h3>
+      <p>Compare multi-host subscription pools in a balanced <strong>2×2 quota grid</strong> with bottom-aligned concurrency baselines and smooth sliding controls; enable optional zero-hardcoded <strong>DingTalk SSO</strong> in Admin Settings (auto-computed callback URL, offboarding auto-suspend &amp; <strong>1-click default-preset member approval</strong>).</p>
+    </td>
+  </tr>
   <tr>
     <td width="44%" valign="middle">
       <h3>🎯 Browser Design Mode (Click to Edit UI)</h3>

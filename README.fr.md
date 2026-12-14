@@ -114,7 +114,32 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **Nouveautes `v2.3.0` (`Agent 1.2.248`)** : **Orchestration multi-hotes sans navigateur** (demarrage/reveil direct de workers distants et Git worktrees via RPC serveur), **decouverte automatique des quotas multi-comptes et onglet Etat des appareils** (CPU/RAM/stockage/temperature sur macOS, Linux et Windows), **menu flottant `Open ▾` des cartes de fichiers** avec ouverture securisee dans l'application locale par defaut, **MCP SQL direct lecture seule MySQL/PostgreSQL**, **Yulor Companion v1.4.1** en arriere-plan, edition en ligne des messages en file et synchronisation delta `changedSince`.
+> **Nouveautes `v2.10.6` (`Agent 1.2.271`)** : **Cluster de calcul dynamique et bascule sans coupure** (routage automatique selon quotas, echeance hebdomadaire, concurrence et etat reseau, avec coffre delta AES-256-GCM et protection des tours en cours), **Espace de travail lateral a 3 onglets** (Fichiers / Changements / Workers, revue Markdown en ligne, apercus Office/PDF/SVG/HTML, detail du contexte et infobulles bureau), **Livraison de fichiers intelligente** (« Telecharger ici » vs « Enregistrer sur un appareil... » avec navigation distante et dossiers par defaut), **Grille de quotas 2×2 alignee et transitions fluides**, **Filtre d'etat et badge d'edition**, plus **SSO DingTalk optionnel auto-heberge** (desactive par defaut, aucun secret code en dur, approbation en 1 clic).
+
+### ✨ Apercu interactif
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ Cluster dynamique et bascule fluide" width="100%" /><br />
+      <sub><strong>⚡ Cluster dynamique et bascule fluide</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 Stage 3 onglets, revue et contexte" width="100%" /><br />
+      <sub><strong>🧭 Stage 3 onglets, revue et contexte</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 Livraison et sauvegarde distante" width="100%" /><br />
+      <sub><strong>📦 Livraison et sauvegarde distante</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 Quotas 2×2 et gouvernance equipe" width="100%" /><br />
+      <sub><strong>📊 Quotas 2×2 et gouvernance equipe</strong></sub>
+    </td>
+  </tr>
+</table>
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

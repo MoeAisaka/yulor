@@ -137,7 +137,7 @@ it('supports standalone native Claude quota reporting without a local dashboard 
     const standaloneReader = createDashboardQuotaReader(
         async () => ({
             providers: {
-                claude: { enabled: true, poolId: 'claude-main', label: '主号 #1', egress: 'UK-卡1' },
+                claude: { enabled: true, poolId: 'claude-main', label: '主号 #1', egress: 'EU-Line1' },
             },
         }),
         readDashboard,
@@ -154,7 +154,7 @@ it('supports standalone native Claude quota reporting without a local dashboard 
         plan: 'max',
         poolId: 'claude-main',
         accountLabel: '主号 #1',
-        egressLabel: 'UK-卡1',
+        egressLabel: 'EU-Line1',
     });
 
     // When a local dashboard connector IS configured, keep using it without calling readClaude.

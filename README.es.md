@@ -114,7 +114,32 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **Novedades en `v2.3.0` (`Agent 1.2.248`)**: **Orquestacion multi-host sin navegador** (inicia/reactiva workers remotos y Git worktrees directamente via RPC del servidor), **autodescubrimiento de cuotas multi-cuenta y pestana de Salud de Dispositivos** (CPU/RAM/almacenamiento/temperatura en macOS, Linux y Windows), **menu flotante `Open ▾` en tarjetas de archivo** con apertura segura en la app local predeterminada, **MCP SQL directo de solo lectura para MySQL/PostgreSQL**, **Yulor Companion v1.4.1** en segundo plano, edicion en linea de mensajes en cola y sincronizacion delta `changedSince`.
+> **Novedades en `v2.10.6` (`Agent 1.2.271`)**: **Cluster de computo dinamico y drenado elegante** (enrutamiento automatico por cuota, horizonte de reinicio semanal, concurrencia y salud de salida, con boveda delta AES-256-GCM y proteccion de turnos en curso), **Panel Stage lateral de 3 pestanas** (Archivos / Cambios / Workers, revision Markdown en linea, vistas previas Office/PDF/SVG/HTML, desglose de contexto y tooltips de escritorio), **Entrega inteligente de archivos** (separa «Descargar aqui» de «Guardar en dispositivo...» con explorador remoto y carpetas predeterminadas por equipo), **Cuadricula de cuotas 2×2 y animaciones fluidas**, **Filtro de estado e insignia de edicion**, mas **SSO de DingTalk opcional y autohospedado** (apagado por defecto, cero credenciales fijas y aprobacion en 1 clic).
+
+### ✨ Demostraciones interactivas
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ Cluster dinamico y drenado" width="100%" /><br />
+      <sub><strong>⚡ Cluster dinamico y drenado</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 Stage 3 pestanas y revision" width="100%" /><br />
+      <sub><strong>🧭 Stage 3 pestanas y revision</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 Entrega y guardado remoto" width="100%" /><br />
+      <sub><strong>📦 Entrega y guardado remoto</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 Cuotas 2×2 y aprobacion rapida" width="100%" /><br />
+      <sub><strong>📊 Cuotas 2×2 y aprobacion rapida</strong></sub>
+    </td>
+  </tr>
+</table>
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

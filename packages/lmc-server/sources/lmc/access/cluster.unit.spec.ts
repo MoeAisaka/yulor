@@ -411,13 +411,13 @@ describe('egress-aware cluster scheduling, breakers, and signal fusion', () => {
                     { engine: 'agy', status: 'region_restricted', capturedAt: now - 60_000, windows: [] },
                 ],
             } as never,
-            trafficProfile: { id: 'eg1', name: 'UK-卡2', mode: 'proxy', createdAt: '', updatedAt: '' },
+            trafficProfile: { id: 'eg1', name: 'EU-Line2', mode: 'proxy', createdAt: '', updatedAt: '' },
             cliAvailability: { claude: true, codex: true, agy: true },
             now,
         });
-        expect(fused.label).toBe('UK-卡2');
+        expect(fused.label).toBe('EU-Line2');
         expect(fused.overall).toBe('degraded');
-        expect(fused.engines.claude).toMatchObject({ status: 'ok', latencyMs: 420, label: 'UK-卡2' });
+        expect(fused.engines.claude).toMatchObject({ status: 'ok', latencyMs: 420, label: 'EU-Line2' });
         expect(fused.engines.codex).toMatchObject({ status: 'degraded', error: 'high_latency' });
         expect(fused.engines.agy).toMatchObject({ status: 'region_restricted', error: 'quota_region_restricted' });
 

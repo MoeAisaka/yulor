@@ -200,8 +200,8 @@ const {
                     id: 'ctx-mysql-ddl-spec',
                     kind: 'context' as const,
                     scope: 'builtin' as const,
-                    name: 'MySQL / DataWorks 建表 DDL 规范',
-                    nameEn: 'MySQL / DataWorks DDL Spec',
+                    name: 'MySQL / ETL 建表 DDL 规范',
+                    nameEn: 'MySQL / ETL DDL Spec',
                     description: 'InnoDB 极简索引与表结构评审规范',
                     descriptionEn: 'InnoDB minimal-index DDL guidelines',
                     category: 'engineering' as const,
@@ -409,7 +409,7 @@ describe('MarketplacePane', () => {
         await act(async () => {
             tree.root.findByProps({ testID: 'marketplace-tab-context' }).props.onPress();
         });
-        expect(allText()).toContain('MySQL / DataWorks 建表 DDL 规范');
+        expect(allText()).toContain('MySQL / ETL 建表 DDL 规范');
         expect(allText()).toContain('tok');
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-budget-strip' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-context-tokens-ctx-mysql-ddl-spec' })).toHaveLength(1);

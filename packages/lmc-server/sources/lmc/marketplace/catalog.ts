@@ -1377,18 +1377,18 @@ description: Turn raw work logs, project updates, or review drafts into crisp ex
     {
         id: 'ctx-mysql-ddl-spec',
         kind: 'context',
-        name: 'MySQL / DataWorks 建表与索引规范',
-        nameEn: 'MySQL & DataWorks DDL Standard',
+        name: 'MySQL / ETL 建表与索引规范',
+        nameEn: 'MySQL & ETL DDL Standard',
         description: '开启后每次会话固定注入 MySQL 建表、InnoDB 最小索引纪律、大表存量/增量分离与同步契约前置检查规范。',
-        descriptionEn: 'Pin MySQL / DataWorks DDL standards, InnoDB minimal-index discipline, and backfill vs incremental sync separation into every session.',
+        descriptionEn: 'Pin MySQL & ETL DDL standards, InnoDB minimal-index discipline, and backfill vs incremental sync separation into every session.',
         category: 'engineering',
         icon: 'server-outline',
         defaultPolicy: 'optional',
         context: {
             slug: 'mysql-ddl-spec',
-            tags: ['mysql', 'ddl', 'dataworks', 'index'],
-            content: `### MySQL / DataWorks 建表与同步规范
-1. **端到端契约前置锁定**：出 DDL 或 ALTER SQL 前，先确认上游权威主键、枚举语义、存量与增量读写路径、DataWorks \`writeMode\`（\`update\` / \`replace\`）及时间戳与时区口径。
+            tags: ['mysql', 'ddl', 'etl', 'index'],
+            content: `### MySQL / ETL 建表与同步规范
+1. **端到端契约前置锁定**：出 DDL 或 ALTER SQL 前，先确认上游权威主键、枚举语义、存量与增量读写路径、同步写入模式（\`update\` / \`replace\`）及时间戳与时区口径。
 2. **InnoDB 最小索引纪律**：
    - 二级索引末尾**严禁**冗余追加 \`, id\`（InnoDB 叶子节点已隐式携带聚簇主键 \`id\`）。
    - 千万级批量写入大表避免新增宽低区分度联合索引；存量扫描优先走聚簇主键 \`id\` 分片区间，每个非唯一索引都需论证写放大收益。
