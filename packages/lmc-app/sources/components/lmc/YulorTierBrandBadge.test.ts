@@ -169,9 +169,10 @@ describe('YulorTierBrandBadge', () => {
             await act(async () => tree.unmount());
         }
         expect(seen.basic.backgroundImage).toBeUndefined();
-        expect(seen.plus.backgroundImage).toContain('rgba(99,102,241');
-        expect(seen.pro.backgroundImage).toContain('rgba(244,63,94');
-        expect(seen.plus.backgroundColor).toBeTruthy();
+        expect(seen.plus.backgroundImage).toBeUndefined();
+        expect(seen.plus.backgroundColor).toBe(dark ? 'rgba(96, 165, 250, 0.12)' : 'rgba(37, 99, 235, 0.07)');
+        expect(seen.pro.backgroundImage).toContain('linear-gradient');
+        expect(seen.pro.backgroundColor).toBeTruthy();
     });
 
     it('falls back to solid colors on native and never emits CSS-only properties', async () => {

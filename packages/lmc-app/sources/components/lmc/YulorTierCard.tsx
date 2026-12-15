@@ -160,7 +160,7 @@ export const YulorTierCard = React.memo(function YulorTierCard({
     const scheme = tokens.dark ? 'dark' : 'light';
     const tint = loaded ? tierTint(summary.tier, scheme) : null;
     const foil = loaded ? tierCardFoil(summary.tier, scheme) : null;
-    const cta = loaded ? tierCtaVisual(summary.primaryAction) : null;
+    const cta = loaded && summary.primaryAction !== 'upgrade_companion' ? tierCtaVisual(summary.primaryAction, scheme) : null;
     useTierPrismStyles();
 
     return (
@@ -219,7 +219,7 @@ export const YulorTierCard = React.memo(function YulorTierCard({
             </View>
             <View
                 testID="yulor-tier-card-pill"
-                {...(cta ? prismProps(cta.drift ? ['drift', 'sheen'] : ['sheen']) : {})}
+                {...(cta ? prismProps(['sheen']) : {})}
                 style={{
                     flexShrink: 0,
                     paddingHorizontal: 9,
@@ -270,7 +270,7 @@ export const YulorTierSteps = React.memo(function YulorTierSteps({ summary }: { 
                             <View
                                 testID={`yulor-tier-track-${id}`}
                                 style={{
-                                    height: 4,
+                                    height: 3,
                                     borderRadius: 2,
                                     ...((reached ? trackSurfaceStyle(tierTrackVisual(id)) : { backgroundColor: tokens.borderStrong }) as ViewStyle),
                                 }}

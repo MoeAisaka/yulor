@@ -60,7 +60,7 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
     };
 
     const scheme = tokens.dark ? 'dark' : 'light';
-    const cta = tierCtaVisual(action);
+    const cta = tierCtaVisual(action, scheme);
     useTierPrismStyles();
 
     return (
@@ -88,11 +88,12 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
                         <View
                             key={id}
                             testID={`yulor-tier-step-${id}`}
-                            {...(luminous && isTierSpotlight(state) ? prismProps(['drift']) : {})}
                             style={{
+                                position: 'relative',
+                                overflow: 'hidden',
                                 flexDirection: 'row',
                                 gap: 11,
-                                padding: 12,
+                                padding: 13,
                                 borderRadius: tokens.radius.card,
                                 borderWidth: 1,
                                 ...(surface as ViewStyle),
@@ -101,6 +102,20 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
                                     : null),
                             }}
                         >
+                            {Platform.OS === 'web' && foil.topRim ? (
+                                <View
+                                    pointerEvents="none"
+                                    testID={`yulor-tier-rim-${id}`}
+                                    style={{
+                                        position: 'absolute',
+                                        top: 0,
+                                        left: 16,
+                                        right: 16,
+                                        height: 1,
+                                        backgroundImage: foil.topRim,
+                                    } as ViewStyle}
+                                />
+                            ) : null}
                             {luminous ? (
                                 <View
                                     testID={`yulor-tier-icon-${id}`}
@@ -183,7 +198,7 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
                     accessibilityRole="button"
                     accessibilityLabel={copy.cta[action]}
                     onPress={openGuide}
-                    {...(cta ? prismProps(cta.drift ? ['drift', 'sheen'] : ['sheen']) : {})}
+                    {...(cta ? prismProps(['sheen']) : {})}
                     style={({ pressed }) => ({
                         flexDirection: 'row',
                         alignItems: 'center',

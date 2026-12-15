@@ -139,6 +139,12 @@ import { openSharedTerminalDialog } from '@/components/lmc/SharedTerminalPane';
 import { openRemoteBrowserDialog } from '@/components/lmc/RemoteBrowserPane';
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
 import { makeInteractivePanelKey, useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
+import {
+    buildOptimisticQueuePreview,
+    type ComposerSendFeedback,
+    type OptimisticQueueEntry,
+} from '@/components/lmc/queueActionState';
+import { getQueueFeedbackCopy } from '@/utils/lmc/queueFeedbackCopy';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { composeMessageWithQuotes, mergeInsertedComposerText } from '@/utils/lmc/quoteReply';
@@ -1925,6 +1931,43 @@ export function SessionViewLoaded({
         },
     }), []);
 
+    const queueSupported = sessionSupportsTurnQueue(session.metadata);
+    const [inFlightSendCount, setInFlightSendCount] = React.useState(0);
+    const [sendLaunchSeq, setSendLaunchSeq] = React.useState(0);
+    const [sendFeedback, setSendFeedback] = React.useState<ComposerSendFeedback | null>(null);
+    const [optimisticQueueEntries, setOptimisticQueueEntries] = React.useState<OptimisticQueueEntry[]>([]);
+    const sendSeqRef = React.useRef(0);
+    const sendEpochRef = React.useRef(0);
+    const activeSessionIdRef = React.useRef(sessionId);
+    const sendTimersRef = React.useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+    activeSessionIdRef.current = sessionId;
+
+    const scheduleSendTimer = React.useCallback((fn: () => void, ms: number) => {
+        const timer = setTimeout(() => {
+            sendTimersRef.current.delete(timer);
+            fn();
+        }, ms);
+        sendTimersRef.current.add(timer);
+        return timer;
+    }, []);
+
+    const clearAllSendTimers = React.useCallback(() => {
+        for (const timer of sendTimersRef.current) {
+            clearTimeout(timer);
+        }
+        sendTimersRef.current.clear();
+    }, []);
+
+    React.useEffect(() => {
+        sendEpochRef.current += 1;
+        clearAllSendTimers();
+        setInFlightSendCount(0);
+        setSendLaunchSeq(0);
+        setSendFeedback(null);
+        setOptimisticQueueEntries([]);
+        return clearAllSendTimers;
+    }, [sessionId, clearAllSendTimers]);
+
     // sendComposer reads the live message via the composer ref, so it doesn't
     // need to re-create on every keystroke. `intent` says what a busy engine
     // should do with the message; see sync/turnQueue.ts.
@@ -1944,27 +1987,82 @@ export function SessionViewLoaded({
                 throw error;
             }
             const attachments = selectedImages.length > 0 ? selectedImages : undefined;
+            const hasAttachments = Boolean(attachments && attachments.length > 0);
             const communicationsToDismiss = [...pendingCommunications];
+            const sendSessionId = sessionId;
+            const sendEpoch = sendEpochRef.current;
+            const sendId = `send-${++sendSeqRef.current}`;
+            const startedAt = Date.now();
+            const willQueue = intent === 'queue' && queueSupported;
+
             composerHandleRef.current?.clearMessage();
             clearImages();
             if (pendingQuotes.length > 0) {
                 useWorkspaceBus.getState().clearComposerQuotes(sessionId);
             }
 
+            setSendLaunchSeq((n) => n + 1);
+            setInFlightSendCount((n) => n + 1);
+            let sendLockReleased = false;
+            const releaseSendLock = () => {
+                if (sendLockReleased) return;
+                sendLockReleased = true;
+                if (activeSessionIdRef.current === sendSessionId && sendEpochRef.current === sendEpoch) {
+                    setInFlightSendCount((n) => Math.max(0, n - 1));
+                }
+            };
+            // Safety valve: never leave the composer send button locked indefinitely if an upload or RPC stalls.
+            const sendLockValveTimer = scheduleSendTimer(releaseSendLock, hasAttachments ? 20_000 : 12_000);
+
+            if (willQueue) {
+                const feedbackCopy = getQueueFeedbackCopy(getCurrentLanguage());
+                const preview = buildOptimisticQueuePreview(
+                    finalMessage,
+                    attachments?.length ?? 0,
+                    feedbackCopy.attachmentOnlyPreview,
+                );
+                if (preview) {
+                    setOptimisticQueueEntries((prev) => [...prev, { id: sendId, preview, startedAt }]);
+                }
+            }
+
+            let pillVisible = false;
+            let showPillTimer: ReturnType<typeof setTimeout> | null = null;
+            const activateSendingPill = () => {
+                if (activeSessionIdRef.current !== sendSessionId || sendEpochRef.current !== sendEpoch) return;
+                pillVisible = true;
+                setSendFeedback({
+                    id: sendId,
+                    phase: willQueue ? 'queueing' : 'sending',
+                    hasAttachments,
+                    startedAt,
+                });
+            };
+            if (!willQueue) {
+                if (hasAttachments) {
+                    activateSendingPill();
+                } else {
+                    // Delay slightly so instant local sends rely on the button launch impulse without flicker.
+                    showPillTimer = scheduleSendTimer(activateSendingPill, 120);
+                }
+            }
+
             void (async () => {
+                let succeeded = false;
                 try {
                     // Deliver the user's message while the question tool is still
                     // blocked, then dismiss the forms. This keeps the regular text
                     // available as the user's custom response before the agent is
                     // allowed to continue its turn.
-                    await sync.sendMessage(sessionId, finalMessage, {
+                    await sync.sendMessage(sendSessionId, finalMessage, {
                         source: 'chat',
                         attachments,
                         awaitDelivery: communicationsToDismiss.length > 0,
                         intent,
                     });
+                    succeeded = true;
                     const dismissals = await Promise.allSettled(communicationsToDismiss.map(communication => (
-                        sessionCancelCommunication(sessionId, communication.id, communication.kind)
+                        sessionCancelCommunication(sendSessionId, communication.id, communication.kind)
                     )));
                     for (const dismissal of dismissals) {
                         if (dismissal.status === 'rejected') {
@@ -1973,14 +2071,56 @@ export function SessionViewLoaded({
                     }
                 } catch (error) {
                     console.error('Failed to send message while dismissing agent questions:', error);
+                    if (activeSessionIdRef.current === sendSessionId) {
+                        const message = error instanceof Error && error.message.trim()
+                            ? error.message.trim()
+                            : null;
+                        if (message) {
+                            void import('@/components/lmc/Toast').then((m) => m.showToast(message, 'error')).catch(() => {});
+                        }
+                    }
+                } finally {
+                    if (showPillTimer) {
+                        clearTimeout(showPillTimer);
+                        sendTimersRef.current.delete(showPillTimer);
+                    }
+                    clearTimeout(sendLockValveTimer);
+                    sendTimersRef.current.delete(sendLockValveTimer);
+                    releaseSendLock();
+                    if (activeSessionIdRef.current === sendSessionId && sendEpochRef.current === sendEpoch) {
+                        if (willQueue) {
+                            if (succeeded) {
+                                // Brief grace lets messagesSync/enqueueMessages paint the real row so there is no blink.
+                                scheduleSendTimer(() => {
+                                    if (activeSessionIdRef.current !== sendSessionId || sendEpochRef.current !== sendEpoch) return;
+                                    setOptimisticQueueEntries((prev) => prev.filter((entry) => entry.id !== sendId));
+                                }, 450);
+                            } else {
+                                setOptimisticQueueEntries((prev) => prev.filter((entry) => entry.id !== sendId));
+                            }
+                        }
+                        if (succeeded && pillVisible) {
+                            setSendFeedback({
+                                id: sendId,
+                                phase: willQueue ? 'queued' : 'sent',
+                                hasAttachments,
+                                startedAt,
+                            });
+                            scheduleSendTimer(() => {
+                                if (activeSessionIdRef.current !== sendSessionId || sendEpochRef.current !== sendEpoch) return;
+                                setSendFeedback((cur) => (cur?.id === sendId ? null : cur));
+                            }, 950);
+                        } else {
+                            setSendFeedback((cur) => (cur?.id === sendId ? null : cur));
+                        }
+                    }
                 }
             })();
         }
-    }, [session, sessionId, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta]);
+    }, [session, sessionId, queueSupported, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta, scheduleSendTimer]);
 
     // Plain Send while the engine works is an explicit 'queue' so a CLI that
     // knows intents never steers it on its own; idle sends carry none.
-    const queueSupported = sessionSupportsTurnQueue(session.metadata);
     const handleSend = React.useCallback(() => {
         sendComposer(resolveSessionSendIntent(session, 'chat'));
     }, [sendComposer, session]);
@@ -1995,26 +2135,39 @@ export function SessionViewLoaded({
         return () => clearTimeout(timer);
     }, [queueNotice]);
     React.useEffect(() => { setQueueNotice(null); }, [sessionId]);
-    const handleQueueWithdraw = React.useCallback((key: string, orphan?: boolean) => {
-        sessionDequeue(sessionId, key, orphan ? { orphan: true } : undefined).then((removed) => {
+    const handleQueueWithdraw = React.useCallback(async (key: string, orphan?: boolean): Promise<boolean> => {
+        try {
+            const removed = await sessionDequeue(sessionId, key, orphan ? { orphan: true } : undefined);
             if (!removed) showQueueNotice(t('lmc.queue.withdrawTooLate'));
-        }).catch((error) => {
+            return removed;
+        } catch (error) {
             console.error('dequeue failed:', error);
             // Nothing is running to answer. The next runner settles the prompt itself.
             if (orphan) showQueueNotice(t('lmc.queue.withdrawNeedsRunner'));
-        });
+            return false;
+        }
     }, [sessionId, showQueueNotice]);
-    const handleQueuePromote = React.useCallback((key: string) => {
-        sessionPromoteQueued(sessionId, key).then((result) => {
+    const handleQueuePromote = React.useCallback(async (key: string): Promise<boolean> => {
+        try {
+            const result = await sessionPromoteQueued(sessionId, key);
             if (!result.promoted) showQueueNotice(t('lmc.queue.promoteTooLate'));
-        }).catch((error) => { console.error('promote failed:', error); });
+            return Boolean(result.promoted);
+        } catch (error) {
+            console.error('promote failed:', error);
+            return false;
+        }
     }, [sessionId, showQueueNotice]);
-    const handleQueueSteer = React.useCallback((key: string) => {
-        sessionSteerQueued(sessionId, key).then((result) => {
+    const handleQueueSteer = React.useCallback(async (key: string): Promise<boolean> => {
+        try {
+            const result = await sessionSteerQueued(sessionId, key);
             // A refusal is not a failure: the prompt is still queued, and the
             // runner said which condition stopped it.
             if (!result.steered) showQueueNotice(t(steerFailureKey(result.reason)));
-        }).catch((error) => { console.error('steer failed:', error); });
+            return Boolean(result.steered);
+        } catch (error) {
+            console.error('steer failed:', error);
+            return false;
+        }
     }, [sessionId, showQueueNotice]);
     const handleQueueHoldEdit = React.useCallback(async (key: string): Promise<boolean> => {
         if (!sessionSupportsQueueEdit(session.metadata)) {
@@ -2055,8 +2208,13 @@ export function SessionViewLoaded({
             console.error('queue-release failed:', error);
         }
     }, [sessionId]);
-    const handleQueueModeChange = React.useCallback((mode: QueueMode) => {
-        sessionSetQueueMode(sessionId, mode).catch((error) => { console.error('queue mode change failed:', error); });
+    const handleQueueModeChange = React.useCallback(async (mode: QueueMode): Promise<void> => {
+        try {
+            await sessionSetQueueMode(sessionId, mode);
+        } catch (error) {
+            console.error('queue mode change failed:', error);
+            throw error;
+        }
     }, [sessionId]);
     useQueueReceiptRecovery(sessionId, messages, session.agentState?.queue);
     const queuedPrompts = React.useMemo(() => pendingQueuePrompts(messages, session.agentState?.queue), [messages, session.agentState?.queue]);
@@ -2067,6 +2225,7 @@ export function SessionViewLoaded({
         queueSupported
             ? {
                 items: queuedPrompts ?? [],
+                optimisticItems: optimisticQueueEntries,
                 mode: queueMode,
                 steerState: queueSteerState(session.metadata),
                 onSteer: handleQueueSteer,
@@ -2081,7 +2240,7 @@ export function SessionViewLoaded({
                 onDismissNotice: dismissQueueNotice,
             }
             : undefined
-    ), [queueNotice, dismissQueueNotice, queueSupported, queuedPrompts, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
+    ), [queueNotice, dismissQueueNotice, queueSupported, queuedPrompts, optimisticQueueEntries, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
 
     const workingHubWorkers = React.useMemo(
         () => findWorkingHubWorkers(session, allSessionsForConcurrency),
@@ -2285,6 +2444,9 @@ export function SessionViewLoaded({
                 metadata={catalogMetadata}
                 connectionStatus={connectionStatus}
                 isSendDisabled={!sharedCanSend}
+                isSending={inFlightSendCount > 0}
+                sendLaunchSeq={sendLaunchSeq}
+                sendFeedback={sendFeedback}
                 blockSend={isRig && session.thinking && session.metadata?.capabilities?.steering !== true}
                 onSend={handleSend}
                 queue={sharedCanSend ? queueProps : undefined}

@@ -41,6 +41,8 @@ import { hackMode, hackModes } from '@/sync/modeHacks';
 import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils/permissionModeLabels';
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
+import type { ComposerSendFeedback } from '@/components/lmc/queueActionState';
+import { getQueueFeedbackCopy } from '@/utils/lmc/queueFeedbackCopy';
 import { AgentInputQuoteStrip } from '@/components/lmc/AgentInputQuoteStrip';
 import type { ComposerQuoteAnnotation } from '@/utils/lmc/quoteReply';
 import {
@@ -56,7 +58,7 @@ import {
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { compactCount } from '@/utils/rigGitLineChanges';
 import { Theme } from '@/theme';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { Metadata } from '@/sync/storageTypes';
 import { isRunningOnMac } from '@/utils/platform';
 import { MobileGlassSurface } from './MobileGlass';
@@ -179,6 +181,10 @@ interface AgentInputProps {
     blockSend?: boolean;
     isSendDisabled?: boolean;
     isSending?: boolean;
+    /** Incremented on each send to trigger a brief tactile launch impulse. */
+    sendLaunchSeq?: number;
+    /** Compact in-flight/settled send feedback pill rendered above the composer. */
+    sendFeedback?: ComposerSendFeedback | null;
     minHeight?: number;
     zenMode?: boolean;
     /** Image attachments waiting to be sent. */
@@ -1235,7 +1241,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const shouldShowStopButton = primaryAction === 'stop';
     const shouldShowVoiceButton = primaryAction === 'voice';
     const canSendMessage = primaryAction === 'send';
-    const mobileCanPressSendButton = !isAborting && primaryAction !== 'idle';
+    const sendLaunchParity = props.sendLaunchSeq && props.sendLaunchSeq > 0
+        ? (props.sendLaunchSeq % 2 === 1 ? 'a' : 'b')
+        : undefined;
+    const sendFeedbackCopy = getQueueFeedbackCopy(getCurrentLanguage());
+    const mobileCanPressSendButton = shouldShowStopButton
+        ? !isAborting
+        : !isAborting && !props.isSending && primaryAction !== 'idle';
     const desktopCanPressSendButton = shouldShowStopButton
         ? !isAborting
         : !props.isSending
@@ -1503,7 +1515,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             handleBlockedSendAttempt();
             return;
         }
-        if (props.isSendDisabled || (!compactMobileComposer && props.isSending)) return;
+        if (props.isSendDisabled || props.isSending) return;
 
         hapticsLight();
         // Live read avoids stalling behind the transitioned `hasText`.
@@ -1847,7 +1859,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     ? ({
                                         dataSet: {
                                             yulorMorphBtn: 'true',
-                                            ...(primaryMorph.popParity ? { morphPop: primaryMorph.popParity } : {}),
+                                            ...(!shouldShowStopButton && sendLaunchParity
+                                                ? { yulorSendLaunch: sendLaunchParity }
+                                                : primaryMorph.popParity
+                                                    ? { morphPop: primaryMorph.popParity }
+                                                    : {}),
                                             ...(shouldShowStopButton && !isAborting ? { yulorStopPulse: 'true' } : {}),
                                         },
                                     } as any)
@@ -2110,6 +2126,64 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             <QueueStrip {...props.queue} />
                         </View>
                     )}
+                    {props.sendFeedback && (
+                        <View style={[styles.composerGutter, { marginBottom: 6, alignItems: 'flex-start' }]}>
+                            <View
+                                testID="composer-send-feedback-pill"
+                                accessibilityRole="status"
+                                accessibilityLiveRegion="polite"
+                                {...(Platform.OS === 'web' ? ({ dataSet: { yulorSendPill: 'true' } } as any) : {})}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 4,
+                                    borderRadius: 999,
+                                    borderWidth: 1,
+                                    borderColor: props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued'
+                                        ? (theme.dark ? 'rgba(74, 222, 128, 0.36)' : 'rgba(22, 163, 74, 0.28)')
+                                        : (theme.dark ? 'rgba(56, 189, 248, 0.36)' : 'rgba(14, 165, 233, 0.28)'),
+                                    backgroundColor: props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued'
+                                        ? (theme.dark ? 'rgba(34, 197, 94, 0.14)' : 'rgba(22, 163, 74, 0.09)')
+                                        : (theme.dark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.09)'),
+                                }}
+                            >
+                                {props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued' ? (
+                                    <Ionicons
+                                        name="checkmark-circle"
+                                        size={13}
+                                        color={theme.dark ? '#4ADE80' : '#15803D'}
+                                    />
+                                ) : (
+                                    <ActivityIndicator
+                                        size={11}
+                                        color={theme.dark ? '#7DD3FC' : '#0369A1'}
+                                    />
+                                )}
+                                <Text
+                                    style={{
+                                        fontSize: 11.5,
+                                        lineHeight: 15,
+                                        color: props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued'
+                                            ? (theme.dark ? '#86EFAC' : '#15803D')
+                                            : (theme.dark ? '#BAE6FD' : '#0369A1'),
+                                        ...Typography.default('semiBold'),
+                                    }}
+                                >
+                                    {props.sendFeedback.phase === 'sent'
+                                        ? sendFeedbackCopy.sent
+                                        : props.sendFeedback.phase === 'queued'
+                                            ? sendFeedbackCopy.queued
+                                            : props.sendFeedback.phase === 'queueing'
+                                                ? sendFeedbackCopy.queueing
+                                                : props.sendFeedback.hasAttachments
+                                                    ? sendFeedbackCopy.sendingAttachments
+                                                    : sendFeedbackCopy.sending}
+                                </Text>
+                            </View>
+                        </View>
+                    )}
                     {/* Box 2: Action Area (Input + Send) */}
                     <Shaker ref={sendBlockShakerRef}>
                     {props.agentWorking && Platform.OS === 'web' && (
@@ -2340,15 +2414,19 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
                             <Shaker ref={shakerRef}>
                             <View
+                                {...(Platform.OS === 'web' && !shouldShowStopButton && sendLaunchParity
+                                    ? ({ dataSet: { yulorSendLaunch: sendLaunchParity } } as any)
+                                    : {})}
                                 style={[
                                     styles.sendButton,
                                     styles.mobilePrimaryButton,
+                                    { position: 'relative' },
                                     // Stop is checked first: a blank composer on a
                                     // non-steerable agent is both blocked and
                                     // abortable, and it must not look locked.
                                     shouldShowStopButton ? styles.mobileStopButton
                                         : isSendBlocked ? styles.sendButtonLocked
-                                            : canSendMessage || shouldShowVoiceButton ? styles.mobilePrimaryButtonActive
+                                            : canSendMessage || props.isSending || shouldShowVoiceButton ? styles.mobilePrimaryButtonActive
                                                 : styles.mobilePrimaryButtonInactive,
                                 ]}
                             >
@@ -2377,6 +2455,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         />
                                     ) : shouldShowStopButton ? (
                                         <StopSquareGlyph size={10} color="#FFFFFF" />
+                                    ) : props.isSending ? (
+                                        <ActivityIndicator
+                                            size="small"
+                                            color={activeSendIconColor}
+                                        />
                                     ) : isSendBlocked ? (
                                         <YulorIcon
                                             name="lock"

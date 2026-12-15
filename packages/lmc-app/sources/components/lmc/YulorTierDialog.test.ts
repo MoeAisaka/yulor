@@ -122,17 +122,17 @@ describe('YulorTierDialog · Prism Foil', () => {
         setTier('basic');
         const tree = await render();
 
-        // Basic is current but calm: flat card surface, no gradient or glow.
+        // Basic is current but calm: matte surface, no glow or top catchlight.
         expect(card(tree, 'basic').backgroundImage).toContain('linear-gradient');
         expect(card(tree, 'basic').boxShadow).toBeUndefined();
-        // Plus is the next step: luminous spotlight with glow.
+        // Plus is the next step: obsidian/ceramic spotlight with radial sheen, depth shadow, and 1px specular rim.
         expect(card(tree, 'plus').boxShadow).toBeTruthy();
-        expect(card(tree, 'plus').backgroundImage).toContain(scheme === 'dark' ? '#1d4ed8' : '#c7d2fe');
-        // Pro is still locked: foil base without glow.
+        expect(card(tree, 'plus').backgroundImage).toContain('radial-gradient');
+        expect(tree.root.findByProps({ testID: 'yulor-tier-rim-plus' })).toBeTruthy();
+        // Pro is still locked: subtle ambient wash without spotlight elevation, with faint crown rim.
         expect(card(tree, 'pro').boxShadow).toBeUndefined();
-        expect(card(tree, 'pro').backgroundImage).toContain(scheme === 'dark' ? '#3b1764' : '#fce7f3');
-        expect(tree.root.findByProps({ testID: 'yulor-tier-step-plus' }).props.dataSet).toEqual({ yulorPrism: 'drift' });
-        expect(tree.root.findByProps({ testID: 'yulor-tier-step-pro' }).props.dataSet).toBeUndefined();
+        expect(card(tree, 'pro').backgroundImage).toContain('radial-gradient');
+        expect(tree.root.findByProps({ testID: 'yulor-tier-rim-pro' })).toBeTruthy();
         await act(async () => tree.unmount());
     });
 
@@ -153,18 +153,21 @@ describe('YulorTierDialog · Prism Foil', () => {
         await act(async () => tree.unmount());
     });
 
-    it('maps each primary action to its CTA surface and keeps manage neutral', async () => {
+    it('maps each primary action to its architectural CTA surface and keeps manage neutral', async () => {
+        mocks.dark = true;
         setTier('basic', 'ssh');
         let tree = await render();
-        expect(flat(cta(tree)).backgroundImage).toContain('#2563eb 52%');
+        expect(flat(cta(tree)).backgroundColor).toBe('#F4F4F5');
+        expect(flat(cta(tree)).backgroundImage).toContain('#FFFFFF');
         expect(cta(tree).props.dataSet).toEqual({ yulorPrism: 'sheen' });
         await act(async () => tree.unmount());
 
+        mocks.dark = false;
         for (const action of ['companion', 'upgrade_companion']) {
             setTier('plus', action);
             tree = await render();
-            expect(flat(cta(tree)).backgroundImage).toContain('#db2777 52%');
-            expect(cta(tree).props.dataSet).toEqual({ yulorPrism: 'drift sheen' });
+            expect(flat(cta(tree)).backgroundColor).toBe('#111827');
+            expect(cta(tree).props.dataSet).toEqual({ yulorPrism: 'sheen' });
             await act(async () => tree.unmount());
         }
 
@@ -191,7 +194,7 @@ describe('YulorTierDialog · Prism Foil', () => {
             }
             for (const key of CSS_ONLY) expect(flat(cta(tree))).not.toHaveProperty(key);
             expect(cta(tree).props.dataSet).toBeUndefined();
-            expect(flat(cta(tree)).backgroundColor).toBe('#2563eb');
+            expect(flat(cta(tree)).backgroundColor).toBe(scheme === 'dark' ? '#F4F4F5' : '#111827');
             await act(async () => tree.unmount());
         }
     });
@@ -206,22 +209,19 @@ describe('YulorTierDialog · Prism Foil', () => {
         await act(async () => tree.unmount());
     });
 
-    it.each(['dark', 'light'] as const)('holds >= 4.5:1 text contrast on every foil stop, pill and CTA (%s)', (scheme: TierScheme) => {
-        const dark: RGBA = scheme === 'dark' ? [33, 33, 33, 1] : [255, 255, 255, 1];
+    it.each(['dark', 'light'] as const)('holds >= 4.5:1 text contrast on every card, pill and CTA (%s)', (scheme: TierScheme) => {
+        const dialogBg: RGBA = scheme === 'dark' ? [24, 24, 27, 1] : [255, 255, 255, 1];
         for (const tier of ['plus', 'pro'] as const) {
             for (const spotlight of [false, true]) {
                 const foil = tierFoil(tier, scheme, spotlight);
-                // Web paints the gradient (plus scrim); native paints the solid fallback.
-                const backdrops = [...gradientStops(foil.gradient), foil.fallbackBg].map((c) => {
-                    let bg = over(parse(c), dark);
-                    if (foil.scrim && c !== foil.fallbackBg) bg = over(parse(foil.scrim), bg);
-                    return bg;
-                });
+                const baseBg = over(parse(foil.fallbackBg), dialogBg);
+                // Also test peak radial wash composited over the obsidian/ceramic base.
+                const washMatches = foil.gradient.match(/rgba\([^)]+\)/g) ?? [];
+                const backdrops = [baseBg, ...washMatches.map((w) => over(parse(w), baseBg))];
                 for (const bg of backdrops) {
                     for (const ink of [foil.title!, foil.summary!, foil.bullet!]) {
                         expect(contrast(over(parse(ink), bg), bg), `${scheme} ${tier} ${spotlight} ${ink}`).toBeGreaterThanOrEqual(4.5);
                     }
-                    // Icons are graphical objects: WCAG 1.4.11 asks for 3:1.
                     for (const ink of [foil.ok, foil.iconFg]) {
                         expect(contrast(over(parse(ink), bg), bg), `${scheme} ${tier} ${spotlight} icon ${ink}`).toBeGreaterThanOrEqual(3);
                     }
@@ -229,15 +229,17 @@ describe('YulorTierDialog · Prism Foil', () => {
             }
         }
         for (const action of ['ssh', 'companion'] as const) {
-            const v = tierCtaVisual(action)!;
+            const v = tierCtaVisual(action, scheme)!;
             for (const stop of [...gradientStops(v.gradient), v.fallbackBg]) {
-                expect(contrast(parse(v.ink), parse(stop)), `${action} ${stop}`).toBeGreaterThanOrEqual(4.5);
+                expect(contrast(parse(v.ink), parse(stop)), `${scheme} ${action} ${stop}`).toBeGreaterThanOrEqual(4.5);
             }
         }
-        const next = (['plus', 'pro'] as const).map((t) => tierStateInk(t, 'next', scheme));
-        for (const ink of next) {
-            for (const stop of [...gradientStops(ink.gradient!), ink.bg]) {
-                expect(contrast(parse(ink.fg), parse(stop))).toBeGreaterThanOrEqual(4.5);
+        for (const t of ['plus', 'pro'] as const) {
+            const cardBg = over(parse(tierFoil(t, scheme, true).fallbackBg), dialogBg);
+            for (const state of ['next', 'current', 'unlocked'] as const) {
+                const ink = tierStateInk(t, state, scheme);
+                const pillBg = over(parse(ink.bg), cardBg);
+                expect(contrast(over(parse(ink.fg), pillBg), pillBg), `${scheme} ${t} ${state}`).toBeGreaterThanOrEqual(4.5);
             }
         }
         expect(isTierSpotlight('next') && isTierSpotlight('current') && !isTierSpotlight('locked') && !isTierSpotlight('unlocked')).toBe(true);
@@ -270,10 +272,8 @@ describe('ensureTierPrismStyles', () => {
         expect(appended[0].attrs['data-yulor-tier-prism']).toBe('1');
         const css: string = appended[0].textContent;
         expect(css).toContain('@media (prefers-reduced-motion: reduce)');
-        expect(css).toContain('@media (prefers-reduced-motion: no-preference)');
-        // Motion only exists inside the no-preference block.
-        expect(css.split('@media (prefers-reduced-motion: no-preference)')[0]).not.toContain('animation:');
-        expect(css).toContain('9.5s ease infinite');
+        expect(css).toContain('[data-yulor-prism~="sheen"]');
+        expect(css).not.toContain('9.5s ease infinite');
     });
 
     it('is a no-op without a document or off Web', () => {
