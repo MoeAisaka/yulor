@@ -298,35 +298,34 @@ export function trackSurfaceStyle(track: TierTrackVisual): Record<string, unknow
     return { ...base, backgroundImage: track.gradient };
 }
 
-export interface TierBadgeVisual extends TierInk {
-    dot: string;
-    dotGlow?: string;
+/**
+ * Compact tier badge in architectural micro-typography: hairline, no icon, no glow.
+ * Basic recedes, plus is a cool slate, pro is the one high-contrast mark (obsidian on light, titanium glass on dark).
+ */
+export function tierBadgeVisual(tier: YulorTierId, scheme: TierScheme): TierInk {
+    const dark = scheme === 'dark';
+    if (tier === 'pro') {
+        return dark
+            ? {
+                fg: '#FAFAFA',
+                bg: 'rgba(255, 255, 255, 0.06)',
+                border: 'rgba(255, 255, 255, 0.22)',
+                gradient: 'linear-gradient(180deg, rgba(255,255,255,0.12), rgba(255,255,255,0.03))',
+            }
+            : { fg: '#F4F4F5', bg: '#111318', border: '#111318' };
+    }
+    if (tier === 'plus') {
+        return dark
+            ? { fg: '#CBD5E1', bg: 'rgba(148, 163, 184, 0.10)', border: 'rgba(148, 163, 184, 0.38)' }
+            : { fg: '#334155', bg: 'rgba(71, 85, 105, 0.06)', border: 'rgba(71, 85, 105, 0.34)' };
+    }
+    return dark
+        ? { fg: 'rgba(255, 255, 255, 0.62)', bg: 'transparent', border: 'rgba(255, 255, 255, 0.14)' }
+        : { fg: 'rgba(15, 23, 42, 0.62)', bg: 'transparent', border: 'rgba(15, 23, 42, 0.14)' };
 }
 
-/** Compact sidebar pill: restrained frosted sapphire for plus, frosted pearl-iris for pro. */
-export function tierBadgeVisual(tier: YulorTierId, scheme: TierScheme): TierBadgeVisual | null {
-    const dark = scheme === 'dark';
-    if (tier === 'plus') {
-        return {
-            fg: dark ? '#BAE6FD' : '#1D4ED8',
-            bg: dark ? 'rgba(96, 165, 250, 0.12)' : 'rgba(37, 99, 235, 0.07)',
-            border: dark ? 'rgba(147, 197, 253, 0.30)' : 'rgba(37, 99, 235, 0.24)',
-            dot: dark ? '#60A5FA' : '#2563EB',
-        };
-    }
-    if (tier === 'pro') {
-        return {
-            fg: dark ? '#EDE9FE' : '#6D28D9',
-            bg: dark ? 'rgba(192, 132, 252, 0.14)' : 'rgba(124, 58, 237, 0.08)',
-            border: dark ? 'rgba(216, 180, 254, 0.34)' : 'rgba(124, 58, 237, 0.26)',
-            gradient: dark
-                ? 'linear-gradient(115deg, rgba(168,85,247,0.18), rgba(45,212,191,0.12))'
-                : 'linear-gradient(115deg, rgba(139,92,246,0.10), rgba(20,184,166,0.08))',
-            dot: dark ? '#D8B4FE' : '#7C3AED',
-        };
-    }
-    return null;
-}
+/** The one dot a badge may carry: a Companion update is genuinely pending. */
+export const TIER_UPDATE_DOT = '#F59E0B';
 
 /** Tier-tinted obsidian/ceramic background of the summary card: calm on basic. */
 export function tierCardFoil(tier: YulorTierId, scheme: TierScheme): { bg: string; gradient?: string; border: string } | null {

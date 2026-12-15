@@ -31,6 +31,7 @@ import { UsageSessionDetails } from './UsageSessionDetails';
 import { AiTrafficCard, type AiTrafficMachine } from './AiTrafficCard';
 import { UsageCalendar } from './UsageCalendar';
 import { DeviceStatusPanel } from './DeviceStatusPanel';
+import type { MachineDispatchState } from './MachineDispatchSection';
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import type { UsageSessionRole } from '@/sync/usageSessionGroups';
 import { getDateLocale, isChineseLanguage, t } from '@/text';
@@ -422,6 +423,10 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     aiTraffic?: AiTrafficMachine[];
     /** Admin-only per-user analytics breakdown section. */
     teamBreakdown?: React.ReactNode;
+    /** Range and refresh tick for the machine-dispatch section of the Devices tab (admin / co-admin only). */
+    dispatchRange?: { start: number; end: number };
+    dispatchState?: MachineDispatchState;
+    refreshTick?: number;
 };
 
 export function UsageDashboard(props: UsageDashboardProps) {
@@ -1124,7 +1129,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
 
                     {/* Tab 5: Device Health & Telemetry (CPU, Memory, Storage, Temperature) */}
                     {activeTab === 'devices' && hasDevicesTab && (
-                        <DeviceStatusPanel enabled={activeTab === 'devices'} width={width} />
+                        <DeviceStatusPanel enabled={activeTab === 'devices'} width={width} dispatchRange={props.dispatchRange} dispatchState={props.dispatchState} refreshTick={props.refreshTick} />
                     )}
                 </View>
 

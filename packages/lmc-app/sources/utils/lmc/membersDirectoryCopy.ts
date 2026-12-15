@@ -33,6 +33,10 @@ export interface MembersDirectoryCopy {
     enableCaption: string;
     upgradable: string;
     dingtalkIdLabel: string;
+    usernameLabel: string;
+    usernameHint: string;
+    usernameInvalid: string;
+    usernameEdit: string;
 }
 
 const en: MembersDirectoryCopy = {
@@ -62,6 +66,10 @@ const en: MembersDirectoryCopy = {
     enableCaption: 'This account is disabled. Restore it to let the member sign in again.',
     upgradable: 'Upgrade available',
     dingtalkIdLabel: 'DingTalk',
+    usernameLabel: 'Username',
+    usernameHint: '2 to 64 characters in any language: letters, digits, . _ - and single spaces.',
+    usernameInvalid: 'Use 2 to 64 letters, digits, . _ - or single spaces.',
+    usernameEdit: 'Rename',
 };
 
 const zhHans: MembersDirectoryCopy = {
@@ -91,6 +99,10 @@ const zhHans: MembersDirectoryCopy = {
     enableCaption: '该账号已停用，恢复后成员即可重新登录。',
     upgradable: '可升级',
     dingtalkIdLabel: '钉钉',
+    usernameLabel: '用户名',
+    usernameHint: '2–64 个字符，支持任意语言的文字、数字、. _ - 与单个空格。',
+    usernameInvalid: '请输入 2–64 个字符：文字、数字、. _ - 或单个空格。',
+    usernameEdit: '修改',
 };
 
 const zhHant: MembersDirectoryCopy = {
@@ -120,6 +132,10 @@ const zhHant: MembersDirectoryCopy = {
     enableCaption: '該帳號已停用，恢復後成員即可重新登入。',
     upgradable: '可升級',
     dingtalkIdLabel: '釘釘',
+    usernameLabel: '使用者名稱',
+    usernameHint: '2–64 個字元，支援任何語言的文字、數字、. _ - 與單個空格。',
+    usernameInvalid: '請輸入 2–64 個字元：文字、數字、. _ - 或單個空格。',
+    usernameEdit: '修改',
 };
 
 const ja: MembersDirectoryCopy = {
@@ -149,6 +165,10 @@ const ja: MembersDirectoryCopy = {
     enableCaption: 'このアカウントは停止中です。復元するとメンバーは再びサインインできます。',
     upgradable: 'アップグレード可',
     dingtalkIdLabel: 'DingTalk',
+    usernameLabel: 'ユーザー名',
+    usernameHint: '2〜64 文字。どの言語の文字・数字・. _ - ・単一のスペースが使えます。',
+    usernameInvalid: '2〜64 文字の文字・数字・. _ - ・単一のスペースで入力してください。',
+    usernameEdit: '変更',
 };
 
 const de: MembersDirectoryCopy = {
@@ -178,6 +198,10 @@ const de: MembersDirectoryCopy = {
     enableCaption: 'Dieses Konto ist deaktiviert. Stelle es wieder her, damit sich das Mitglied erneut anmelden kann.',
     upgradable: 'Upgrade verfügbar',
     dingtalkIdLabel: 'DingTalk',
+    usernameLabel: 'Benutzername',
+    usernameHint: '2 bis 64 Zeichen in beliebiger Sprache: Buchstaben, Ziffern, . _ - und einzelne Leerzeichen.',
+    usernameInvalid: 'Bitte 2 bis 64 Buchstaben, Ziffern, . _ - oder einzelne Leerzeichen verwenden.',
+    usernameEdit: 'Ändern',
 };
 
 const es: MembersDirectoryCopy = {
@@ -207,6 +231,10 @@ const es: MembersDirectoryCopy = {
     enableCaption: 'Esta cuenta está desactivada. Restáurala para que el miembro vuelva a iniciar sesión.',
     upgradable: 'Mejora disponible',
     dingtalkIdLabel: 'DingTalk',
+    usernameLabel: 'Usuario',
+    usernameHint: 'De 2 a 64 caracteres en cualquier idioma: letras, dígitos, . _ - y espacios sueltos.',
+    usernameInvalid: 'Usa de 2 a 64 letras, dígitos, . _ - o espacios sueltos.',
+    usernameEdit: 'Cambiar',
 };
 
 const fr: MembersDirectoryCopy = {
@@ -236,6 +264,10 @@ const fr: MembersDirectoryCopy = {
     enableCaption: 'Ce compte est désactivé. Rétablissez-le pour que le membre puisse se reconnecter.',
     upgradable: 'Mise à niveau disponible',
     dingtalkIdLabel: 'DingTalk',
+    usernameLabel: 'Identifiant',
+    usernameHint: '2 à 64 caractères dans n’importe quelle langue : lettres, chiffres, . _ - et espaces isolés.',
+    usernameInvalid: 'Utilisez 2 à 64 lettres, chiffres, . _ - ou espaces isolés.',
+    usernameEdit: 'Modifier',
 };
 
 const ru: MembersDirectoryCopy = {
@@ -265,6 +297,10 @@ const ru: MembersDirectoryCopy = {
     enableCaption: 'Аккаунт отключён. Восстановите его, чтобы участник снова мог войти.',
     upgradable: 'Доступно обновление',
     dingtalkIdLabel: 'DingTalk',
+    usernameLabel: 'Логин',
+    usernameHint: 'От 2 до 64 символов на любом языке: буквы, цифры, . _ - и одиночные пробелы.',
+    usernameInvalid: 'Используйте от 2 до 64 букв, цифр, . _ - или одиночных пробелов.',
+    usernameEdit: 'Изменить',
 };
 
 export const MEMBERS_DIRECTORY_COPY: Record<SupportedLanguage, MembersDirectoryCopy> = {

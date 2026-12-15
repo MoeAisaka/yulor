@@ -77,6 +77,12 @@ export const MemberGovernancePolicySchema = z
         clusterAccess: MemberClusterAccessSchema.optional(),
         adminNote: z.string().max(64).optional(),
         /**
+         * Immutable original username pinned on first rename so host workspaces,
+         * per-member SSH keys, browser profiles, and Nowledge Mem spaces never
+         * shift or collide across member renames.
+         */
+        runtimeUsername: z.string().min(1).max(128).optional(),
+        /**
          * Self-onboarded (e.g. DingTalk scan) accounts wait here with zero permissions until an
          * administrator approves them. Never honoured for admins (see pendingApproval.ts).
          */
@@ -506,6 +512,45 @@ export const memberPolicyStore = {
         state.accounts[accountId] = next;
         writeState(state);
         return note;
+    },
+    getRuntimeUsername(accountId: string): string | null {
+        if (!SAFE_ID.test(accountId)) return null;
+        const val = readState().accounts[accountId]?.runtimeUsername;
+        return typeof val === 'string' && val.trim() ? val.trim() : null;
+    },
+    resolveRuntimeUsername(accountId: string, liveUsername: string | null | undefined): string | undefined {
+        const pinned = this.getRuntimeUsername(accountId);
+        if (pinned) return pinned;
+        const live = typeof liveUsername === 'string' ? liveUsername.trim() : '';
+        return live || undefined;
+    },
+    pinRuntimeUsernameIfUnset(accountId: string, originalUsername: string | null | undefined, actorId: string): string | null {
+        if (!SAFE_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');
+        const cleaned = typeof originalUsername === 'string' ? originalUsername.trim() : '';
+        if (!cleaned) return this.getRuntimeUsername(accountId);
+        const state = readStateForMutation();
+        const prev = state.accounts[accountId] ?? {};
+        if (typeof prev.runtimeUsername === 'string' && prev.runtimeUsername.trim()) {
+            return prev.runtimeUsername.trim();
+        }
+        state.accounts[accountId] = {
+            ...prev,
+            runtimeUsername: cleaned.slice(0, 128),
+            updatedAt: Date.now(),
+            updatedBy: SAFE_ID.test(actorId) ? actorId : 'system',
+        };
+        writeState(state);
+        return cleaned.slice(0, 128);
+    },
+    listAllPinnedRuntimeUsernames(): Record<string, string> {
+        const state = readState();
+        const out: Record<string, string> = {};
+        for (const [id, entry] of Object.entries(state.accounts)) {
+            if (typeof entry?.runtimeUsername === 'string' && entry.runtimeUsername.trim()) {
+                out[id] = entry.runtimeUsername.trim();
+            }
+        }
+        return out;
     },
     /** Cheap cached lookup used by the HTTP/socket guards. */
     isApprovalPending(accountId: string): boolean {

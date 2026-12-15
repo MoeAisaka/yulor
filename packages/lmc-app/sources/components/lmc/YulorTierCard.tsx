@@ -16,6 +16,7 @@ import {
     ctaSurfaceStyle,
     inkSurfaceStyle,
     prismProps,
+    TIER_UPDATE_DOT,
     tierBadgeVisual,
     tierCardFoil,
     tierCtaVisual,
@@ -64,10 +65,8 @@ export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
     if (!resolved) return null;
 
     const copy = getYulorTierCopy(getCurrentLanguage());
-    const tone = YULOR_TIER_TONE[resolved];
     const scheme = tokens.dark ? 'dark' : 'light';
-    const prism = tierBadgeVisual(resolved, scheme);
-    const palette = prism ?? tokens.tones[tone];
+    const palette = tierBadgeVisual(resolved, scheme);
     const hasCompanionUpdate = tier === undefined && store.loaded && store.summary.outdatedCompanionCount > 0;
     const tierText = copy.tiers[resolved];
     const actionHint = tier === undefined && store.loaded ? copy.cta[store.summary.primaryAction] : copy.dialogTitle;
@@ -92,7 +91,7 @@ export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
                 borderWidth: 1,
                 borderColor: palette.border,
                 backgroundColor: palette.bg,
-                ...((prism ? inkSurfaceStyle(prism) : null) as ViewStyle | null),
+                ...(inkSurfaceStyle(palette) as ViewStyle),
                 flexShrink: 1,
                 minWidth: 0,
                 opacity: pressed ? 0.72 : 1,
@@ -104,18 +103,10 @@ export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
                     : null),
             })}
         >
-            {resolved !== 'basic' && (
+            {hasCompanionUpdate && (
                 <View
-                    style={{
-                        width: 4.5,
-                        height: 4.5,
-                        borderRadius: 3,
-                        backgroundColor: hasCompanionUpdate ? tokens.tones.warning.fg : (prism?.dot ?? palette.fg),
-                        flexShrink: 0,
-                        ...(Platform.OS === 'web' && prism?.dotGlow && !hasCompanionUpdate
-                            ? ({ boxShadow: prism.dotGlow } as ViewStyle)
-                            : null),
-                    }}
+                    testID="yulor-tier-update-dot"
+                    style={{ width: 4.5, height: 4.5, borderRadius: 3, backgroundColor: TIER_UPDATE_DOT, flexShrink: 0 }}
                 />
             )}
             <Text
@@ -123,7 +114,7 @@ export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
                 style={{
                     fontSize: 10.5,
                     lineHeight: 14,
-                    letterSpacing: 0.15,
+                    letterSpacing: 0.4,
                     color: palette.fg,
                     flexShrink: 1,
                     ...Typography.default('semiBold'),

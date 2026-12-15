@@ -30,6 +30,7 @@ import {
     fetchMachineRoles,
     getOnboardingDefaults,
     putMemberNote,
+    updateMemberUsername,
     putOnboardingDefaults,
     type LmcAccount,
     type AccountInvitation,
@@ -56,6 +57,8 @@ import { getServerUrl } from '@/sync/serverConfig';
 import { t, getDateLocale, getCurrentLanguage, isChineseLanguage } from '@/text';
 import { openResourceSharingList } from './ResourceSharingDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from './ConcurrencySettingsDialog';
+import { TIER_UPDATE_DOT } from './yulorTierVisuals';
+import { YulorTierMicroBadge } from './YulorTierMicroBadge';
 import { MemberAvatar, MemberDetailView, memberRoleLabel } from './MemberDetailView';
 import { getMembersDirectoryCopy } from '@/utils/lmc/membersDirectoryCopy';
 import { ClusterAccessSection } from './cluster/ClusterAccessSection';
@@ -428,6 +431,10 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     onBack={() => { setError(''); setDetailMemberId(null); }}
                     onUpdate={update}
                     onSaveNote={saveMemberNote}
+                    onRenameUsername={async (member, username) => {
+                        await updateMemberUsername(member.id, username);
+                        if (active.current) await load();
+                    }}
                     onReload={async () => { await run(load); }}
                     onDingtalkChanged={async () => { await dingtalk.reload(); await load(); }}
                     onOpenSharedResources={openSharedResources}
@@ -891,18 +898,17 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                 )}
                                                 <View style={{ width: wide ? tierColumnWidth : undefined, flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                                                     {member.yulorTier ? (
-                                                        <SettingsBadge
+                                                        <YulorTierMicroBadge
                                                             testID={`member-tier-badge-${member.id}`}
+                                                            tier={member.yulorTier.tier}
                                                             label={formatYulorMemberTierBadgeLabel(tierCopy, member.yulorTier)}
-                                                            tone={YULOR_TIER_TONE[member.yulorTier.tier]}
-                                                            icon={YULOR_TIER_ICON[member.yulorTier.tier]}
                                                         />
                                                     ) : null}
                                                     {outdated ? (
                                                         <View
                                                             testID={`member-tier-outdated-${member.id}`}
                                                             accessibilityLabel={tierCopy.pill.upgrade_companion}
-                                                            style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tokens.tones.warning.fg }}
+                                                            style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: TIER_UPDATE_DOT }}
                                                         />
                                                     ) : null}
                                                 </View>

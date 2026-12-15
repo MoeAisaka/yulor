@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -9,7 +9,8 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { compactTokens, type UsageTimeRange } from '@/sync/usageAnalytics';
 import type { UsageQueryScope } from '@/sync/useUsageAnalytics';
-import { fetchTeamUsageBreakdown, type TeamUserUsageRow } from '@/sync/apiUsage';
+import type { TeamUserUsageRow } from '@/sync/apiUsage';
+import { useTeamBreakdown } from './useTeamBreakdown';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
@@ -111,45 +112,39 @@ export function TeamUserAnalyticsSection({
     refreshTick,
     viewScope,
     onSwitchToTeamOverview,
+    users: controlledUsers,
+    loading: controlledLoading,
+    refreshing: controlledRefreshing,
+    error: controlledError,
 }: {
     range: UsageTimeRange;
     refreshTick: number;
     viewScope?: UsageQueryScope;
     onSwitchToTeamOverview?: () => void;
+    /**
+     * Rows owned by a parent that outlives this tab (see `useTeamBreakdown`). Omit them and the
+     * section fetches by itself, so standalone callers keep working.
+     */
+    users?: TeamUserUsageRow[] | null;
+    loading?: boolean;
+    refreshing?: boolean;
+    error?: string;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isChineseLanguage(getCurrentLanguage());
     const sharingOverview = useAdminSharingOverview(0);
-    const [users, setUsers] = React.useState<TeamUserUsageRow[]>([]);
-    const [loading, setLoading] = React.useState<boolean>(true);
-    const [error, setError] = React.useState<string>('');
+    const controlled = controlledUsers !== undefined;
+    const internal = useTeamBreakdown(range, refreshTick, !controlled);
+    const rows = controlled ? controlledUsers : internal.users;
+    const users = React.useMemo(() => rows ?? [], [rows]);
+    const loading = controlled ? Boolean(controlledLoading) : internal.loading;
+    const refreshing = controlled ? Boolean(controlledRefreshing) : internal.refreshing;
+    const error = controlled ? (controlledError ?? '') : internal.error;
     const [expandedAccountId, setExpandedAccountId] = React.useState<string | null>(null);
-
     React.useEffect(() => {
-        let alive = true;
-        setLoading(true);
-        setError('');
-        void fetchTeamUsageBreakdown(range.start, range.end)
-            .then((res) => {
-                if (!alive) return;
-                setUsers(res.users);
-                setExpandedAccountId((prev) => {
-                    if (prev && res.users.some((u) => u.accountId === prev)) return prev;
-                    return null;
-                });
-            })
-            .catch((e) => {
-                if (!alive) return;
-                setError(e instanceof Error ? e.message : t('lmc.usage.unavailableShort'));
-            })
-            .finally(() => {
-                if (alive) setLoading(false);
-            });
-        return () => {
-            alive = false;
-        };
-    }, [range.start, range.end, refreshTick]);
+        setExpandedAccountId((prev) => (prev && users.some((u) => u.accountId === prev) ? prev : null));
+    }, [users]);
 
     const teamSummary = React.useMemo(() => {
         let totalTokens = 0;
@@ -167,11 +162,24 @@ export function TeamUserAnalyticsSection({
         return { totalTokens, totalRequests, activeMembers, totalLiveMemoryBytes, totalAiTrafficBytes };
     }, [users]);
 
-    if (loading && users.length === 0) {
+    if (loading && rows === null) {
+        // Cold load only: a calm card with the summary's and the rows' footprint, so nothing collapses or jumps.
+        const bar = theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)';
         return (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 }}>
-                <ActivityIndicator size="small" />
-                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>{t('lmc.usage.loadingRecords')}</Text>
+            <View testID="team-usage-skeleton" accessibilityRole="progressbar" accessibilityLabel={t('lmc.usage.loadingRecords')} style={{ gap: 10 }}>
+                <View style={{ borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface, paddingHorizontal: 14, paddingVertical: 12, minHeight: 64, justifyContent: 'center', gap: 8 }}>
+                    <View style={{ width: 120, height: 12, borderRadius: 6, backgroundColor: bar }} />
+                    <View style={{ width: '70%', height: 10, borderRadius: 5, backgroundColor: bar }} />
+                </View>
+                {[0, 1, 2].map((i) => (
+                    <View key={i} style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface, paddingHorizontal: 12, paddingVertical: 12, minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: bar }} />
+                        <View style={{ flex: 1, gap: 7 }}>
+                            <View style={{ width: '38%', height: 12, borderRadius: 6, backgroundColor: bar }} />
+                            <View style={{ width: '62%', height: 9, borderRadius: 5, backgroundColor: bar }} />
+                        </View>
+                    </View>
+                ))}
             </View>
         );
     }
@@ -191,7 +199,7 @@ export function TeamUserAnalyticsSection({
     const maxTeamTokens = Math.max(1, ...users.map((u) => u.totals.totalTokens));
 
     return (
-        <View style={{ gap: 10 }} testID="team-user-analytics-section">
+        <View style={{ gap: 10 }} testID="team-user-analytics-section" accessibilityState={{ busy: refreshing }}>
             {/* Compact 1-row team summary bar (model distribution lives in Overview to avoid duplication) */}
             <View
                 testID="team-usage-summary-card"
@@ -248,7 +256,7 @@ export function TeamUserAnalyticsSection({
                 const maxHourTok = Math.max(1, ...user.hourlyActivity.map((h) => h.tokens));
                 const tokenSharePct = Math.min(100, (user.totals.totalTokens / maxTeamTokens) * 100);
                 const liveMemberLabel = sharingOverview.loaded ? sharingOverview.memberNameById[user.accountId] : undefined;
-                const displayUsername = liveMemberLabel || formatMemberUsernameWithNote(user.username, user.adminNote);
+                const displayUsername = liveMemberLabel || formatMemberUsernameWithNote(user.username, user.adminNote || user.displayName);
                 const trafficView = formatTeamTrafficSummary(user.traffic, zh);
 
                 return (

@@ -20,9 +20,10 @@ import type { SupportedLanguage } from '@/text/_all';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { getMembersDirectoryCopy } from '@/utils/lmc/membersDirectoryCopy';
 import { formatYulorMemberTierBadgeLabel, getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
+import { YulorTierMicroBadge } from './YulorTierMicroBadge';
 import { MemberGovernanceEditor } from './MemberGovernanceEditor';
 import { MemberDingtalkControls } from './dingtalk/MemberDingtalkControls';
-import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
+import { UsernameEditor } from './settings/UsernameEditor';
 
 export function memberRoleLabel(role: LmcAccount['role']): string {
     return role === 'admin'
@@ -109,6 +110,7 @@ export function MemberDetailView({
     onBack,
     onUpdate,
     onSaveNote,
+    onRenameUsername,
     onReload,
     onDingtalkChanged,
     onOpenSharedResources,
@@ -126,6 +128,8 @@ export function MemberDetailView({
     onBack: () => void;
     onUpdate: (member: LmcAccount, patch: Pick<LmcAccount, 'role' | 'enabled'>) => Promise<void> | void;
     onSaveNote: (member: LmcAccount, note: string | null) => Promise<boolean> | boolean | Promise<void> | void;
+    /** Admin rename: only the sign-in name changes; account id and DingTalk binding stay. */
+    onRenameUsername: (member: LmcAccount, username: string) => Promise<unknown>;
     onReload: () => Promise<void> | void;
     onDingtalkChanged: () => Promise<void> | void;
     onOpenSharedResources: (member: LmcAccount, displayName: string) => void;
@@ -203,11 +207,10 @@ export function MemberDetailView({
                     </View>
                     <View style={{ alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
                         {member.yulorTier ? (
-                            <SettingsBadge
+                            <YulorTierMicroBadge
                                 testID={`member-detail-tier-${member.id}`}
+                                tier={member.yulorTier.tier}
                                 label={formatYulorMemberTierBadgeLabel(tierCopy, member.yulorTier)}
-                                tone={YULOR_TIER_TONE[member.yulorTier.tier]}
-                                icon={YULOR_TIER_ICON[member.yulorTier.tier]}
                             />
                         ) : null}
                         {outdated ? (
@@ -225,7 +228,17 @@ export function MemberDetailView({
                 <View style={{ gap: 8 }}>
                     <SectionTitle>{copy.sectionIdentity}</SectionTitle>
                     <SettingsCard padded={false}>
-                        <DetailRow label={copy.noteLabel} first>
+                        <DetailRow label={copy.usernameLabel} first>
+                            <UsernameEditor
+                                testIDPrefix={`member-username-${member.id}`}
+                                value={member.username ?? ''}
+                                language={language}
+                                disabled={busy}
+                                onSave={(username) => onRenameUsername(member, username)}
+                            />
+                        </DetailRow>
+
+                        <DetailRow label={copy.noteLabel}>
                             {editingNote ? (
                                 <View
                                     testID={`member-note-editor-${member.id}`}

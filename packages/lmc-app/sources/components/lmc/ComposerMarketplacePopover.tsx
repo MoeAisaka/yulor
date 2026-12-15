@@ -104,16 +104,16 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
         if (refreshingSession) return;
         setRefreshingSession(true);
         try {
-            const [{ storage }, { formatSessionRefreshNotice, refreshSessionCli }, { Modal }] = await Promise.all([
+            const [{ storage }, { formatSessionRefreshNotice, refreshSessionCli, sessionRefreshNoticeTone }, { showToast }] = await Promise.all([
                 import('@/sync/storage'),
                 import('@/sync/sessionConfiguration'),
-                import('@/modal'),
+                import('@/components/lmc/Toast'),
             ]);
             const sid = storage.getState?.()?.currentViewingSessionId;
             if (!sid) return;
             const res = await refreshSessionCli(sid);
             setOpen(false);
-            Modal.alert(t('localFeatures.refreshConfiguration'), formatSessionRefreshNotice(res?.status));
+            showToast(formatSessionRefreshNotice(res?.status, { isBusy: Boolean(storage?.getState?.()?.sessions?.[sid]?.thinking) }), sessionRefreshNoticeTone(res?.status));
         } catch (err) {
             try {
                 const { Modal } = await import('@/modal');

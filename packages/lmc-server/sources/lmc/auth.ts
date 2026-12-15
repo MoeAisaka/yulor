@@ -29,9 +29,45 @@ export const authRevocations = new EventEmitter();
 authRevocations.setMaxListeners(0); // One bounded subscription per live socket; removed on disconnect.
 export const PERMANENT_LOGIN_EXPIRES_AT = new Date('9999-12-31T23:59:59.000Z');
 
+const DISALLOWED_USERNAME_CHARS_RE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+const CONSECUTIVE_MARK_RE = /\p{M}{2,}/u;
+const BAD_SEPARATOR_SEQ_RE = /(?:\.\.|  | \.|\. )/;
+/**
+ * Accepts multilingual Unicode usernames across scripts (CJK, Latin, Cyrillic,
+ * Kana/Hangul, Arabic, etc.) plus digits, at most one combining mark per base
+ * letter/digit, `.`, `_`, `-`, and single internal spaces (2..64 chars after NFC
+ * + trim). Rejects control, format, and Default_Ignorable_Code_Point invisible
+ * characters (Hangul fillers, CGJ, variation selectors, ZWSP, bidi marks),
+ * leading/trailing punctuation or spaces, consecutive dots/spaces, and path
+ * separators.
+ */
+export const LMC_MULTILINGUAL_USERNAME_RE = /^[\p{L}\p{N}]\p{M}?(?:(?:[\p{L}\p{N}]\p{M}?)|[._-]| (?=[\p{L}\p{N}])){0,62}[\p{L}\p{N}]\p{M}?$/u;
+
+export function normalizeAndValidateUsername(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const normalized = raw.normalize('NFC').trim();
+    if (normalized.length < 2 || normalized.length > 64) return null;
+    if (DISALLOWED_USERNAME_CHARS_RE.test(normalized)) return null;
+    if (CONSECUTIVE_MARK_RE.test(normalized)) return null;
+    if (BAD_SEPARATOR_SEQ_RE.test(normalized)) return null;
+    if (!LMC_MULTILINGUAL_USERNAME_RE.test(normalized)) return null;
+    return normalized;
+}
+
+/** Case- and compatibility-folded uniqueness key (NFKC + lowercase) blocking case/fullwidth spoofing. */
+export function foldUsernameForUniqueness(raw: string): string {
+    return raw.normalize('NFKC').trim().toLowerCase();
+}
+
 /** Expensive password work happens before the short permission transaction. */
 export async function prepareLmcAccount(username: string, password: string, opts?: { role?: 'admin' | 'co_admin' | 'member' }) {
-    if (!/^[\p{L}\p{N}_-]{3,64}$/u.test(username) || password.length < 12 || password.length > 256) throw new Error('Invalid username or password');
+    if (
+        typeof username !== 'string'
+        || DISALLOWED_USERNAME_CHARS_RE.test(username)
+        || !/^[\p{L}\p{N}_-]{3,64}$/u.test(username)
+        || password.length < 12
+        || password.length > 256
+    ) throw new Error('Invalid username or password');
     const salt = randomBytes(16).toString('hex'), key = await derive(password, salt), secret = randomBytes(32);
     const publicKey = Buffer.from(nacl.sign.keyPair.fromSeed(secret).publicKey).toString('hex');
     return async (tx: Prisma.TransactionClient) => {
@@ -116,8 +152,16 @@ export const lmcAuth = {
      * verified, so the gate never reveals anything to callers without the password.
      */
     async loginWithGate(username: string, password: string, gate?: (account: { id: string; role: string }) => Promise<boolean>): Promise<{ ok: true; token: string; secret: string } | { ok: false; reason: 'invalid' | 'blocked' }> {
-        if (typeof username !== 'string' || typeof password !== 'string' || username.length > 64 || password.length > 256) return { ok: false, reason: 'invalid' };
-        const account = await db.account.findUnique({ where: { username } });
+        if (typeof username !== 'string' || typeof password !== 'string' || password.length > 256) return { ok: false, reason: 'invalid' };
+        const rawLookup = username.trim();
+        if (!rawLookup || rawLookup.length > 64) return { ok: false, reason: 'invalid' };
+        let account = await db.account.findUnique({ where: { username: rawLookup } });
+        if (!account) {
+            const nfcLookup = rawLookup.normalize('NFC');
+            if (nfcLookup !== rawLookup && nfcLookup.length <= 64) {
+                account = await db.account.findUnique({ where: { username: nfcLookup } });
+            }
+        }
         const [salt, digest] = (account?.lmcPasswordHash || '00000000000000000000000000000000:'+'00'.repeat(32)).split(':');
         const actual = await derive(password, salt), expected = Buffer.from(digest, 'hex');
         if (expected.length !== actual.length || !timingSafeEqual(actual, expected) || !account?.lmcSecret || !account.enabled) return { ok: false, reason: 'invalid' };

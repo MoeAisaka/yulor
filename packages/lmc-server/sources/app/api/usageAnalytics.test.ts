@@ -5,18 +5,31 @@ import { UsageRecordSchema, type UsageRecord } from 'lmc-wire';
 const mocks = vi.hoisted(() => ({
     account: { findUnique: vi.fn(), findMany: vi.fn() },
     session: { findFirst: vi.fn(), findMany: vi.fn(), groupBy: vi.fn(), count: vi.fn() },
-    machine: { findFirst: vi.fn() },
+    machine: { findFirst: vi.fn(), findMany: vi.fn() },
     lmcDeviceRun: { findFirst: vi.fn(), findMany: vi.fn() },
-    lmcResourcePolicy: { findUnique: vi.fn() },
+    lmcResourcePolicy: { findUnique: vi.fn(), findMany: vi.fn() },
     fileAsset: { findMany: vi.fn() },
     usageReport: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     listAdminNotes: vi.fn(),
     loadFleetLiveConcurrency: vi.fn(),
+    withResourceKey: vi.fn(),
+    decryptResourceJson: vi.fn(),
+    getAllExplicitRoles: vi.fn(),
+    getMachineMode: vi.fn(),
 }));
 vi.mock('@/storage/db', () => ({ db: mocks }));
 vi.mock('@/storage/inTx', () => ({ inTx: (fn: any) => fn(mocks) }));
 vi.mock('@/lmc/access/memberPolicies', () => ({ memberPolicyStore: { listAdminNotes: mocks.listAdminNotes } }));
 vi.mock('@/lmc/hostPoolPeers', () => ({ loadFleetLiveConcurrency: mocks.loadFleetLiveConcurrency }));
+vi.mock('@/lmc/auth', () => ({ lmcAuth: { withResourceKey: mocks.withResourceKey } }));
+vi.mock('@/lmc/access/resourceCrypto', () => ({ decryptResourceJson: mocks.decryptResourceJson }));
+vi.mock('@/lmc/access/machineRoles', () => ({
+    machineRoleStore: { getAllExplicitRoles: mocks.getAllExplicitRoles },
+    resolveEffectiveMachineRole: (explicit: any, hasGrants: boolean) => explicit || (hasGrants ? 'shared' : 'personal'),
+}));
+vi.mock('@/lmc/access/clusterStore', () => ({
+    clusterStore: { getMachineMode: mocks.getMachineMode },
+}));
 import {
     recordAccountAiTraffic,
     recordAccountTraffic,
@@ -26,7 +39,18 @@ import {
 } from '@/lmc/access/userTelemetry';
 import { mergeUsage, resetUsageAnalyticsCachesForTests, usageAnalyticsHandler, usageAnalyticsRoutes } from './usageAnalytics';
 const record: UsageRecord = { key: 'u2:claude:one', sessionId: 's1', machineId: 'm1', engine: 'claude', model: 'claude', occurredAt: 1791158400000, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 } };
-beforeEach(() => { vi.resetAllMocks(); resetUserTelemetryForTests(); resetUsageAnalyticsCachesForTests(); mocks.session.findFirst.mockResolvedValue({ id: 's1' }); mocks.machine.findFirst.mockResolvedValue({ id: 'm1' }); mocks.loadFleetLiveConcurrency.mockResolvedValue({ running: 0, activeSessions: 0 }); });
+beforeEach(() => {
+    vi.resetAllMocks();
+    resetUserTelemetryForTests();
+    resetUsageAnalyticsCachesForTests();
+    mocks.session.findFirst.mockResolvedValue({ id: 's1' });
+    mocks.machine.findFirst.mockResolvedValue({ id: 'm1' });
+    mocks.loadFleetLiveConcurrency.mockResolvedValue({ running: 0, activeSessions: 0 });
+    mocks.getAllExplicitRoles.mockReturnValue({});
+    mocks.getMachineMode.mockReturnValue('pinned');
+    mocks.withResourceKey.mockImplementation(async (_tx: any, _res: any, work: any) => work(new Uint8Array(32)));
+    mocks.decryptResourceJson.mockImplementation((_key: any, raw: string) => JSON.parse(raw));
+});
 describe('usage storage contract', () => {
     it('merges Claude fragments monotonically, keeps original time and never mutates Codex deltas', () => {
         const newer = { ...record, occurredAt: record.occurredAt + 1000, tokens: { ...record.tokens, output: 80, input: 0 } };
@@ -431,6 +455,190 @@ describe('usage storage contract', () => {
         expect(isolatedMineRes.statusCode).toBe(200);
         expect(mocks.loadFleetLiveConcurrency).not.toHaveBeenCalled();
         expect(isolatedMineRes.json().concurrency).toMatchObject({ running: 1, activeSessions: 3, totalSessions: 12 });
+        await app.close();
+    });
+
+    it('serves admin-only live per-machine session breakdown and hourly/daily dispatch heatmap', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        let currentActorId = 'member-1';
+        app.decorate('authenticate', async (req: any) => { req.userId = currentActorId; });
+        usageAnalyticsRoutes(app as any);
+
+        const hourMs = 3600_000;
+        const start = Math.floor(Date.now() / hourMs) * hourMs - 3 * hourMs;
+        const end = start + 24 * hourMs;
+
+        // Regular member is rejected with 403
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'member', enabled: true });
+        const forbiddenRes = await app.inject({ method: 'POST', url: '/v2/usage/machine-dispatch', payload: { start, end } });
+        expect(forbiddenRes.statusCode).toBe(403);
+
+        // Admin receives live machine sessions, concurrency caps, and hourly heatmap
+        currentActorId = 'admin-1';
+        const now = Date.now();
+        recordSessionActivitySample({ accountId: 'u-1', sessionId: 'sess-shared', thinking: true, now });
+        recordSessionMemorySample({ accountId: 'u-1', sessionId: 'sess-shared', rssBytes: 128_000_000, now });
+
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.machine.findMany.mockResolvedValueOnce([
+            {
+                id: 'm-1',
+                accountId: 'admin-1',
+                metadata: JSON.stringify({
+                    displayName: 'dev-win-01',
+                    platform: 'win32',
+                    concurrencyLimits: { machineTotal: 12, sharedAccount: 3, owner: 6 },
+                }),
+                dataEncryptionKey: new Uint8Array([1]),
+                active: true,
+                lastActiveAt: new Date(now - 5_000),
+            },
+            {
+                id: 'm-2',
+                accountId: 'admin-1',
+                metadata: JSON.stringify({ host: 'dev-linux-02', platform: 'linux' }),
+                dataEncryptionKey: new Uint8Array([2]),
+                active: true,
+                lastActiveAt: new Date(now - 10_000),
+            },
+        ]);
+        mocks.session.findMany.mockResolvedValueOnce([
+            {
+                id: 'sess-shared',
+                accountId: 'u-1',
+                metadata: JSON.stringify({ flavor: 'claude', model: 'claude-sonnet-5-5', machineId: 'm-1', sharedDevice: true }),
+                dataEncryptionKey: new Uint8Array([3]),
+                active: true,
+                createdAt: new Date(now - 600_000),
+                lastActiveAt: new Date(now - 1_000),
+            },
+            {
+                id: 'sess-owner',
+                accountId: 'admin-1',
+                metadata: JSON.stringify({ flavor: 'agy', model: 'gemini-4-neon', machineId: 'm-1' }),
+                dataEncryptionKey: new Uint8Array([4]),
+                active: true,
+                createdAt: new Date(now - 300_000),
+                lastActiveAt: new Date(now - 2_000),
+            },
+        ]);
+        mocks.lmcDeviceRun.findMany.mockResolvedValueOnce([
+            {
+                sessionId: 'sess-shared',
+                accountId: 'u-1',
+                hostOwnerId: 'admin-1',
+                machineId: 'm-1',
+                engine: 'claude',
+                state: 'active',
+                createdAt: new Date(now - 600_000),
+                updatedAt: new Date(now - 1_000),
+            },
+        ]);
+        mocks.account.findMany.mockResolvedValueOnce([
+            { id: 'admin-1', username: 'admin_owner', firstName: null, lastName: null, role: 'admin' },
+            { id: 'u-1', username: 'member_alice', firstName: null, lastName: null, role: 'member' },
+        ]);
+        mocks.lmcResourcePolicy.findMany.mockResolvedValueOnce([
+            { resourceId: 'm-1', grants: [{ accountId: 'u-1' }] },
+        ]);
+        mocks.listAdminNotes.mockReturnValueOnce({ 'u-1': '爱丽丝' });
+        mocks.getMachineMode.mockImplementation((id: string) => (id === 'm-1' ? 'cluster' : 'pinned'));
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            {
+                id: 'ur-1',
+                createdAt: new Date(start + 3600_000 + 1000),
+                data: {
+                    detail: {
+                        ...record,
+                        sessionId: 'sess-shared',
+                        machineId: 'm-1',
+                        occurredAt: start + 3600_000 + 1000,
+                        tokens: { input: 500, output: 200, cacheRead: 300, cacheWrite: 0 },
+                    },
+                },
+            },
+        ]);
+
+        const okRes = await app.inject({
+            method: 'POST',
+            url: '/v2/usage/machine-dispatch',
+            payload: { start, end, tzOffsetMinutes: -480 },
+        });
+        expect(okRes.statusCode).toBe(200);
+        const body = okRes.json();
+        expect(body.granularity).toBe('hour');
+        expect(body.slotLabels).toHaveLength(24);
+        expect(body.machines).toHaveLength(2);
+        expect(body.machines[0]).toMatchObject({
+            machineId: 'm-1',
+            machineName: 'dev-win-01',
+            online: true,
+            deviceRole: 'shared',
+            clusterMode: 'cluster',
+            concurrency: {
+                activeTotal: 2,
+                activeOwner: 1,
+                activeShared: 1,
+                running: 1,
+                maxMachineTotal: 12,
+                maxSharedAccount: 3,
+                maxOwner: 6,
+            },
+            totals: {
+                sessions: 2,
+                requests: 1,
+                tokens: 1000,
+            },
+        });
+        expect(body.machines[0].sessions[0]).toMatchObject({
+            sessionId: 'sess-shared',
+            username: 'member_alice',
+            adminNote: '爱丽丝',
+            engine: 'claude',
+            model: 'claude-sonnet-5-5',
+            thinking: true,
+            shared: true,
+            dispatchMode: 'cluster',
+            liveMemoryBytes: 128_000_000,
+        });
+        expect(body.machines[0].sessions[1]).toMatchObject({
+            sessionId: 'sess-owner',
+            username: 'admin_owner',
+            engine: 'agy',
+            shared: false,
+            dispatchMode: 'owner',
+        });
+        const nonEmptyCells = body.machines[0].heatmap.filter((c: any) => c.requests > 0);
+        expect(nonEmptyCells).toHaveLength(1);
+        expect(nonEmptyCells[0]).toMatchObject({ sessions: 1, requests: 1, tokens: 1000 });
+
+        // Rejects invalid/overflow dates with 400 and allows co_admin with multi-day granularity (including 33-day unaligned span)
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'co_admin', enabled: true });
+        const overflowRes = await app.inject({
+            method: 'POST',
+            url: '/v2/usage/machine-dispatch',
+            payload: { start: 9e15, end: 9e15 + 3600_000 },
+        });
+        expect(overflowRes.statusCode).toBe(400);
+
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'co_admin', enabled: true });
+        mocks.machine.findMany.mockResolvedValueOnce([]);
+        mocks.session.findMany.mockResolvedValueOnce([]);
+        mocks.lmcDeviceRun.findMany.mockResolvedValueOnce([]);
+        mocks.account.findMany.mockResolvedValueOnce([]);
+        mocks.lmcResourcePolicy.findMany.mockResolvedValueOnce([]);
+        mocks.listAdminNotes.mockReturnValueOnce({});
+        mocks.usageReport.findMany.mockResolvedValueOnce([]);
+        const dayStart = Date.UTC(2026, 10, 1, 12, 0, 0);
+        const dayEnd = dayStart + 32 * 86400_000;
+        const dayRes = await app.inject({
+            method: 'POST',
+            url: '/v2/usage/machine-dispatch',
+            payload: { start: dayStart, end: dayEnd, tzOffsetMinutes: 0 },
+        });
+        expect(dayRes.statusCode).toBe(200);
+        expect(dayRes.json().granularity).toBe('day');
+        expect(dayRes.json().slotLabels).toHaveLength(33);
         await app.close();
     });
 });

@@ -14,7 +14,10 @@ import { openMembers } from '@/components/lmc/MembersDialog';
 import { openResourceSharingList } from '@/components/lmc/ResourceSharingDialog';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Modal } from '@/modal';
-import { accountMe, type AccountCapabilities } from '@/sync/apiAccounts';
+import { accountMe, updateMyUsername, type AccountCapabilities } from '@/sync/apiAccounts';
+import { UsernameEditor } from '@/components/lmc/settings/UsernameEditor';
+import { getCurrentLanguage } from '@/text';
+import { getMembersDirectoryCopy } from '@/utils/lmc/membersDirectoryCopy';
 import { getServerUrl } from '@/sync/serverConfig';
 import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { t } from '@/text';
@@ -65,6 +68,21 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
             role={membership?.account.role}
             serverUrl={getServerUrl()}
         />
+        {membership && (
+            <ItemGroup title={getMembersDirectoryCopy(getCurrentLanguage()).usernameLabel}>
+                <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
+                    <UsernameEditor
+                        testIDPrefix="account-username"
+                        value={membership.account.username ?? ''}
+                        language={getCurrentLanguage()}
+                        onSave={async (username) => {
+                            const res = await updateMyUsername(username);
+                            setMembership((cur) => (cur ? { ...cur, account: { ...cur.account, username: res.account.username } } : cur));
+                        }}
+                    />
+                </View>
+            </ItemGroup>
+        )}
         <DingtalkAccountGroup enabled={membership?.capabilities.dingtalkLogin === true} />
         {membership && (
             <ItemGroup title={t('lmc.account.sharingSection')}>

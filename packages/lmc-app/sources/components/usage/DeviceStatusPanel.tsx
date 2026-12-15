@@ -14,6 +14,7 @@ import { useAllSessions } from '@/sync/storage';
 import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { isChineseLanguage } from '@/text';
+import { MachineDispatchSection, type MachineDispatchState } from '@/components/usage/MachineDispatchSection';
 
 const styles = StyleSheet.create((theme) => ({
     root: { gap: 12 },
@@ -121,9 +122,17 @@ function thermalStateLabel(state: DeviceMetricsSnapshot['thermalState'], zh: boo
 export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
     enabled,
     width,
+    dispatchRange,
+    dispatchState,
+    refreshTick = 0,
 }: {
     enabled: boolean;
     width: number;
+    /** Time range for the machine-dispatch section (admin / co-admin only; omit to hide it). */
+    dispatchRange?: { start: number; end: number };
+    /** Hoisted dispatch state owned by UsageAnalyticsPanel so switching tabs preserves cache without cross-account bleed. */
+    dispatchState?: MachineDispatchState;
+    refreshTick?: number;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -187,6 +196,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
 
     return (
         <View style={styles.root} testID="usage-devices-panel">
+            <MachineDispatchSection range={dispatchRange} dispatchState={dispatchState} refreshTick={refreshTick} enabled={enabled && Boolean(dispatchRange)} />
             <View style={styles.headerRow}>
                 <View>
                     <Text style={styles.title}>{zh ? 'Yulor 设备运行状态' : 'Yulor Device Health'}</Text>

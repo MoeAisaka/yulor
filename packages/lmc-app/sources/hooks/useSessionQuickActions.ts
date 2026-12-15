@@ -6,7 +6,8 @@ import { openClaudeNative } from '@/components/ClaudeNativeDialog';
 import { canMigrateSession } from '@/sync/machineMigration';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { checkSessionAuthentication } from '@/sync/engineAuthentication';
-import { formatSessionRefreshNotice, refreshSessionCli } from '@/sync/sessionConfiguration';
+import { formatSessionRefreshNotice, refreshSessionCli, sessionRefreshNoticeTone } from '@/sync/sessionConfiguration';
+import { showToast } from '@/components/lmc/Toast';
 import { refreshProgress } from '@/sync/sessionRefreshProgress';
 import { promptSessionRename, resetSessionCustomName } from '@/sync/sessionRename';
 import { UnsupportedCodexEffortError } from '@/components/modelModeOptions';
@@ -399,7 +400,8 @@ export function useSessionQuickActions(
         if (current?.metadata && refreshProgress(current.metadata, Date.now(), current).pending) return;
         try {
             const res = await refreshSessionCli(session.id);
-            Modal.alert(t('localFeatures.refreshConfiguration'), formatSessionRefreshNotice(res?.status));
+            // A non-blocking toast: nothing to dismiss, and the wording follows whether the session is mid-turn.
+            showToast(formatSessionRefreshNotice(res?.status, { isBusy: Boolean(current?.thinking) }), sessionRefreshNoticeTone(res?.status));
         }
         catch (error) { Modal.alert(t('common.error'), error instanceof Error ? error.message : t('localFeatures.configFailed')); }
     }, [session.id]);

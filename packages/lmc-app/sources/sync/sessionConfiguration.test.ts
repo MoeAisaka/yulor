@@ -14,7 +14,7 @@ vi.mock('./apiSocket', () => ({apiSocket:{sessionRPC:rpc,machineRPC:machineRpc,r
 vi.mock('./ops', () => ({machineResumeSession:resume,sessionSetAgentModes:setModes}));
 vi.mock('./messageMeta', () => ({resolveMessageModeMeta:resolveMode}));
 vi.mock('@/text', () => ({t:(key:string)=>key,getCurrentLanguage:()=>'zh-Hans',isChineseLanguage:()=>true}));
-import { applyPendingEngineModel, formatSessionRefreshNotice, refreshSessionCli, retrySessionRefresh, switchSessionEngine } from './sessionConfiguration';
+import { applyPendingEngineModel, formatSessionRefreshNotice, refreshSessionCli, retrySessionRefresh, sessionRefreshNoticeTone, switchSessionEngine } from './sessionConfiguration';
 beforeEach(()=>{
     rpc.mockReset();machineRpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();refreshSessions.mockClear();setModes.mockReset();getSessionReconnectKey.mockReset();getSessionReconnectKey.mockReturnValue(null);
     session.active=true;session.thinking=false;
@@ -250,9 +250,21 @@ it('best-effort rehydrates owner session identity on daemon before sending confi
     expect(machineRpc.mock.invocationCallOrder[0]).toBeLessThan(rpc.mock.invocationCallOrder[0]);
 });
 
-it('formats applied shared-device refresh distinctly from queued direct refresh', () => {
-    expect(formatSessionRefreshNotice('applied')).not.toBe('localFeatures.configQueued');
-    expect(formatSessionRefreshNotice('queued')).toBe('localFeatures.configQueued');
+it('words the refresh notice by what actually happens, and never claims "queued" for an idle session', () => {
+    const applied = formatSessionRefreshNotice('applied');
+    expect(formatSessionRefreshNotice('refreshed')).toBe(applied);
+    expect(applied).toBe('会话配置已刷新');
+    const refreshing = formatSessionRefreshNotice('refreshing');
+    expect(refreshing).toMatch(/^正在刷新/);
+    // Idle session: the queued status is really an immediate relaunch.
+    expect(formatSessionRefreshNotice('queued', { isBusy: false })).toBe(refreshing);
+    // Busy (or unknown) session: it waits for the turn to end.
+    const queued = formatSessionRefreshNotice('queued', { isBusy: true });
+    expect(queued).toMatch(/^当前回合结束后/);
+    expect(formatSessionRefreshNotice('queued')).toBe(queued);
+    expect(formatSessionRefreshNotice(undefined)).toBe(queued);
+    expect(sessionRefreshNoticeTone('applied')).toBe('success');
+    expect(sessionRefreshNoticeTone('queued')).toBe('info');
 });
 
 it('routes shared-device engine switch to server runtime switch-engine and blocks while thinking', async()=>{

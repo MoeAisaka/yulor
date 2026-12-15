@@ -211,4 +211,30 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });
+
+    it('renders cached rows from the parent on the first frame with no fetch, and a calm skeleton on a cold load', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const range = { start: 1, end: 2 } as any;
+        const rows = [makeUserRow({ accountId: 'u-1', username: 'bob', displayName: '李四' })];
+
+        let tree: any;
+        // Cold: no rows yet -> skeleton, never a one-line spinner.
+        await act(async () => {
+            tree = create(React.createElement(TeamUserAnalyticsSection, { range, refreshTick: 1, users: null, loading: true }));
+        });
+        expect(tree.root.findAllByProps({ testID: 'team-usage-skeleton' })).toHaveLength(1);
+        expect(tree.root.findAllByType('ActivityIndicator')).toHaveLength(0);
+
+        // Warm: rows on frame one even while a refresh runs; display name leads in parentheses when there is no remark.
+        await act(async () => {
+            tree.update(React.createElement(TeamUserAnalyticsSection, { range, refreshTick: 2, users: rows as any, loading: false, refreshing: true }));
+        });
+        expect(tree.root.findAllByProps({ testID: 'team-usage-skeleton' })).toHaveLength(0);
+        expect(tree.root.findByProps({ testID: 'team-user-analytics-section' }).props.accessibilityState).toMatchObject({ busy: true });
+        const texts = tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
+        expect(texts).toContain('李四（bob）');
+        expect(fetchTeamUsageBreakdownMock).not.toHaveBeenCalled();
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
 });

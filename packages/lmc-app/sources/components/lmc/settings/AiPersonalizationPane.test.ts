@@ -11,6 +11,8 @@ const {
     refreshMarketplaceStoreMock,
     refreshSessionCliMock,
     modalAlertMock,
+    toastMock,
+    formatNoticeMock,
     modalConfirmMock,
     mockSessionsState,
 } = vi.hoisted(() => ({
@@ -45,6 +47,8 @@ const {
     refreshMarketplaceStoreMock: vi.fn().mockResolvedValue(undefined),
     refreshSessionCliMock: vi.fn().mockResolvedValue(undefined),
     modalAlertMock: vi.fn(),
+    toastMock: vi.fn(),
+    formatNoticeMock: vi.fn(),
     modalConfirmMock: vi.fn().mockResolvedValue(true),
     mockSessionsState: { current: {} as Record<string, any> },
 }));
@@ -96,8 +100,10 @@ vi.mock('@/sync/storage', () => ({
 }));
 vi.mock('@/sync/sessionConfiguration', () => ({
     refreshSessionCli: refreshSessionCliMock,
-    formatSessionRefreshNotice: () => 'refreshed',
+    formatSessionRefreshNotice: (...args: unknown[]) => { formatNoticeMock(...args); return 'refreshed'; },
+    sessionRefreshNoticeTone: () => 'success',
 }));
+vi.mock('@/components/lmc/Toast', () => ({ showToast: toastMock }));
 vi.mock('@/sync/apiMarketplace', () => ({
     DEFAULT_AI_PERSONALIZATION: {
         baseStyle: 'default',
@@ -193,6 +199,10 @@ describe('AiPersonalizationPane', () => {
             await refreshBtn.props.onPress();
         });
         expect(refreshSessionCliMock).toHaveBeenCalledWith('sess-1');
+        // Success is a non-blocking toast (not a modal), worded for the session's busy state.
+        expect(toastMock).toHaveBeenCalledWith('refreshed', 'success');
+        expect(formatNoticeMock).toHaveBeenCalledWith(undefined, { isBusy: false });
+        expect(modalAlertMock).not.toHaveBeenCalledWith('localFeatures.refreshConfiguration', expect.anything());
         expect(onCloseSettings).toHaveBeenCalledTimes(1);
 
         // Base style select triggers immediate patch

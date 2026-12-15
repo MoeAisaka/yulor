@@ -7,7 +7,9 @@ import { isInsideSessionProject } from '@/utils/resourceFileScope';
 import { FileActionSheet, type FileAction } from '@/components/FileActionSheet';
 import { openFileReference } from './openFileReference';
 import { fileName } from './fileKinds';
-import { t } from '@/text';
+import { Platform } from 'react-native';
+import { getCurrentLanguage, t } from '@/text';
+import { buildLocalIdeUri, detectHostPlatform, getLocalIdeCopy, isWindowsStylePath, type LocalIdeEditor } from './localIdeUri';
 import { readSessionResource } from '@/utils/readSessionResource';
 import { openSavedFile } from '@/components/SavedFileDialog';
 import { filePublicationSchema } from 'lmc-wire';
@@ -88,6 +90,21 @@ async function deliver(sessionId: string, path: string, action: Delivery, onBusy
     }
 }
 
+/** Launches an editor protocol link from a hidden anchor: no navigation away and no blank tab. */
+function launchLocalIde(uri: string) {
+    if (typeof document === 'undefined' || !document.body) return;
+    const anchor = document.createElement('a');
+    anchor.href = uri;
+    anchor.rel = 'noopener';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    try {
+        anchor.click();
+    } finally {
+        document.body.removeChild(anchor);
+    }
+}
+
 export function chooseSessionFile({ sessionId, path, line, onPreview, onBusyChange }: {
     sessionId: string;
     path: string;
@@ -103,7 +120,25 @@ export function chooseSessionFile({ sessionId, path, line, onPreview, onBusyChan
     const root = session?.metadata?.path;
     // The Agent only delivers files inside the project, so say so before the tap.
     const blocked = supported ? undefined : t('lmc.resources.unsupported');
+    const copy = getLocalIdeCopy(getCurrentLanguage());
+    const hostPlatform = detectHostPlatform(session?.metadata as { os?: string | null; platform?: string | null } | undefined);
+    const ideAction = (editor: LocalIdeEditor): FileAction | null => {
+        const uri = Platform.OS === 'web' ? buildLocalIdeUri(editor, path, line) : null;
+        if (!uri) return null;
+        return {
+            key: editor,
+            title: editor === 'vscode' ? copy.openVscode : copy.openCursor,
+            subtitle: typeof line === 'number' && Number.isInteger(line) && line > 0 ? copy.jumpsToLine(line) : copy.ideHint,
+            icon: 'code-slash-outline',
+            onPress: () => launchLocalIde(uri),
+        };
+    };
+    const ideActions = [ideAction('vscode'), ideAction('cursor')].filter((action): action is FileAction => action !== null);
+    // A Windows path inside a session that is not on Windows is a personal-PC file: the local editor is the way in.
+    const crossOsPersonalPath = isWindowsStylePath(path) && hostPlatform !== 'windows';
+    const hostTitle = hostPlatform === 'unknown' ? t('lmc.resources.openOnHost') : copy.hostTitle(copy.host[hostPlatform]);
     const actions: FileAction[] = [
+        ...(crossOsPersonalPath ? ideActions : []),
         { key: 'save', title: t('lmc.savedFiles.saveToLmc'), subtitle: t('lmc.savedFiles.saveToLmcSubtitle'), icon: 'cloud-upload-outline', disabledReason: capabilities.persistentFiles ? undefined : t('lmc.savedFiles.upgradeAgentToSave'), onPress: () => {
             void (async () => {
                 if (inFlight.has(path)) return;
@@ -129,7 +164,8 @@ export function chooseSessionFile({ sessionId, path, line, onPreview, onBusyChan
             })();
         } },
         { key: 'preview', title: t('lmc.resources.preview'), subtitle: t('lmc.resources.previewHint'), icon: 'eye-outline', onPress: () => (onPreview ? onPreview(path) : void openFileReference(sessionId, path, line)) },
-        { key: 'host', title: t('lmc.resources.openOnHost'), subtitle: t('lmc.resources.openOnHostHint'), icon: 'desktop-outline', disabledReason: blocked, onPress: () => { void deliver(sessionId, path, 'open-host', onBusyChange); } },
+        ...(crossOsPersonalPath ? [] : ideActions),
+        { key: 'host', title: hostTitle, subtitle: t('lmc.resources.openOnHostHint'), icon: 'desktop-outline', disabledReason: blocked, onPress: () => { void deliver(sessionId, path, 'open-host', onBusyChange); } },
         { key: 'download', title: t('lmc.resources.download'), subtitle: t('lmc.resources.downloadHint'), icon: 'download-outline', disabledReason: blocked, onPress: () => { void deliver(sessionId, path, 'download', onBusyChange); } },
         { key: 'share', title: t('lmc.resources.share'), subtitle: t('lmc.resources.shareHint'), icon: 'share-outline', disabledReason: blocked, onPress: () => { void deliver(sessionId, path, 'share', onBusyChange); } },
     ];

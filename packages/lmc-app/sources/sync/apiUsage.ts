@@ -136,6 +136,9 @@ export interface TeamUserUsageRow {
     accountId: string;
     username: string;
     adminNote?: string;
+    /** First/last name fallback when there is no admin note. */
+    displayName?: string;
+    dingtalkBound?: boolean;
     role: 'admin' | 'co_admin' | 'member';
     enabled: boolean;
     totals: {
@@ -199,6 +202,64 @@ export async function fetchTeamUsageBreakdown(
             end,
             tzOffsetMinutes: new Date().getTimezoneOffset(),
         }),
+    });
+}
+
+export interface MachineDispatchSession {
+    sessionId: string;
+    accountId: string;
+    username: string;
+    adminNote?: string;
+    engine: string;
+    model?: string | null;
+    active: boolean;
+    thinking: boolean;
+    shared: boolean;
+    dispatchMode?: 'cluster' | 'pinned' | 'owner';
+    startedAt: number;
+    lastActivityAt: number;
+    liveMemoryBytes: number;
+}
+
+export interface MachineDispatchMachine {
+    machineId: string;
+    machineName: string;
+    online: boolean;
+    platform?: string | null;
+    deviceRole: 'shared' | 'work' | 'personal';
+    clusterMode?: 'cluster' | 'pinned';
+    concurrency: {
+        activeTotal: number;
+        activeOwner: number;
+        activeShared: number;
+        running: number;
+        /** 0 = unlimited. */
+        maxMachineTotal: number;
+        maxSharedAccount: number;
+        maxOwner: number;
+    };
+    sessions: MachineDispatchSession[];
+    heatmap: Array<{ slot: number; label: string; sessions: number; requests: number; tokens: number }>;
+    totals: { sessions: number; requests: number; tokens: number };
+}
+
+export interface MachineDispatchResponse {
+    range: { start: number; end: number };
+    granularity: 'hour' | 'day';
+    slotLabels: string[];
+    machines: MachineDispatchMachine[];
+    generatedAt: number;
+}
+
+/** Admin / co-admin only. Older servers answer 403/404; callers treat that as "not available". */
+export async function fetchMachineDispatchMetrics(
+    start: number,
+    end: number,
+    tzOffsetMinutes: number = new Date().getTimezoneOffset(),
+): Promise<MachineDispatchResponse> {
+    return accountRequest<MachineDispatchResponse>('/v2/usage/machine-dispatch', {
+        method: 'POST',
+        body: JSON.stringify({ start, end, tzOffsetMinutes }),
     });
 }
 

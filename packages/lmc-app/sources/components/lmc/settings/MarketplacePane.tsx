@@ -311,11 +311,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         if (!activeSessionId || refreshingSession) return;
         setRefreshingSession(true);
         try {
-            const { formatSessionRefreshNotice, refreshSessionCli } = await import('@/sync/sessionConfiguration');
+            const { formatSessionRefreshNotice, refreshSessionCli, sessionRefreshNoticeTone } = await import('@/sync/sessionConfiguration');
             const res = await refreshSessionCli(activeSessionId);
             setHasLocalChange(false);
+            const [{ storage }, { showToast }] = await Promise.all([import('@/sync/storage'), import('@/components/lmc/Toast')]);
             onCloseSettings?.();
-            Modal.alert(t('localFeatures.refreshConfiguration'), formatSessionRefreshNotice(res?.status));
+            showToast(formatSessionRefreshNotice(res?.status, { isBusy: Boolean(storage?.getState?.()?.sessions?.[activeSessionId]?.thinking) }), sessionRefreshNoticeTone(res?.status));
         } catch (err) {
             Modal.alert(
                 zh ? '刷新失败' : 'Refresh Failed',

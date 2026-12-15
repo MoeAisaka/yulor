@@ -10,6 +10,8 @@ const {
     setAdminPolicyMock,
     modalConfirmMock,
     modalAlertMock,
+    toastMock,
+    formatNoticeMock,
     mockWindowWidth,
     mockSessionsState,
     refreshSessionCliMock,
@@ -229,6 +231,8 @@ const {
     setAdminPolicyMock: vi.fn().mockResolvedValue({ itemId: 'fetch', policy: 'required', revision: 4 }),
     modalConfirmMock: vi.fn().mockResolvedValue(true),
     modalAlertMock: vi.fn(),
+    toastMock: vi.fn(),
+    formatNoticeMock: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -286,8 +290,10 @@ vi.mock('@/sync/storage', () => ({
 }));
 vi.mock('@/sync/sessionConfiguration', () => ({
     refreshSessionCli: refreshSessionCliMock,
-    formatSessionRefreshNotice: () => 'refreshed',
+    formatSessionRefreshNotice: (...args: unknown[]) => { formatNoticeMock(...args); return 'refreshed'; },
+    sessionRefreshNoticeTone: () => 'success',
 }));
+vi.mock('@/components/lmc/Toast', () => ({ showToast: toastMock }));
 vi.mock('../workspaceBusStore', () => ({
     useWorkspaceBus: { getState: () => ({ insertIntoComposer: vi.fn() }) },
 }));
@@ -508,6 +514,10 @@ describe('MarketplacePane', () => {
             await refreshBtn.props.onPress();
         });
         expect(refreshSessionCliMock).toHaveBeenCalledWith('sess-1');
+        // Success is a non-blocking toast (not a modal), worded for the session's busy state.
+        expect(toastMock).toHaveBeenCalledWith('refreshed', 'success');
+        expect(formatNoticeMock).toHaveBeenCalledWith(undefined, { isBusy: false });
+        expect(modalAlertMock).not.toHaveBeenCalledWith('localFeatures.refreshConfiguration', expect.anything());
         expect(onCloseSettings).toHaveBeenCalledTimes(1);
 
         mockSessionsState.current = {};

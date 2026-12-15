@@ -7,12 +7,17 @@ import type { Fastify } from './types';
 import type { ClientConnection } from '@/app/events/eventRouter';
 import {
     AI_TRAFFIC_PROVIDERS,
+    getLiveSessionRuntimeState,
     getUserTelemetrySnapshot,
     queryAccountTrafficRange,
     recordAccountAiTraffic,
 } from '@/lmc/access/userTelemetry';
 import { memberPolicyStore } from '@/lmc/access/memberPolicies';
 import { loadFleetLiveConcurrency } from '@/lmc/hostPoolPeers';
+import { lmcAuth } from '@/lmc/auth';
+import { decryptResourceJson } from '@/lmc/access/resourceCrypto';
+import { machineRoleStore, resolveEffectiveMachineRole, type MachineDeviceRole } from '@/lmc/access/machineRoles';
+import { clusterStore, type MachineClusterMode } from '@/lmc/access/clusterStore';
 
 export function mergeUsage(previous: UsageRecord, incoming: UsageRecord): UsageRecord {
     // Codex records are immutable cumulative deltas; replay may have a different
@@ -80,6 +85,8 @@ export interface TeamUserUsageRow {
     accountId: string;
     username: string;
     adminNote?: string;
+    displayName?: string;
+    dingtalkBound?: boolean;
     role: string;
     enabled: boolean;
     totals: {
@@ -153,6 +160,108 @@ export function estimateUsageRecordAiBytes(rec: UsageRecord): { up: number; down
 const USAGE_PAGE_SIZE = 5000;
 const COLLECTED_SINCE_TTL_MS = 10 * 60_000;
 const collectedSinceCache = new Map<string, { value: number | null; fetchedAt: number }>();
+
+export interface MachineDispatchSessionItem {
+    sessionId: string;
+    accountId: string;
+    username: string;
+    adminNote?: string;
+    engine: string;
+    model?: string | null;
+    active: boolean;
+    thinking: boolean;
+    shared: boolean;
+    dispatchMode?: 'cluster' | 'pinned' | 'owner';
+    startedAt: number;
+    lastActivityAt: number;
+    liveMemoryBytes: number;
+}
+
+export interface MachineDispatchHeatmapCell {
+    slot: number;
+    label: string;
+    sessions: number;
+    requests: number;
+    tokens: number;
+}
+
+export interface MachineDispatchRow {
+    machineId: string;
+    machineName: string;
+    online: boolean;
+    platform?: string | null;
+    deviceRole: MachineDeviceRole;
+    clusterMode?: MachineClusterMode;
+    concurrency: {
+        activeTotal: number;
+        activeOwner: number;
+        activeShared: number;
+        running: number;
+        maxMachineTotal: number;
+        maxSharedAccount: number;
+        maxOwner: number;
+    };
+    sessions: MachineDispatchSessionItem[];
+    heatmap: MachineDispatchHeatmapCell[];
+    totals: {
+        sessions: number;
+        requests: number;
+        tokens: number;
+    };
+}
+
+export interface MachineDispatchResponse {
+    range: { start: number; end: number };
+    granularity: 'hour' | 'day';
+    slotLabels: string[];
+    machines: MachineDispatchRow[];
+    generatedAt: number;
+    truncated?: boolean;
+}
+
+function formatAccountDisplayName(firstName?: string | null, lastName?: string | null): string | undefined {
+    const parts = [firstName?.trim(), lastName?.trim()].filter((v): v is string => Boolean(v));
+    return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+function safeConcurrencyLimit(value: unknown): number {
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 200 ? value : 0;
+}
+
+function buildDispatchSlots(
+    start: number,
+    end: number,
+    tzOffsetMinutes: number,
+): { granularity: 'hour' | 'day'; slotLabels: string[]; slotIndexFor: (ts: number) => number } {
+    const spanMs = end - start;
+    const shiftMs = tzOffsetMinutes * 60_000;
+    if (spanMs <= 48 * 3600_000) {
+        const slotLabels = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0'));
+        return {
+            granularity: 'hour',
+            slotLabels,
+            slotIndexFor: (ts: number) => (((Math.floor((ts - shiftMs) / 3600_000) % 24) + 24) % 24),
+        };
+    }
+    const startDay = Math.floor((start - shiftMs) / 86400_000);
+    const endDay = Math.floor(((end - 1) - shiftMs) / 86400_000);
+    // An unaligned 32-day window can cross 33 local calendar dates; keep the full window.
+    const count = Math.min(33, Math.max(1, endDay - startDay + 1));
+    const slotLabels = Array.from({ length: count }, (_, idx) => {
+        const d = new Date((startDay + idx) * 86400_000);
+        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(d.getUTCDate()).padStart(2, '0');
+        return `${mm}/${dd}`;
+    });
+    return {
+        granularity: 'day',
+        slotLabels,
+        slotIndexFor: (ts: number) => {
+            const idx = Math.floor((ts - shiftMs) / 86400_000) - startDay;
+            return idx >= 0 && idx < count ? idx : -1;
+        },
+    };
+}
 
 export interface MemberResourceCardResponse {
     windowHours: number;
@@ -453,7 +562,15 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const endDate = new Date(end);
         const [accounts, fileAssets, activeSessions] = await Promise.all([
             db.account.findMany({
-                select: { id: true, username: true, role: true, enabled: true },
+                select: {
+                    id: true,
+                    username: true,
+                    firstName: true,
+                    lastName: true,
+                    role: true,
+                    enabled: true,
+                    dingtalkBinding: { select: { userId: true } },
+                },
                 orderBy: { createdAt: 'asc' },
                 take: 500,
             }),
@@ -647,10 +764,14 @@ export function usageAnalyticsRoutes(app: Fastify) {
             const attachmentBytes = attachBytesByAccount.get(acc.id) ?? 0;
             const totalRequests = Math.max(st.requests, rangeTraffic.requests);
             const adminNote = adminNotesByAccount[acc.id];
+            const displayName = formatAccountDisplayName(acc.firstName, acc.lastName);
+            const dingtalkBound = Boolean(acc.dingtalkBinding?.userId);
             return {
                 accountId: acc.id,
                 username: acc.username ?? acc.id.slice(-8),
                 ...(adminNote ? { adminNote } : {}),
+                ...(displayName ? { displayName } : {}),
+                ...(dingtalkBound ? { dingtalkBound: true } : {}),
                 role: acc.role,
                 enabled: acc.enabled,
                 totals: {
@@ -970,6 +1091,367 @@ export function usageAnalyticsRoutes(app: Fastify) {
         };
 
         meResourceCardCache.set(accountId, { value: response, fetchedAt: now });
+        return response;
+    });
+
+    // Admin/co-admin live per-machine session breakdown & dynamic-dispatch load heatmap.
+    app.post('/v2/usage/machine-dispatch', {
+        preHandler: app.authenticate,
+        schema: {
+            body: z.object({
+                start: z.number().int().positive(),
+                end: z.number().int().positive(),
+                tzOffsetMinutes: z.number().int().min(-840).max(840).optional(),
+            }),
+        },
+    }, async (request, reply) => {
+        const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
+        if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+            return reply.code(403).send({ error: '需要管理员或协管员权限' });
+        }
+        const { start, end } = request.body;
+        const tzOffsetMinutes = request.body.tzOffsetMinutes ?? 0;
+        const MAX_VALID_EPOCH_MS = 8.64e15;
+        if (
+            start > MAX_VALID_EPOCH_MS
+            || end > MAX_VALID_EPOCH_MS
+            || end <= start
+            || end - start > 32 * 86400_000
+        ) {
+            return reply.code(400).send({ error: 'Invalid time range' });
+        }
+
+        const now = Date.now();
+        const startDate = new Date(start);
+        const endDate = new Date(end);
+        if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) {
+            return reply.code(400).send({ error: 'Invalid time range' });
+        }
+        const { granularity, slotLabels, slotIndexFor } = buildDispatchSlots(start, end, tzOffsetMinutes);
+
+        const [machinesRaw, activeSessionsRaw, activeRunsRaw, accountsRaw, machinePoliciesRaw] = await Promise.all([
+            db.machine.findMany({
+                select: {
+                    id: true,
+                    accountId: true,
+                    metadata: true,
+                    dataEncryptionKey: true,
+                    active: true,
+                    lastActiveAt: true,
+                },
+                orderBy: { lastActiveAt: 'desc' },
+                take: 200,
+            }),
+            db.session.findMany({
+                where: { active: true },
+                select: {
+                    id: true,
+                    accountId: true,
+                    metadata: true,
+                    dataEncryptionKey: true,
+                    active: true,
+                    createdAt: true,
+                    lastActiveAt: true,
+                },
+                orderBy: { lastActiveAt: 'desc' },
+                take: 500,
+            }),
+            db.lmcDeviceRun.findMany({
+                where: { state: { in: ['pending', 'claimed', 'active'] } },
+                select: {
+                    sessionId: true,
+                    accountId: true,
+                    hostOwnerId: true,
+                    machineId: true,
+                    engine: true,
+                    state: true,
+                    createdAt: true,
+                    updatedAt: true,
+                },
+                orderBy: { updatedAt: 'desc' },
+                take: 500,
+            }),
+            db.account.findMany({
+                select: { id: true, username: true, firstName: true, lastName: true, role: true },
+                take: 500,
+            }),
+            db.lmcResourcePolicy.findMany({
+                where: { kind: 'machine' },
+                include: { grants: { select: { accountId: true } } },
+                take: 200,
+            }),
+        ]);
+
+        const adminNotesByAccount = memberPolicyStore.listAdminNotes(accountsRaw.map((acc) => acc.id));
+        const accountById = new Map(accountsRaw.map((acc) => [acc.id, acc]));
+        const hasGrantsByMachine = new Set<string>();
+        for (const policy of machinePoliciesRaw) {
+            if (Array.isArray(policy.grants) && policy.grants.length > 0) {
+                hasGrantsByMachine.add(policy.resourceId);
+            }
+        }
+
+        const explicitRoles = machineRoleStore.getAllExplicitRoles();
+        const rowByMachine = new Map<string, {
+            row: MachineDispatchRow;
+            slotSessions: Set<string>[];
+            totalSessionIds: Set<string>;
+        }>();
+
+        const makeHeatmapBucket = () => ({
+            heatmap: slotLabels.map((label, slot) => ({ slot, label, sessions: 0, requests: 0, tokens: 0 })),
+            slotSessions: slotLabels.map(() => new Set<string>()),
+            totalSessionIds: new Set<string>(),
+        });
+
+        for (const machine of machinesRaw) {
+            let meta: Record<string, unknown> = {};
+            if (machine.dataEncryptionKey && machine.metadata) {
+                try {
+                    const decrypted = await lmcAuth.withResourceKey(
+                        db,
+                        { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, machine.metadata),
+                    );
+                    if (decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)) {
+                        meta = decrypted as Record<string, unknown>;
+                    }
+                } catch {
+                    meta = {};
+                }
+            }
+            const displayName = typeof meta.displayName === 'string' && meta.displayName.trim() ? meta.displayName.trim() : null;
+            const host = typeof meta.host === 'string' && meta.host.trim() ? meta.host.trim() : null;
+            const platform = typeof meta.platform === 'string' && meta.platform.trim() ? meta.platform.trim() : null;
+            const rawConc = meta.concurrencyLimits && typeof meta.concurrencyLimits === 'object' && !Array.isArray(meta.concurrencyLimits)
+                ? meta.concurrencyLimits as Record<string, unknown>
+                : null;
+            const online = Boolean(machine.active && now - machine.lastActiveAt.getTime() < 90_000);
+            const bucket = makeHeatmapBucket();
+            rowByMachine.set(machine.id, {
+                row: {
+                    machineId: machine.id,
+                    machineName: displayName || host || machine.id.slice(-6),
+                    online,
+                    platform,
+                    deviceRole: resolveEffectiveMachineRole(explicitRoles[machine.id] ?? null, hasGrantsByMachine.has(machine.id)),
+                    clusterMode: clusterStore.getMachineMode(machine.id),
+                    concurrency: {
+                        activeTotal: 0,
+                        activeOwner: 0,
+                        activeShared: 0,
+                        running: 0,
+                        maxMachineTotal: safeConcurrencyLimit(rawConc?.machineTotal),
+                        maxSharedAccount: safeConcurrencyLimit(rawConc?.sharedAccount),
+                        maxOwner: safeConcurrencyLimit(rawConc?.owner),
+                    },
+                    sessions: [],
+                    heatmap: bucket.heatmap,
+                    totals: { sessions: 0, requests: 0, tokens: 0 },
+                },
+                slotSessions: bucket.slotSessions,
+                totalSessionIds: bucket.totalSessionIds,
+            });
+        }
+
+        const ensureMachineEntry = (machineId: string) => {
+            let entry = rowByMachine.get(machineId);
+            if (!entry) {
+                const bucket = makeHeatmapBucket();
+                entry = {
+                    row: {
+                        machineId,
+                        machineName: machineId.slice(-6),
+                        online: false,
+                        platform: null,
+                        deviceRole: resolveEffectiveMachineRole(explicitRoles[machineId] ?? null, hasGrantsByMachine.has(machineId)),
+                        clusterMode: clusterStore.getMachineMode(machineId),
+                        concurrency: {
+                            activeTotal: 0,
+                            activeOwner: 0,
+                            activeShared: 0,
+                            running: 0,
+                            maxMachineTotal: 0,
+                            maxSharedAccount: 0,
+                            maxOwner: 0,
+                        },
+                        sessions: [],
+                        heatmap: bucket.heatmap,
+                        totals: { sessions: 0, requests: 0, tokens: 0 },
+                    },
+                    slotSessions: bucket.slotSessions,
+                    totalSessionIds: bucket.totalSessionIds,
+                };
+                rowByMachine.set(machineId, entry);
+            }
+            return entry;
+        };
+
+        const runBySessionId = new Map(activeRunsRaw.map((r) => [r.sessionId, r]));
+        const seenSessionIds = new Set<string>();
+
+        for (const sess of activeSessionsRaw) {
+            seenSessionIds.add(sess.id);
+            const run = runBySessionId.get(sess.id);
+            let sMeta: Record<string, unknown> = {};
+            if (sess.dataEncryptionKey && sess.metadata) {
+                try {
+                    const decrypted = await lmcAuth.withResourceKey(
+                        db,
+                        { accountId: sess.accountId, ownerKey: sess.dataEncryptionKey, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, sess.metadata),
+                    );
+                    if (decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)) {
+                        sMeta = decrypted as Record<string, unknown>;
+                    }
+                } catch {
+                    sMeta = {};
+                }
+            }
+            const machineId = run?.machineId
+                || (typeof sMeta.machineId === 'string' && sMeta.machineId.trim() ? sMeta.machineId.trim() : null);
+            if (!machineId) continue;
+
+            const entry = ensureMachineEntry(machineId);
+            const acc = accountById.get(sess.accountId);
+            const adminNote = adminNotesByAccount[sess.accountId] || formatAccountDisplayName(acc?.firstName, acc?.lastName);
+            const runtime = getLiveSessionRuntimeState(sess.id, now);
+            const shared = Boolean(run ? run.accountId !== run.hostOwnerId : sMeta.sharedDevice);
+            const dispatchMode: MachineDispatchSessionItem['dispatchMode'] = shared
+                ? (entry.row.clusterMode === 'cluster' ? 'cluster' : 'pinned')
+                : 'owner';
+            const engineRaw = run?.engine || (typeof sMeta.flavor === 'string' ? sMeta.flavor : null) || 'unknown';
+            const modelRaw = typeof sMeta.model === 'string' && sMeta.model.trim()
+                ? sMeta.model.trim()
+                : (typeof sMeta.currentModel === 'string' && sMeta.currentModel.trim() ? sMeta.currentModel.trim() : null);
+
+            entry.row.sessions.push({
+                sessionId: sess.id,
+                accountId: sess.accountId,
+                username: acc?.username ?? sess.accountId.slice(-8),
+                ...(adminNote ? { adminNote } : {}),
+                engine: engineRaw,
+                model: modelRaw,
+                active: sess.active,
+                thinking: runtime.thinking,
+                shared,
+                dispatchMode,
+                startedAt: sess.createdAt.getTime(),
+                lastActivityAt: sess.lastActiveAt.getTime(),
+                liveMemoryBytes: runtime.rssBytes,
+            });
+            entry.row.concurrency.activeTotal += 1;
+            if (shared) entry.row.concurrency.activeShared += 1;
+            else entry.row.concurrency.activeOwner += 1;
+            if (runtime.thinking) entry.row.concurrency.running += 1;
+        }
+
+        // Also count pending/claimed shared runs whose session row has not flipped active yet.
+        for (const run of activeRunsRaw) {
+            if (seenSessionIds.has(run.sessionId) || (run.state !== 'pending' && run.state !== 'claimed')) continue;
+            const entry = ensureMachineEntry(run.machineId);
+            const acc = accountById.get(run.accountId);
+            const adminNote = adminNotesByAccount[run.accountId] || formatAccountDisplayName(acc?.firstName, acc?.lastName);
+            const shared = run.accountId !== run.hostOwnerId;
+            entry.row.sessions.push({
+                sessionId: run.sessionId,
+                accountId: run.accountId,
+                username: acc?.username ?? run.accountId.slice(-8),
+                ...(adminNote ? { adminNote } : {}),
+                engine: run.engine || 'unknown',
+                model: null,
+                active: true,
+                thinking: true,
+                shared,
+                dispatchMode: shared ? (entry.row.clusterMode === 'cluster' ? 'cluster' : 'pinned') : 'owner',
+                startedAt: run.createdAt.getTime(),
+                lastActivityAt: run.updatedAt.getTime(),
+                liveMemoryBytes: 0,
+            });
+            entry.row.concurrency.activeTotal += 1;
+            if (shared) entry.row.concurrency.activeShared += 1;
+            else entry.row.concurrency.activeOwner += 1;
+            entry.row.concurrency.running += 1;
+        }
+
+        // Keyset-paginated usage scan for per-machine slot heatmap.
+        let reportsTruncated = false;
+        let scanned = 0;
+        let cursorCreatedAt: Date | null = null;
+        let cursorId: string | null = null;
+        while (true) {
+            const where: Record<string, unknown> = {
+                key: { startsWith: 'u2:' },
+                sessionId: { not: null },
+                createdAt: { gte: startDate, lt: endDate },
+            };
+            if (cursorCreatedAt && cursorId) {
+                where.OR = [
+                    { createdAt: { gt: cursorCreatedAt } },
+                    { createdAt: cursorCreatedAt, id: { gt: cursorId } },
+                ];
+            }
+            const rows = await db.usageReport.findMany({
+                where,
+                select: { id: true, createdAt: true, data: true },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                take: TEAM_USAGE_PAGE_SIZE + 1,
+            });
+            const hasMore = rows.length > TEAM_USAGE_PAGE_SIZE;
+            const page = hasMore ? rows.slice(0, TEAM_USAGE_PAGE_SIZE) : rows;
+            for (const row of page) {
+                const rec = row.data?.detail;
+                if (!rec || !rec.machineId || rec.occurredAt < start || rec.occurredAt >= end) continue;
+                const entry = ensureMachineEntry(rec.machineId);
+                const tot = usageTotal(rec.tokens);
+                entry.row.totals.requests += 1;
+                entry.row.totals.tokens += tot;
+                if (rec.sessionId) entry.totalSessionIds.add(rec.sessionId);
+
+                const slotIdx = slotIndexFor(rec.occurredAt);
+                if (slotIdx >= 0 && slotIdx < entry.row.heatmap.length) {
+                    const cell = entry.row.heatmap[slotIdx];
+                    cell.requests += 1;
+                    cell.tokens += tot;
+                    if (rec.sessionId) entry.slotSessions[slotIdx].add(rec.sessionId);
+                }
+            }
+            scanned += page.length;
+            if (!hasMore || page.length === 0) break;
+            if (scanned >= TEAM_USAGE_MAX_ROWS) {
+                reportsTruncated = true;
+                break;
+            }
+            const last = page[page.length - 1];
+            if (!last?.createdAt || !last?.id) break;
+            cursorCreatedAt = last.createdAt;
+            cursorId = last.id;
+        }
+
+        const machines: MachineDispatchRow[] = [];
+        for (const entry of rowByMachine.values()) {
+            entry.row.totals.sessions = Math.max(entry.totalSessionIds.size, entry.row.sessions.length);
+            for (let i = 0; i < entry.row.heatmap.length; i++) {
+                entry.row.heatmap[i].sessions = entry.slotSessions[i].size;
+            }
+            entry.row.sessions.sort((a, b) => Number(b.thinking) - Number(a.thinking) || b.lastActivityAt - a.lastActivityAt);
+            machines.push(entry.row);
+        }
+
+        machines.sort((a, b) =>
+            Number(b.online) - Number(a.online)
+            || b.concurrency.activeTotal - a.concurrency.activeTotal
+            || b.totals.tokens - a.totals.tokens
+            || a.machineName.localeCompare(b.machineName));
+
+        const response: MachineDispatchResponse = {
+            range: { start, end },
+            granularity,
+            slotLabels,
+            machines,
+            generatedAt: now,
+            ...(reportsTruncated ? { truncated: true } : {}),
+        };
         return response;
     });
 }

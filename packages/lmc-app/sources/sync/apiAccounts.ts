@@ -152,6 +152,29 @@ export const putMemberNote = async (accountId: string, note: string | null) => {
     void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
     return result;
 };
+const refreshAccountViews = () => {
+    void import('./adminSharingOverview')
+        .then((m) => { m.invalidateAdminSharingOverview(); })
+        .catch(() => {});
+};
+/** Any signed-in member may rename themselves (2..64 Unicode characters); the server answers 409 when it is taken. */
+export const updateMyUsername = async (username: string) => {
+    const result = await accountRequest<{ account: LmcAccount }>('/v1/lmc/accounts/me/username', {
+        method: 'PATCH',
+        body: JSON.stringify({ username }),
+    });
+    refreshAccountViews();
+    return result;
+};
+/** Admin rename: keeps the account id and DingTalk binding, only the sign-in name changes. */
+export const updateMemberUsername = async (accountId: string, username: string) => {
+    const result = await accountRequest<{ account: LmcAccount }>('/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/username', {
+        method: 'PATCH',
+        body: JSON.stringify({ username }),
+    });
+    refreshAccountViews();
+    return result;
+};
 export type ApproveMemberRequest = {
     useDefaultPreset?: boolean;
     grants?: OnboardingMachineGrantPreset[];

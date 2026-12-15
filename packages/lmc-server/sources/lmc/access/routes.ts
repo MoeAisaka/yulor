@@ -57,9 +57,34 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             if (!verified || verified.kind !== 'web') throw new AccessError(401, 'web_required', '请使用 LMC 网页账号登录');
             return verified.userId;
         };
+        const renameAttempts = new Map<string, { count: number; expires: number }>();
+        const checkRenameRate = (actorId: string) => {
+            const now = Date.now();
+            const bucket = renameAttempts.get(actorId);
+            if (!bucket || bucket.expires <= now) {
+                renameAttempts.set(actorId, { count: 1, expires: now + 15 * 60_000 });
+                return;
+            }
+            if (bucket.count >= 10) {
+                throw new AccessError(429, 'rate_limited', '修改用户名过于频繁，请稍后再试');
+            }
+            bucket.count += 1;
+        };
         scope.get('/v1/lmc/accounts/me', async req => ({ account: await deps.accounts.me(await user(req)), capabilities: { version: 3, fileSharing: true, sessionSharing: true, sharedExecution: true, deviceSharing: true, modelIdentity: 'device', ...(deps.extraCapabilities?.() ?? {}) } }));
+        scope.patch('/v1/lmc/accounts/me/username', { bodyLimit: 1024 }, async req => {
+            const actorId = await user(req);
+            checkRenameRate(actorId);
+            const body = parse(z.object({ username: z.string().min(1).max(128) }).strict(), req.body);
+            return { account: await deps.accounts.updateOwnUsername(actorId, body.username) };
+        });
         scope.get('/v1/lmc/accounts', async req => ({ accounts: await deps.accounts.list(await user(req)) }));
         scope.get('/v1/lmc/accounts/directory', async req => ({ accounts: await deps.accounts.directory(await user(req)) }));
+        scope.patch('/v1/lmc/accounts/:id/username', { bodyLimit: 1024 }, async req => {
+            const actorId = await user(req);
+            const { id } = parse(idParams, req.params);
+            const body = parse(z.object({ username: z.string().min(1).max(128) }).strict(), req.body);
+            return { account: await deps.accounts.updateMemberUsername(actorId, id, body.username) };
+        });
         scope.patch('/v1/lmc/accounts/:id', { bodyLimit: 2048 }, async req => {
             const actorId = await user(req);
             const { id } = parse(idParams, req.params);

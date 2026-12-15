@@ -28,7 +28,7 @@ export interface ToastAction {
 interface ToastMessage {
     id: number;
     text: string;
-    tone: 'info' | 'error';
+    tone: 'info' | 'success' | 'error';
     action?: ToastAction;
 }
 
@@ -45,7 +45,7 @@ const useToastStore = create<{ current: ToastMessage | null; show: (message: Toa
 
 let nextId = 1;
 
-export function showToast(text: string, tone: 'info' | 'error' = 'info', action?: ToastAction) {
+export function showToast(text: string, tone: 'info' | 'success' | 'error' = 'info', action?: ToastAction) {
     useToastStore.getState().show({ id: nextId++, text, tone, action });
 }
 

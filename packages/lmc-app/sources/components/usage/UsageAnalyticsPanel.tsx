@@ -3,6 +3,8 @@ import { Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { UsageDashboard, type UsageDashboardTab } from '@/components/usage/UsageDashboard';
 import { TeamUserAnalyticsSection } from '@/components/usage/TeamUserAnalyticsSection';
+import { useTeamBreakdown } from '@/components/usage/useTeamBreakdown';
+import { useMachineDispatch } from '@/components/usage/MachineDispatchSection';
 import { useUsageAnalytics, type UsageQueryScope } from '@/sync/useUsageAnalytics';
 import { fetchUsageOverviewMetrics, type UsageOverviewMetricsResponse } from '@/sync/apiUsage';
 import { usageRange, type UsagePeriod } from '@/sync/usageAnalytics';
@@ -82,6 +84,16 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         () => usageRange(period, data.now, period === 'month' ? monthOffset : 0),
         [period, data.now, monthOffset],
     );
+    const accountScope = currentAccount.accountId ?? '';
+    const canViewDispatch = currentAccount.role === 'admin' || currentAccount.role === 'co_admin';
+    // Owned here, above the tab switch: rows survive leaving and re-entering tabs and reset on account switch.
+    const teamBreakdown = useTeamBreakdown(teamRange, data.updatedAt ?? 0, currentAccount.canViewTeamUsage, accountScope);
+    const machineDispatch = useMachineDispatch(
+        canViewDispatch ? teamRange : undefined,
+        data.updatedAt ?? 0,
+        canViewDispatch && activeTab === 'devices',
+        accountScope,
+    );
     const [overviewMetrics, setOverviewMetrics] = React.useState<UsageOverviewMetricsResponse | null>(null);
     React.useEffect(() => {
         let alive = true;
@@ -108,10 +120,17 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         sessionRoles={roles}
         machineNames={Object.fromEntries(machines.map(m => [m.id, machineDisplayName(m, m.id.slice(-6))]))}
         aiTraffic={showQuota ? machines.map(m => ({ id: m.id, name: machineDisplayName(m, m.id.slice(-6)), traffic: aiTrafficOf(m) })) : undefined}
+        dispatchRange={canViewDispatch ? teamRange : undefined}
+        dispatchState={canViewDispatch ? machineDispatch : undefined}
+        refreshTick={data.updatedAt ?? 0}
         teamBreakdown={currentAccount.canViewTeamUsage ? (
             <TeamUserAnalyticsSection
                 range={teamRange}
                 refreshTick={data.updatedAt ?? 0}
+                users={teamBreakdown.users}
+                loading={teamBreakdown.loading}
+                refreshing={teamBreakdown.refreshing}
+                error={teamBreakdown.error}
                 viewScope={effectiveScope}
                 onSwitchToTeamOverview={handleSwitchToTeamOverview}
             />

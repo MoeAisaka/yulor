@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { db } from '@/storage/db';
 import { getPublicUrl } from '@/storage/files';
 import { Prisma } from '@/generated/client';
-import { authRevocations, prepareLmcAccount } from '../auth';
+import { authRevocations, normalizeAndValidateUsername, prepareLmcAccount } from '../auth';
 import { accessTransaction } from './transaction';
 import { AccessError, resolveAllowedMachineEngines, validateAccountChange, type Actor, type AccountRole } from './policy';
 import { clusterStore } from './clusterStore';
@@ -25,6 +25,7 @@ import {
     type OnboardingPreset,
 } from './onboarding';
 import { provisionMemberNmemSpaceBestEffort } from './nmemProvision';
+import { assertUsernameAvailableForAccount } from './usernameAvailability';
 import {
     memberPolicyStore,
     resolveEffectiveMemberPolicy,
@@ -133,6 +134,125 @@ export const accountsService = {
             accountId: target.id,
             adminNote: after,
         };
+    },
+    async updateOwnUsername(actorId: string, rawUsername: string) {
+        const nextUsername = normalizeAndValidateUsername(rawUsername);
+        if (!nextUsername) {
+            throw new AccessError(400, 'invalid_username', '用户名须为 2–64 位，支持多语言文字、数字及 ._- 或单个空格');
+        }
+        try {
+            const { updated, changed, viewerIds } = await accessTransaction(async (tx) => {
+                const actor = await loadActor(actorId, tx);
+                if (actor.role !== 'admin' && memberPolicyStore.isApprovalPending(actorId)) {
+                    throw new AccessError(403, 'approval_pending', '账号待管理员审批通过后方可修改用户名');
+                }
+                const current = await tx.account.findUnique({ where: { id: actorId }, select: publicAccount });
+                if (!current) throw new AccessError(404, 'not_found', '账号不存在');
+                if (current.username === nextUsername) {
+                    return { updated: current, changed: false, viewerIds: [] as string[] };
+                }
+                await assertUsernameAvailableForAccount(tx, actorId, nextUsername);
+                // Permanently pin the original runtime username before mutating Account.username
+                // so host workspaces, SSH keys, browser profiles, and Nowledge Mem spaces never drift.
+                if (current.username) {
+                    memberPolicyStore.pinRuntimeUsernameIfUnset(actorId, current.username, actorId);
+                }
+                const saved = await tx.account.update({
+                    where: { id: actorId },
+                    data: { username: nextUsername },
+                    select: publicAccount,
+                });
+                await tx.lmcAccessAudit.create({
+                    data: {
+                        actorId,
+                        targetId: actorId,
+                        kind: 'account',
+                        action: 'account.username.update',
+                        before: { username: current.username },
+                        after: { username: nextUsername },
+                    },
+                });
+                const admins = await tx.account.findMany({
+                    where: { enabled: true, role: { in: ['admin', 'co_admin'] } },
+                    select: { id: true },
+                    take: 100,
+                });
+                const notifyIds = Array.from(new Set([actorId, ...admins.map((a) => a.id)]));
+                return { updated: saved, changed: true, viewerIds: notifyIds };
+            });
+            if (changed) {
+                sharingChanges.emit('change', { kind: 'account', resourceId: actorId, accountIds: viewerIds });
+            }
+            return {
+                ...updated,
+                effectivePolicy: resolveEffectiveMemberPolicy(updated.id, updated.role),
+                ...approvalView(updated.id, updated.role),
+            };
+        } catch (error) {
+            if ((error as { code?: string })?.code === 'P2002') {
+                throw new AccessError(409, 'username_taken', '该用户名已被占用');
+            }
+            throw error;
+        }
+    },
+    async updateMemberUsername(actorId: string, targetId: string, rawUsername: string) {
+        const nextUsername = normalizeAndValidateUsername(rawUsername);
+        if (!nextUsername) {
+            throw new AccessError(400, 'invalid_username', '用户名须为 2–64 位，支持多语言文字、数字及 ._- 或单个空格');
+        }
+        try {
+            const { updated, changed, viewerIds } = await accessTransaction(async (tx) => {
+                requireAdmin(await loadActor(actorId, tx));
+                const current = await tx.account.findUnique({ where: { id: targetId }, select: publicAccount });
+                if (!current) throw new AccessError(404, 'not_found', '账号不存在');
+                if (current.username === nextUsername) {
+                    return { updated: current, changed: false, viewerIds: [] as string[] };
+                }
+                await assertUsernameAvailableForAccount(tx, targetId, nextUsername);
+                if (current.username) {
+                    memberPolicyStore.pinRuntimeUsernameIfUnset(targetId, current.username, actorId);
+                }
+                const saved = await tx.account.update({
+                    where: { id: targetId },
+                    data: { username: nextUsername },
+                    select: publicAccount,
+                });
+                await tx.lmcAccessAudit.create({
+                    data: {
+                        actorId,
+                        targetId,
+                        kind: 'account',
+                        action: 'account.username.update',
+                        before: { username: current.username },
+                        after: { username: nextUsername },
+                    },
+                });
+                const admins = await tx.account.findMany({
+                    where: { enabled: true, role: { in: ['admin', 'co_admin'] } },
+                    select: { id: true },
+                    take: 100,
+                });
+                const notifyIds = Array.from(new Set([actorId, targetId, ...admins.map((a) => a.id)]));
+                return { updated: saved, changed: true, viewerIds: notifyIds };
+            });
+            if (changed) {
+                sharingChanges.emit('change', { kind: 'account', resourceId: targetId, accountIds: viewerIds });
+            }
+            const stored = memberPolicyStore.list([updated.id]);
+            const tiers = portableSshStore.summarizeTiers([updated.id]);
+            return {
+                ...updated,
+                adminNote: stored[updated.id]?.adminNote ?? null,
+                effectivePolicy: resolveEffectiveMemberPolicy(updated.id, updated.role, stored[updated.id] ?? null),
+                ...approvalView(updated.id, updated.role),
+                yulorTier: tiers[updated.id],
+            };
+        } catch (error) {
+            if ((error as { code?: string })?.code === 'P2002') {
+                throw new AccessError(409, 'username_taken', '该用户名已被占用');
+            }
+            throw error;
+        }
     },
     async getMemberPolicy(actorId: string, targetId: string) {
         requireAdmin(await loadActor(actorId));
@@ -422,7 +542,8 @@ export const accountsService = {
             },
         });
         memberPolicyStore.setApprovalPending(target.id, false, actorId);
-        await provisionMemberNmemSpaceBestEffort({ accountId: target.id, username: target.username ?? target.id });
+        const runtimeUsername = memberPolicyStore.resolveRuntimeUsername(target.id, target.username) ?? target.id;
+        await provisionMemberNmemSpaceBestEffort({ accountId: target.id, username: runtimeUsername });
         sharingChanges.emit('change', { kind: 'account', resourceId: target.id, accountIds: [actorId, target.id] });
         notifyAccountAccessChanged([actorId, target.id]);
         return {
@@ -617,6 +738,7 @@ export const accountsService = {
                 // A demoted or suspended inviter cannot leave active invitations behind.
                 const inviter = await loadActor(invitation!.createdById, tx);
                 requireAdmin(inviter);
+                await assertUsernameAvailableForAccount(tx, null, username);
                 const id = await create(tx); // New users always join as members.
                 await tx.lmcInvitation.update({ where: { id: invitation!.id }, data: { consumedAt: new Date() } });
                 await tx.lmcAccessAudit.create({ data: { actorId: id, targetId: id, kind: 'account', action: 'invitation.accept', after: { invitationId: invitation!.id, role: 'member' } } });

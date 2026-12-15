@@ -3,6 +3,8 @@ import { db } from '@/storage/db';
 import type { Prisma } from '@/generated/client';
 import { lmcAuth, prepareLmcAccount } from '../../auth';
 import { memberPolicyStore } from '../memberPolicies';
+import { AccessError } from '../policy';
+import { assertUsernameAvailableForAccount } from '../usernameAvailability';
 import { accessTransaction } from '../transaction';
 import type { AccountRole } from '../policy';
 import type { DingtalkRepo, DingtalkStateRow } from './service';
@@ -123,6 +125,7 @@ export const prismaDingtalkRepo: DingtalkRepo = {
             try {
                 const accountId = await accessTransaction(async (tx) => {
                     if (await tx.lmcDingtalkBinding.findUnique({ where: { unionId: input.unionId }, select: { accountId: true } })) throw IDENTITY_TAKEN;
+                    await assertUsernameAvailableForAccount(tx, null, username);
                     const id = await create(tx); // role defaults to member; zero machine or extension grants
                     await tx.lmcDingtalkBinding.create({
                         data: { accountId: id, corpId: input.corpId, unionId: input.unionId, userId: input.userId, boundById: 'system' },
@@ -142,6 +145,7 @@ export const prismaDingtalkRepo: DingtalkRepo = {
                     } catch { /* ambiguous DB state: keep pending flag fail-closed */ }
                 }
                 if (error === IDENTITY_TAKEN) return { kind: 'identity_taken' as const };
+                if (error instanceof AccessError && error.code === 'username_taken') continue;
                 const target = uniqueTarget(error);
                 if (target === null) throw error;
                 if (/unionId|userId|corpId|Dingtalk/i.test(target)) return { kind: 'identity_taken' as const };

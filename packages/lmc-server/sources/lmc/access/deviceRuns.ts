@@ -673,6 +673,7 @@ export async function ensurePortableSshProfileOnHost(
             return;
         }
         const memberAccount = await db.account.findUnique({ where: { id: actorUserId }, select: { username: true } });
+        const runtimeUsername = memberPolicyStore.resolveRuntimeUsername(actorUserId, memberAccount?.username);
         const target = await sharedMachineTarget(access.machine.accountId, machineId);
         const params = await db.$transaction(tx => lmcAuth.withResourceKey(
             tx,
@@ -680,7 +681,7 @@ export async function ensurePortableSshProfileOnHost(
             key => encryptResourceJson(key, {
                 action: 'sync-profile',
                 accountId: actorUserId,
-                ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                ...(runtimeUsername ? { accountUsername: runtimeUsername } : {}),
                 version: profile.version,
                 privateKeyPem: profile.privateKeyPem,
                 publicKey: profile.publicKey,
@@ -1290,6 +1291,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const { id: machineId } = idSchema.parse(req.params);
             const access = await accessTransaction(tx => requireMachineExecution(tx, actor.userId, machineId));
             const memberAccount = await db.account.findUnique({ where: { id: actor.userId }, select: { username: true } });
+            const runtimeUsername = memberPolicyStore.resolveRuntimeUsername(actor.userId, memberAccount?.username);
             try {
                 const target = await sharedMachineTarget(access.machine.accountId, machineId);
                 const params = await db.$transaction(tx => lmcAuth.withResourceKey(
@@ -1297,7 +1299,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     { accountId: access.machine.accountId, ownerKey: access.machine.dataEncryptionKey!, keyMode: 'sealed' },
                     key => encryptResourceJson(key, {
                         accountId: actor.userId,
-                        ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                        ...(runtimeUsername ? { accountUsername: runtimeUsername } : {}),
                     }),
                 ));
                 const raw = await target.timeout(15_000).emitWithAck('rpc-request', { method: `${machineId}:shared-projects`, params });
@@ -1330,6 +1332,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 throw new AccessError(403, 'device_owner_required', '设备凭据仅可管理本人名下宿主机的个人 SSH 配置');
             }
             const memberAccount = await db.account.findUnique({ where: { id: actorUserId }, select: { username: true } });
+            const runtimeUsername = memberPolicyStore.resolveRuntimeUsername(actorUserId, memberAccount?.username);
             const target = await sharedMachineTarget(access.machine.accountId, machineId);
             const params = await db.$transaction(tx => lmcAuth.withResourceKey(
                 tx,
@@ -1337,7 +1340,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 key => encryptResourceJson(key, {
                     ...payload,
                     accountId: actorUserId,
-                    ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                    ...(runtimeUsername ? { accountUsername: runtimeUsername } : {}),
                 }),
             ));
             let raw: unknown;
@@ -2449,11 +2452,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         || (run.engine === 'codex' && typeof decryptedMeta.codexThreadId === 'string' && decryptedMeta.codexThreadId.trim().length > 0)
                         || (run.engine === 'claude' && typeof decryptedMeta.claudeSessionId === 'string' && decryptedMeta.claudeSessionId.trim().length > 0)
                     );
+                    const runtimeUsername = memberPolicyStore.resolveRuntimeUsername(run.accountId, memberAccount?.username);
                     return SharedRuntimeSchema.parse({
                         sessionId,
                         machineId: run.machineId,
                         accountId: run.accountId,
-                        ...(memberAccount?.username ? { accountUsername: memberAccount.username } : {}),
+                        ...(runtimeUsername ? { accountUsername: runtimeUsername } : {}),
                         engine: run.engine,
                         ...(typeof launch.project === 'string' && launch.project ? { project: launch.project } : {}),
                         ...(resolvedModelMode ? { modelMode: resolvedModelMode } : {}),
@@ -3455,11 +3459,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             let exportId: string | null = null;
             let importId: string | null = null;
             let commitResult: Record<string, unknown>;
+            const targetRuntimeUsername = memberPolicyStore.resolveRuntimeUsername(targetAccount.id, targetAccount.username);
             try {
                 const exportStart = await callMachineMigrateRpc(srcMachineRef, sourceSocket, {
                     action: 'export-start',
                     accountId: targetAccount.id,
-                    ...(targetAccount.username ? { accountUsername: targetAccount.username } : {}),
+                    ...(targetRuntimeUsername ? { accountUsername: targetRuntimeUsername } : {}),
                     includeSsh: body.includeSsh,
                     includeWorkspace: body.includeWorkspace,
                     includeSessions: body.includeSessions,
@@ -3476,7 +3481,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 const importStart = await callMachineMigrateRpc(dstMachineRef, targetSocket, {
                     action: 'import-start',
                     accountId: targetAccount.id,
-                    ...(targetAccount.username ? { accountUsername: targetAccount.username } : {}),
+                    ...(targetRuntimeUsername ? { accountUsername: targetRuntimeUsername } : {}),
                     totalChunks,
                     sha256,
                 }, 30_000);

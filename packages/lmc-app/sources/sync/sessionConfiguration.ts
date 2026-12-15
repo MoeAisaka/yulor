@@ -129,17 +129,21 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
  * - Shared-device runtime refresh restarts synchronously and returns `applied` (or `refreshing`).
  * - Direct host sessions queue a safe idle-boundary refresh and return `queued`.
  */
-export function formatSessionRefreshNotice(status: string | undefined): string {
+export function formatSessionRefreshNotice(status: string | undefined, opts?: { isBusy?: boolean }): string {
     const zh = isChineseLanguage(getCurrentLanguage());
     if (status === 'applied' || status === 'refreshed') {
-        return zh
-            ? '会话配置已刷新，最新的 MCP、技能与规则已生效。'
-            : 'Session configuration refreshed; updated MCPs, skills, and rules are now active.';
+        return zh ? '会话配置已刷新' : 'Session configuration refreshed';
     }
-    if (status === 'refreshing') {
-        return t('localFeatures.configRefreshing');
+    // An idle session is relaunched right away, so "queued until idle" would be untrue.
+    if (status === 'refreshing' || (status === 'queued' && opts?.isBusy === false)) {
+        return zh ? '正在刷新会话配置…' : 'Refreshing session configuration…';
     }
-    return t('localFeatures.configQueued');
+    return zh ? '当前回合结束后自动应用最新配置' : 'Queued — will apply after the current turn finishes';
+}
+
+/** Toast tone for a refresh status: settled work is a success, everything pending is informational. */
+export function sessionRefreshNoticeTone(status: string | undefined): 'success' | 'info' {
+    return status === 'applied' || status === 'refreshed' ? 'success' : 'info';
 }
 
 /**
