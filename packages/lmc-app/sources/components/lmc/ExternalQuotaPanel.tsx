@@ -6,6 +6,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import { Text } from '@/components/StyledText';
 import { AccountQuotaCards, accountQuotaCardStyles, quotaGridLayout } from './AccountQuotaCards';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { lmcColors } from './lmcColors';
 import { SegmentedTabs, StableTabPanels } from './SegmentedTabs';
 import { getCurrentLanguage, t } from '@/text';
@@ -159,8 +160,50 @@ export function ExternalQuotaCardsView({
                                             : staleLabel ?? <Text style={s.note}>—</Text>}
                                     </View>
                                 ) : staleLabel}
-                                {collapsible && <Ionicons name={collapsed ? 'chevron-down' : 'chevron-up'} size={14} color={theme.colors.textSecondary} />}
+                                {collapsible && <SmoothChevron mode="down-up" expanded={!collapsed} size={14} color={theme.colors.textSecondary} />}
                             </View>
+                        </View>
+                    );
+                    const details = (
+                        <View style={[s.body, cols > 1 && s.bodyFill]}>
+                            {!card.metrics.length && !!card.emptyText && (
+                                <Text style={s.note}>{card.emptyText}</Text>
+                            )}
+                            {card.metrics.map((metric) => {
+                                const percent = metric.percent !== null
+                                    ? Math.max(0, Math.min(100, metric.percent))
+                                    : null;
+                                return (
+                                    <View key={metric.id} testID="external-quota-metric" style={{ gap: 4 }}>
+                                        <View style={s.windowHead}>
+                                            <Text numberOfLines={1} style={[s.label, { flexShrink: 1 }]}>{metric.label}</Text>
+                                            <Text numberOfLines={1} style={{ flexShrink: 0 }}>
+                                                <Text style={[s.value, { fontVariant: ['tabular-nums'] }]}>{metric.remainingText}</Text>
+                                                {!!metric.totalText && <Text style={s.note}> {metric.totalText}</Text>}
+                                            </Text>
+                                        </View>
+                                        <View
+                                            accessibilityRole="progressbar"
+                                            accessibilityLabel={metric.label}
+                                            accessibilityValue={percent === null ? { text: '—' } : { min: 0, max: 100, now: percent }}
+                                            style={s.track}
+                                        >
+                                            {percent !== null && (
+                                                <View style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${percent}%`, backgroundColor: quotaToneColor(externalMetricTone(metric, stale), theme.dark) }} />
+                                            )}
+                                        </View>
+                                        {(metric.metaLeft || metric.metaRight) && (
+                                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', columnGap: 8, flexWrap: 'wrap' }}>
+                                                <Text style={s.note}>{metric.metaLeft ?? ''}</Text>
+                                                <Text style={s.note}>{metric.metaRight ?? ''}</Text>
+                                            </View>
+                                        )}
+                                    </View>
+                                );
+                            })}
+                            {!!card.footerText && (
+                                <Text style={[s.note, { fontSize: 10, lineHeight: 14 }, cols > 1 && { marginTop: 'auto' }]}>{card.footerText}</Text>
+                            )}
                         </View>
                     );
                     return (
@@ -183,48 +226,11 @@ export function ExternalQuotaCardsView({
                                     {header}
                                 </Pressable>
                             ) : header}
-                            {!collapsed && (
-                                <View style={[s.body, cols > 1 && s.bodyFill]}>
-                                    {!card.metrics.length && !!card.emptyText && (
-                                        <Text style={s.note}>{card.emptyText}</Text>
-                                    )}
-                                    {card.metrics.map((metric) => {
-                                        const percent = metric.percent !== null
-                                            ? Math.max(0, Math.min(100, metric.percent))
-                                            : null;
-                                        return (
-                                            <View key={metric.id} testID="external-quota-metric" style={{ gap: 4 }}>
-                                                <View style={s.windowHead}>
-                                                    <Text numberOfLines={1} style={[s.label, { flexShrink: 1 }]}>{metric.label}</Text>
-                                                    <Text numberOfLines={1} style={{ flexShrink: 0 }}>
-                                                        <Text style={[s.value, { fontVariant: ['tabular-nums'] }]}>{metric.remainingText}</Text>
-                                                        {!!metric.totalText && <Text style={s.note}> {metric.totalText}</Text>}
-                                                    </Text>
-                                                </View>
-                                                <View
-                                                    accessibilityRole="progressbar"
-                                                    accessibilityLabel={metric.label}
-                                                    accessibilityValue={percent === null ? { text: '—' } : { min: 0, max: 100, now: percent }}
-                                                    style={s.track}
-                                                >
-                                                    {percent !== null && (
-                                                        <View style={{ position: 'absolute', height: 5, borderRadius: 3, width: `${percent}%`, backgroundColor: quotaToneColor(externalMetricTone(metric, stale), theme.dark) }} />
-                                                    )}
-                                                </View>
-                                                {(metric.metaLeft || metric.metaRight) && (
-                                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', columnGap: 8, flexWrap: 'wrap' }}>
-                                                        <Text style={s.note}>{metric.metaLeft ?? ''}</Text>
-                                                        <Text style={s.note}>{metric.metaRight ?? ''}</Text>
-                                                    </View>
-                                                )}
-                                            </View>
-                                        );
-                                    })}
-                                    {!!card.footerText && (
-                                        <Text style={[s.note, { fontSize: 10, lineHeight: 14 }, cols > 1 && { marginTop: 'auto' }]}>{card.footerText}</Text>
-                                    )}
-                                </View>
-                            )}
+                            {collapsible ? (
+                                <SmoothCollapsible expanded={!collapsed} style={{ flexGrow: 1 }}>
+                                    {details}
+                                </SmoothCollapsible>
+                            ) : details}
                         </DashboardCard>
                     );
                 })}

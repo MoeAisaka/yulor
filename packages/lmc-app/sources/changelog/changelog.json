@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.23 — 交互面板关闭跨端同步、已提交态自动收起与移动端弹窗查看支持",
+  "latestTitle": "Yulor 2.10.24 — 消除侧栏账户菜单额度卡片展开收起动效滞后",
   "entries": [
+    {
+      "title": "Yulor 2.10.24 — 消除侧栏账户菜单额度卡片展开收起动效滞后",
+      "summary": "2026-12-15 · 修复移动端与桌面端侧栏账户菜单中展开或收起额度卡片时的动效滞后、底部短暂裁切与收起留白问题：（1）重构 `StableTabPanels` 的 `fitContent` 高度管理策略，活跃页签保持文档流自然高度、非活跃页签脱离文档流，仅在真正切换页签时短暂启用高度过渡，彻底消除同页签内 `SmoothCollapsible` 展开收起时 `ResizeObserver` 反复重触发 220ms 外层过渡导致的二次追赶滞后；（2）移除账户菜单内轻量额度卡片的 `unmountWhenCollapsed` 两帧延迟挂载并统一接入 `SmoothChevron` 平滑旋转箭头，点击第 0 帧即同步起步，同步为外部套餐流量卡片补齐一致的平滑折叠动效，并完善折叠态 `visibility` 焦点隔离。本次仅更新网页端，零服务端、Agent 与数据库变更。",
+      "markdown": "- **消除 `StableTabPanels` 与内层折叠卡片二次追赶滞后（`SegmentedTabs.tsx`）**：\n  - `fitContent` 模式下活跃标签页保留正常文档流高度、非活跃标签页改为绝对定位脱离文档流，稳态下不再对容器施加常驻 `height` 与 220ms 过渡锁；仅在 `selected` 真正切换标签页时执行一次性过渡并在 `transitionend` 释放回自然高度，使同页签内折叠卡片与下方菜单项 1:1 零滞后同步运动，彻底消除展开裁切与收起空隙。\n- **额度卡片首帧同步起步与双页签动效对齐（`AccountQuotaCards.tsx` + `ExternalQuotaPanel.tsx` + `interaction.css`）**：\n  - 移除轻量额度卡片的 `unmountWhenCollapsed` 两帧挂载等待，将折叠图标升级为 `SmoothChevron` 平滑旋转箭头，同步为「套餐流量」外部额度卡片接入 `SmoothCollapsible` 与 `SmoothChevron`，并补齐折叠态 `visibility` 过渡以隔离键盘焦点。\n- **验证**：`lmc-app` 类型检查及 `SegmentedTabs.test.ts`、`AccountQuotaCards.test.ts`、`ComposerModelPanel.test.ts`、`SmoothCollapsible.test.ts`、`AccountMenu.test.ts` 全部通过，经独立跨模型代码复审与双中心真浏览器验收。"
+    },
     {
       "title": "Yulor 2.10.23 — 交互面板关闭跨端同步、已提交态自动收起与移动端弹窗查看支持",
       "summary": "2026-12-15 · 修复顶部交互面板条在手动关闭或提交操作后仍跨设备残留及手机端点击无响应的问题：（1）新增账号级同步设置 `dismissedInteractivePanelKeys`（去重并有界保留最近 80 条），在任意设备点击面板条关闭按钮后立即跨端隐藏该修订版并同步收起其他端打开的分屏面板；（2）仅对处于 `open` 待操作状态的交互面板展示顶部提示条与桌面首次自动展开，用户完成确认提交（`submitted`）后不再跨端常驻提醒，而 Agent 推送新修订版仍正常弹出；（3）修复小于 960px 窄屏移动端不再往隐藏桌面分屏静默钉选，点击面板条改为打开自适应沙盒弹窗 `InteractivePanelDialog`（支持加载重试、导出 HTML、安全确认回传与一键隐藏），并放大关闭按钮触控区。本次仅更新网页端，零服务端、Agent 与数据库变更。",

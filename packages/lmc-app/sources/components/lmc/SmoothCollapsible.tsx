@@ -66,24 +66,26 @@ export const SmoothCollapsible = React.memo(function SmoothCollapsible({
         return () => clearTimeout(timer);
     }, [expanded, unmountWhenCollapsed]);
 
+    const effectiveExpanded = unmountWhenCollapsed ? visualExpanded : expanded;
+
     React.useEffect(() => {
         if (Platform.OS === 'web') return;
-        expandProgress.value = withTiming(visualExpanded ? 1 : 0, {
-            duration: visualExpanded ? 220 : 180,
+        expandProgress.value = withTiming(effectiveExpanded ? 1 : 0, {
+            duration: effectiveExpanded ? 220 : 180,
             easing: Easing.out(Easing.cubic),
         });
-    }, [visualExpanded, expandProgress]);
+    }, [effectiveExpanded, expandProgress]);
 
     const nativeContainerStyle = useAnimatedStyle(() => ({
-        height: nativeBodyHeight > 0 ? expandProgress.value * nativeBodyHeight : (visualExpanded ? undefined : 0),
+        height: nativeBodyHeight > 0 ? expandProgress.value * nativeBodyHeight : (effectiveExpanded ? undefined : 0),
         opacity: expandProgress.value,
-    }), [nativeBodyHeight, visualExpanded]);
+    }), [nativeBodyHeight, effectiveExpanded]);
 
     if (!shouldRender) {
         return null;
     }
 
-    const collapsed = !visualExpanded;
+    const collapsed = !effectiveExpanded;
 
     if (Platform.OS === 'web') {
         return (

@@ -594,16 +594,23 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
     overflow: hidden;
     overflow: clip;
     opacity: 1;
+    visibility: visible;
     transform: translate3d(0, 0, 0);
     transition:
         opacity 180ms var(--yulor-interaction-ease),
-        transform 220ms var(--yulor-interaction-ease);
+        transform 220ms var(--yulor-interaction-ease),
+        visibility 0s linear 0s;
 }
 [data-yulor-collapsible="true"][data-collapsed="true"] > [data-yulor-collapsible-inner="true"],
 [data-yulor-checklist-body][data-collapsed="true"] > [data-yulor-checklist-inner] {
     opacity: 0;
+    visibility: hidden;
     transform: translate3d(0, -4px, 0);
     pointer-events: none;
+    transition:
+        opacity 180ms var(--yulor-interaction-ease),
+        transform 220ms var(--yulor-interaction-ease),
+        visibility 0s linear 220ms;
 }
 [data-yulor-chevron="true"],
 [data-yulor-checklist-chevron] {

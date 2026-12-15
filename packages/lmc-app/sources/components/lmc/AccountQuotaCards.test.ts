@@ -58,7 +58,10 @@ vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: 'ProviderIcon' }));
 vi.mock('@/components/usage/DashboardCard', async importOriginal => ({ ...(await importOriginal<object>()), DashboardCard: 'DashboardCard' }));
 const motionLevel = vi.hoisted(() => ({ current: 'full' as 'off' | 'gentle' | 'full' }));
 vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => motionLevel.current }));
-vi.mock('./SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: { expanded: boolean; children: any }) => expanded ? children : null }));
+vi.mock('./SmoothCollapsible', () => ({
+    SmoothCollapsible: ({ expanded, children }: { expanded: boolean; children: any }) => expanded ? children : null,
+    SmoothChevron: ({ expanded }: { expanded: boolean }) => React.createElement('SmoothChevron', { expanded }),
+}));
 vi.mock('./lmcColors', () => ({ lmcColors: () => ({ brand: '#2B62CF', brandInk: '#70A7FF', placeholder: '#666' }) }));
 const machineRPC = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 vi.mock('@/sync/apiSocket', () => ({ apiSocket: { machineRPC } }));

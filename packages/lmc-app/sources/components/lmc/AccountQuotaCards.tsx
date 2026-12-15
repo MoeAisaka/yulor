@@ -1,7 +1,7 @@
 import { DashboardCard, useSlidingPill } from '@/components/usage/DashboardCard';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
-import { SmoothCollapsible } from './SmoothCollapsible';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import * as React from 'react';
 import { View, ActivityIndicator, TextInput, Platform, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -553,7 +553,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                                 {timestamp ? (timestamp.checked ? timeLabel : date(timestamp.at, now)) : t('localFeatures.quotaWaiting')}
                             </Text>
                         </View>}
-                    {canToggle && <Ionicons name={collapsed ? 'chevron-down' : 'chevron-up'} size={14} color={theme.colors.textSecondary} />}
+                    {canToggle && <SmoothChevron mode="down-up" expanded={!collapsed} size={14} color={theme.colors.textSecondary} />}
                 </View>
             </View>;
             const details = <>
@@ -671,7 +671,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                         onPress={() => toggleCollapsed(cardKey)} hitSlop={8}>{header}</Pressable>
                     : header}
                 {collapsible
-                    ? <SmoothCollapsible expanded={!collapsed} unmountWhenCollapsed style={{ flexGrow: 1 }}>{details}</SmoothCollapsible>
+                    ? <SmoothCollapsible expanded={!collapsed} style={{ flexGrow: 1 }}>{details}</SmoothCollapsible>
                     : details}
             </DashboardCard>;
         })}
