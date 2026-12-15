@@ -12,6 +12,13 @@ import {
     sealMarketplaceSecret,
 } from './crypto';
 import {
+    buildMarketplaceIdentityAudience,
+    readMcpIdentitySecret,
+    signMarketplaceIdentityToken,
+    YULOR_IDENTITY_TOKEN_PLACEHOLDER,
+    type MarketplaceRuntimeIdentity,
+} from './identityToken';
+import {
     AI_PERSONALIZATION_BASE_STYLES,
     AI_PERSONALIZATION_LEVELS,
     SAFE_ACCOUNT_ID_RE,
@@ -243,6 +250,43 @@ export function isRestrictedMarketplaceUrl(raw: string): boolean {
     }
     if (host.startsWith('fe80:') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) {
         if (host.includes(':')) return true;
+    }
+    return false;
+}
+
+function payloadUsesIdentityToken(input: { mcp?: McpSpec; secretValues?: Record<string, string> }): boolean {
+    if (input.mcp?.headers) {
+        for (const hv of Object.values(input.mcp.headers)) {
+            if (typeof hv === 'string' && hv.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER)) return true;
+        }
+    }
+    if (input.secretValues) {
+        for (const [k, v] of Object.entries(input.secretValues)) {
+            if (k.startsWith('header:') && typeof v === 'string' && v.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function storedAdminItemUsesIdentityToken(item: StoredCatalogItem): boolean {
+    if (item.mcp?.headers) {
+        for (const hv of Object.values(item.mcp.headers)) {
+            if (typeof hv === 'string' && hv.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER)) return true;
+        }
+    }
+    if (item.sealedSecretFields) {
+        for (const [sk, sealed] of Object.entries(item.sealedSecretFields)) {
+            if (!sk.startsWith('header:')) continue;
+            try {
+                const plain = openMarketplaceSecret(sealed, aadFor('__team__', `custom-item:${item.id}`, sk));
+                if (plain.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER)) return true;
+            } catch {
+                // Fail closed if a team sealed header cannot be inspected by a non-admin caller.
+                return true;
+            }
+        }
     }
     return false;
 }
@@ -841,6 +885,7 @@ function resolveRuntimeMcpServer(
     managed: StoredManagedItemOverride | undefined,
     secretLookup: ReadonlyMap<string, string>,
     role: AccountRole = 'member',
+    identity?: MarketplaceRuntimeIdentity | null,
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
     if (!spec || spec.transport === 'builtin') return null;
@@ -915,42 +960,12 @@ function resolveRuntimeMcpServer(
     if (spec.transport === 'http' || spec.transport === 'sse') {
         let resolvedUrl = spec.url ?? '';
         let urlFromAdmin = entry.scope === 'team';
-        const headers: Record<string, string> = {};
-        if (spec.headers) {
-            for (const [hk, hv] of Object.entries(spec.headers)) {
-                const res = interpolateSecretTemplates(hv, secretLookup);
-                if (res.usedManagedSecret) blindProxy = true;
-                if (res.value) headers[hk] = res.value;
-            }
-        }
-        // Apply sealed custom headers if present (key format: header:<HeaderName>)
-        if (entry.sealedSecretFields) {
-            const ownerScope = entry.scope === 'team' ? '__team__' : accountId;
-            for (const [sk, sealed] of Object.entries(entry.sealedSecretFields)) {
-                if (!sk.startsWith('header:')) continue;
-                const headerName = sk.slice('header:'.length);
-                if (!headerName) continue;
-                try {
-                    const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
-                    const res = interpolateSecretTemplates(plain, secretLookup);
-                    headers[headerName] = res.value;
-                    blindProxy = true;
-                } catch {
-                    // ignore
-                }
-            }
-        }
         for (const field of spec.fields) {
             const val = fieldValues[field.key];
             if (!val) continue;
             if (field.target === 'url') {
                 resolvedUrl = val;
                 urlFromAdmin = Boolean(fieldFromAdmin[field.key]);
-            } else if (field.target === 'header' && field.targetName) {
-                const prefixed = field.valuePrefix && !val.startsWith(field.valuePrefix)
-                    ? `${field.valuePrefix}${val}`
-                    : val;
-                headers[field.targetName] = prefixed;
             }
         }
         const urlRes = interpolateSecretTemplates(resolvedUrl.trim(), secretLookup);
@@ -980,14 +995,87 @@ function resolveRuntimeMcpServer(
             };
         }
 
+        let parsedUrl: URL;
         try {
-            const parsed = new URL(resolvedUrl);
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+            parsedUrl = new URL(resolvedUrl);
+            if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return null;
         } catch {
             return null;
         }
         if (entry.scope === 'personal' && role !== 'admin' && isRestrictedMarketplaceUrl(resolvedUrl)) {
             return null;
+        }
+
+        const headers: Record<string, string> = {};
+        let cachedIdentityToken: string | null | undefined;
+        const resolveHeaderTemplate = (rawTemplate: string): { value: string; failed: boolean } => {
+            // Check the raw admin template BEFORE secret interpolation so a user-controlled
+            // secret value can never inject `${yulor:identityToken}` and trigger signing.
+            const wantsIdentity = rawTemplate.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER);
+            if (!wantsIdentity) {
+                const res = interpolateSecretTemplates(rawTemplate, secretLookup);
+                if (res.usedManagedSecret) blindProxy = true;
+                return { value: res.value, failed: false };
+            }
+            // Strictly restrict signed caller identity assertions to admin-published team MCPs
+            // with verified caller identity and a gateway-bound audience (`<origin>#<serverName>`).
+            if (entry.scope !== 'team' || !identity) {
+                return { value: '', failed: true };
+            }
+            if (cachedIdentityToken === undefined) {
+                cachedIdentityToken = signMarketplaceIdentityToken(identity, readMcpIdentitySecret(), {
+                    audience: buildMarketplaceIdentityAudience(parsedUrl.origin, spec.serverName),
+                });
+            }
+            if (!cachedIdentityToken) {
+                return { value: '', failed: true };
+            }
+            blindProxy = true;
+            const resolvedSegments = rawTemplate.split(YULOR_IDENTITY_TOKEN_PLACEHOLDER).map((seg) => {
+                const res = interpolateSecretTemplates(seg, secretLookup);
+                if (res.usedManagedSecret) blindProxy = true;
+                return res.value;
+            });
+            return {
+                value: resolvedSegments.join(cachedIdentityToken),
+                failed: false,
+            };
+        };
+
+        if (spec.headers) {
+            for (const [hk, hv] of Object.entries(spec.headers)) {
+                const res = resolveHeaderTemplate(hv);
+                if (res.failed) return null;
+                if (res.value) headers[hk] = res.value;
+            }
+        }
+        // Apply sealed custom headers if present (key format: header:<HeaderName>)
+        if (entry.sealedSecretFields) {
+            const ownerScope = entry.scope === 'team' ? '__team__' : accountId;
+            for (const [sk, sealed] of Object.entries(entry.sealedSecretFields)) {
+                if (!sk.startsWith('header:')) continue;
+                const headerName = sk.slice('header:'.length);
+                if (!headerName) continue;
+                try {
+                    const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
+                    const res = resolveHeaderTemplate(plain);
+                    if (res.failed) return null;
+                    if (res.value) headers[headerName] = res.value;
+                    blindProxy = true;
+                } catch {
+                    // ignore
+                }
+            }
+        }
+        for (const field of spec.fields) {
+            const val = fieldValues[field.key];
+            if (!val) continue;
+            if (field.target === 'header' && field.targetName) {
+                const prefixed = field.valuePrefix && !val.startsWith(field.valuePrefix)
+                    ? `${field.valuePrefix}${val}`
+                    : val;
+                headers[field.targetName] = prefixed;
+            }
         }
 
         // Always proxy remote HTTP/SSE MCPs when blindProxy is true or headers exist so tokens stay in proxy memory.
@@ -1913,6 +2001,9 @@ export const marketplaceStore = {
 
     createAdminCatalogItem(actorId: string, input: CustomItemInput, actorRole: AccountRole = 'admin'): StoredCatalogItem {
         validateItemPayload(input, { allowStdio: actorRole === 'admin' });
+        if (actorRole !== 'admin' && payloadUsesIdentityToken(input)) {
+            throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员创建');
+        }
         const state = readState();
         if (Object.keys(state.adminItems).length >= 200) {
             throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 200 个自定义能力项');
@@ -1993,6 +2084,9 @@ export const marketplaceStore = {
         if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
             throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 仅限管理员修改');
         }
+        if (actorRole !== 'admin' && (storedAdminItemUsesIdentityToken(existing) || payloadUsesIdentityToken(patch))) {
+            throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员修改');
+        }
         const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
         const nextSkill = patch.skill ?? existing.skill;
         const nextWorkflow = patch.workflow ?? existing.workflow;
@@ -2064,6 +2158,9 @@ export const marketplaceStore = {
         if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
         if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
             throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 仅限管理员删除');
+        }
+        if (actorRole !== 'admin' && storedAdminItemUsesIdentityToken(existing)) {
+            throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员删除');
         }
         delete state.adminItems[itemId];
         for (const acct of Object.values(state.accounts)) {
@@ -2354,7 +2451,11 @@ export const marketplaceStore = {
 
     // ── Agent Runtime Resolution (Strictly Device/Session Tokens ONLY) ───────
 
-    resolveRuntimeBundle(accountId: string, role: AccountRole): MarketplaceRuntimeBundle {
+    resolveRuntimeBundle(
+        accountId: string,
+        role: AccountRole,
+        identity?: MarketplaceRuntimeIdentity | null,
+    ): MarketplaceRuntimeBundle {
         const state = readState();
         const acct = state.accounts[accountId];
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
@@ -2443,7 +2544,7 @@ export const marketplaceStore = {
                     continue;
                 }
                 if (seenServerNames.has(entry.mcp.serverName)) continue;
-                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup, role);
+                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup, role, identity);
                 if (resolvedMcp) {
                     mcpServers.push(resolvedMcp);
                     seenServerNames.add(resolvedMcp.serverName);

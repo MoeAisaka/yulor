@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { marketplaceStore } from './store';
+import type { MarketplaceRuntimeIdentity } from './identityToken';
 import {
     buildPromptSuggestions,
     optimizePrompt,
@@ -34,6 +35,7 @@ export interface MarketplaceRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null>;
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
+    loadAccountIdentity?: (userId: string) => Promise<MarketplaceRuntimeIdentity | null>;
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
     onAdminMutation?: (input: {
         actorId: string;
@@ -393,7 +395,15 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
 
         scope.get('/v1/lmc/marketplace/runtime', async (req) => {
             const actor = await requireAuth(req, ['device', 'session']);
-            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role);
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            if (deps.loadAccountIdentity) {
+                try {
+                    identity = await deps.loadAccountIdentity(actor.id);
+                } catch {
+                    identity = null;
+                }
+            }
+            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity);
         });
 
         scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 2 * 1024 * 1024 }, async (req) => {

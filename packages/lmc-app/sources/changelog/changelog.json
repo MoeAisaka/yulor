@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.16 — 成员与权限高密度目录及单人二级详情页重构、管理员一级入口外放与句中斜杠指令误判修复",
+  "latestTitle": "Yulor 2.10.17 — 团队级 HTTP/SSE MCP 服务端签章身份透传（`${yulor:identityToken}`）",
   "entries": [
+    {
+      "title": "Yulor 2.10.17 — 团队级 HTTP/SSE MCP 服务端签章身份透传（`${yulor:identityToken}`）",
+      "summary": "2026-12-15 · 为自托管企业能力市场的团队级远程 HTTP/SSE MCP 新增服务端 HMAC-SHA256 签章调用者身份断言占位符 `${yulor:identityToken}`：由 Yulor 服务端在受信任运行时接口中按当前成员生成带有效期的签名身份令牌，并通过既有盲代理机制仅在宿主机内存注入请求头，下游内网 MCP 网关验签即可可靠识别成员账号、备注名与钉钉在职绑定身份，实现「零共享业务 Token 下发、零成员手工配置、成员入离职自动联动」的统一内网工具接入。本次更新服务端与版本日志，零 Agent 与数据库变更。",
+      "markdown": "- **团队级 HTTP/SSE MCP 服务端签章身份占位符（`identityToken.ts` + `marketplace/store.ts` + `marketplace/routes.ts` + `lmc/routes.ts`）**：\n  - 新增 `signMarketplaceIdentityToken`，当服务端配置至少 32 位 `LMC_MCP_IDENTITY_SECRET` 且管理员发布的团队级 HTTP/SSE MCP 原始请求头模板包含 `${yulor:identityToken}` 时，在受信任的 `GET /v1/lmc/marketplace/runtime`（仅限 Agent 运行时凭据，严格拒绝浏览器 `web` 令牌）签发绑定目标网关受众 `aud = <origin>#<serverName>` 的 `yulor_id_v1.<payload>.<sig>`（HMAC-SHA256，默认 24 小时有效，含 `aud`、`sub`、`username`、`displayName`、`dingtalkUserId`、`iat`、`exp`），并强制走盲代理内存注入。\n  - 严格落实多重纵深防护：仅完整管理员可创建、修改或删除含 `${yulor:identityToken}` 的团队 MCP（阻断协管员篡改目标地址收割令牌）；占位符在密钥插值前按原始模板判定；个人自定义 MCP、密钥长度不足 32 位、离职账号或身份查询失败时全部默认 fail-closed 拦截且不影响同包其他能力解析。\n- **验证**：`lmc-server` 类型检查及 `marketplace.spec.ts` 全部单测通过，经独立跨模型代码复审与双中心部署实测。"
+    },
     {
       "title": "Yulor 2.10.16 — 成员与权限高密度目录及单人二级详情页重构、管理员一级入口外放与句中斜杠指令误判修复",
       "summary": "2026-12-15 · 全面重构管理员「成员与权限」体验并修复句中路径被误判为斜杠指令的问题：（1）为管理员在左下角账户弹出菜单与设置左侧导航分别外放「成员与权限」一级入口（普通成员不可见，原账户页入口保留兼容），点击一步直达；（2）将原先 3 行堆叠的大卡片成员页重构为「成员 / 默认配置 / 邀请记录」三段视图、置顶待审批收件箱、实时搜索与等级/待关注筛选条、每人一行 56px 细分隔线目录以及独立的「单人二级详情页」，100% 保留备注、角色切换、钉钉绑定解绑、权限与集群策略、共享资源及底部独立危险区；（3）修复用户消息正文中出现 `/docs`、`/health` 等句中路径被误抠出并渲染成斜杠指令胶囊（以及 Claude 会话误隐藏原消息）的问题。本次仅更新网页端，零服务端、Agent 与数据库变更。",

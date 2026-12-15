@@ -123,6 +123,24 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 enabled: acct.enabled,
             };
         },
+        loadAccountIdentity: async (userId: string) => {
+            const [acct, dtBinding] = await Promise.all([
+                db.account.findUnique({ where: { id: userId }, select: { id: true, username: true } }),
+                db.lmcDingtalkBinding.findUnique({
+                    where: { accountId: userId },
+                    select: { userId: true, offboardedAt: true },
+                }),
+            ]);
+            if (!acct) return null;
+            const adminNote = memberPolicyStore.getAdminNote(userId);
+            return {
+                accountId: acct.id,
+                username: acct.username ?? null,
+                displayName: adminNote?.trim() || acct.username?.trim() || null,
+                dingtalkUserId: dtBinding?.userId ?? null,
+                dingtalkOffboarded: dtBinding ? dtBinding.offboardedAt !== null : false,
+            };
+        },
         listTeamAccounts: async () => {
             const rows = await db.account.findMany({
                 select: { id: true, username: true, role: true, enabled: true, createdAt: true },

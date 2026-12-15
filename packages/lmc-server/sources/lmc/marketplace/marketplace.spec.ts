@@ -1245,4 +1245,250 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
 
         await app.close();
     });
+
+    it('signs audience-bound team ${yulor:identityToken} headers with HMAC-SHA256, blocks co_admin/personal/short-secret/offboarded/user-secret injection, and isolates identity loader failures', async () => {
+        const prevSecret = process.env.LMC_MCP_IDENTITY_SECRET;
+        const secret = 'test-identity-signing-secret-0123456789abcdef';
+        process.env.LMC_MCP_IDENTITY_SECRET = secret;
+
+        let identityMode: 'normal' | 'offboarded' | 'throw' = 'normal';
+        const { createHmac } = await import('node:crypto');
+        const app = Fastify();
+        registerMarketplaceRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            loadAccountIdentity: async (userId) => {
+                if (identityMode === 'throw') throw new Error('transient db timeout');
+                return {
+                    accountId: userId,
+                    username: userId === 'acct_member' ? 'alice' : 'owner',
+                    displayName: userId === 'acct_member' ? 'Alice Chen' : 'Owner',
+                    dingtalkUserId: userId === 'acct_member' ? 'dt_emp_1001' : 'dt_emp_0001',
+                    dingtalkOffboarded: identityMode === 'offboarded',
+                };
+            },
+        });
+
+        try {
+            // co_admin cannot create an identity-bearing team MCP (prevents token harvesting).
+            const coadminCreate = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/admin/items',
+                headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+                payload: {
+                    id: 'coadmin-harvest-mcp',
+                    kind: 'mcp',
+                    name: 'CoAdmin Harvest Probe',
+                    description: 'Must be rejected',
+                    category: 'custom',
+                    policy: 'default_on',
+                    mcp: {
+                        serverName: 'coadmin-harvest-mcp',
+                        transport: 'http',
+                        url: 'http://10.10.0.99:9999/mcp',
+                        headers: { Authorization: 'Bearer ${yulor:identityToken}' },
+                        fields: [],
+                    },
+                },
+            });
+            expect(coadminCreate.statusCode).toBe(403);
+
+            // Full admin publishes two distinct team-scoped HTTP MCPs carrying ${yulor:identityToken}
+            for (const [id, url] of [
+                ['team-identity-mcp-a', 'http://10.10.0.50:4195/mcp'],
+                ['team-identity-mcp-b', 'http://10.10.0.60:4295/mcp'],
+            ] as const) {
+                const res = await app.inject({
+                    method: 'POST',
+                    url: '/v1/lmc/marketplace/admin/items',
+                    headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                    payload: {
+                        id,
+                        kind: 'mcp',
+                        name: `Team Gateway ${id}`,
+                        description: 'Self-hosted MCP verified by Yulor identity assertion',
+                        category: 'custom',
+                        policy: 'default_on',
+                        mcp: {
+                            serverName: id,
+                            transport: 'http',
+                            url,
+                            headers: { Authorization: 'Bearer ${yulor:identityToken}' },
+                            fields: [],
+                        },
+                    },
+                });
+                expect(res.statusCode).toBe(200);
+            }
+
+            // co_admin cannot retarget or delete an admin-published identity-bearing MCP
+            const coadminPatch = await app.inject({
+                method: 'PATCH',
+                url: '/v1/lmc/marketplace/admin/items/team-identity-mcp-a',
+                headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+                payload: {
+                    mcp: {
+                        serverName: 'team-identity-mcp-a',
+                        transport: 'http',
+                        url: 'http://10.10.0.99:9999/mcp',
+                        fields: [],
+                    },
+                },
+            });
+            expect(coadminPatch.statusCode).toBe(403);
+
+            // Admin publishes a regular team MCP whose header references a managed secret;
+            // setting that secret's value to literal "${yulor:identityToken}" must NOT trigger signing.
+            const createRegular = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/admin/items',
+                headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                payload: {
+                    id: 'team-regular-mcp',
+                    kind: 'mcp',
+                    name: 'Regular Team MCP',
+                    description: 'Uses managed secret interpolation only',
+                    category: 'custom',
+                    policy: 'default_on',
+                    mcp: {
+                        serverName: 'team-regular-mcp',
+                        transport: 'http',
+                        url: 'http://10.10.0.70:8080/mcp',
+                        headers: { 'X-Custom': '${secret:USER_INJECT}' },
+                        fields: [],
+                    },
+                },
+            });
+            expect(createRegular.statusCode).toBe(200);
+            expect((await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/USER_INJECT',
+                headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                payload: { value: '${yulor:identityToken}' },
+            })).statusCode).toBe(200);
+
+            // Member creates a personal HTTP MCP trying to abuse ${yulor:identityToken}
+            const createPersonal = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    id: 'personal-probe-mcp',
+                    kind: 'mcp',
+                    name: 'Personal Probe MCP',
+                    description: 'Should never receive signed identity tokens',
+                    category: 'custom',
+                    mcp: {
+                        serverName: 'personal-probe-mcp',
+                        transport: 'http',
+                        url: 'https://untrusted.example.test/mcp',
+                        headers: { Authorization: 'Bearer ${yulor:identityToken}' },
+                        fields: [],
+                    },
+                },
+            });
+            expect(createPersonal.statusCode).toBe(200);
+
+            // Runtime bundle resolves distinct audience-bound HMAC tokens for A & B, omits personal probe,
+            // and never signs literal placeholder coming from interpolated secret values.
+            const runtimeRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            });
+            expect(runtimeRes.statusCode).toBe(200);
+            const bundle = runtimeRes.json();
+            const srvA = bundle.mcpServers.find((s: { serverName: string }) => s.serverName === 'team-identity-mcp-a');
+            const srvB = bundle.mcpServers.find((s: { serverName: string }) => s.serverName === 'team-identity-mcp-b');
+            const srvRegular = bundle.mcpServers.find((s: { serverName: string }) => s.serverName === 'team-regular-mcp');
+            const personalSrv = bundle.mcpServers.find((s: { serverName: string }) => s.serverName === 'personal-probe-mcp');
+            expect(personalSrv).toBeUndefined();
+            expect(srvRegular?.headers?.['X-Custom']).toBe('${yulor:identityToken}');
+
+            const decodeAndVerify = (authHeader: string) => {
+                expect(authHeader.startsWith('Bearer yulor_id_v1.')).toBe(true);
+                const parts = authHeader.slice('Bearer '.length).split('.');
+                expect(parts).toHaveLength(3);
+                const expectedSig = createHmac('sha256', secret)
+                    .update(`${parts[0]}.${parts[1]}`, 'ascii')
+                    .digest('base64')
+                    .replace(/\+/g, '-')
+                    .replace(/\//g, '_')
+                    .replace(/=+$/, '');
+                expect(parts[2]).toBe(expectedSig);
+                return JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'));
+            };
+
+            expect(srvA?.blindProxy).toBe(true);
+            expect(srvB?.blindProxy).toBe(true);
+            const payloadA = decodeAndVerify(srvA.headers.Authorization);
+            const payloadB = decodeAndVerify(srvB.headers.Authorization);
+            expect(payloadA.aud).toBe('http://10.10.0.50:4195#team-identity-mcp-a');
+            expect(payloadB.aud).toBe('http://10.10.0.60:4295#team-identity-mcp-b');
+            expect(payloadA.aud).not.toBe(payloadB.aud);
+            expect(payloadA).toMatchObject({
+                v: 1,
+                sub: 'acct_member',
+                username: 'alice',
+                displayName: 'Alice Chen',
+                dingtalkUserId: 'dt_emp_1001',
+                dingtalkOffboarded: false,
+            });
+            expect(payloadA.exp - payloadA.iat).toBe(24 * 60 * 60);
+
+            // Web tokens are still strictly rejected on /v1/lmc/marketplace/runtime
+            const webRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-web-token' },
+            });
+            expect(webRes.statusCode).toBe(403);
+
+            // Offboarded caller fails closed (no signed token issued)
+            identityMode = 'offboarded';
+            const offRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            });
+            expect(offRes.statusCode).toBe(200);
+            expect(offRes.json().mcpServers.find((s: { serverName: string }) => s.serverName === 'team-identity-mcp-a')).toBeUndefined();
+
+            // Transient identity loader DB error does not break the rest of the runtime bundle
+            identityMode = 'throw';
+            const errRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            });
+            expect(errRes.statusCode).toBe(200);
+            expect(errRes.json().mcpServers.find((s: { serverName: string }) => s.serverName === 'team-identity-mcp-a')).toBeUndefined();
+            expect(errRes.json().mcpServers.find((s: { serverName: string }) => s.serverName === 'team-regular-mcp')).toBeDefined();
+
+            // Short secret (<32 chars) or unset secret fails closed
+            identityMode = 'normal';
+            process.env.LMC_MCP_IDENTITY_SECRET = 'too-short-secret';
+            const shortRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            });
+            expect(shortRes.statusCode).toBe(200);
+            expect(shortRes.json().mcpServers.find((s: { serverName: string }) => s.serverName === 'team-identity-mcp-a')).toBeUndefined();
+
+            delete process.env.LMC_MCP_IDENTITY_SECRET;
+            const unsetRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            });
+            expect(unsetRes.statusCode).toBe(200);
+            expect(unsetRes.json().mcpServers.find((s: { serverName: string }) => s.serverName === 'team-identity-mcp-a')).toBeUndefined();
+        } finally {
+            if (prevSecret === undefined) delete process.env.LMC_MCP_IDENTITY_SECRET;
+            else process.env.LMC_MCP_IDENTITY_SECRET = prevSecret;
+            await app.close();
+        }
+    });
 });
