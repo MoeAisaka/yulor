@@ -410,7 +410,7 @@ describe('hostNetworkEnv', () => {
                 },
                 tailscale: {
                     acceptDns: false,
-                    authKey: 'tskey-auth-secret-123',
+                    authKey: 'test-tailscale-auth-placeholder-123',
                 },
                 cloudflared: {
                     hostname: 'node.example.com',
@@ -445,7 +445,7 @@ describe('hostNetworkEnv', () => {
             expect(sanitized.cloudflared?.hasTunnelToken).toBe(true);
             expect('tunnelToken' in (sanitized.cloudflared ?? {})).toBe(false);
             expect(JSON.stringify(sanitized)).not.toContain('super-secret-frp-token');
-            expect(JSON.stringify(sanitized)).not.toContain('tskey-auth-secret-123');
+            expect(JSON.stringify(sanitized)).not.toContain('test-tailscale-auth-placeholder-123');
             expect(JSON.stringify(sanitized)).not.toContain('cf-secret-token-xyz');
         });
 
