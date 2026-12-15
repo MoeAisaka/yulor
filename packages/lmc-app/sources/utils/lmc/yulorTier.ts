@@ -3,8 +3,8 @@
  * they have bound. Pure logic: no network, no React.
  *
  *  basic: no personal PC bound (cloud chat on shared hosts)
- *  plus : at least one PC reachable over passwordless SSH
- *  pro  : at least one of those PCs also runs Yulor Companion
+ *  plus : at least one PC reachable over passwordless SSH, not all running Yulor Companion yet
+ *  pro  : all bound personal PCs have Yulor Companion installed
  */
 import type { LanSshDeviceEntry } from '@/sync/apiAccounts';
 
@@ -52,7 +52,7 @@ export function resolveYulorTier(devices: readonly LanSshDeviceEntry[] | null | 
     if (bound.length === 0) {
         return { tier: 'basic', ...counts, nextTier: 'plus', primaryAction: 'ssh' };
     }
-    if (companions.length === 0) {
+    if (companions.length < bound.length) {
         return { tier: 'plus', ...counts, nextTier: 'pro', primaryAction: 'companion' };
     }
     return {

@@ -126,15 +126,18 @@ export const SettingsBadge = React.memo(function SettingsBadge({
     label,
     tone = 'neutral',
     icon,
+    testID,
 }: {
     label: string;
     tone?: SettingsTone;
     icon?: keyof typeof Ionicons.glyphMap;
+    testID?: string;
 }) {
     const tokens = useSettingsTokens();
     const palette = tokens.tones[tone];
     return (
         <View
+            testID={testID}
             style={{
                 flexDirection: 'row',
                 alignItems: 'center',
@@ -382,17 +385,20 @@ export const SettingsBanner = React.memo(function SettingsBanner({
     title,
     message,
     action,
+    testID,
 }: {
     tone?: SettingsTone;
     icon?: keyof typeof Ionicons.glyphMap;
     title?: string;
     message: string;
     action?: React.ReactNode;
+    testID?: string;
 }) {
     const tokens = useSettingsTokens();
     const palette = tokens.tones[tone];
     return (
         <View
+            testID={testID}
             style={{
                 flexDirection: 'row',
                 alignItems: 'center',

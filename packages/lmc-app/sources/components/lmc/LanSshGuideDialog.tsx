@@ -25,6 +25,12 @@ import {
     type SharedMachineSummary,
 } from '@/sync/apiAccounts';
 import { useAllMachines, useSetting } from '@/sync/storage';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import {
+    findFallbackOnlineLanSshHostId,
+    pickPreferredLanSshHostId,
+    shouldShowLanSshHostSelector,
+} from '@/utils/lmc/lanSshHostView';
 import { openBoundDeviceDownloadDirDialog } from './DownloadToMachineDialog';
 import { resolveBoundDeviceDownloadDir } from '@/utils/lmc/openSavedFileQuickActions';
 import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
@@ -123,6 +129,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const storedSshDownloadDirs = useSetting('sshDeviceDownloadDirs');
     const zh = isChineseLanguage(getCurrentLanguage());
     const ownedMachines = useAllMachines({ includeOffline: true });
+    const currentAccount = useCurrentLmcAccount();
 
     const [portableProfile, setPortableProfile] = React.useState<PortableSshProfile | null>(null);
     const [portableHosts, setPortableHosts] = React.useState<PortableSshHostSummary[] | null>(null);
@@ -285,16 +292,27 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         () => hostOptions.filter((h) => h.portable),
         [hostOptions],
     );
+    const showHostSelector = React.useMemo(
+        () => shouldShowLanSshHostSelector({
+            accountLoaded: currentAccount.loaded,
+            canManageDevices: currentAccount.canManageDevices,
+            ownedMachineCount: ownedMachines.length,
+            hosts: hostOptions,
+        }),
+        [currentAccount.loaded, currentAccount.canManageDevices, ownedMachines.length, hostOptions],
+    );
+    const isUnifiedMemberView = !showHostSelector;
+    const hasOnlineHost = React.useMemo(() => hostOptions.some((h) => h.active), [hostOptions]);
 
     React.useEffect(() => {
         if (hostOptions.length === 0) return;
-        if (!selectedHostId || !hostOptions.some((h) => h.id === selectedHostId)) {
-            const preferred = hostOptions.find((h) => h.portable && h.active)
-                ?? hostOptions.find((h) => h.active)
-                ?? hostOptions[0];
-            setSelectedHostId(preferred.id);
+        const nextId = pickPreferredLanSshHostId(hostOptions, selectedHostId, {
+            autoSwitchWhenOffline: isUnifiedMemberView,
+        });
+        if (nextId && nextId !== selectedHostId) {
+            setSelectedHostId(nextId);
         }
-    }, [hostOptions, selectedHostId]);
+    }, [hostOptions, selectedHostId, isUnifiedMemberView]);
 
     const selectedHost = React.useMemo(
         () => hostOptions.find((h) => h.id === selectedHostId) ?? null,
@@ -302,8 +320,15 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     );
 
     const isPortableView = Boolean(selectedHost?.portable || (!selectedHost && portableHostOptions.length > 0));
+    const showUniversalIdentityCopy = isPortableView || isUnifiedMemberView;
 
     const loadSeqRef = React.useRef(0);
+    const failedHostIdsRef = React.useRef<Set<string>>(new Set());
+    const hostOptionsRef = React.useRef<HostOption[]>(hostOptions);
+    hostOptionsRef.current = hostOptions;
+    const isUnifiedMemberViewRef = React.useRef(isUnifiedMemberView);
+    isUnifiedMemberViewRef.current = isUnifiedMemberView;
+
     const loadHostSshStatus = React.useCallback(async (machineId: string) => {
         if (!machineId) return;
         const seq = ++loadSeqRef.current;
@@ -313,6 +338,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         try {
             const data = await fetchMachineLanSshStatus(machineId);
             if (seq !== loadSeqRef.current) return;
+            failedHostIdsRef.current.delete(machineId);
             setSshStatus(data);
             syncDraftAliases(data.devices);
             if (!autoCollapseDoneRef.current) {
@@ -326,14 +352,28 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             }
         } catch (err) {
             if (seq !== loadSeqRef.current) return;
+            if (isUnifiedMemberViewRef.current) {
+                failedHostIdsRef.current.add(machineId);
+                const fallbackId = findFallbackOnlineLanSshHostId(hostOptionsRef.current, failedHostIdsRef.current);
+                if (fallbackId) {
+                    setSelectedHostId(fallbackId);
+                    return;
+                }
+            }
             setSshStatus(null);
-            setStatusError(err instanceof Error ? err.message : t('lmc.lanSsh.loadFailed'));
+            setStatusError(
+                err instanceof Error
+                    ? err.message
+                    : (isUnifiedMemberViewRef.current
+                        ? (zh ? '暂时无法获取免密身份信息，请稍后重试。' : 'Could not load your SSH identity right now. Please retry.')
+                        : t('lmc.lanSsh.loadFailed')),
+            );
         } finally {
             if (seq === loadSeqRef.current) {
                 setLoadingStatus(false);
             }
         }
-    }, [refreshPortableProfile, syncDraftAliases]);
+    }, [refreshPortableProfile, syncDraftAliases, zh]);
 
     React.useEffect(() => {
         if (!selectedHostId) return;
@@ -474,9 +514,11 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                     applyUpdatedDevices(res.devices);
                 }
                 if (res.ok) {
-                    const syncNote = isPortableView && (res.syncedHostIds?.length ?? 0) > 1
-                        ? (zh ? ` · 已自动同步至 ${res.syncedHostIds!.length} 台工作/共用机` : ` · synced to ${res.syncedHostIds!.length} hosts`)
-                        : '';
+                    const syncNote = isUnifiedMemberView
+                        ? (isPortableView ? (zh ? ' · 全会话已自动生效' : ' · active across all sessions') : '')
+                        : (isPortableView && (res.syncedHostIds?.length ?? 0) > 1
+                            ? (zh ? ` · 已自动同步至 ${res.syncedHostIds!.length} 台工作/共用机` : ` · synced to ${res.syncedHostIds!.length} hosts`)
+                            : '');
                     setTestFeedback({
                         ok: true,
                         message: `${t('lmc.lanSsh.testSuccess', {
@@ -492,6 +534,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                     });
                 }
             } catch (err) {
+                if (isUnifiedMemberView) {
+                    void refreshPortableProfile();
+                }
                 setTestFeedback({
                     ok: false,
                     message: err instanceof Error ? err.message : t('lmc.lanSsh.testFailed'),
@@ -582,6 +627,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                         });
                     }
                 } catch (err) {
+                    if (isUnifiedMemberView) {
+                        void refreshPortableProfile();
+                    }
                     remainingRows.push({
                         ...row,
                         status: 'error',
@@ -592,9 +640,11 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
 
             if (remainingRows.length === 0) {
                 setDrafts([makeDraftRow(suggestNextLanAlias(latestDevices), targetOs)]);
-                const syncSuffix = isPortableView && syncedCount > 1
-                    ? (zh ? `，并已自动同步至 ${syncedCount} 台工作/共用机` : `, auto-synced across ${syncedCount} Work/Shared hosts`)
-                    : '';
+                const syncSuffix = isUnifiedMemberView
+                    ? (isPortableView ? (zh ? '，所有会话已自动生效' : ', active across all sessions') : '')
+                    : (isPortableView && syncedCount > 1
+                        ? (zh ? `，并已自动同步至 ${syncedCount} 台工作/共用机` : `, auto-synced across ${syncedCount} Work/Shared hosts`)
+                        : '');
                 const baseSuccessMsg = savedAliases.length === 1
                     ? `${t('lmc.lanSsh.testSuccess', { alias: savedAliases[0], latency: String(lastSuccessLatency) })}${syncSuffix}`
                     : (zh
@@ -695,6 +745,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 });
             }
         } catch (err) {
+            if (isUnifiedMemberView) {
+                void refreshPortableProfile();
+            }
             setCompanionFeedback({
                 alias: device.alias,
                 ok: false,
@@ -741,6 +794,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 });
             }
         } catch (err) {
+            if (isUnifiedMemberView) {
+                void refreshPortableProfile();
+            }
             setCompanionFeedback({
                 alias: device.alias,
                 ok: false,
@@ -781,6 +837,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 detail: res.detail,
             });
         } catch (err) {
+            if (isUnifiedMemberView) {
+                void refreshPortableProfile();
+            }
             setCompanionFeedback({
                 alias: device.alias,
                 ok: false,
@@ -810,6 +869,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             applyUpdatedDevices(res.devices);
             setTestFeedback(null);
         } catch (err) {
+            if (isUnifiedMemberView) {
+                void refreshPortableProfile();
+            }
             setTestFeedback({
                 ok: false,
                 message: err instanceof Error ? err.message : t('lmc.sharing.actionFailed'),
@@ -889,11 +951,29 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                     <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                        {isPortableView
+                                        {showUniversalIdentityCopy
                                             ? (zh ? '账号通用免密身份' : 'Universal Account SSH Identity')
                                             : (zh ? '当前宿主机免密身份' : 'Host SSH Identity')}
                                     </Text>
-                                    {isPortableView ? (
+                                    {isUnifiedMemberView ? (
+                                        hostOptions.length > 0 ? (
+                                            hasOnlineHost ? (
+                                                <SettingsBadge
+                                                    testID="lan-ssh-member-ready-badge"
+                                                    label={zh ? '全会话自动通用' : 'Synced across sessions'}
+                                                    tone="success"
+                                                    icon="sync-outline"
+                                                />
+                                            ) : (
+                                                <SettingsBadge
+                                                    testID="lan-ssh-member-offline-badge"
+                                                    label={zh ? '算力节点离线' : 'Compute offline'}
+                                                    tone="warning"
+                                                    icon="cloud-offline-outline"
+                                                />
+                                            )
+                                        ) : null
+                                    ) : isPortableView ? (
                                         <SettingsBadge
                                             label={zh ? '工作/共用机自动通用' : 'Auto-synced across Work/Shared'}
                                             tone="success"
@@ -907,11 +987,15 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     )}
                                 </View>
                                 <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
-                                    {isPortableView
+                                    {isUnifiedMemberView
                                         ? (zh
-                                            ? '一次绑定即可在所有工作机 / 共用机间自动复用，切换分配宿主机无需重新配置；客户机零 AI 凭证。'
-                                            : 'Bind once and reuse across every Work & Shared host automatically. Zero AI credentials on your PC.')
-                                        : t('lmc.lanSsh.securityNote')}
+                                            ? '一次绑定后在你的所有会话中自动通用，动态调度无需重复配置；个人电脑不保存任何 AI 凭证。'
+                                            : 'Bind once and reuse automatically across all your sessions regardless of scheduling. Zero AI credentials on your PC.')
+                                        : isPortableView
+                                            ? (zh
+                                                ? '一次绑定即可在所有工作机 / 共用机间自动复用，切换分配宿主机无需重新配置；客户机零 AI 凭证。'
+                                                : 'Bind once and reuse across every Work & Shared host automatically. Zero AI credentials on your PC.')
+                                            : t('lmc.lanSsh.securityNote')}
                                 </Text>
                             </View>
                         </View>
@@ -928,7 +1012,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                         )}
                     </View>
 
-                    {/* Host chips strip (click to select verification host; shows role + sync badge) */}
+                    {/* Host chips strip (admin / host-owner view only; hidden for unified member view) */}
                     {loadingHosts && hostOptions.length === 0 ? (
                         <View style={{ paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                             <ActivityIndicator size="small" color={tokens.accentInk} />
@@ -938,10 +1022,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                         <SettingsBanner
                             tone="neutral"
                             icon="desktop-outline"
-                            message={t('lmc.lanSsh.noHosts')}
+                            message={
+                                isUnifiedMemberView
+                                    ? (zh ? '当前账号暂未分配可用算力，请联系管理员开启后即可绑定个人电脑。' : 'No compute capacity is assigned to your account yet. Contact your admin to enable access.')
+                                    : t('lmc.lanSsh.noHosts')
+                            }
                         />
-                    ) : (
-                        <View style={{ gap: 6 }}>
+                    ) : showHostSelector ? (
+                        <View testID="lan-ssh-host-selector" style={{ gap: 6 }}>
                             <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                 {zh ? '验证与同步宿主机（点选切换测试出口）' : 'Synced & Verification Hosts'}
                             </Text>
@@ -994,14 +1082,27 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                 })}
                             </View>
                         </View>
-                    )}
+                    ) : !hasOnlineHost ? (
+                        <SettingsBanner
+                            testID="lan-ssh-member-offline-banner"
+                            tone="warning"
+                            icon="cloud-offline-outline"
+                            message={
+                                zh
+                                    ? '当前暂无在线算力节点，暂无法发起连通测试或管理增强组件；节点恢复后会自动就绪，已绑定的电脑记录不受影响。'
+                                    : 'No compute node is currently online for verification. Your bound PCs remain saved and will work automatically once service resumes.'
+                            }
+                        />
+                    ) : null}
 
                     {/* Fingerprint + collapsible public key preview */}
                     {loadingStatus && !hasIdentity ? (
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}>
                             <ActivityIndicator size="small" color={tokens.accentInk} />
                             <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
-                                {t('lmc.lanSsh.loadingKey')}
+                                {isUnifiedMemberView
+                                    ? (zh ? '正在准备你的专属免密公钥…' : 'Preparing your account SSH public key...')
+                                    : t('lmc.lanSsh.loadingKey')}
                             </Text>
                         </View>
                     ) : statusError && !hasIdentity ? (
@@ -1014,12 +1115,27 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     size="sm"
                                     variant="secondary"
                                     label={t('lmc.account.refresh')}
-                                    onPress={() => void loadHostSshStatus(selectedHostId)}
+                                    onPress={() => {
+                                        failedHostIdsRef.current.clear();
+                                        void refreshPortableProfile();
+                                        void loadHostSshStatus(selectedHostId);
+                                    }}
                                 />
                             }
                         />
                     ) : hasIdentity ? (
-                        <View style={{ gap: 6 }}>
+                        <View
+                            style={{
+                                gap: 6,
+                                ...(isUnifiedMemberView && hasOnlineHost
+                                    ? {
+                                        paddingTop: 10,
+                                        borderTopWidth: 1,
+                                        borderTopColor: tokens.divider,
+                                    }
+                                    : {}),
+                            }}
+                        >
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                                 <Text
                                     numberOfLines={1}
@@ -1092,7 +1208,11 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             <SettingsBanner
                                 tone="neutral"
                                 icon="laptop-outline"
-                                message={t('lmc.lanSsh.noSavedDevices')}
+                                message={
+                                    isUnifiedMemberView
+                                        ? (zh ? '暂未绑定个人电脑，在下方完成一次免密配置即可在所有会话中通用。' : 'No personal PCs bound yet. Complete the setup below once to use them across all your sessions.')
+                                        : t('lmc.lanSsh.noSavedDevices')
+                                }
                             />
                         ) : (
                             <SettingsCard padded={false}>
@@ -1302,6 +1422,19 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     );
                                 })}
                             </SettingsCard>
+                        )}
+
+                        {!addSectionOpen && testFeedback && (
+                            <SettingsBanner
+                                testID="lan-ssh-saved-test-feedback"
+                                tone={testFeedback.ok ? 'success' : 'danger'}
+                                icon={testFeedback.ok ? 'checkmark-circle-outline' : 'alert-circle-outline'}
+                                message={
+                                    testFeedback.detail
+                                        ? `${testFeedback.message}\n${testFeedback.detail}`
+                                        : testFeedback.message
+                                }
+                            />
                         )}
                     </View>
                 )}
@@ -1591,9 +1724,11 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         ? t('lmc.lanSsh.testing')
                                                         : drafts.length > 1
                                                             ? (zh ? `批量验证并保存（${drafts.length} 台）` : `Verify & Save (${drafts.length})`)
-                                                            : isPortableView
-                                                                ? (zh ? '测试连通并同步全部工作/共用机' : 'Verify & Sync All Work/Shared Hosts')
-                                                                : t('lmc.lanSsh.testAndSave')
+                                                            : isUnifiedMemberView
+                                                                ? t('lmc.lanSsh.testAndSave')
+                                                                : isPortableView
+                                                                    ? (zh ? '测试连通并同步全部工作/共用机' : 'Verify & Sync All Work/Shared Hosts')
+                                                                    : t('lmc.lanSsh.testAndSave')
                                                 }
                                                 onPress={() => void runTestAndSave()}
                                             />

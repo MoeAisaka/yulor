@@ -1,0 +1,374 @@
+import * as React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+// @ts-ignore - react-test-renderer types are not installed in this workspace
+import { act, create } from 'react-test-renderer';
+
+const mocks = vi.hoisted(() => ({
+    fetchPortableSshProfile: vi.fn(),
+    fetchSharedMachines: vi.fn(),
+    fetchMachineLanSshStatus: vi.fn(),
+    testAndSaveMachineLanSsh: vi.fn(),
+    installMachineLanCompanion: vi.fn(),
+    checkMachineLanCompanionStatus: vi.fn(),
+    uninstallMachineLanCompanion: vi.fn(),
+    removeMachineLanSsh: vi.fn(),
+    openBoundDeviceDownloadDirDialog: vi.fn(),
+    invalidateYulorTier: vi.fn(),
+    ownedMachines: [] as any[],
+    account: {
+        loaded: true,
+        accountId: 'member-1',
+        username: 'alice',
+        role: 'member' as 'admin' | 'co_admin' | 'member',
+        isAdmin: false,
+        isCoAdmin: false,
+        canManageDevices: false,
+    },
+    zh: true,
+}));
+
+vi.mock('react-native', () => ({
+    Platform: { OS: 'web', select: (obj: any) => obj.web ?? obj.default },
+    View: 'View',
+    Text: 'Text',
+    TextInput: 'TextInput',
+    ScrollView: 'ScrollView',
+    ActivityIndicator: 'ActivityIndicator',
+}));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
+vi.mock('react-native-unistyles', () => ({
+    useUnistyles: () => ({
+        theme: {
+            dark: false,
+            colors: {
+                textLink: '#0060F0',
+                surface: '#fff',
+                surfaceHigh: '#f8fafc',
+                divider: '#e2e8f0',
+                text: '#0f172a',
+                textSecondary: '#64748b',
+            },
+        },
+    }),
+}));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
+vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), confirm: vi.fn(async () => true) } }));
+vi.mock('@/components/lmc/UtilityDialog', () => ({
+    UtilityDialog: ({ title, children }: any) => React.createElement('Dialog', { title }, children),
+}));
+vi.mock('@/components/lmc/YulorTierCard', () => ({
+    YulorTierSteps: () => React.createElement('YulorTierSteps'),
+}));
+vi.mock('@/components/lmc/SmoothCollapsible', () => ({
+    SmoothChevron: () => React.createElement('Chevron'),
+    SmoothCollapsible: ({ expanded, children }: any) => (expanded ? React.createElement('Collapsible', null, children) : null),
+}));
+vi.mock('@/components/lmc/LanCompanionSecurityPanel', () => ({
+    LanCompanionSecurityPanel: () => React.createElement('SecurityPanel'),
+    formatCompanionPolicyPresetLabel: () => '严格防护',
+}));
+vi.mock('@/components/lmc/DownloadToMachineDialog', () => ({
+    openBoundDeviceDownloadDirDialog: mocks.openBoundDeviceDownloadDirDialog,
+}));
+vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({
+    SettingsBadge: ({ label, testID }: any) => React.createElement('Badge', { testID }, label),
+    SettingsBanner: ({ message, testID, action }: any) => React.createElement('Banner', { testID }, message, action),
+    SettingsButton: ({ label, testID, disabled, onPress }: any) =>
+        React.createElement('Button', { testID, disabled, onPress }, label),
+    SettingsCard: ({ children, testID }: any) => React.createElement('Card', { testID }, children),
+    SettingsRowIcon: ({ name }: any) => React.createElement('RowIcon', { name }),
+    SettingsSegmentedControl: () => React.createElement('Segmented'),
+    formatMachineRoleLabel: (role: string) => (role === 'shared' ? '共用' : role === 'work' ? '工作机' : '个人机'),
+    isPortableRole: (role: string) => role === 'shared' || role === 'work',
+    machineRoleTone: () => 'success',
+    useSettingsTokens: () => ({
+        accent: '#0060F0',
+        accentInk: '#0060F0',
+        border: '#e2e8f0',
+        borderStrong: '#cbd5e1',
+        divider: '#e2e8f0',
+        cardBg: '#ffffff',
+        cardElevatedBg: '#f8fafc',
+        inputBg: '#ffffff',
+        codeBg: '#f8fafc',
+        radius: { card: 14, control: 9, pill: 999 },
+        tones: {
+            accent: { fg: '#0060F0', bg: '#eff6ff', border: '#bfdbfe' },
+            success: { fg: '#15803d', bg: '#f0fdf4', border: '#bbf7d0' },
+            warning: { fg: '#b45309', bg: '#fffbeb', border: '#fde68a' },
+            danger: { fg: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
+            neutral: { fg: '#475569', bg: '#f1f5f9', border: '#cbd5e1' },
+        },
+    }),
+}));
+vi.mock('@/sync/apiAccounts', () => ({
+    fetchPortableSshProfile: mocks.fetchPortableSshProfile,
+    fetchSharedMachines: mocks.fetchSharedMachines,
+    fetchMachineLanSshStatus: mocks.fetchMachineLanSshStatus,
+    testAndSaveMachineLanSsh: mocks.testAndSaveMachineLanSsh,
+    installMachineLanCompanion: mocks.installMachineLanCompanion,
+    checkMachineLanCompanionStatus: mocks.checkMachineLanCompanionStatus,
+    uninstallMachineLanCompanion: mocks.uninstallMachineLanCompanion,
+    removeMachineLanSsh: mocks.removeMachineLanSsh,
+}));
+vi.mock('@/sync/storage', () => ({
+    useAllMachines: () => mocks.ownedMachines,
+    useSetting: () => ({}),
+}));
+vi.mock('@/sync/adminSharingOverview', () => ({
+    useCurrentLmcAccount: () => mocks.account,
+}));
+vi.mock('@/sync/useYulorTier', () => ({
+    invalidateYulorTier: mocks.invalidateYulorTier,
+    useYulorTier: () => ({ loaded: true, summary: null }),
+}));
+vi.mock('@/utils/lmc/deviceEngineGroups', () => ({
+    machineDisplayName: (m: any, fallback: string) => m?.metadata?.host || fallback,
+}));
+vi.mock('@/utils/lmc/openSavedFileQuickActions', () => ({
+    resolveBoundDeviceDownloadDir: () => '~/Downloads/Yulor',
+}));
+vi.mock('@/utils/lmc/yulorTier', () => ({
+    LATEST_COMPANION_VERSION: '1.4.1',
+    isCompanionOutdated: () => false,
+    resolveYulorTier: () => null,
+}));
+vi.mock('@/utils/lmc/lanSshScript', () => ({
+    buildLanSshSetupScript: () => 'setup-script',
+    buildLanSshWindowsCmdCommand: () => 'cmd-one-liner',
+}));
+vi.mock('@/text', () => ({
+    getCurrentLanguage: () => (mocks.zh ? 'zh-Hans' : 'en'),
+    getDateLocale: () => 'zh-CN',
+    isChineseLanguage: () => mocks.zh,
+    t: (key: string, vars?: Record<string, string>) => {
+        if (key === 'lmc.lanSsh.testAndSave') return mocks.zh ? '测试免密连通并保存' : 'Test passwordless SSH & save';
+        if (key === 'lmc.lanSsh.testSuccess') return `ok:${vars?.alias}`;
+        if (key === 'lmc.lanSsh.retest') return mocks.zh ? '重测' : 'Re-test';
+        if (key === 'lmc.lanSsh.remove') return mocks.zh ? '移除' : 'Remove';
+        return key;
+    },
+}));
+
+import { LanSshGuideDialog } from './LanSshGuideDialog';
+
+function collectText(node: any): string {
+    if (node == null) return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    if (node.children) return node.children.map(collectText).join(' ');
+    return '';
+}
+
+function findHostNodesByTestId(root: any, testID: string) {
+    return root.findAll((node: any) => typeof node.type === 'string' && node.props?.testID === testID);
+}
+
+const sampleProfile = {
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey member@yulor',
+    fingerprint: 'SHA256:TestFingerprint123',
+    devices: [
+        {
+            alias: 'my-pc',
+            host: '192.168.0.12',
+            port: 22,
+            username: 'alice',
+            os: 'windows' as const,
+            verifiedAt: '2026-12-15T00:00:00.000Z',
+        },
+    ],
+};
+
+const samplePortableHosts = [
+    {
+        id: 'host-a',
+        label: 'Node-Alpha',
+        platform: 'win32',
+        active: true,
+        shared: true,
+        deviceRole: 'shared' as const,
+        portable: true,
+        synced: true,
+    },
+    {
+        id: 'host-b',
+        label: 'Node-Beta',
+        platform: 'linux',
+        active: true,
+        shared: true,
+        deviceRole: 'shared' as const,
+        portable: true,
+        synced: true,
+    },
+];
+
+describe('LanSshGuideDialog member vs admin host presentation', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.zh = true;
+        mocks.ownedMachines = [];
+        mocks.account = {
+            loaded: true,
+            accountId: 'member-1',
+            username: 'alice',
+            role: 'member',
+            isAdmin: false,
+            isCoAdmin: false,
+            canManageDevices: false,
+        };
+        mocks.fetchSharedMachines.mockResolvedValue({ machines: [] });
+        mocks.fetchPortableSshProfile.mockResolvedValue({
+            profile: sampleProfile,
+            hosts: samplePortableHosts,
+        });
+        mocks.fetchMachineLanSshStatus.mockResolvedValue({
+            publicKey: sampleProfile.publicKey,
+            fingerprint: sampleProfile.fingerprint,
+            devices: sampleProfile.devices,
+        });
+        mocks.testAndSaveMachineLanSsh.mockResolvedValue({
+            ok: true,
+            latencyMs: 28,
+            devices: sampleProfile.devices,
+            syncedHostIds: ['host-a', 'host-b'],
+        });
+    });
+
+    it('hides backend host selector and hostnames for regular members and still routes retest automatically', async () => {
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn() }));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-selector')).toHaveLength(0);
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-host-a')).toHaveLength(0);
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-member-ready-badge')).toHaveLength(1);
+
+        const text = collectText(tree.toJSON());
+        expect(text).toContain('全会话自动通用');
+        expect(text).not.toContain('验证与同步宿主机');
+        expect(text).not.toContain('Node-Alpha');
+        expect(text).not.toContain('Node-Beta');
+
+        const retestBtn = tree.root.findAllByType('Button').find((b: any) => collectText(b) === '重测');
+        expect(retestBtn).toBeDefined();
+        await act(async () => {
+            retestBtn.props.onPress();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledWith('host-a', expect.objectContaining({ alias: 'my-pc' }));
+        expect(collectText(tree.toJSON())).toContain('全会话已自动生效');
+        expect(collectText(tree.toJSON())).not.toContain('工作/共用机');
+
+        await act(async () => tree.unmount());
+    });
+
+    it('shows a calm offline banner without exposing hostnames when all member hosts are offline', async () => {
+        mocks.fetchPortableSshProfile.mockResolvedValue({
+            profile: sampleProfile,
+            hosts: samplePortableHosts.map((h) => ({ ...h, active: false })),
+        });
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn() }));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-selector')).toHaveLength(0);
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-member-offline-badge')).toHaveLength(1);
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-member-offline-banner')).toHaveLength(1);
+        const text = collectText(tree.toJSON());
+        expect(text).not.toContain('Node-Alpha');
+        expect(text).not.toContain('Node-Beta');
+
+        await act(async () => tree.unmount());
+    });
+
+    it('silently falls back to the second online host when the first unsynced host status fetch fails', async () => {
+        mocks.fetchPortableSshProfile.mockResolvedValue({
+            profile: null,
+            hosts: [
+                { ...samplePortableHosts[0], synced: false },
+                { ...samplePortableHosts[1], synced: false },
+            ],
+        });
+        mocks.fetchMachineLanSshStatus
+            .mockRejectedValueOnce(new Error('host-a unreachable'))
+            .mockResolvedValueOnce({
+                publicKey: sampleProfile.publicKey,
+                fingerprint: sampleProfile.fingerprint,
+                devices: [],
+            });
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn() }));
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(mocks.fetchMachineLanSshStatus).toHaveBeenNthCalledWith(1, 'host-a');
+        expect(mocks.fetchMachineLanSshStatus).toHaveBeenNthCalledWith(2, 'host-b');
+        expect(collectText(tree.toJSON())).toContain('SHA256:TestFingerprint123');
+
+        await act(async () => tree.unmount());
+    });
+
+    it('preserves the full host selector and host switching for administrators', async () => {
+        mocks.account = {
+            loaded: true,
+            accountId: 'admin-1',
+            username: 'owner',
+            role: 'admin',
+            isAdmin: true,
+            isCoAdmin: false,
+            canManageDevices: true,
+        };
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn() }));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-selector')).toHaveLength(1);
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-host-a')).toHaveLength(1);
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-host-b')).toHaveLength(1);
+        const text = collectText(tree.toJSON());
+        expect(text).toContain('验证与同步宿主机');
+        expect(text).toContain('Node-Alpha');
+        expect(text).toContain('Node-Beta');
+
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps the host selector when a non-admin user owns a personal machine', async () => {
+        mocks.ownedMachines = [
+            { id: 'personal-1', active: true, metadata: { host: 'My-Personal-Mac', platform: 'darwin' } },
+        ];
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn() }));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-selector')).toHaveLength(1);
+        expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-personal-1')).toHaveLength(1);
+        expect(collectText(tree.toJSON())).toContain('My-Personal-Mac');
+
+        await act(async () => tree.unmount());
+    });
+});

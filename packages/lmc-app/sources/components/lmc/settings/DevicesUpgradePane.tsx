@@ -481,9 +481,13 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                         icon={<SettingsRowIcon name="key-outline" tone="accent" />}
                         title={t('lmc.lanSsh.title')}
                         subtitle={
-                            zh
-                                ? '账号级通用免密密钥与增强组件，在所有工作机 / 共用机间自动同步，切换宿主机无需重复绑定'
-                                : 'Universal account SSH key & Yulor Companion bindings, auto-synced across all Work & Shared hosts'
+                            !canManageDevices
+                                ? (zh
+                                    ? '绑定个人电脑与增强组件，一次配置即可在你的所有会话中自动通用，动态调度无需重复绑定'
+                                    : 'Bind your personal PCs & Yulor Companion once; works automatically across all your sessions')
+                                : (zh
+                                    ? '账号级通用免密密钥与增强组件，在所有工作机 / 共用机间自动同步，切换宿主机无需重复绑定'
+                                    : 'Universal account SSH key & Yulor Companion bindings, auto-synced across all Work & Shared hosts')
                         }
                         showDivider={canManageHostNetwork}
                         onPress={() => (settingsNav ? settingsNav.openLanSshGuide() : openLanSshGuide())}

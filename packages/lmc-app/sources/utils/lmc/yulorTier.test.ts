@@ -56,11 +56,33 @@ describe('resolveYulorTier', () => {
         });
     });
 
-    it('is pro once any PC runs the companion', () => {
+    it('stays plus when only some bound PCs run the companion', () => {
         expect(resolveYulorTier([device('a'), device('b', LATEST_COMPANION_VERSION)])).toEqual({
-            tier: 'pro',
+            tier: 'plus',
             boundDeviceCount: 2,
             companionDeviceCount: 1,
+            outdatedCompanionCount: 0,
+            nextTier: 'pro',
+            primaryAction: 'companion',
+        });
+    });
+
+    it('stays plus and prioritizes installing missing companions even if another companion is outdated', () => {
+        expect(resolveYulorTier([device('a'), device('b', '1.4.0')])).toEqual({
+            tier: 'plus',
+            boundDeviceCount: 2,
+            companionDeviceCount: 1,
+            outdatedCompanionCount: 1,
+            nextTier: 'pro',
+            primaryAction: 'companion',
+        });
+    });
+
+    it('is pro only once every bound PC runs the companion', () => {
+        expect(resolveYulorTier([device('a', LATEST_COMPANION_VERSION), device('b', LATEST_COMPANION_VERSION)])).toEqual({
+            tier: 'pro',
+            boundDeviceCount: 2,
+            companionDeviceCount: 2,
             outdatedCompanionCount: 0,
             nextTier: null,
             primaryAction: 'manage',
@@ -130,6 +152,7 @@ describe('yulorTierCopy', () => {
         expect(formatYulorTierStatus(copy, resolveYulorTier([]))).toBe('No PC bound yet');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a')]))).toBe('PCs bound: 1');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.4.1'), device('b')]))).toBe('Companion on 1/2 PCs');
+        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.4.1'), device('b', '1.4.1')]))).toBe('Companion on 2/2 PCs');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.0.0')]))).toBe('Companion updates: 1');
     });
 });

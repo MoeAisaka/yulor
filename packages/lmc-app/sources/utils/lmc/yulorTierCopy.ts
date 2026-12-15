@@ -49,7 +49,7 @@ const zhHans: YulorTierCopy = {
         pro: {
             title: 'Yulor 专业版',
             badge: '专业版',
-            summary: '安装 Yulor 增强组件，解锁原生能力',
+            summary: '为全部已绑个人电脑安装 Yulor 增强组件，解锁原生能力',
             bullets: ['原生极速文件与 Git 操作', '本地服务预览', '桌面与浏览器协作'],
         },
     },
@@ -88,7 +88,7 @@ const zhHant: YulorTierCopy = {
         pro: {
             title: 'Yulor 專業版',
             badge: '專業版',
-            summary: '安裝 Yulor 增強元件，解鎖原生能力',
+            summary: '為全部已綁定個人電腦安裝 Yulor 增強元件，解鎖原生能力',
             bullets: ['原生極速檔案與 Git 操作', '本機服務預覽', '桌面與瀏覽器協作'],
         },
     },
@@ -127,7 +127,7 @@ const en: YulorTierCopy = {
         pro: {
             title: 'Yulor Pro',
             badge: 'Pro',
-            summary: 'Add Yulor Companion to unlock native capabilities',
+            summary: 'Install Yulor Companion on every bound PC to unlock native capabilities',
             bullets: ['Fast native file and Git operations', 'Preview local services', 'Desktop and browser collaboration'],
         },
     },
@@ -166,7 +166,7 @@ const ja: YulorTierCopy = {
         pro: {
             title: 'Yulor プロ版',
             badge: 'プロ版',
-            summary: 'Yulor Companion でネイティブ機能を解放',
+            summary: '連携済みのすべての PC に Yulor Companion を導入してネイティブ機能を解放',
             bullets: ['高速なネイティブのファイル・Git 操作', 'ローカルサービスのプレビュー', 'デスクトップとブラウザの連携'],
         },
     },
@@ -205,7 +205,7 @@ const es: YulorTierCopy = {
         pro: {
             title: 'Yulor Pro',
             badge: 'Pro',
-            summary: 'Añade Yulor Companion para desbloquear funciones nativas',
+            summary: 'Instala Yulor Companion en todos los PC vinculados para desbloquear funciones nativas',
             bullets: ['Archivos y Git nativos y rápidos', 'Vista previa de servicios locales', 'Colaboración en escritorio y navegador'],
         },
     },
@@ -244,7 +244,7 @@ const de: YulorTierCopy = {
         pro: {
             title: 'Yulor Pro',
             badge: 'Pro',
-            summary: 'Yulor Companion schaltet native Funktionen frei',
+            summary: 'Yulor Companion auf allen verbundenen PCs schaltet native Funktionen frei',
             bullets: ['Schnelle native Datei- und Git-Aktionen', 'Vorschau lokaler Dienste', 'Zusammenarbeit in Desktop und Browser'],
         },
     },
@@ -283,7 +283,7 @@ const fr: YulorTierCopy = {
         pro: {
             title: 'Yulor Pro',
             badge: 'Pro',
-            summary: 'Ajoutez Yulor Companion pour débloquer les fonctions natives',
+            summary: 'Installez Yulor Companion sur chaque PC associé pour débloquer les fonctions natives',
             bullets: ['Fichiers et Git natifs et rapides', 'Aperçu des services locaux', 'Collaboration bureau et navigateur'],
         },
     },
@@ -322,7 +322,7 @@ const ru: YulorTierCopy = {
         pro: {
             title: 'Yulor Pro',
             badge: 'Pro',
-            summary: 'Yulor Companion открывает нативные возможности',
+            summary: 'Установите Yulor Companion на все привязанные ПК, чтобы открыть нативные возможности',
             bullets: ['Быстрые нативные операции с файлами и Git', 'Предпросмотр локальных сервисов', 'Работа с рабочим столом и браузером'],
         },
     },
@@ -364,7 +364,11 @@ export function getYulorTierCopy(language: SupportedLanguage): YulorTierCopy {
 /** The one-line capability/device status shown under a tier badge. */
 export function formatYulorTierStatus(copy: YulorTierCopy, summary: YulorTierSummary): string {
     if (summary.tier === 'basic') return copy.statusBasic;
-    if (summary.tier === 'plus') return copy.statusPlus(summary.boundDeviceCount);
+    if (summary.tier === 'plus') {
+        return summary.companionDeviceCount > 0
+            ? copy.statusPro(summary.companionDeviceCount, summary.boundDeviceCount)
+            : copy.statusPlus(summary.boundDeviceCount);
+    }
     return summary.outdatedCompanionCount > 0
         ? copy.statusOutdated(summary.outdatedCompanionCount)
         : copy.statusPro(summary.companionDeviceCount, summary.boundDeviceCount);
