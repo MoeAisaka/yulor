@@ -42,7 +42,6 @@ import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils
 import { lmcElevation } from '@/components/lmc/elevation';
 import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
 import type { ComposerSendFeedback } from '@/components/lmc/queueActionState';
-import { getQueueFeedbackCopy } from '@/utils/lmc/queueFeedbackCopy';
 import { AgentInputQuoteStrip } from '@/components/lmc/AgentInputQuoteStrip';
 import type { ComposerQuoteAnnotation } from '@/utils/lmc/quoteReply';
 import {
@@ -58,7 +57,7 @@ import {
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { compactCount } from '@/utils/rigGitLineChanges';
 import { Theme } from '@/theme';
-import { getCurrentLanguage, t } from '@/text';
+import { t } from '@/text';
 import { Metadata } from '@/sync/storageTypes';
 import { isRunningOnMac } from '@/utils/platform';
 import { MobileGlassSurface } from './MobileGlass';
@@ -1244,7 +1243,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const sendLaunchParity = props.sendLaunchSeq && props.sendLaunchSeq > 0
         ? (props.sendLaunchSeq % 2 === 1 ? 'a' : 'b')
         : undefined;
-    const sendFeedbackCopy = getQueueFeedbackCopy(getCurrentLanguage());
+    // A brief, quiet confirmation folded into the fixed-size send circle: no extra row, no layout shift.
+    const showSentCheck = !shouldShowStopButton
+        && !props.isSending
+        && !hasComposerContent
+        && props.sendFeedback?.phase === 'sent';
+    const sentCheckColor = theme.dark ? 'rgba(74, 222, 128, 0.88)' : 'rgba(21, 128, 61, 0.88)';
     const mobileCanPressSendButton = shouldShowStopButton
         ? !isAborting
         : !isAborting && !props.isSending && primaryAction !== 'idle';
@@ -1933,6 +1937,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         </View>
                                     ) : props.isSending ? (
                                         <ActivityIndicator size="small" color={desktopSendIconColor} />
+                                    ) : showSentCheck ? (
+                                        <Ionicons testID="composer-send-sent-check" name="checkmark" size={16} color={sentCheckColor} />
                                     ) : isSendBlocked ? (
                                         <YulorIcon name="lock" size={14.5} color={theme.colors.textSecondary} />
                                     ) : hasComposerContent ? (
@@ -2124,64 +2130,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     {props.queue && (
                         <View style={styles.composerGutter}>
                             <QueueStrip {...props.queue} />
-                        </View>
-                    )}
-                    {props.sendFeedback && (
-                        <View style={[styles.composerGutter, { marginBottom: 6, alignItems: 'flex-start' }]}>
-                            <View
-                                testID="composer-send-feedback-pill"
-                                accessibilityRole="status"
-                                accessibilityLiveRegion="polite"
-                                {...(Platform.OS === 'web' ? ({ dataSet: { yulorSendPill: 'true' } } as any) : {})}
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 4,
-                                    borderRadius: 999,
-                                    borderWidth: 1,
-                                    borderColor: props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued'
-                                        ? (theme.dark ? 'rgba(74, 222, 128, 0.36)' : 'rgba(22, 163, 74, 0.28)')
-                                        : (theme.dark ? 'rgba(56, 189, 248, 0.36)' : 'rgba(14, 165, 233, 0.28)'),
-                                    backgroundColor: props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued'
-                                        ? (theme.dark ? 'rgba(34, 197, 94, 0.14)' : 'rgba(22, 163, 74, 0.09)')
-                                        : (theme.dark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.09)'),
-                                }}
-                            >
-                                {props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued' ? (
-                                    <Ionicons
-                                        name="checkmark-circle"
-                                        size={13}
-                                        color={theme.dark ? '#4ADE80' : '#15803D'}
-                                    />
-                                ) : (
-                                    <ActivityIndicator
-                                        size={11}
-                                        color={theme.dark ? '#7DD3FC' : '#0369A1'}
-                                    />
-                                )}
-                                <Text
-                                    style={{
-                                        fontSize: 11.5,
-                                        lineHeight: 15,
-                                        color: props.sendFeedback.phase === 'sent' || props.sendFeedback.phase === 'queued'
-                                            ? (theme.dark ? '#86EFAC' : '#15803D')
-                                            : (theme.dark ? '#BAE6FD' : '#0369A1'),
-                                        ...Typography.default('semiBold'),
-                                    }}
-                                >
-                                    {props.sendFeedback.phase === 'sent'
-                                        ? sendFeedbackCopy.sent
-                                        : props.sendFeedback.phase === 'queued'
-                                            ? sendFeedbackCopy.queued
-                                            : props.sendFeedback.phase === 'queueing'
-                                                ? sendFeedbackCopy.queueing
-                                                : props.sendFeedback.hasAttachments
-                                                    ? sendFeedbackCopy.sendingAttachments
-                                                    : sendFeedbackCopy.sending}
-                                </Text>
-                            </View>
                         </View>
                     )}
                     {/* Box 2: Action Area (Input + Send) */}
@@ -2460,6 +2408,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             size="small"
                                             color={activeSendIconColor}
                                         />
+                                    ) : showSentCheck ? (
+                                        <Ionicons testID="composer-send-sent-check" name="checkmark" size={16} color={sentCheckColor} />
                                     ) : isSendBlocked ? (
                                         <YulorIcon
                                             name="lock"

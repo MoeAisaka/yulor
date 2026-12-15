@@ -304,9 +304,13 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     const canEdit = Boolean(props.onHoldEdit && props.onSaveEdit && props.onCancelEdit);
     const totalVisibleRows = props.items.length + visibleOptimistic.length;
 
-    const steerAccentFg = theme.dark ? '#A5B4FC' : '#3730A3';
-    const promoteAccentFg = theme.dark ? '#FCD34D' : '#92400E';
-    const settledFg = theme.dark ? '#4ADE80' : '#15803D';
+    // Quiet luxury: one hairline accent per state instead of colored fills.
+    const accentSteer = theme.dark ? 'rgba(148,163,184,0.85)' : 'rgba(71,85,105,0.72)';
+    const accentPromote = theme.dark ? 'rgba(217,185,130,0.85)' : 'rgba(161,122,63,0.72)';
+    const accentQueueing = theme.dark ? 'rgba(226,232,240,0.52)' : 'rgba(100,116,139,0.52)';
+    const accentSettled = theme.dark ? 'rgba(74,222,128,0.78)' : 'rgba(21,128,61,0.72)';
+    const settledFg = accentSettled;
+    const spinnerInk = theme.colors.textSecondary;
 
     return (
         <View style={styles.strip} {...({ dataSet: { lmcQueueStrip: 'true' } } as any)}>
@@ -374,20 +378,20 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                                 </Pressable>
                                 <Pressable
                                     accessibilityRole="button"
-                                    accessibilityLabel={t('lmc.queue.saveRequeue')}
+                                    testID={`queue-save-button-${item.key}`}
+                                    accessibilityLabel={rowAction?.kind === 'save' ? feedbackCopy.saving : t('lmc.queue.saveRequeue')}
+                                    accessibilityState={{ disabled: !canSave, busy: rowAction?.kind === 'save' }}
                                     disabled={!canSave}
                                     onPress={() => void saveEdit(item.key)}
                                     hitSlop={4}
                                     style={(p) => [styles.saveAction, { opacity: !canSave ? 0.55 : p.pressed ? 0.75 : 1 }]}
                                 >
+                                    <Text style={[styles.saveActionText, rowAction?.kind === 'save' && styles.faceHidden]}>{t('lmc.queue.saveRequeue')}</Text>
                                     {rowAction?.kind === 'save' ? (
-                                        <View style={styles.actionInner}>
-                                            <ActivityIndicator size={11} color="#FFFFFF" />
-                                            <Text style={styles.saveActionText}>{feedbackCopy.saving}</Text>
+                                        <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-save-overlay-${item.key}`}>
+                                            <ActivityIndicator size={12} color="#FFFFFF" />
                                         </View>
-                                    ) : (
-                                        <Text style={styles.saveActionText}>{t('lmc.queue.saveRequeue')}</Text>
-                                    )}
+                                    ) : null}
                                 </Pressable>
                             </View>
                         </View>
@@ -418,28 +422,30 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     } as any)
                     : {};
 
-                const rowHighlightStyle = isSteering
-                    ? styles.rowSteerActive
-                    : isPromoting
-                        ? styles.rowPromoteActive
-                        : isWithdrawing
-                            ? styles.rowWithdrawActive
+                const rowAccent = isSettling
+                    ? accentSettled
+                    : isSteering
+                        ? accentSteer
+                        : isPromoting
+                            ? accentPromote
                             : null;
+                // Siblings of the acting button stay mounted and simply recede.
+                const siblingDim = rowLocked ? 0.3 : null;
 
                 return (
                     <View
                         key={item.key}
                         testID={`queue-row-${item.key}`}
                         {...rowWebDataSet}
-                        style={[styles.row, rowHighlightStyle]}
+                        style={[styles.row, isWithdrawing && styles.rowWithdrawActive]}
                     >
+                        {rowAccent ? (
+                            <View testID={`queue-accent-${item.key}`} pointerEvents="none" style={[styles.accentBar, { backgroundColor: rowAccent }]} />
+                        ) : null}
                         {isSettling ? (
                             <Ionicons name="checkmark-circle" size={14} color={settledFg} />
                         ) : item.awaitingAgent || isEditBusy || isSteering || isPromoting || isWithdrawing ? (
-                            <ActivityIndicator
-                                size={13}
-                                color={isSteering ? steerAccentFg : isPromoting ? promoteAccentFg : colors.placeholder}
-                            />
+                            <ActivityIndicator size={13} color={colors.placeholder} />
                         ) : isHeld ? (
                             <Ionicons name="pause-circle" size={15} color={theme.dark ? '#FBBF24' : '#B45309'} />
                         ) : (
@@ -492,31 +498,24 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                             hitSlop={4}
                             style={(p) => [
                                 styles.action,
-                                isSteering && (isSettling ? styles.actionSettled : styles.actionSteerBusy),
+                                isSteering && (isSettling ? styles.actionSettled : styles.actionBusy),
                                 {
                                     opacity: isSteering
                                         ? 1
-                                        : item.awaitingAgent || isHeld || rowLocked || props.steerState === 'disabled'
+                                        : siblingDim ?? (item.awaitingAgent || isHeld || props.steerState === 'disabled'
                                             ? 0.35
-                                            : p.pressed ? 0.6 : 1,
+                                            : p.pressed ? 0.6 : 1),
                                 },
                             ]}
                         >
-                            <View style={styles.actionInner}>
-                                {isSteering && (
-                                    isSettling
-                                        ? <Ionicons name="checkmark" size={12} color={settledFg} />
-                                        : <ActivityIndicator size={10} color={steerAccentFg} />
-                                )}
-                                <Text
-                                    style={[
-                                        styles.actionText,
-                                        isSteering && (isSettling ? styles.actionSettledText : styles.actionSteerBusyText),
-                                    ]}
-                                >
-                                    {isSteering ? (isSettling ? feedbackCopy.steered : feedbackCopy.steering) : t('lmc.queue.steer')}
-                                </Text>
-                            </View>
+                            <Text style={[styles.actionText, isSteering && styles.faceHidden]}>{t('lmc.queue.steer')}</Text>
+                            {isSteering ? (
+                                <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-steer-overlay-${item.key}`}>
+                                    {isSettling
+                                        ? <Ionicons name="checkmark" size={13} color={settledFg} />
+                                        : <ActivityIndicator size={12} color={spinnerInk} />}
+                                </View>
+                            ) : null}
                         </Pressable>
                         <Pressable
                             testID={`queue-promote-button-${item.key}`}
@@ -528,31 +527,22 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                             hitSlop={4}
                             style={(p) => [
                                 styles.action,
-                                isPromoting && (isSettling ? styles.actionSettled : styles.actionPromoteBusy),
+                                isPromoting && (isSettling ? styles.actionSettled : styles.actionBusy),
                                 {
                                     opacity: isPromoting
                                         ? 1
-                                        : item.awaitingAgent || isHeld || rowLocked
-                                            ? 0.35
-                                            : p.pressed ? 0.6 : 1,
+                                        : siblingDim ?? (item.awaitingAgent || isHeld ? 0.35 : p.pressed ? 0.6 : 1),
                                 },
                             ]}
                         >
-                            <View style={styles.actionInner}>
-                                {isPromoting && (
-                                    isSettling
-                                        ? <Ionicons name="checkmark" size={12} color={settledFg} />
-                                        : <ActivityIndicator size={10} color={promoteAccentFg} />
-                                )}
-                                <Text
-                                    style={[
-                                        styles.actionText,
-                                        isPromoting && (isSettling ? styles.actionSettledText : styles.actionPromoteBusyText),
-                                    ]}
-                                >
-                                    {isPromoting ? (isSettling ? feedbackCopy.promoted : feedbackCopy.promoting) : t('lmc.queue.promote')}
-                                </Text>
-                            </View>
+                            <Text style={[styles.actionText, isPromoting && styles.faceHidden]}>{t('lmc.queue.promote')}</Text>
+                            {isPromoting ? (
+                                <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-promote-overlay-${item.key}`}>
+                                    {isSettling
+                                        ? <Ionicons name="checkmark" size={13} color={settledFg} />
+                                        : <ActivityIndicator size={12} color={spinnerInk} />}
+                                </View>
+                            ) : null}
                         </Pressable>
                         <Pressable
                             testID={`queue-withdraw-button-${item.key}`}
@@ -563,28 +553,24 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                             onPress={() => handleWithdraw(item.key, orphan)}
                             hitSlop={4}
                             style={(p) => [
-                                isWithdrawing ? styles.withdrawPill : styles.withdraw,
+                                styles.withdraw,
                                 {
                                     opacity: isWithdrawing
                                         ? 1
-                                        : (item.awaitingAgent && !orphan) || rowLocked
-                                            ? 0.35
-                                            : p.pressed ? 0.6 : 1,
+                                        : siblingDim ?? ((item.awaitingAgent && !orphan) ? 0.35 : p.pressed ? 0.6 : 1),
                                 },
                             ]}
                         >
-                            {isWithdrawing ? (
-                                <View style={styles.actionInner}>
-                                    {isSettling
-                                        ? <Ionicons name="checkmark" size={12} color={settledFg} />
-                                        : <ActivityIndicator size={10} color={colors.tertiary} />}
-                                    <Text style={styles.withdrawPillText}>
-                                        {isSettling ? feedbackCopy.withdrawn : feedbackCopy.withdrawing}
-                                    </Text>
-                                </View>
-                            ) : (
+                            <View style={isWithdrawing ? styles.faceHidden : undefined}>
                                 <Ionicons name="close" size={15} color={colors.tertiary} />
-                            )}
+                            </View>
+                            {isWithdrawing ? (
+                                <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-withdraw-overlay-${item.key}`}>
+                                    {isSettling
+                                        ? <Ionicons name="checkmark" size={13} color={settledFg} />
+                                        : <ActivityIndicator size={12} color={spinnerInk} />}
+                                </View>
+                            ) : null}
                         </Pressable>
                     </View>
                 );
@@ -598,7 +584,8 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                         : {})}
                     style={[styles.row, styles.rowQueueing]}
                 >
-                    <ActivityIndicator size={13} color={colors.brandInk} />
+                    <View pointerEvents="none" style={[styles.accentBar, { backgroundColor: accentQueueing }]} />
+                    <ActivityIndicator size={13} color={colors.placeholder} />
                     <Text numberOfLines={1} style={styles.preview}>{entry.preview}</Text>
                     <View style={styles.queueingBadge}>
                         <Text style={styles.queueingBadgeText}>{feedbackCopy.queueing}</Text>
@@ -622,22 +609,22 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
             {totalVisibleRows === 0 ? null : <Pressable
                 testID="queue-mode-toggle"
                 accessibilityRole="button"
-                accessibilityLabel={t('lmc.queue.modeSwitch')}
+                accessibilityLabel={modeSwitching ? feedbackCopy.switchingMode : t('lmc.queue.modeSwitch')}
                 accessibilityState={{ disabled: modeSwitching, busy: modeSwitching }}
                 disabled={modeSwitching}
                 onPress={handleToggleMode}
                 hitSlop={4}
-                style={(p) => [styles.footer, { opacity: modeSwitching ? 0.7 : p.pressed ? 0.6 : 1 }]}
+                style={(p) => [styles.footer, { opacity: p.pressed ? 0.6 : 1 }]}
             >
-                {modeSwitching && <ActivityIndicator size={11} color={colors.tertiary} />}
-                <Text style={styles.modeText}>
-                    {modeSwitching
-                        ? feedbackCopy.switchingMode
-                        : displayMode === 'batch'
-                            ? t('lmc.queue.modeBatch')
-                            : t('lmc.queue.modeSequential')}
+                {/* The label never changes; only the fixed 12x12 trailing slot swaps chevron for spinner. */}
+                <Text style={[styles.modeText, modeSwitching && { opacity: 0.55 }]}>
+                    {displayMode === 'batch' ? t('lmc.queue.modeBatch') : t('lmc.queue.modeSequential')}
                 </Text>
-                {!modeSwitching && <Ionicons name="chevron-down" size={12} color={colors.tertiary} />}
+                <View testID="queue-mode-slot" style={styles.modeSlot}>
+                    {modeSwitching
+                        ? <ActivityIndicator size={12} color={colors.tertiary} />
+                        : <Ionicons name="chevron-down" size={12} color={colors.tertiary} />}
+                </View>
             </Pressable>}
         </View>
     );
@@ -655,6 +642,7 @@ const styles = StyleSheet.create((theme) => ({
         marginBottom: 8,
     },
     row: {
+        position: 'relative',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
@@ -664,19 +652,40 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 10,
         borderWidth: 1,
         borderColor: 'transparent',
+        minHeight: 36,
     },
     rowQueueing: {
-        backgroundColor: theme.dark ? 'rgba(56, 189, 248, 0.10)' : 'rgba(14, 165, 233, 0.07)',
-        borderColor: theme.dark ? 'rgba(56, 189, 248, 0.28)' : 'rgba(14, 165, 233, 0.24)',
+        // Same footprint as a real row so the swap is a 0px jump; quiet hairline surface only.
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
+        borderColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
         paddingRight: 8,
     },
-    rowSteerActive: {
-        backgroundColor: theme.dark ? 'rgba(99, 102, 241, 0.14)' : 'rgba(79, 70, 229, 0.08)',
-        borderColor: theme.dark ? 'rgba(129, 140, 248, 0.36)' : 'rgba(79, 70, 229, 0.26)',
+    accentBar: {
+        // Absolute: the 2px metallic hairline never shifts row content.
+        position: 'absolute',
+        left: 0,
+        top: 5,
+        bottom: 5,
+        width: 2,
+        borderRadius: 2,
     },
-    rowPromoteActive: {
-        backgroundColor: theme.dark ? 'rgba(245, 158, 11, 0.13)' : 'rgba(217, 119, 6, 0.08)',
-        borderColor: theme.dark ? 'rgba(251, 191, 36, 0.36)' : 'rgba(217, 119, 6, 0.26)',
+    faceHidden: {
+        opacity: 0,
+    },
+    faceOverlay: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    modeSlot: {
+        width: 12,
+        height: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     rowWithdrawActive: {
         opacity: 0.64,
@@ -700,44 +709,26 @@ const styles = StyleSheet.create((theme) => ({
         borderWidth: 1,
         borderColor: 'transparent',
     },
-    actionInner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-    },
-    actionSteerBusy: {
-        backgroundColor: theme.dark ? 'rgba(99, 102, 241, 0.26)' : 'rgba(79, 70, 229, 0.14)',
-        borderColor: theme.dark ? 'rgba(165, 180, 252, 0.45)' : 'rgba(79, 70, 229, 0.32)',
-    },
-    actionSteerBusyText: {
-        color: theme.dark ? '#C7D2FE' : '#3730A3',
-    },
-    actionPromoteBusy: {
-        backgroundColor: theme.dark ? 'rgba(245, 158, 11, 0.24)' : 'rgba(217, 119, 6, 0.14)',
-        borderColor: theme.dark ? 'rgba(251, 191, 36, 0.48)' : 'rgba(217, 119, 6, 0.34)',
-    },
-    actionPromoteBusyText: {
-        color: theme.dark ? '#FDE68A' : '#92400E',
+    actionBusy: {
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.055)',
+        borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.10)',
     },
     actionSettled: {
-        backgroundColor: theme.dark ? 'rgba(34, 197, 94, 0.20)' : 'rgba(22, 163, 74, 0.12)',
-        borderColor: theme.dark ? 'rgba(74, 222, 128, 0.42)' : 'rgba(22, 163, 74, 0.30)',
-    },
-    actionSettledText: {
-        color: theme.dark ? '#86EFAC' : '#15803D',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)',
+        borderColor: theme.dark ? 'rgba(74,222,128,0.42)' : 'rgba(21,128,61,0.32)',
     },
     queueingBadge: {
         paddingHorizontal: 8,
         paddingVertical: 3,
         borderRadius: 999,
-        backgroundColor: theme.dark ? 'rgba(56, 189, 248, 0.18)' : 'rgba(14, 165, 233, 0.12)',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.045)',
         borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(125, 211, 252, 0.36)' : 'rgba(14, 165, 233, 0.28)',
+        borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.09)',
     },
     queueingBadgeText: {
         fontSize: 11.5,
         lineHeight: 15,
-        color: theme.dark ? '#BAE6FD' : '#0369A1',
+        color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
     },
     iconAction: {
@@ -838,18 +829,6 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 8,
         alignItems: 'center',
         justifyContent: 'center',
-    },
-    withdrawPill: {
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        borderRadius: 999,
-        backgroundColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
-    },
-    withdrawPillText: {
-        fontSize: 11.5,
-        lineHeight: 15,
-        color: theme.colors.textSecondary,
-        ...Typography.default('semiBold'),
     },
     footer: {
         flexDirection: 'row',

@@ -2026,27 +2026,6 @@ export function SessionViewLoaded({
                 }
             }
 
-            let pillVisible = false;
-            let showPillTimer: ReturnType<typeof setTimeout> | null = null;
-            const activateSendingPill = () => {
-                if (activeSessionIdRef.current !== sendSessionId || sendEpochRef.current !== sendEpoch) return;
-                pillVisible = true;
-                setSendFeedback({
-                    id: sendId,
-                    phase: willQueue ? 'queueing' : 'sending',
-                    hasAttachments,
-                    startedAt,
-                });
-            };
-            if (!willQueue) {
-                if (hasAttachments) {
-                    activateSendingPill();
-                } else {
-                    // Delay slightly so instant local sends rely on the button launch impulse without flicker.
-                    showPillTimer = scheduleSendTimer(activateSendingPill, 120);
-                }
-            }
-
             void (async () => {
                 let succeeded = false;
                 try {
@@ -2080,10 +2059,6 @@ export function SessionViewLoaded({
                         }
                     }
                 } finally {
-                    if (showPillTimer) {
-                        clearTimeout(showPillTimer);
-                        sendTimersRef.current.delete(showPillTimer);
-                    }
                     clearTimeout(sendLockValveTimer);
                     sendTimersRef.current.delete(sendLockValveTimer);
                     releaseSendLock();
@@ -2099,17 +2074,13 @@ export function SessionViewLoaded({
                                 setOptimisticQueueEntries((prev) => prev.filter((entry) => entry.id !== sendId));
                             }
                         }
-                        if (succeeded && pillVisible) {
-                            setSendFeedback({
-                                id: sendId,
-                                phase: willQueue ? 'queued' : 'sent',
-                                hasAttachments,
-                                startedAt,
-                            });
+                        if (succeeded && !willQueue) {
+                            // The send circle shows a brief quiet check; it yields as soon as Stop appears or the user types.
+                            setSendFeedback({ id: sendId, phase: 'sent', hasAttachments, startedAt });
                             scheduleSendTimer(() => {
                                 if (activeSessionIdRef.current !== sendSessionId || sendEpochRef.current !== sendEpoch) return;
                                 setSendFeedback((cur) => (cur?.id === sendId ? null : cur));
-                            }, 950);
+                            }, 650);
                         } else {
                             setSendFeedback((cur) => (cur?.id === sendId ? null : cur));
                         }

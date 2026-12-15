@@ -1,6 +1,7 @@
 import * as React from 'react';
 // @ts-ignore - react-test-renderer types are not installed in this workspace
 import { act, create } from 'react-test-renderer';
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -229,5 +230,162 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
         });
 
         expect(modeBtn().props.disabled).toBe(false);
+    });
+
+    const flat = (style: unknown): Record<string, any> =>
+        Array.isArray(style) ? Object.assign({}, ...style.map(flat)) : (style as Record<string, any>) ?? {};
+    const labelOf = (node: any) => node.findAllByType('Text')[0];
+    // The mocked InteractionPressable resolves its style function on the host node.
+    const hostStyle = (node: any) => flat(node.findByType('Pressable').props.style);
+
+    it('keeps every row action at its idle footprint: label stays in flow at opacity 0 under a centered overlay, siblings stay mounted and dim', async () => {
+        let resolveSteer!: (val: boolean) => void;
+        const onSteer = vi.fn(() => new Promise<boolean>((resolve) => { resolveSteer = resolve; }));
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({ onSteer })));
+        });
+        const root = () => renderer!.root;
+        const steer = () => root().findByProps({ testID: 'queue-steer-button-k1' });
+
+        // Idle: visible label, no overlay, no accent bar.
+        expect(flat(labelOf(steer()).props.style).opacity).toBeUndefined();
+        expect(root().findAllByProps({ testID: 'queue-steer-overlay-k1' })).toHaveLength(0);
+        expect(root().findAllByProps({ testID: 'queue-accent-k1' })).toHaveLength(0);
+        const idleLabel = labelOf(steer()).props.children;
+
+        await act(async () => { steer().props.onPress(); });
+
+        // Pending: same label node and text, now invisible; spinner overlaid with inset 0 and centered.
+        expect(labelOf(steer()).props.children).toBe(idleLabel);
+        expect(flat(labelOf(steer()).props.style).opacity).toBe(0);
+        const overlay = root().findByProps({ testID: 'queue-steer-overlay-k1' });
+        expect(flat(overlay.props.style)).toMatchObject({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' });
+        expect(overlay.findAllByType('ActivityIndicator')).toHaveLength(1);
+        expect(steer().props.accessibilityLabel).toBe('引导中…');
+        expect(steer().props.accessibilityState).toMatchObject({ busy: true });
+
+        // Siblings are still mounted in place, gently dimmed and disabled.
+        for (const id of ['queue-promote-button-k1', 'queue-withdraw-button-k1']) {
+            const sibling = root().findByProps({ testID: id });
+            expect(sibling.props.disabled).toBe(true);
+            expect(hostStyle(sibling).opacity).toBe(0.3);
+        }
+
+        // The quiet accent is an absolute 2px bar, so it cannot move row content.
+        expect(flat(root().findByProps({ testID: 'queue-accent-k1' }).props.style)).toMatchObject({ position: 'absolute', left: 0, top: 5, bottom: 5, width: 2 });
+
+        await act(async () => { resolveSteer(true); await Promise.resolve(); });
+        const settled = root().findByProps({ testID: 'queue-steer-overlay-k1' });
+        expect(settled.findAllByType('Ionicons')[0]!.props.name).toBe('checkmark');
+        expect(settled.findAllByType('ActivityIndicator')).toHaveLength(0);
+        expect(flat(labelOf(steer()).props.style).opacity).toBe(0);
+        expect(steer().props.accessibilityLabel).toBe('已送入引导');
+    });
+
+    it('withdraws without a width-expanding pill: the close icon stays in flow and the spinner overlays it', async () => {
+        let resolveWithdraw!: (val: boolean) => void;
+        const onWithdraw = vi.fn(() => new Promise<boolean>((resolve) => { resolveWithdraw = resolve; }));
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({ onWithdraw })));
+        });
+        const withdraw = () => renderer!.root.findByProps({ testID: 'queue-withdraw-button-k1' });
+        const idleStyle = hostStyle(withdraw());
+
+        await act(async () => { withdraw().props.onPress(); });
+        expect(hostStyle(withdraw())).toMatchObject({ width: 26, height: 26 });
+        expect(hostStyle(withdraw()).width).toBe(idleStyle.width);
+        expect(withdraw().findAllByType('Text')).toHaveLength(0);
+        expect(withdraw().findAllByType('Ionicons').some((n: any) => n.props.name === 'close')).toBe(true);
+        expect(withdraw().findByProps({ testID: 'queue-withdraw-overlay-k1' }).findAllByType('ActivityIndicator')).toHaveLength(1);
+        expect(withdraw().props.accessibilityState).toMatchObject({ busy: true });
+
+        await act(async () => { resolveWithdraw(true); await Promise.resolve(); });
+        expect(withdraw().findByProps({ testID: 'queue-withdraw-overlay-k1' }).findAllByType('Ionicons')[0]!.props.name).toBe('checkmark');
+        expect(hostStyle(withdraw())).toMatchObject({ width: 26, height: 26 });
+        expect(hostStyle(withdraw()).width).toBe(idleStyle.width);
+    });
+
+    it('swaps only the fixed 12x12 trailing slot of the mode toggle and keeps its label', async () => {
+        let rejectMode!: (err: Error) => void;
+        const onModeChange = vi.fn(() => new Promise<void>((_, reject) => { rejectMode = reject; }));
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({ mode: 'batch', onModeChange })));
+        });
+        const toggle = () => renderer!.root.findByProps({ testID: 'queue-mode-toggle' });
+        const slot = () => renderer!.root.findByProps({ testID: 'queue-mode-slot' });
+        expect(toggle().findAllByType('Text')).toHaveLength(1);
+        expect(slot().findAllByType('Ionicons')).toHaveLength(1);
+
+        await act(async () => { toggle().props.onPress(); });
+        expect(toggle().findAllByType('Text')).toHaveLength(1);
+        expect(labelOf(toggle()).props.children).toBe('lmc.queue.modeSequential');
+        expect(flat(labelOf(toggle()).props.style).opacity).toBe(0.55);
+        expect(slot().findAllByType('ActivityIndicator')).toHaveLength(1);
+        expect(flat(slot().props.style)).toMatchObject({ width: 12, height: 12 });
+        expect(toggle().props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+
+        await act(async () => { rejectMode(new Error('x')); await Promise.resolve(); });
+        expect(labelOf(toggle()).props.children).toBe('lmc.queue.modeBatch');
+        expect(slot().findAllByType('Ionicons')).toHaveLength(1);
+    });
+
+    it('gives the optimistic row the same footprint as a real row and a neutral accent', async () => {
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({
+                items: [],
+                optimisticItems: [{ id: 's1', preview: 'Pending prompt', startedAt: Date.now() }],
+            })));
+        });
+        const real = flat(renderer!.root.findByProps({ testID: 'queue-optimistic-row-s1' }).props.style);
+        expect(real.minHeight).toBe(36);
+        expect(real.position).toBe('relative');
+        expect(real.backgroundColor).not.toMatch(/56, ?189, ?248|14, ?165, ?233/);
+    });
+});
+
+describe('send feedback and canvas seam (static source guards)', () => {
+    const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+    it('removes the floating send pill and folds sending/sent into the send circle', () => {
+        const input = read('../AgentInput.tsx');
+        expect(input).not.toContain('composer-send-feedback-pill');
+        expect(input).not.toContain('yulorSendPill');
+        expect(input.match(/composer-send-sent-check/g)?.length).toBe(2);
+        const session = read('../../-session/SessionView.tsx');
+        expect(session).not.toContain('showPillTimer');
+        expect(session).not.toContain('pillVisible');
+        expect(session).toContain("phase: 'sent'");
+        const css = read('../../interaction.css');
+        expect(css).not.toContain('send-pill');
+    });
+
+    it('uses a monochrome send ring and keeps the button visible under gentle, off and reduced motion', () => {
+        const css = read('../../interaction.css');
+        expect(css).not.toContain('rgba(56, 189, 248, 0.58)');
+        expect(css).toContain('rgba(15, 23, 42, 0.22)');
+        expect(css).toContain('rgba(255, 255, 255, 0.34)');
+        expect(css).toContain('scale(1.36)');
+        expect(css).toContain('html[data-lmc-motion="gentle"] [data-yulor-send-launch] { animation: none; }');
+        // Never fade the button itself, while hiding decorative ::after/::before rings and sweeps under off/reduced motion.
+        expect(css).not.toMatch(/\[data-yulor-send-launch\]\s*\{[^}]*opacity:\s*0/);
+        expect(css).toMatch(/\[data-yulor-send-launch="a"\]::after,\s*\[data-yulor-send-launch="b"\]::after\s*\{[^}]*opacity:\s*0;/);
+        expect(css).toMatch(/html\[data-lmc-motion="off"\]\s*\[data-yulor-stop-pulse="true"\]::before,\s*html\[data-lmc-motion="off"\]\s*\[data-yulor-send-launch\]::after,\s*html\[data-lmc-motion="off"\]\s*\[data-yulor-queue-row\]::after\s*\{\s*opacity:\s*0\s*!important;/);
+        const reducedBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'), css.indexOf('/* Reorder positioning'));
+        expect(reducedBlock).toMatch(/\[data-yulor-stop-pulse="true"\]::before,\s*\[data-yulor-send-launch\]::after,\s*\[data-yulor-queue-row\]::after\s*\{\s*opacity:\s*0\s*!important;/);
+        expect(css).toContain('rgba(255, 255, 255, 0.055)');
+        expect(css).toContain('rgba(17, 24, 39, 0.042)');
+        expect(css).not.toMatch(/data-yulor-queue-row="(steer|promote|queueing)"\]::after \{\s*background: linear-gradient\(90deg, transparent 0%, rgba\((56, 189, 248|99, 102, 241|245, 158, 11)/);
+    });
+
+    it('feathers the New Session mist at the sidebar seam in light, html.dark and prefers-color-scheme: dark', () => {
+        const css = read('../../theme.css');
+        const mask = 'linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.16) 4%, rgba(0, 0, 0, 0.58) 10%, #000 20%, #000 100%)';
+        expect(css.split(`mask-image: ${mask}`).length - 1).toBe(4); // -webkit- and standard, base + media block
+        expect(css.split('-webkit-mask-image').length - 1).toBe(2);
+        expect(css).not.toContain('at 18% 72%');
+        expect(css).toContain('at 32% 70%');
+        const light = css.slice(css.indexOf('[data-yulor-ambient-mist="true"] {'), css.indexOf('html.dark [data-yulor-ambient-mist'));
+        expect(light).toContain('mask-image');
+        expect(css.slice(css.indexOf('@media (prefers-color-scheme: dark) {\n    html:not(.light) [data-yulor-ambient-mist'))).toContain('mask-image');
     });
 });

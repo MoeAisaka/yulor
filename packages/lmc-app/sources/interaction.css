@@ -323,46 +323,57 @@ html.dark [data-yulor-stop-pulse="true"]::before {
 
 /* Tactile send-launch impulse and async queue-row ceremony (honors gentle/off/reduced-motion). */
 [data-yulor-send-launch="a"] {
-    animation: yulor-send-launch-a 280ms cubic-bezier(.22, 1.32, .36, 1);
+    animation: yulor-send-launch-a 220ms cubic-bezier(.22, 1, .36, 1);
 }
 [data-yulor-send-launch="b"] {
-    animation: yulor-send-launch-b 280ms cubic-bezier(.22, 1.32, .36, 1);
+    animation: yulor-send-launch-b 220ms cubic-bezier(.22, 1, .36, 1);
 }
+/* Monochrome hairline ring: it is an overlay, so the button itself never changes size or opacity. */
 [data-yulor-send-launch="a"]::after,
 [data-yulor-send-launch="b"]::after {
     content: "";
     position: absolute;
     inset: -2px;
     border-radius: 999px;
-    border: 1.5px solid rgba(56, 189, 248, 0.58);
+    border: 1px solid rgba(15, 23, 42, 0.22);
+    opacity: 0;
     pointer-events: none;
 }
+html.dark [data-yulor-send-launch="a"]::after,
+html.dark [data-yulor-send-launch="b"]::after {
+    border-color: rgba(255, 255, 255, 0.34);
+}
+@media (prefers-color-scheme: dark) {
+    html:not(.light) [data-yulor-send-launch="a"]::after,
+    html:not(.light) [data-yulor-send-launch="b"]::after {
+        border-color: rgba(255, 255, 255, 0.34);
+    }
+}
 [data-yulor-send-launch="a"]::after {
-    animation: yulor-send-ring-a 380ms cubic-bezier(.16, .84, .3, 1) forwards;
+    animation: yulor-send-ring-a 320ms cubic-bezier(.16, .84, .3, 1) forwards;
 }
 [data-yulor-send-launch="b"]::after {
-    animation: yulor-send-ring-b 380ms cubic-bezier(.16, .84, .3, 1) forwards;
+    animation: yulor-send-ring-b 320ms cubic-bezier(.16, .84, .3, 1) forwards;
 }
 @keyframes yulor-send-launch-a {
-    0% { transform: scale(.86); }
-    52% { transform: scale(1.08); }
+    0% { transform: scale(.92); }
+    55% { transform: scale(1.03); }
     100% { transform: scale(1); }
 }
 @keyframes yulor-send-launch-b {
-    0% { transform: scale(.86); }
-    52% { transform: scale(1.08); }
+    0% { transform: scale(.92); }
+    55% { transform: scale(1.03); }
     100% { transform: scale(1); }
 }
 @keyframes yulor-send-ring-a {
-    0% { transform: scale(.96); opacity: .75; }
-    100% { transform: scale(1.52); opacity: 0; }
+    0% { transform: scale(.98); opacity: .7; }
+    100% { transform: scale(1.36); opacity: 0; }
 }
 @keyframes yulor-send-ring-b {
-    0% { transform: scale(.96); opacity: .75; }
-    100% { transform: scale(1.52); opacity: 0; }
+    0% { transform: scale(.98); opacity: .7; }
+    100% { transform: scale(1.36); opacity: 0; }
 }
 
-[data-yulor-send-pill="true"],
 [data-yulor-queue-enter="true"],
 [data-yulor-queue-notice="true"] {
     animation: yulor-queue-enter 190ms cubic-bezier(.22, 1, .36, 1) both;
@@ -389,14 +400,23 @@ html.dark [data-yulor-stop-pulse="true"]::before {
     transform: translateX(-100%);
     animation: yulor-queue-shimmer 1.35s linear infinite;
 }
-[data-yulor-queue-row="queueing"]::after {
-    background: linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, 0.16) 50%, transparent 100%);
-}
-[data-yulor-queue-row="steer"]::after {
-    background: linear-gradient(90deg, transparent 0%, rgba(99, 102, 241, 0.20) 50%, transparent 100%);
-}
+/* Whisper-quiet platinum glass sweep: one tone for every queue state. */
+[data-yulor-queue-row="queueing"]::after,
+[data-yulor-queue-row="steer"]::after,
 [data-yulor-queue-row="promote"]::after {
-    background: linear-gradient(90deg, transparent 0%, rgba(245, 158, 11, 0.22) 50%, transparent 100%);
+    background: linear-gradient(90deg, transparent 0%, rgba(17, 24, 39, 0.042) 50%, transparent 100%);
+}
+html.dark [data-yulor-queue-row="queueing"]::after,
+html.dark [data-yulor-queue-row="steer"]::after,
+html.dark [data-yulor-queue-row="promote"]::after {
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.055) 50%, transparent 100%);
+}
+@media (prefers-color-scheme: dark) {
+    html:not(.light) [data-yulor-queue-row="queueing"]::after,
+    html:not(.light) [data-yulor-queue-row="steer"]::after,
+    html:not(.light) [data-yulor-queue-row="promote"]::after {
+        background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.055) 50%, transparent 100%);
+    }
 }
 [data-yulor-queue-settled="true"]::after {
     animation: none;
@@ -420,13 +440,17 @@ html[data-lmc-motion="off"] [data-yulor-glyph-in],
 html[data-lmc-motion="off"] [data-yulor-glyph-out],
 html[data-lmc-motion="off"] [data-yulor-send-launch],
 html[data-lmc-motion="off"] [data-yulor-send-launch]::after,
-html[data-lmc-motion="off"] [data-yulor-send-pill="true"],
 html[data-lmc-motion="off"] [data-yulor-queue-enter="true"],
 html[data-lmc-motion="off"] [data-yulor-queue-notice="true"],
 html[data-lmc-motion="off"] [data-yulor-queue-row]::after {
     animation: none !important;
     transition: none !important;
     transform: none !important;
+}
+html[data-lmc-motion="off"] [data-yulor-stop-pulse="true"]::before,
+html[data-lmc-motion="off"] [data-yulor-send-launch]::after,
+html[data-lmc-motion="off"] [data-yulor-queue-row]::after {
+    opacity: 0 !important;
 }
 @media (prefers-reduced-motion: reduce) {
     :root { --yulor-interaction-fast: 0ms !important; --yulor-interaction-settle: 0ms !important; --yulor-pressure: 1 !important; }
@@ -439,13 +463,17 @@ html[data-lmc-motion="off"] [data-yulor-queue-row]::after {
     [data-yulor-glyph-out],
     [data-yulor-send-launch],
     [data-yulor-send-launch]::after,
-    [data-yulor-send-pill="true"],
     [data-yulor-queue-enter="true"],
     [data-yulor-queue-notice="true"],
     [data-yulor-queue-row]::after {
         animation: none !important;
         transition: none !important;
         transform: none !important;
+    }
+    [data-yulor-stop-pulse="true"]::before,
+    [data-yulor-send-launch]::after,
+    [data-yulor-queue-row]::after {
+        opacity: 0 !important;
     }
 }
 
