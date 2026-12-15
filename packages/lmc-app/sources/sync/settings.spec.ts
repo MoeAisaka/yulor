@@ -202,6 +202,7 @@ describe('settings', () => {
                 workspaceViewMode: 'engineering',
                 completionSoundEnabled: false,
                 pinnedMiniApps: [],
+                dismissedInteractivePanelKeys: [],
                 machineDownloadDirs: {},
                 lastDownloadMachineId: null,
                 sshDeviceDownloadDirs: {},
@@ -523,6 +524,43 @@ describe('settings', () => {
             expect(parsed.hiddenQuotaProviders).toEqual(['codex']);
             const cleared = applySettings(parsed, { hiddenQuotaProviders: [] });
             expect(cleared.hiddenQuotaProviders).toEqual([]);
+        });
+
+        it('parses and salvages dismissedInteractivePanelKeys with bounded deduplication', () => {
+            const parsed = settingsParse({
+                dismissedInteractivePanelKeys: ['sess-1:panel-a:1', 'sess-2:panel-b:2'],
+            });
+            expect(parsed.dismissedInteractivePanelKeys).toEqual(['sess-1:panel-a:1', 'sess-2:panel-b:2']);
+
+            // Oversized / dirty array salvages valid unique tail keys without wiping other settings
+            const oversized = [
+                123,
+                '',
+                'x'.repeat(201),
+                ...Array.from({ length: 90 }, (_, i) => `sess-1:p-${i}:1`),
+                'sess-1:p-10:1',
+            ];
+            const salvaged = settingsParse({
+                preferredLanguage: 'zh-Hans',
+                dismissedInteractivePanelKeys: oversized,
+            });
+            expect(salvaged.preferredLanguage).toBe('zh-Hans');
+            expect(salvaged.dismissedInteractivePanelKeys.length).toBe(80);
+            expect(salvaged.dismissedInteractivePanelKeys[salvaged.dismissedInteractivePanelKeys.length - 1]).toBe('sess-1:p-10:1');
+            expect(salvaged.dismissedInteractivePanelKeys.filter((k) => k === 'sess-1:p-10:1')).toHaveLength(1);
+
+            // Concurrent cross-device dismissals union-merge instead of overwriting each other
+            const deviceAServer = settingsParse({
+                dismissedInteractivePanelKeys: ['sess-1:panel-a:1', 'sess-2:panel-x:1'],
+            });
+            const merged = applySettings(deviceAServer, {
+                dismissedInteractivePanelKeys: ['sess-1:panel-a:1', 'sess-3:panel-y:1'],
+            });
+            expect(merged.dismissedInteractivePanelKeys).toEqual([
+                'sess-2:panel-x:1',
+                'sess-1:panel-a:1',
+                'sess-3:panel-y:1',
+            ]);
         });
 
         it('isolates single-field schema failures without wiping language, session renames, avatars, or valid routines', () => {

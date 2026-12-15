@@ -38,6 +38,7 @@ export const ScheduledRoutineSchema = z.object({
 export type ScheduledRoutine = z.infer<typeof ScheduledRoutineSchema>;
 
 export const MAX_PINNED_MINI_APPS = 12;
+export const MAX_DISMISSED_INTERACTIVE_PANEL_KEYS = 80;
 export const PinnedMiniAppSchema = z.object({
     id: z.string().min(1).max(128),
     title: z.string().min(1).max(120),
@@ -76,6 +77,7 @@ export const SettingsSchema = z.object({
     workspaceViewMode: z.enum(['engineering', 'concise']).describe('Tool work rendering: full engineering detail or plain-language concise summaries'),
     completionSoundEnabled: z.boolean().describe('Play a subtle chime when a session turn completes'),
     pinnedMiniApps: z.array(PinnedMiniAppSchema).max(MAX_PINNED_MINI_APPS).describe('Interactive pages saved as mini-apps for the sidebar shelf'),
+    dismissedInteractivePanelKeys: z.array(z.string().min(1).max(200)).max(MAX_DISMISSED_INTERACTIVE_PANEL_KEYS).describe('Interactive panel revisions dismissed by this account, synced across devices'),
     machineDownloadDirs: z.record(z.string(), z.string()).describe('Per-machine preferred download directory overrides synced across browsers'),
     lastDownloadMachineId: z.string().nullable().describe('Most recently chosen target machine for saving published files'),
     sshDeviceDownloadDirs: z.record(z.string(), z.string()).describe('Per bound LAN SSH device default download folder synced across browsers'),
@@ -195,6 +197,7 @@ export const settingsDefaults: Settings = {
     workspaceViewMode: 'engineering',
     completionSoundEnabled: false,
     pinnedMiniApps: [],
+    dismissedInteractivePanelKeys: [],
     machineDownloadDirs: {},
     lastDownloadMachineId: null,
     sshDeviceDownloadDirs: {},
@@ -345,6 +348,16 @@ export function settingsParse(settings: unknown): Settings {
                         if (itemParsed.success) validApps.push(itemParsed.data);
                     }
                     salvaged[key] = validApps;
+                } else if (key === 'dismissedInteractivePanelKeys' && Array.isArray(value)) {
+                    const validKeys: string[] = [];
+                    for (const item of value) {
+                        if (typeof item === 'string' && item.length >= 1 && item.length <= 200) {
+                            const existingIdx = validKeys.indexOf(item);
+                            if (existingIdx >= 0) validKeys.splice(existingIdx, 1);
+                            validKeys.push(item);
+                        }
+                    }
+                    salvaged[key] = validKeys.slice(-MAX_DISMISSED_INTERACTIVE_PANEL_KEYS);
                 } else if (key === 'projectAvatarOverrides') {
                     salvaged[key] = parseRecordEntries(value, ProjectAvatarOverrideEntrySchema);
                 } else if (key === 'sessionProjectOrder') {
@@ -383,6 +396,29 @@ export function settingsParse(settings: unknown): Settings {
 // NOTE: May be something more sophisticated here around defaults and merging, but for now this is fine.
 //
 
+export function mergeDismissedInteractivePanelKeys(
+    existing: readonly string[] | null | undefined,
+    incoming: readonly string[] | null | undefined,
+    maxEntries: number = MAX_DISMISSED_INTERACTIVE_PANEL_KEYS,
+): string[] {
+    const limit = Math.max(1, maxEntries);
+    const merged: string[] = [];
+    const appendValid = (list: readonly string[] | null | undefined) => {
+        if (!Array.isArray(list)) return;
+        for (const item of list) {
+            if (typeof item !== 'string') continue;
+            const trimmed = item.trim();
+            if (trimmed.length < 1 || trimmed.length > 200) continue;
+            const existingIdx = merged.indexOf(trimmed);
+            if (existingIdx >= 0) merged.splice(existingIdx, 1);
+            merged.push(trimmed);
+        }
+    };
+    appendValid(existing);
+    appendValid(incoming);
+    return merged.length > limit ? merged.slice(merged.length - limit) : merged;
+}
+
 export function applySettings(settings: Settings, delta: Partial<Settings>): Settings {
     // Original behavior: start with settings, apply delta, fill in missing with defaults
     const result = { ...settings, ...delta };
@@ -396,6 +432,12 @@ export function applySettings(settings: Settings, delta: Partial<Settings>): Set
     if (delta.sessionProjectOrder) result.sessionProjectOrder = { ...settings.sessionProjectOrder, ...delta.sessionProjectOrder };
     if (delta.sessionNameOverrides) {
         result.sessionNameOverrides = { ...settings.sessionNameOverrides, ...delta.sessionNameOverrides };
+    }
+    if (delta.dismissedInteractivePanelKeys) {
+        result.dismissedInteractivePanelKeys = mergeDismissedInteractivePanelKeys(
+            settings.dismissedInteractivePanelKeys,
+            delta.dismissedInteractivePanelKeys,
+        );
     }
     if (delta.personalization) {
         result.personalization = PersonalizationSchema.catch(personalizationDefaults).parse({

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.22 — 手机端右上角菜单合一与无效分屏清理、隔离浏览器触屏修复，及通用局域网本地加速服务",
+  "latestTitle": "Yulor 2.10.23 — 交互面板关闭跨端同步、已提交态自动收起与移动端弹窗查看支持",
   "entries": [
+    {
+      "title": "Yulor 2.10.23 — 交互面板关闭跨端同步、已提交态自动收起与移动端弹窗查看支持",
+      "summary": "2026-12-15 · 修复顶部交互面板条在手动关闭或提交操作后仍跨设备残留及手机端点击无响应的问题：（1）新增账号级同步设置 `dismissedInteractivePanelKeys`（去重并有界保留最近 80 条），在任意设备点击面板条关闭按钮后立即跨端隐藏该修订版并同步收起其他端打开的分屏面板；（2）仅对处于 `open` 待操作状态的交互面板展示顶部提示条与桌面首次自动展开，用户完成确认提交（`submitted`）后不再跨端常驻提醒，而 Agent 推送新修订版仍正常弹出；（3）修复小于 960px 窄屏移动端不再往隐藏桌面分屏静默钉选，点击面板条改为打开自适应沙盒弹窗 `InteractivePanelDialog`（支持加载重试、导出 HTML、安全确认回传与一键隐藏），并放大关闭按钮触控区。本次仅更新网页端，零服务端、Agent 与数据库变更。",
+      "markdown": "- **交互面板跨端同步关闭与已提交态收起（`settings.ts` + `interactivePanelVisibility.ts` + `SessionView.tsx`）**：\n  - 在账号同步设置中新增 `dismissedInteractivePanelKeys`（含单字段容错恢复与 80 条有界去重），点击顶部面板条 `×` 时同步写入本机与账号云端设置，桌面端、手机浏览器与 PWA 实时保持一致，其他设备若仍开启同修订版分屏亦自动收起。\n  - 收束交互面板活跃判定为 `status === 'open'`：用户点击确认提交后进入 `submitted` 状态不再反复常驻顶部提示条或在其他设备弹出（当前桌面已打开的分屏保持安静直至手动关闭，新修订版更新仍正常提醒）。\n- **移动端 / 窄屏交互面板弹窗体验修复（`InteractivePanelDialog.tsx` + `SessionView.tsx`）**：\n  - 窄于 `SPLIT_PANE_MIN_WIDTH`（960px）的视口不再在加载时静默钉选到不可见的桌面分屏，点击顶部面板条改为弹出响应式沙盒弹窗 `InteractivePanelDialog`（支持异步拉取与重试、导出 HTML、动作确认回传及一键隐藏），并扩大顶部条关闭按钮触控热区。\n- **验证**：`lmc-app` 类型检查及 `interactivePanelVisibility.test.ts`、`InteractivePanelDialog.test.ts`、`settings.spec.ts`、`workspaceBusStore.test.ts`、`SplitSessionPane.test.ts` 全部通过，经独立跨模型代码复审与双中心真浏览器核验。"
+    },
     {
       "title": "Yulor 2.10.22 — 手机端右上角菜单合一与无效分屏清理、隔离浏览器触屏修复，及通用局域网本地加速服务",
       "summary": "2026-12-15 · 同步升级 Agent `1.2.277`、服务端与网页端：（1）将手机端右上角原先并排重复的两个二级菜单（`⊞` 与 `⋯`）收拢为单一 `⋯` 菜单（上方会话工具 + 1px 细线 + 下方会话操作，保留活跃/接管状态角点），移除与输入框工具栏重复的能力市场入口，并隐藏手机端小于 960px 实际不可用的「右侧分屏打开」与非接管态的桌面「隔离浏览器」；（2）修复 `RemoteBrowserPane` 在移动端触屏上的点击坐标映射（改用 `getBoundingClientRect`）并在窄屏工具栏补齐上下翻页滚动按钮，保障 Agent 发起紧急登录接管时在手机上也能顺手操作；（3）内置通用、零额外端口的局域网本地加速服务：服务端新增官方 Windows Node.js 便携包直连下载接口 `/v1/lmc/ssh/assets/node-win-x64.zip` 与鉴权资产清单 `/v1/lmc/ssh/assets/manifest`（并支持可选 `LMC_LAN_ASSET_ORIGIN` 覆盖），增强组件一键安装优先走内网直连 SHA-256 校验并仅流式解压单个 `node.exe` 到私有目录（免管理员弹窗、免 `winget` 卡死），客户机直连受限时宿主机自动缓存并经既有 SSH 通道原子校验推送兜底；同步让 AI 工具 `manage_lan_ssh(get_setup_command)` 直通内网加速单行命令，并提供通用纯开源脚本 `deploy/lmc/fetch-lan-assets.sh`（不配置离线包时全链路自动回退在线安装）。",

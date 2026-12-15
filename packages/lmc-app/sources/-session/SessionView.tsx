@@ -25,6 +25,7 @@ import { EngineDiagnosticBanner } from '@/components/EngineDiagnosticBanner';
 import { NewVersionNotice } from '@/components/lmc/NewVersionNotice';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { openPlanReviewDialog } from '@/components/lmc/PlanReviewPane';
+import { openInteractivePanelDialog } from '@/components/lmc/InteractivePanelDialog';
 import { WorktreeStatusBanner } from '@/components/lmc/WorktreeStatusBanner';
 import { ClusterSessionPill } from '@/components/lmc/cluster/ClusterSessionPill';
 import { fetchInteractivePanelHtml } from '@/sync/workspaceFeatures';
@@ -149,7 +150,15 @@ import { getQueueFeedbackCopy } from '@/utils/lmc/queueFeedbackCopy';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { composeMessageWithQuotes, mergeInsertedComposerText } from '@/utils/lmc/quoteReply';
-import { resolveVisibleSplitSessionId } from '@/utils/lmc/splitPane';
+import { resolveVisibleSplitSessionId, SPLIT_PANE_MIN_WIDTH } from '@/utils/lmc/splitPane';
+import {
+    appendDismissedInteractivePanelKey,
+    isInteractivePanelActive,
+    isInteractivePanelDismissed,
+    shouldAutoOpenInteractivePanel,
+    shouldAutoUnpinInteractivePanel,
+    shouldShowInteractivePanelPill,
+} from '@/utils/lmc/interactivePanelVisibility';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
 
 /** The inset SidebarView gives its cards, top and sides. */
@@ -213,6 +222,11 @@ export const SessionView = React.memo((props: { id: string }) => {
     const unpinArtifact = useWorkspaceBus((state) => state.unpinArtifact);
     const seenInteractivePanelKeys = useWorkspaceBus((state) => state.seenInteractivePanelKeys);
     const dismissedInteractivePanelKeys = useWorkspaceBus((state) => state.dismissedInteractivePanelKeys);
+    const syncedDismissedInteractivePanelKeys = useSetting('dismissedInteractivePanelKeys');
+    const syncedDismissedInteractivePanelSet = React.useMemo(
+        () => new Set(syncedDismissedInteractivePanelKeys),
+        [syncedDismissedInteractivePanelKeys],
+    );
     const markInteractivePanelSeen = useWorkspaceBus((state) => state.markInteractivePanelSeen);
     const dismissInteractivePanel = useWorkspaceBus((state) => state.dismissInteractivePanel);
     const openPlanSessionId = useWorkspaceBus((state) => state.openPlanSessionId);
@@ -242,7 +256,7 @@ export const SessionView = React.memo((props: { id: string }) => {
         lockedUnlocked ? undefined : new Set(lockedSessionIds),
     );
     const liveInteractivePanel = session?.metadata?.interactivePanel;
-    const liveInteractivePanelKey = liveInteractivePanel && liveInteractivePanel.status !== 'closed'
+    const liveInteractivePanelKey = liveInteractivePanel
         ? makeInteractivePanelKey(sessionId, liveInteractivePanel.id, liveInteractivePanel.revision)
         : null;
     const visiblePinnedArtifact = pinnedArtifact && (!pinnedArtifact.sessionId || pinnedArtifact.sessionId === sessionId)
@@ -265,24 +279,37 @@ export const SessionView = React.memo((props: { id: string }) => {
     const showWorkersInSplit = canUseStage && openWorkersSessionId === sessionId;
     const stageOpen = showFilesInSplit || showDiffInSplit || showWorkersInSplit;
     const showRightSplitPane = Platform.OS === 'web'
-        && windowWidth >= 960
+        && windowWidth >= SPLIT_PANE_MIN_WIDTH
         && (Boolean(visibleSplitSessionId) || Boolean(visiblePinnedArtifact) || showPlanInSplit || showPreviewInSplit || showTerminalInSplit || showBrowserInSplit || stageOpen);
 
     // Auto-sync live interactive panels pushed via present_interactive_panel into the desktop split pane once per revision.
-    // Persisted in workspaceBusStore so switching sessions or refreshing never re-pops a panel the user already closed.
+    // Persisted locally and synced across devices so closing or dismissing never re-pops a panel on another browser/device.
     const syncingPanelKeyRef = React.useRef<string>('');
     React.useEffect(() => {
         if (Platform.OS !== 'web' || !liveInteractivePanel) return;
-        if (liveInteractivePanel.status === 'closed') {
-            if (pinnedArtifact?.id === liveInteractivePanel.id && pinnedArtifact?.sessionId === sessionId) {
-                unpinArtifact();
-            }
+        if (shouldAutoUnpinInteractivePanel({
+            panel: liveInteractivePanel,
+            panelKey: liveInteractivePanelKey,
+            syncedDismissedKeys: syncedDismissedInteractivePanelSet,
+            pinnedArtifact,
+            sessionId,
+        })) {
+            unpinArtifact();
+            return;
+        }
+        if (!shouldAutoOpenInteractivePanel({
+            isWeb: Platform.OS === 'web',
+            windowWidth,
+            minSplitWidth: SPLIT_PANE_MIN_WIDTH,
+            panel: liveInteractivePanel,
+            panelKey: liveInteractivePanelKey,
+            seenKeys: seenInteractivePanelKeys,
+            localDismissedKeys: dismissedInteractivePanelKeys,
+            syncedDismissedKeys: syncedDismissedInteractivePanelSet,
+        })) {
             return;
         }
         if (!liveInteractivePanelKey) return;
-        if (seenInteractivePanelKeys[liveInteractivePanelKey] || dismissedInteractivePanelKeys[liveInteractivePanelKey]) {
-            return;
-        }
         if (syncingPanelKeyRef.current === liveInteractivePanelKey) return;
         syncingPanelKeyRef.current = liveInteractivePanelKey;
         let cancelled = false;
@@ -314,6 +341,8 @@ export const SessionView = React.memo((props: { id: string }) => {
         };
     }, [
         sessionId,
+        windowWidth,
+        liveInteractivePanel,
         liveInteractivePanel?.id,
         liveInteractivePanel?.revision,
         liveInteractivePanel?.status,
@@ -323,37 +352,83 @@ export const SessionView = React.memo((props: { id: string }) => {
         liveInteractivePanelKey,
         seenInteractivePanelKeys,
         dismissedInteractivePanelKeys,
+        syncedDismissedInteractivePanelSet,
         markInteractivePanelSeen,
         pinArtifact,
         unpinArtifact,
-        pinnedArtifact?.id,
-        pinnedArtifact?.sessionId,
+        pinnedArtifact,
     ]);
 
-    const handleOpenLivePanel = React.useCallback(() => {
-        if (!liveInteractivePanel || liveInteractivePanel.status === 'closed') return;
-        if (liveInteractivePanelKey) {
-            markInteractivePanelSeen(liveInteractivePanelKey);
+    const dismissLivePanelByKey = React.useCallback((panelKey: string | null) => {
+        if (!panelKey) return;
+        dismissInteractivePanel(panelKey);
+        const current = storage.getState().settings.dismissedInteractivePanelKeys ?? [];
+        const next = appendDismissedInteractivePanelKey(current, panelKey);
+        if (next !== current) {
+            sync.applySettings({ dismissedInteractivePanelKeys: next });
         }
-        void (async () => {
-            const html = liveInteractivePanel.inlineHtml ?? (await fetchInteractivePanelHtml(sessionId, liveInteractivePanel.id));
-            if (html) {
-                pinArtifact({
-                    id: liveInteractivePanel.id,
-                    title: liveInteractivePanel.title,
-                    html,
-                    sessionId,
-                    actionsHint: liveInteractivePanel.actionsHint,
-                    revision: liveInteractivePanel.revision,
-                });
+    }, [dismissInteractivePanel]);
+
+    const activeSessionIdRef = React.useRef(sessionId);
+    activeSessionIdRef.current = sessionId;
+    React.useEffect(() => {
+        activeSessionIdRef.current = sessionId;
+        return () => {
+            if (activeSessionIdRef.current === sessionId) {
+                activeSessionIdRef.current = '';
             }
+        };
+    }, [sessionId]);
+
+    const handleOpenLivePanel = React.useCallback(() => {
+        if (!isInteractivePanelActive(liveInteractivePanel) || !liveInteractivePanelKey) return;
+        const targetKey = liveInteractivePanelKey;
+        markInteractivePanelSeen(targetKey);
+        if (Platform.OS === 'web' && windowWidth < SPLIT_PANE_MIN_WIDTH) {
+            openInteractivePanelDialog({
+                sessionId,
+                panelId: liveInteractivePanel.id,
+                title: liveInteractivePanel.title,
+                initialHtml: liveInteractivePanel.inlineHtml,
+                actionsHint: liveInteractivePanel.actionsHint,
+                onDismissPanel: () => dismissLivePanelByKey(targetKey),
+            });
+            return;
+        }
+        if (Platform.OS !== 'web') return;
+        const targetPanel = liveInteractivePanel;
+        const targetSessionId = sessionId;
+        void (async () => {
+            const html = targetPanel.inlineHtml ?? (await fetchInteractivePanelHtml(targetSessionId, targetPanel.id));
+            if (!html || activeSessionIdRef.current !== targetSessionId) return;
+            const localDismissed = useWorkspaceBus.getState().dismissedInteractivePanelKeys;
+            const syncedDismissed = storage.getState().settings.dismissedInteractivePanelKeys;
+            if (isInteractivePanelDismissed(targetKey, localDismissed, syncedDismissed)) return;
+            pinArtifact({
+                id: targetPanel.id,
+                title: targetPanel.title,
+                html,
+                sessionId: targetSessionId,
+                actionsHint: targetPanel.actionsHint,
+                revision: targetPanel.revision,
+            });
         })();
-    }, [liveInteractivePanel, liveInteractivePanelKey, markInteractivePanelSeen, sessionId, pinArtifact]);
+    }, [liveInteractivePanel, liveInteractivePanelKey, markInteractivePanelSeen, windowWidth, sessionId, dismissLivePanelByKey, pinArtifact]);
 
     const handleDismissLivePanel = React.useCallback(() => {
-        if (!liveInteractivePanelKey) return;
-        dismissInteractivePanel(liveInteractivePanelKey);
-    }, [liveInteractivePanelKey, dismissInteractivePanel]);
+        dismissLivePanelByKey(liveInteractivePanelKey);
+    }, [dismissLivePanelByKey, liveInteractivePanelKey]);
+
+    const showInteractivePanelPill = shouldShowInteractivePanelPill({
+        isWeb: Platform.OS === 'web',
+        panel: liveInteractivePanel,
+        panelKey: liveInteractivePanelKey,
+        localDismissedKeys: dismissedInteractivePanelKeys,
+        syncedDismissedKeys: syncedDismissedInteractivePanelSet,
+        pinnedArtifact: visiblePinnedArtifact,
+        sessionId,
+        showRightSplitPane,
+    });
 
     const handleOpenPlanReview = React.useCallback(() => {
         if (!liveActivePlan) return;
@@ -1190,7 +1265,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
                         </Pressable>
                     )}
-                    {liveInteractivePanel && liveInteractivePanel.status !== 'closed' && liveInteractivePanelKey && !dismissedInteractivePanelKeys[liveInteractivePanelKey] && !(visiblePinnedArtifact?.id === liveInteractivePanel.id && visiblePinnedArtifact?.sessionId === sessionId) && (
+                    {showInteractivePanelPill && liveInteractivePanel && (
                         <View
                             style={{
                                 flexDirection: 'row',
@@ -1230,8 +1305,11 @@ export const SessionView = React.memo((props: { id: string }) => {
                                 accessibilityRole="button"
                                 accessibilityLabel={t('lmc.workspace.artifactUnpin')}
                                 tooltip={t('lmc.workspace.artifactUnpin')}
+                                hitSlop={6}
                                 onPress={handleDismissLivePanel}
                                 style={({ pressed }) => ({
+                                    minWidth: 36,
+                                    minHeight: 34,
                                     paddingHorizontal: 9,
                                     paddingVertical: 7,
                                     alignItems: 'center',

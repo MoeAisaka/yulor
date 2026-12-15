@@ -36,7 +36,7 @@ import {
 import { Platform, AppState, type AppStateStatus } from 'react-native';
 import { isRunningOnMac } from '@/utils/platform';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
-import { applySettings, Settings, settingsDefaults, settingsParse, settingsToSyncPayload, SUPPORTED_SCHEMA_VERSION } from './settings';
+import { applySettings, mergeDismissedInteractivePanelKeys, Settings, settingsDefaults, settingsParse, settingsToSyncPayload, SUPPORTED_SCHEMA_VERSION } from './settings';
 import { Profile, profileParse } from './profile';
 import {
     extractMigratedAppearanceFromLocalSettings,
@@ -1242,6 +1242,12 @@ class Sync {
             ...(delta.sessionNameOverrides ? { sessionNameOverrides: {
                 ...this.pendingSettings.sessionNameOverrides, ...delta.sessionNameOverrides,
             } } : {}),
+            ...(delta.dismissedInteractivePanelKeys ? {
+                dismissedInteractivePanelKeys: mergeDismissedInteractivePanelKeys(
+                    this.pendingSettings.dismissedInteractivePanelKeys,
+                    delta.dismissedInteractivePanelKeys,
+                ),
+            } : {}),
         };
         savePendingSettings(this.pendingSettings);
 
