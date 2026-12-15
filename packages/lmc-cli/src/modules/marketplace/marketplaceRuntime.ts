@@ -496,27 +496,79 @@ export function renderMarketplaceSessionPromptBlocks(
     ].filter(Boolean).join('\n\n');
 }
 
+function classifyMarketplaceFetchError(error: unknown): { retryable: boolean; preserveLastKnown: boolean } {
+    if (axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (typeof status === 'number') {
+            if (status >= 500) {
+                return {
+                    retryable: status === 502 || status === 503 || status === 504,
+                    preserveLastKnown: true,
+                };
+            }
+            if (status === 429) {
+                return { retryable: true, preserveLastKnown: true };
+            }
+            // Authoritative 4xx (401/403/404) should not preserve stale managed configs.
+            return { retryable: false, preserveLastKnown: false };
+        }
+        // Network error / server restarting (no HTTP response received)
+        return { retryable: true, preserveLastKnown: true };
+    }
+    return { retryable: true, preserveLastKnown: true };
+}
+
+export interface MarketplaceRuntimeFetchResult {
+    bundle: MarketplaceRuntimeBundle | null;
+    /** True when the server returned 5xx/429 or was transiently unreachable so callers must preserve last-known managed MCPs. */
+    fetchFailed: boolean;
+}
+
+export async function fetchMarketplaceRuntimeBundleWithStatus(
+    authToken: string | null | undefined,
+    opts: { serverUrl?: string; timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number } = {},
+): Promise<MarketplaceRuntimeFetchResult> {
+    if (!authToken || typeof authToken !== 'string' || !authToken.trim()) {
+        return { bundle: null, fetchFailed: false };
+    }
+    if (process.env.VITEST === 'true' && !opts.serverUrl) {
+        return { bundle: null, fetchFailed: false };
+    }
+    const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
+    const maxAttempts = Math.max(1, Math.min(5, opts.maxAttempts ?? 3));
+    const baseDelayMs = Math.max(0, opts.retryDelayMs ?? 500);
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+            const res = await axios.get<MarketplaceRuntimeBundle>(`${base}/v1/lmc/marketplace/runtime`, {
+                headers: { Authorization: `Bearer ${authToken}` },
+                timeout: opts.timeoutMs ?? 4500,
+            });
+            const data = res.data;
+            if (!data || typeof data !== 'object' || !Array.isArray(data.mcpServers) || !Array.isArray(data.skills) || !Array.isArray(data.workflows)) {
+                return { bundle: null, fetchFailed: true };
+            }
+            return { bundle: data, fetchFailed: false };
+        } catch (error) {
+            const { retryable, preserveLastKnown } = classifyMarketplaceFetchError(error);
+            if (!retryable || attempt >= maxAttempts) {
+                logger.debug(`[marketplaceRuntime] Unable to fetch marketplace runtime bundle (attempt ${attempt}/${maxAttempts}, non-fatal):`, error);
+                return { bundle: null, fetchFailed: preserveLastKnown };
+            }
+            const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
+            if (delayMs > 0) {
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, delayMs));
+            }
+        }
+    }
+    return { bundle: null, fetchFailed: true };
+}
+
 export async function fetchMarketplaceRuntimeBundle(
     authToken: string | null | undefined,
-    opts: { serverUrl?: string; timeoutMs?: number } = {},
+    opts: { serverUrl?: string; timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number } = {},
 ): Promise<MarketplaceRuntimeBundle | null> {
-    if (!authToken || typeof authToken !== 'string' || !authToken.trim()) return null;
-    if (process.env.VITEST === 'true' && !opts.serverUrl) return null;
-    const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
-    try {
-        const res = await axios.get<MarketplaceRuntimeBundle>(`${base}/v1/lmc/marketplace/runtime`, {
-            headers: { Authorization: `Bearer ${authToken}` },
-            timeout: opts.timeoutMs ?? 4500,
-        });
-        const data = res.data;
-        if (!data || typeof data !== 'object' || !Array.isArray(data.mcpServers) || !Array.isArray(data.skills) || !Array.isArray(data.workflows)) {
-            return null;
-        }
-        return data;
-    } catch (error) {
-        logger.debug('[marketplaceRuntime] Unable to fetch marketplace runtime bundle (non-fatal):', error);
-        return null;
-    }
+    const res = await fetchMarketplaceRuntimeBundleWithStatus(authToken, opts);
+    return res.bundle;
 }
 
 function readStringArrayManifest(filePath: string): string[] {

@@ -9,10 +9,11 @@ The default saved file requires the same LMC account to sign in and remains avai
 
 export const FILE_PUBLISH_TOOL = {
     title: 'Save File To This Conversation',
-    description: 'Default delivery for files the user asked you to create, export, or receive: save an encrypted persistent snapshot and add a downloadable card. No extra upload confirmation is needed for that requested deliverable. Returns file.url when ready; the same LMC account must sign in. The snapshot remains available when the source computer is offline. Never publish unrelated files, incidental source edits, or credentials. Reuse job_id until ready; cardPending means use the returned URL, not another upload. Does not create anonymous links, send to another person, or start another agent.',
+    description: 'Default delivery for files the user asked you to create, export, or receive: save an encrypted persistent snapshot and add a downloadable card. Supports files inside the session workspace OR directly on a bound personal PC with Yulor Companion (pass device_alias, or pass an absolute personal-PC path to auto-stage via Companion with clean original filename). No extra upload confirmation is needed for that requested deliverable. Returns file.url when ready; the same LMC account must sign in. The snapshot remains available when the source computer goes offline. Never publish unrelated files, incidental source edits, or credentials. Reuse job_id until ready; cardPending means use the returned URL, not another upload. Does not create anonymous links, send to another person, or start another agent.',
     inputSchema: {
-        path: z.string().min(1).max(4096).optional().describe('Absolute or project-relative path of the requested deliverable, up to 2 GiB. Omit when checking an existing job.'),
+        path: z.string().min(1).max(4096).optional().describe('Absolute or project-relative path of the requested deliverable (up to 2 GiB on host, or up to Companion sync limit on a bound personal PC). Omit when checking an existing job.'),
         job_id: z.string().optional().describe('Previously returned upload job. Waits up to 20 seconds; do not restart by sending the path again.'),
+        device_alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/).optional().describe('Optional bound personal LAN device alias with Yulor Companion (e.g. "my-pc"). When provided, stages the remote file from that PC automatically and publishes it with its original filename.'),
     },
 };
 

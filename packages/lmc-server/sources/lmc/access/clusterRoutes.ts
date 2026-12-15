@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole } from './policy';
-import { clusterStore, ClusterSettingsPatchSchema, MACHINE_CLUSTER_MODES } from './clusterStore';
+import { clusterStore, ClusterMachineTagsSchema, ClusterSettingsPatchSchema, MACHINE_CLUSTER_MODES } from './clusterStore';
 import {
     clusterBreakers,
     CLUSTER_HEALTH_SIGNAL_KINDS,
@@ -21,7 +21,7 @@ import {
     readVaultMeta,
     SAFE_SESSION_ID,
 } from './clusterSessionSync';
-import { buildClusterCandidates, loadClusterNodes, rebalanceClusterRun, resolveClusterAllowedEngines } from './clusterRuntime';
+import { buildClusterCandidates, loadClusterNodes, rebalanceClusterRun, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
 import {
     createAndDispatchSharedWorkerRun,
     dispatchSharedDeviceRun,
@@ -51,6 +51,7 @@ const sessionParams = z.object({ sessionId: z.string().regex(SAFE_SESSION_ID) })
 const engineSchema = z.enum(SHARED_MACHINE_ENGINES);
 
 const ClusterModeBodySchema = z.object({ mode: z.enum(MACHINE_CLUSTER_MODES) }).strict();
+const ClusterTagsBodySchema = z.object({ tags: ClusterMachineTagsSchema }).strict();
 const BreakerResetBodySchema = z.object({ key: z.string().min(1).max(512).optional() }).strict();
 const HealthSignalBodySchema = z.object({
     kind: z.enum(CLUSTER_HEALTH_SIGNAL_KINDS as unknown as [string, ...string[]]),
@@ -70,6 +71,8 @@ const ClusterRunBodySchema = z.object({
     fastMode: z.boolean().optional(),
     hubSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
     preferredMachineId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+    requiredTags: ClusterMachineTagsSchema.optional(),
+    preferredTags: ClusterMachineTagsSchema.optional(),
 }).strict();
 const RebalanceBodySchema = z.object({ targetMachineId: z.string().regex(/^[\w-]{1,191}$/).optional() }).strict();
 const PullQuerySchema = z.object({ sinceSeq: z.coerce.number().int().nonnegative().max(1_000_000).optional() }).strict();
@@ -167,6 +170,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                         ...(n.memory ? { memory: n.memory } : {}),
                         pools: n.pools,
                         ...(n.egress ? { egress: n.egress } : {}),
+                        tags: n.tags ?? [],
                     })),
                 };
             }
@@ -256,8 +260,39 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             return {
                 machineId,
                 mode: config.mode,
+                tags: config.tags ?? [],
                 updatedAt: config.updatedAt,
                 ...(drainSummary ? { drainSummary } : {}),
+            };
+        });
+
+        scope.put('/v1/lmc/cluster/machines/:id/tags', { bodyLimit: 2048 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device']);
+            requireAdmin(actor.role);
+            const { id: machineId } = idParams.parse(req.params);
+            const { tags } = ClusterTagsBodySchema.parse(req.body);
+            const machine = await db.machine.findUnique({
+                where: { id: machineId },
+                select: { id: true },
+            });
+            if (!machine) throw new AccessError(404, 'machine_not_found', '设备不存在');
+            const before = clusterStore.getMachineTags(machineId);
+            const config = clusterStore.setMachineTags(machineId, tags, actor.userId);
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: actor.userId,
+                    kind: 'machine',
+                    targetId: machineId,
+                    action: 'machine.cluster_tags.update',
+                    before: { tags: before },
+                    after: { tags: config.tags ?? [] },
+                },
+            }).catch(() => {});
+            return {
+                machineId,
+                mode: config.mode,
+                tags: config.tags ?? [],
+                updatedAt: config.updatedAt,
             };
         });
 
@@ -361,6 +396,8 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
 
             const nodes = (await loadClusterNodes()).filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
             const candidates = await buildClusterCandidates(nodes, body.engine, actor.userId);
+            const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role);
+            const mergedPreferredTags = Array.from(new Set([...(body.preferredTags ?? []), ...mcpPreferredTags]));
             const selection = selectClusterHost({
                 engine: body.engine,
                 candidates,
@@ -368,6 +405,8 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 settings: clusterStore.getSettings(),
                 modelMode: body.modelMode ?? null,
                 preferredMachineId: actor.role === 'admin' ? (body.preferredMachineId ?? null) : null,
+                requiredTags: actor.role === 'admin' ? (body.requiredTags ?? null) : null,
+                preferredTags: mergedPreferredTags.length > 0 ? mergedPreferredTags : null,
             });
             if (selection.ranked.length === 0) {
                 const reasons = Object.values(selection.excluded);

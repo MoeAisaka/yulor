@@ -22,8 +22,20 @@ export type ClusterSettings = {
  * Admins and co-admins also get the cluster nodes, tripped breakers and settings;
  * members get the summary only.
  */
+/** One machine node in `GET /v1/lmc/cluster/overview`; `tags` are host network-affinity labels. */
+export type ClusterMachineOverview = {
+    id?: string;
+    machineId?: string;
+    name?: string;
+    clusterMode?: MachineClusterMode;
+    /** Lowercase `a-z0-9_-`, 1..32 chars each, at most 12. */
+    tags?: string[];
+    [key: string]: unknown;
+};
+
 export type ClusterOverviewResponse = Partial<SharedMachinesClusterSummary> & {
     role?: 'admin' | 'member';
+    /** Array of {@link ClusterMachineOverview}; read defensively by `normalizeClusterOverview`. */
     nodes?: unknown;
     breakers?: unknown;
     settings?: Partial<ClusterSettings>;
@@ -40,6 +52,10 @@ export type ClusterRunRequest = {
     fastMode?: boolean;
     hubSessionId?: string;
     preferredMachineId?: string;
+    /** Only hosts carrying every one of these tags are eligible. */
+    requiredTags?: string[];
+    /** Hosts carrying these tags are preferred when several are eligible. */
+    preferredTags?: string[];
 };
 
 export type ClusterRunResponse = {
@@ -66,6 +82,13 @@ export const updateMachineClusterMode = (machineId: string, mode: MachineCluster
     accountRequest<{ machineId?: string; mode?: MachineClusterMode; drainSummary?: MachineRevocationDrainSummary }>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/cluster-mode',
         { method: 'PUT', signal: AbortSignal.timeout(30_000), body: JSON.stringify({ mode }) },
+    );
+
+/** Admin only: replaces a host's network-affinity tags. */
+export const updateClusterMachineTags = (machineId: string, tags: string[]) =>
+    accountRequest<{ machineId: string; tags: string[]; mode: MachineClusterMode }>(
+        '/v1/lmc/cluster/machines/' + encodeURIComponent(machineId) + '/tags',
+        { method: 'PUT', signal: AbortSignal.timeout(20_000), body: JSON.stringify({ tags }) },
     );
 
 export const updateClusterSettings = (patch: Partial<ClusterSettings>) =>

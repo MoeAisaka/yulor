@@ -23,6 +23,7 @@ describe('scoped runtime socket boundary', () => {
         // Own-account marketplace (non-admin)
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/marketplace')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/marketplace/items/github/subscription')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/items/github/probe')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/custom')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/workflows/daily-recap/render')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/marketplace/admin/members')).toBe(false);
@@ -103,13 +104,17 @@ describe('scoped runtime socket boundary', () => {
         expect(await allowsRuntimeHttp(scope, 'POST', '/v3/sessions/session-one/messages', undefined, undefined, 'acct-member-a')).toBe(true);
         expect(findUnique).not.toHaveBeenCalled();
 
-        // Same-account other session: read-only GET allowed, POST denied
+        // Same-account other session: read-only GET allowed (both /v3 messages and cross-host /transcript), POST denied
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/sessions/session-same-owner/transcript', undefined, undefined, 'acct-member-a')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v3/sessions/session-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/sessions/session-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(false);
 
         // Cross-account, missing, unauthenticated, and path-traversal targets remain strictly denied
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-foreign/messages', undefined, undefined, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/sessions/session-foreign/transcript', undefined, undefined, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/sessions/session-missing/transcript', undefined, undefined, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/sessions/session-same-owner/transcript')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-missing/messages', undefined, undefined, 'acct-member-a')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-same-owner/messages')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/..%2Fsession-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(false);

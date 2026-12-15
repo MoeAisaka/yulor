@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { writeSharedLanDevices, type SharedLanDeviceEntry } from '@/daemon/sharedUserEnv';
@@ -8,6 +8,7 @@ import {
     isAbsoluteAnyOsPath,
     isWindowsDrivePath,
     selectCandidateLanDevices,
+    stagePersonalPcFileForPublish,
     tryReadPersonalPcFile,
 } from './personalPcFileFallback';
 import { registerResourceHandlers } from './resourceFiles';
@@ -224,5 +225,74 @@ describe('personalPcFileFallback', () => {
         } finally {
             spy.mockRestore();
         }
+    });
+
+    it('stages a personal PC file for publish_file with clean Unicode displayName and removes temp copy on cleanup', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-stage-publish-'));
+        tempDirs.push(root);
+        const ws = join(root, 'ws');
+        const sshDir = join(root, 'ssh');
+        mkdirSync(ws, { recursive: true });
+        mkdirSync(sshDir, { recursive: true });
+        writeSharedLanDevices(join(sshDir, 'lan-devices.json'), [
+            {
+                alias: 'office-win',
+                host: '10.0.0.5',
+                port: 22,
+                username: 'alice',
+                os: 'windows',
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: '1.6.0',
+                    port: 39100,
+                    transport: 'ssh_tunnel',
+                    authToken: 'd'.repeat(64),
+                    installedAt: new Date().toISOString(),
+                    lastHealthStatus: 'online',
+                },
+            },
+        ]);
+
+        const mockInvoke = vi.fn(async (opts: any) => {
+            expect(opts.action).toBe('sync_to_workspace');
+            expect(opts.alias).toBe('office-win');
+            const absPath = join(ws, opts.params.workspacePath);
+            mkdirSync(join(ws, '.yulor-publish-stage'), { recursive: true });
+            writeFileSync(absPath, 'REPORT_BYTES', 'utf8');
+            return {
+                ok: true,
+                data: {
+                    ok: true,
+                    remotePath: opts.params.remotePath,
+                    workspacePath: absPath,
+                    bytes: 12,
+                },
+            };
+        });
+
+        const staged = await stagePersonalPcFileForPublish({
+            remotePath: 'C:\\Users\\alice\\Desktop\\季度分析报告.xlsx',
+            workspaceRoot: ws,
+            deviceAlias: 'office-win',
+            userSshDir: sshDir,
+            invokeAction: mockInvoke as any,
+        });
+        expect(staged.alias).toBe('office-win');
+        expect(staged.displayName).toBe('季度分析报告.xlsx');
+        expect(staged.stagedRelPath).toMatch(/^\.yulor-publish-stage\/[a-f0-9]{8}-.*\.xlsx$/);
+        expect(existsSync(staged.stagedAbsPath)).toBe(true);
+
+        await staged.cleanup();
+        expect(existsSync(staged.stagedAbsPath)).toBe(false);
+
+        await expect(stagePersonalPcFileForPublish({
+            remotePath: 'C:\\Users\\alice\\Desktop\\missing.xlsx',
+            workspaceRoot: ws,
+            deviceAlias: 'non-existent',
+            userSshDir: sshDir,
+            invokeAction: mockInvoke as any,
+        })).rejects.toThrow('non-existent');
     });
 });

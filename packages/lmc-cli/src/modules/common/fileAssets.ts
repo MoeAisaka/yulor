@@ -43,7 +43,13 @@ async function readExact(handle: Awaited<ReturnType<typeof open>>, length: numbe
     }
     return bytes;
 }
-export async function publishFileAsset(port: FileAssetPort, target: string, progress?: (bytes: number, total: number) => void, signal?: AbortSignal): Promise<SavedFile> {
+export async function publishFileAsset(
+    port: FileAssetPort,
+    target: string,
+    progress?: (bytes: number, total: number) => void,
+    signal?: AbortSignal,
+    options?: { displayName?: string },
+): Promise<SavedFile> {
     const capability = await port.http.get('/v1/files/capabilities', { signal }).catch(error => {
         if (axios.isAxiosError(error) && error.response?.status === 404) throw new Error('请先升级 LMC 中心以支持持久文件');
         throw error;
@@ -57,7 +63,10 @@ export async function publishFileAsset(port: FileAssetPort, target: string, prog
         const initial = await handle.stat();
         if (!initial.isFile() || initial.size > FILE_ASSET_MAX_SIZE) throw new Error('仅支持不超过 2 GiB 的普通文件');
         const key = getRandomBytes(32), id = randomUUID();
-        const name = basename(path).slice(0, 255);
+        const cleanDisplay = options?.displayName
+            ? options.displayName.replace(/[/\\\x00-\x1f]/g, '_').replace(/^\.+/, '').trim()
+            : '';
+        const name = (cleanDisplay || basename(path)).slice(0, 255);
         const manifest: FileAssetManifest = { version: 1, id, name, mimeType: mime(name), size: initial.size, parts: [] };
         const owner = await port.wrapOwnerKey(key);
         signal?.throwIfAborted();

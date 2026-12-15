@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
     describeClusterBreaker,
+    MAX_CLUSTER_TAGS,
     normalizeClusterOverview,
+    normalizeClusterTag,
     parseClusterBreakerKey,
     presentClusterNodeEgress,
     summarizeClusterNodes,
@@ -27,6 +29,32 @@ describe('cluster overview', () => {
         });
         expect(summarizeClusterNodes(view.nodes)).toEqual({ total: 2, online: 1, activeSessions: 3, busyRequests: 1 });
         expect(normalizeClusterOverview(undefined)).toEqual({ nodes: [], breakers: [], settings: null });
+    });
+
+    it('reads host affinity tags defensively and defaults to none', () => {
+        const view = normalizeClusterOverview({
+            nodes: [
+                { machineId: 'a', tags: ['intranet-db', 'GPU', 'gpu', 'bad tag', '', 7, null, '-x', 'x'.repeat(33)] },
+                { machineId: 'b' },
+                { machineId: 'c', tags: 'gpu' },
+                { machineId: 'd', tags: Array.from({ length: 20 }, (_, i) => `t${i}`) },
+            ],
+        });
+        expect(view.nodes.map((node) => node.tags)).toEqual([
+            ['intranet-db', 'gpu'],
+            [],
+            [],
+            Array.from({ length: MAX_CLUSTER_TAGS }, (_, i) => `t${i}`),
+        ]);
+    });
+
+    it('normalizes a typed tag to lowercase [a-z0-9][a-z0-9_-]{0,31} or rejects it', () => {
+        expect(normalizeClusterTag('  Intranet-DB ')).toBe('intranet-db');
+        expect(normalizeClusterTag('gpu_2')).toBe('gpu_2');
+        expect(normalizeClusterTag('a'.repeat(32))).toBe('a'.repeat(32));
+        for (const bad of ['', ' ', 'a'.repeat(33), '-gpu', '_gpu', 'gp u', 'gpu!', '内网', 'a.b']) {
+            expect(normalizeClusterTag(bad), JSON.stringify(bad)).toBeNull();
+        }
     });
 
     it('describes a tripped breaker with reason and time left including egress reasons', () => {

@@ -784,15 +784,21 @@ export function createWorkspaceSessionHub(
                     isError: false,
                 };
             }
-            const timeoutSec = Math.min(900, Math.max(15, args.timeout_seconds ?? 300));
+            // Keep each synchronous MCP tool call safely below typical 60s MCP client timeouts
+            // so the caller never receives a spurious -32001 timeout while the user scans a QR or signs in.
+            // The isolated browser remains locked open in awaiting_handoff state when the wait slice elapses.
+            const requestedSec = args.timeout_seconds ?? 45;
+            const timeoutSec = Math.min(50, Math.max(15, requestedSec));
             const receipt = await browserManager.waitForHandoff(timeoutSec);
             if (!receipt) {
                 return {
                     text: JSON.stringify({
-                        ok: false,
-                        timedOut: true,
-                        timeoutSeconds: timeoutSec,
+                        ok: true,
+                        waitingForUser: true,
+                        status: 'awaiting_handoff',
+                        waitedSeconds: timeoutSec,
                         browser: browserManager.getMeta(),
+                        hint: 'The isolated remote browser is still open and awaiting user sign-in in the Web split pane. Briefly ask the user to complete sign-in / QR / 2FA in the right-side browser pane and click "Hand back to Agent" (or reply when ready). Do NOT treat this as an error or close the browser.',
                     }, null, 2),
                     isError: false,
                 };

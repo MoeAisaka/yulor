@@ -302,6 +302,37 @@ export const DEFAULT_AI_PERSONALIZATION: AiPersonalization = {
 
 // ── API Functions ────────────────────────────────────────────────────────────
 
+export type MarketplaceMcpProbeStatus =
+    | 'healthy'
+    | 'auth_failed'
+    | 'bad_request'
+    | 'timeout'
+    | 'unreachable'
+    | 'not_configured'
+    | 'configured_local';
+
+export interface MarketplaceMcpProbeResult {
+    itemId: string;
+    serverName: string;
+    transport: McpTransport | 'sql';
+    ok: boolean;
+    status: MarketplaceMcpProbeStatus;
+    httpStatus?: number;
+    latencyMs: number;
+    toolsCount?: number;
+    serverInfo?: { name?: string; version?: string };
+    missingFields?: string[];
+    hint: string;
+    checkedAt: number;
+}
+
+/** Live connectivity probe of one enabled MCP (initialize + tools/list on the server side). */
+export const probeMarketplaceMcp = (itemId: string) =>
+    accountRequest<MarketplaceMcpProbeResult>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/probe`,
+        { method: 'POST', body: JSON.stringify({}) },
+    );
+
 export const fetchMarketplace = () =>
     accountRequest<MarketplaceViewResponse>('/v1/lmc/marketplace');
 

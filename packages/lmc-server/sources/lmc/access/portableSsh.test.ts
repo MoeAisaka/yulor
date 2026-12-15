@@ -94,6 +94,8 @@ describe('machineRoles & portableSsh stores', () => {
                                 allowedRoots: ['D:\\Work'],
                                 customDenyPatterns: ['git push --force'],
                                 customAllowPatterns: ['curl https://internal.local/health'],
+                                allowedLocalPorts: [4224, 8000, 80, 4224],
+                                defaultWorkspaces: ['D:\\Work\\app', 'D:\\Work\\app'],
                             },
                             policyLocked: false,
                             auditLogPath: 'C:\\Users\\alice\\.yulor-companion\\audit.jsonl',
@@ -131,6 +133,8 @@ describe('machineRoles & portableSsh stores', () => {
             allowedRoots: ['D:\\Work'],
             customDenyPatterns: ['git push --force'],
             customAllowPatterns: ['curl https://internal.local/health'],
+            allowedLocalPorts: [4224, 8000],
+            defaultWorkspaces: ['D:\\Work\\app'],
         });
         expect(safe?.devices[0]?.companion?.policyLocked).toBe(false);
         expect(safe?.devices[0]?.companion?.auditLogPath).toBe('C:\\Users\\alice\\.yulor-companion\\audit.jsonl');

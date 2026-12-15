@@ -30,7 +30,8 @@ export const YULOR_COMPANION_VERSION = LATEST_YULOR_COMPANION_VERSION;
 const COMPANION_PORT_BASE = 39100;
 const COMPANION_PORT_SPAN = 850; // 39100–39949
 const MAX_SYNC_FILE_BYTES = 16 * 1024 * 1024;
-const SSH_TUNNEL_IDLE_MS = 5 * 60 * 1000;
+const SSH_TUNNEL_IDLE_MS = 15 * 60 * 1000;
+const COMPANION_AUTO_HEAL_COOLDOWN_MS = 20_000;
 
 export interface LanCompanionInstallResult {
     ok: boolean;
@@ -484,6 +485,22 @@ function sanitizePolicyStrings(raw, maxItems, maxLen) {
   return out;
 }
 
+function sanitizePolicyPorts(raw, maxItems) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const n = typeof item === 'number'
+      ? item
+      : (typeof item === 'string' && item.trim() !== '' ? Number(item.trim()) : NaN);
+    if (!Number.isInteger(n) || n < 1024 || n > 65535 || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 function normalizePolicy(raw, baseConfig) {
   const obj = raw && typeof raw === 'object' ? raw : {};
   const allowExec = typeof obj.allowExec === 'boolean' ? obj.allowExec : true;
@@ -497,6 +514,12 @@ function normalizePolicy(raw, baseConfig) {
     ? sanitizePolicyStrings(obj.allowedRoots, 20, 300)
     : sanitizePolicyStrings(baseConfig?.allowedRoots, 20, 300);
   const allowedRoots = allowedRootsRaw.map((r) => resolveUserPath(r));
+  const allowedLocalPorts = obj.allowedLocalPorts !== undefined
+    ? sanitizePolicyPorts(obj.allowedLocalPorts, 16)
+    : sanitizePolicyPorts(baseConfig?.allowedLocalPorts, 16);
+  const defaultWorkspaces = obj.defaultWorkspaces !== undefined
+    ? sanitizePolicyStrings(obj.defaultWorkspaces, 8, 300)
+    : sanitizePolicyStrings(baseConfig?.defaultWorkspaces, 8, 300);
   const customDenyPatterns = sanitizePolicyStrings(obj.customDenyPatterns, 40, 200);
   const customAllowPatterns = sanitizePolicyStrings(obj.customAllowPatterns, 40, 200);
   let preset = ['strict', 'unrestricted', 'readonly', 'custom'].includes(obj.preset) ? obj.preset : 'strict';
@@ -516,6 +539,8 @@ function normalizePolicy(raw, baseConfig) {
     allowBrowser,
     auditLog,
     allowedRoots,
+    allowedLocalPorts,
+    defaultWorkspaces,
     customDenyPatterns,
     customAllowPatterns,
   };
@@ -1698,6 +1723,201 @@ function isLocalhostPreviewUrl(urlObj) {
   if (!urlObj || (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:')) return false;
   const hostLower = urlObj.hostname.toLowerCase();
   return hostLower === '127.0.0.1' || hostLower === 'localhost' || hostLower === '::1' || hostLower === '[::1]';
+}
+
+const LOCAL_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
+const LOCAL_HTTP_HOP_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailers',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+  'expect',
+  'accept-encoding',
+]);
+const LOCAL_HTTP_MAX_BYTES = 512 * 1024;
+
+function isBinaryContentType(ct) {
+  const lower = String(ct || '').toLowerCase();
+  if (!lower) return false;
+  if (lower.startsWith('text/') || lower.includes('json') || lower.includes('xml') || lower.includes('javascript') || lower.includes('x-www-form-urlencoded')) {
+    return false;
+  }
+  return lower.startsWith('image/') || lower.startsWith('audio/') || lower.startsWith('video/') || lower.includes('octet-stream') || lower.includes('pdf') || lower.includes('zip');
+}
+
+async function handleLocalHttpRequest(body, policy, ownPort) {
+  const port = Number(body?.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    return { ok: false, error: 'port must be an integer between 1024 and 65535.' };
+  }
+  if (Number.isInteger(ownPort) && port === ownPort) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'Refused: local_http_request cannot target the Companion listening port.',
+    };
+  }
+  const allowedPorts = Array.isArray(policy?.allowedLocalPorts) ? policy.allowedLocalPorts : [];
+  if (!allowedPorts.includes(port)) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'Local HTTP proxy blocked: port ' + port + ' is not in allowedLocalPorts. Add it in Settings -> Devices -> Personal LAN Devices -> Security Policy.',
+    };
+  }
+
+  const method = String(body?.method || 'GET').trim().toUpperCase();
+  if (!LOCAL_HTTP_METHODS.has(method)) {
+    return { ok: false, error: 'Unsupported HTTP method: ' + method };
+  }
+
+  const rawPath = typeof body?.path === 'string' && body.path.trim() ? body.path.trim() : '/';
+  if (!rawPath.startsWith('/') || rawPath.startsWith('//') || /[\\r\\n\\0\\\\]/.test(rawPath) || rawPath.length > 4096) {
+    return { ok: false, error: 'path must start with a single "/" and contain no control characters or backslashes.' };
+  }
+  let targetUrl;
+  try {
+    targetUrl = new URL('http://127.0.0.1:' + port + rawPath);
+  } catch {
+    return { ok: false, error: 'Invalid request path: ' + rawPath.split('?')[0].slice(0, 120) };
+  }
+  if (targetUrl.protocol !== 'http:' || targetUrl.hostname !== '127.0.0.1' || Number(targetUrl.port) !== port) {
+    return { ok: false, blocked: true, error: 'Refused: local_http_request is strictly restricted to http://127.0.0.1:' + port };
+  }
+
+  const reqHeaders = {};
+  if (body?.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
+    let headerCount = 0;
+    for (const [rawKey, rawVal] of Object.entries(body.headers)) {
+      if (headerCount >= 32) break;
+      const key = String(rawKey || '').trim();
+      const lower = key.toLowerCase();
+      if (!key || LOCAL_HTTP_HOP_HEADERS.has(lower)) continue;
+      if (!/^[a-zA-Z0-9-]+$/.test(key)) {
+        return { ok: false, error: 'Invalid header name: ' + key };
+      }
+      const val = String(rawVal ?? '');
+      if (/[\\r\\n\\0]/.test(val) || val.length > 8192) {
+        return { ok: false, error: 'Invalid header value for: ' + key };
+      }
+      reqHeaders[lower] = val;
+      headerCount += 1;
+    }
+  }
+
+  let payloadBuf = null;
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (typeof body?.bodyBase64 === 'string') {
+      payloadBuf = Buffer.from(body.bodyBase64, 'base64');
+    } else if (typeof body?.body === 'string') {
+      payloadBuf = Buffer.from(body.body, 'utf8');
+    } else if (body?.json !== undefined) {
+      payloadBuf = Buffer.from(JSON.stringify(body.json), 'utf8');
+      if (!reqHeaders['content-type']) reqHeaders['content-type'] = 'application/json; charset=utf-8';
+    } else if (body?.body && typeof body.body === 'object') {
+      payloadBuf = Buffer.from(JSON.stringify(body.body), 'utf8');
+      if (!reqHeaders['content-type']) reqHeaders['content-type'] = 'application/json; charset=utf-8';
+    }
+    if (payloadBuf && payloadBuf.length > LOCAL_HTTP_MAX_BYTES) {
+      return { ok: false, error: 'Request body exceeds 512 KiB limit.' };
+    }
+    if (payloadBuf) {
+      reqHeaders['content-length'] = String(payloadBuf.length);
+    }
+  }
+
+  const timeoutMs = Math.max(1000, Math.min(30000, Number(body?.timeoutMs) || 15000));
+  const started = Date.now();
+  const auditPath = targetUrl.pathname;
+
+  return await new Promise((resolveReq) => {
+    let settled = false;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveReq(out);
+    };
+
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method,
+      path: targetUrl.pathname + targetUrl.search,
+      headers: reqHeaders,
+    }, (res) => {
+      const chunks = [];
+      let totalBytes = 0;
+      let truncated = false;
+      res.on('data', (chunk) => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const remaining = LOCAL_HTTP_MAX_BYTES - totalBytes;
+        if (remaining <= 0) {
+          truncated = true;
+          res.destroy();
+          return;
+        }
+        if (buf.length > remaining) {
+          chunks.push(buf.subarray(0, remaining));
+          totalBytes += remaining;
+          truncated = true;
+          res.destroy();
+          return;
+        }
+        chunks.push(buf);
+        totalBytes += buf.length;
+      });
+      const finalize = () => {
+        const rawBuf = Buffer.concat(chunks, totalBytes);
+        const respHeaders = {};
+        for (const [k, v] of Object.entries(res.headers || {})) {
+          if (v === undefined) continue;
+          respHeaders[k] = Array.isArray(v) ? v.join(', ') : String(v);
+        }
+        const ct = respHeaders['content-type'] || '';
+        const wantBase64 = body?.responseEncoding === 'base64' || isBinaryContentType(ct);
+        finish({
+          ok: true,
+          status: res.statusCode || 0,
+          statusText: res.statusMessage || '',
+          port,
+          method,
+          path: auditPath,
+          headers: respHeaders,
+          ...(wantBase64
+            ? { encoding: 'base64', bodyBase64: rawBuf.toString('base64') }
+            : { encoding: 'utf8', body: rawBuf.toString('utf8') }),
+          bytes: rawBuf.length,
+          truncated,
+          latencyMs: Date.now() - started,
+        });
+      };
+      res.on('end', finalize);
+      res.on('close', () => { if (truncated) finalize(); });
+      res.on('error', (err) => {
+        if (truncated) { finalize(); return; }
+        finish({ ok: false, port, method, path: auditPath, error: String(err.message || err), latencyMs: Date.now() - started });
+      });
+    });
+
+    const timer = setTimeout(() => {
+      req.destroy(new Error('Local HTTP request timed out after ' + timeoutMs + 'ms'));
+    }, timeoutMs);
+
+    req.on('error', (err) => {
+      finish({ ok: false, port, method, path: auditPath, error: String(err.message || err), latencyMs: Date.now() - started });
+    });
+
+    if (payloadBuf) req.write(payloadBuf);
+    req.end();
+  });
 }
 
 async function handlePreviewInspect(body) {
@@ -4146,10 +4366,16 @@ async function handleBrowserTabs(config, body) {
       .map((t) => ({ id: t.id, title: t.title, url: t.url }));
     return { ok: true, cdpPort, count: tabs.length, tabs };
   } catch (err) {
+    const launchHint = process.platform === 'win32'
+      ? 'Start-Process chrome.exe "--remote-debugging-port=' + cdpPort + ' --user-data-dir=$env:TEMP\\yulor-chrome-debug"'
+      : process.platform === 'darwin'
+        ? 'open -na "Google Chrome" --args --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug'
+        : 'google-chrome --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug';
     return {
       ok: false,
       cdpPort,
-      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Launch Chrome with --remote-debugging-port=' + cdpPort + ' to inspect local tabs.',
+      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Launch Chrome/Edge with --remote-debugging-port=' + cdpPort + ' to inspect local tabs. Quick command: ' + launchHint,
+      launchCommand: launchHint,
       detail: String(err.message || err),
     };
   }
@@ -5053,10 +5279,16 @@ async function handleBrowserAction(config, body) {
     if (!r.ok) return { ok: false, cdpPort, error: 'Local Chrome CDP HTTP ' + r.status };
     targets = await r.json();
   } catch (err) {
+    const launchHint = process.platform === 'win32'
+      ? 'Start-Process chrome.exe "--remote-debugging-port=' + cdpPort + ' --user-data-dir=$env:TEMP\\yulor-chrome-debug"'
+      : process.platform === 'darwin'
+        ? 'open -na "Google Chrome" --args --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug'
+        : 'google-chrome --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug';
     return {
       ok: false,
       cdpPort,
-      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Launch Chrome with --remote-debugging-port=' + cdpPort + ' for zero-focus background browser control.',
+      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Launch Chrome/Edge with --remote-debugging-port=' + cdpPort + ' for zero-focus background browser control. Quick command: ' + launchHint,
+      launchCommand: launchHint,
       detail: String(err.message || err),
     };
   }
@@ -5777,6 +6009,7 @@ const server = http.createServer(async (req, res) => {
         },
         capabilities: [
           'fs_list', 'fs_read', 'fs_search', 'skills_scan', 'git', 'preview_inspect',
+          ...(Array.isArray(policy.allowedLocalPorts) && policy.allowedLocalPorts.length > 0 ? ['local_http_request'] : []),
           ...(policy.allowFsWrite ? ['fs_write', 'fs_edit'] : []),
           ...(policy.allowExec ? ['exec', 'exec_start', 'exec_poll', 'exec_kill'] : []),
           ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_ui_inspect', 'desktop_ui_action', 'desktop_action'] : []),
@@ -5806,7 +6039,13 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const body = await readJsonBody(req);
-      const nextPolicy = normalizePolicy(body?.policy ?? body, { allowDesktop: member.allowDesktop, allowBrowser: member.allowBrowser, allowedRoots: config.allowedRoots });
+      const nextPolicy = normalizePolicy(body?.policy ?? body, {
+        allowDesktop: member.allowDesktop,
+        allowBrowser: member.allowBrowser,
+        allowedRoots: config.allowedRoots,
+        allowedLocalPorts: policy.allowedLocalPorts,
+        defaultWorkspaces: policy.defaultWorkspaces,
+      });
       mkdirSync(BASE_DIR, { recursive: true });
       if (member.isLegacy && config.hasLegacyTopLevelAuth) {
         const tmpPolicy = POLICY_PATH + '.tmp-' + process.pid + '-' + Date.now();
@@ -5868,6 +6107,23 @@ const server = http.createServer(async (req, res) => {
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'error', summary: 'jobId=' + String(body.jobId || '') }, member.memberId);
         break;
       case '/rpc/preview/inspect': result = await handlePreviewInspect(body); break;
+      case '/rpc/local/http': {
+        const boundAddr = server.address();
+        const ownPort = (boundAddr && typeof boundAddr === 'object' && boundAddr.port) || bootConfig.port;
+        result = await handleLocalHttpRequest(body, policy, ownPort);
+        const safeMethod = String(body?.method || 'GET').trim().toUpperCase().slice(0, 12);
+        const safePort = Number.isInteger(Number(body?.port)) ? Number(body.port) : 0;
+        const safePathOnly = (typeof body?.path === 'string' ? body.path.split('?')[0] : '/').slice(0, 160);
+        appendAuditEntry(policy, {
+          endpoint: urlPath,
+          decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'),
+          ...(result.blocked ? { ruleId: 'allowed_local_ports' } : {}),
+          summary: safeMethod + ' 127.0.0.1:' + safePort + safePathOnly + (result.status ? ' [' + result.status + ']' : ''),
+          reason: result.ok ? undefined : result.error,
+          ...(typeof result.latencyMs === 'number' ? { durationMs: result.latencyMs } : {}),
+        }, member.memberId);
+        break;
+      }
       case '/rpc/desktop/windows': result = await handleDesktopWindows(policy); break;
       case '/rpc/desktop/screenshot':
         result = await handleDesktopScreenshot(policy, body);
@@ -6568,6 +6824,7 @@ function buildIsolatedOpenSshBaseArgs(sshInfo: { privateKeyPath: string; knownHo
         '-o', 'StrictHostKeyChecking=accept-new',
         '-o', `UserKnownHostsFile=${sshInfo.knownHostsPath}`,
         '-o', 'ConnectTimeout=10',
+        '-o', 'TCPKeepAlive=yes',
         '-o', 'ServerAliveInterval=15',
         '-o', 'ServerAliveCountMax=3',
     ];
@@ -6587,11 +6844,223 @@ interface ActiveCompanionTunnel {
     child: ChildProcess;
     idleTimer: NodeJS.Timeout | null;
     closed: boolean;
+    inFlight: number;
+    pendingClose: boolean;
 }
 
 const activeCompanionTunnels = new Map<string, ActiveCompanionTunnel>();
 const inFlightCompanionTunnels = new Map<string, Promise<ActiveCompanionTunnel>>();
+const inFlightCompanionAutoHeals = new Map<string, Promise<{ attempted: boolean; started: boolean; alreadyRunning?: boolean; error?: string }>>();
+const lastCompanionAutoHealAt = new Map<string, number>();
 let tunnelExitHookRegistered = false;
+
+export function buildWindowsAutoStartCompanionPs1(): string {
+    return [
+        '$ErrorActionPreference = "SilentlyContinue"',
+        '$base = Join-Path $env:USERPROFILE ".yulor-companion"',
+        '$scriptPath = Join-Path $base "yulor-companion.mjs"',
+        'if (-not (Test-Path $scriptPath)) { Write-Output "COMPANION_NOT_INSTALLED"; exit 2 }',
+        '$vbsPath = Join-Path $base "run-companion.vbs"',
+        '$started = $false',
+        'try { Start-ScheduledTask -TaskName "YulorCompanion" -ErrorAction Stop; $started = $true } catch {}',
+        'Start-Sleep -Milliseconds 1000',
+        '$pidFile = Join-Path $base "companion.pid"',
+        '$alive = $false',
+        'if (Test-Path $pidFile) {',
+        '  $pidNum = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()',
+        '  if ($pidNum -match "^\\d+$" -and (Get-Process -Id ([int]$pidNum) -ErrorAction SilentlyContinue)) { $alive = $true }',
+        '}',
+        'if (-not $alive) {',
+        '  $privateNode = Join-Path $base "runtime\\node.exe"',
+        '  $node = if (Test-Path $privateNode) { $privateNode } else { (Get-Command node -ErrorAction SilentlyContinue).Source }',
+        '  if ($node) {',
+        '    Start-Process -FilePath $node -ArgumentList ("`"" + $scriptPath + "`"") -WindowStyle Hidden',
+        '    $started = $true',
+        '  } elseif (Test-Path $vbsPath) {',
+        '    Start-Process -FilePath "wscript.exe" -ArgumentList ("`"" + $vbsPath + "`"") -WindowStyle Hidden',
+        '    $started = $true',
+        '  }',
+        '}',
+        'if ($started -or $alive) { Write-Output "COMPANION_AUTO_STARTED" } else { Write-Output "COMPANION_START_FAILED"; exit 1 }',
+    ].join('\r\n');
+}
+
+export function buildPosixAutoStartCompanionSh(targetOs: 'macos' | 'linux'): string {
+    const common = [
+        'BASE="$HOME/.yulor-companion"',
+        'SCRIPT="$BASE/yulor-companion.mjs"',
+        'if [ ! -f "$SCRIPT" ]; then echo "COMPANION_NOT_INSTALLED"; exit 2; fi',
+        '# Never restart or kill an already-running shared Companion daemon (protects concurrent members on the same PC).',
+        'PID_FILE="$BASE/companion.pid"',
+        'if [ -f "$PID_FILE" ]; then',
+        '  OLD_PID="$(head -n 1 "$PID_FILE" 2>/dev/null | tr -d "[:space:]")"',
+        '  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then',
+        '    echo "COMPANION_ALREADY_RUNNING"; exit 0',
+        '  fi',
+        'fi',
+        'NODE_BIN=""',
+        'for cand in "$BASE/runtime/bin/node" "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do',
+        '  if [ -n "$cand" ] && [ -x "$cand" ]; then NODE_BIN="$cand"; break; fi',
+        'done',
+    ];
+    if (targetOs === 'macos') {
+        return [
+            ...common,
+            'UID_NUM="$(id -u)"',
+            'PLIST="$HOME/Library/LaunchAgents/cn.yulor.companion.plist"',
+            'if launchctl kickstart "gui/$UID_NUM/cn.yulor.companion" 2>/dev/null; then',
+            '  echo "COMPANION_AUTO_STARTED"; exit 0',
+            'fi',
+            'if [ -f "$PLIST" ] && launchctl bootstrap "gui/$UID_NUM" "$PLIST" 2>/dev/null; then',
+            '  echo "COMPANION_AUTO_STARTED"; exit 0',
+            'fi',
+            'if [ -n "$NODE_BIN" ]; then',
+            '  nohup "$NODE_BIN" "$SCRIPT" >"$BASE/companion.log" 2>"$BASE/companion.err.log" </dev/null &',
+            '  echo "COMPANION_AUTO_STARTED"; exit 0',
+            'fi',
+            'echo "COMPANION_START_FAILED"; exit 1',
+        ].join('\n');
+    }
+    return [
+        ...common,
+        'if command -v systemctl >/dev/null 2>&1 && systemctl --user start yulor-companion.service 2>/dev/null; then',
+        '  echo "COMPANION_AUTO_STARTED"; exit 0',
+        'fi',
+        'if [ -n "$NODE_BIN" ]; then',
+        '  nohup "$NODE_BIN" "$SCRIPT" >"$BASE/companion.log" 2>"$BASE/companion.err.log" </dev/null &',
+        '  echo "COMPANION_AUTO_STARTED"; exit 0',
+        'fi',
+        'echo "COMPANION_START_FAILED"; exit 1',
+    ].join('\n');
+}
+
+async function tryAutoRestartCompanionViaSsh(opts: {
+    userSshDir: string;
+    device: SharedLanDeviceEntry;
+    platform?: NodeJS.Platform;
+}): Promise<{ attempted: boolean; started: boolean; alreadyRunning?: boolean; error?: string }> {
+    const key = `${resolve(opts.userSshDir)}::${opts.device.alias.trim().toLowerCase()}`;
+    const inFlight = inFlightCompanionAutoHeals.get(key);
+    if (inFlight) return inFlight;
+
+    const now = Date.now();
+    const last = lastCompanionAutoHealAt.get(key) ?? 0;
+    if (now - last < COMPANION_AUTO_HEAL_COOLDOWN_MS) {
+        return { attempted: false, started: false };
+    }
+    lastCompanionAutoHealAt.set(key, now);
+
+    const task = (async (): Promise<{ attempted: boolean; started: boolean; alreadyRunning?: boolean; error?: string }> => {
+        try {
+            const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
+            const privateKeyPath = join(opts.userSshDir, 'id_ed25519');
+            const knownHostsPath = join(opts.userSshDir, 'known_hosts');
+            const baseArgs = buildIsolatedOpenSshBaseArgs({ privateKeyPath, knownHostsPath }, opts.device);
+            const remoteTarget = `${opts.device.username}@${opts.device.host}`;
+            const remoteCmd = opts.device.os === 'windows'
+                ? buildWindowsEncodedPsCommand(buildWindowsAutoStartCompanionPs1())
+                : buildPosixAutoStartCompanionSh(opts.device.os);
+            const execRes = await execFileAsync(
+                sshBin,
+                [...baseArgs, '-p', String(opts.device.port), remoteTarget, remoteCmd],
+                {
+                    timeout: 15_000,
+                    env: cleanSshExecEnv(),
+                    windowsHide: true,
+                    ...(opts.device.os === 'windows' ? { encoding: 'buffer' as const } : {}),
+                },
+            );
+            const stdout = opts.device.os === 'windows'
+                ? decodeWindowsSshOutput(execRes.stdout)
+                : String(execRes.stdout ?? '');
+            return {
+                attempted: true,
+                started: stdout.includes('COMPANION_AUTO_STARTED'),
+                alreadyRunning: stdout.includes('COMPANION_ALREADY_RUNNING'),
+            };
+        } catch (err) {
+            const execErr = err as Error & { stderr?: Buffer | string; stdout?: Buffer | string };
+            const decoded = opts.device.os === 'windows'
+                ? decodeWindowsSshOutput(execErr.stderr) || decodeWindowsSshOutput(execErr.stdout)
+                : String(execErr.stderr ?? execErr.stdout ?? '');
+            return {
+                attempted: true,
+                started: false,
+                error: decoded || (err instanceof Error ? err.message : String(err)),
+            };
+        }
+    })().finally(() => {
+        inFlightCompanionAutoHeals.delete(key);
+    });
+
+    inFlightCompanionAutoHeals.set(key, task);
+    return task;
+}
+
+const SAFE_RETRY_COMPANION_ACTIONS = new Set<LanCompanionAction>([
+    'health',
+    'fs_list',
+    'fs_read',
+    'fs_search',
+    'skills_scan',
+    'preview_inspect',
+    'desktop_windows',
+    'desktop_screenshot',
+    'desktop_ui_inspect',
+    'clipboard_read',
+    'browser_tabs',
+    'sync_to_workspace',
+]);
+
+const READONLY_GIT_ACTIONS = new Set(['status', 'diff', 'log', 'show']);
+
+export function isSafeRetryCompanionAction(action: LanCompanionAction, params?: Record<string, unknown>): boolean {
+    if (SAFE_RETRY_COMPANION_ACTIONS.has(action)) return true;
+    if (action === 'git') {
+        const gitAction = typeof params?.action === 'string' ? params.action.trim().toLowerCase() : '';
+        return READONLY_GIT_ACTIONS.has(gitAction);
+    }
+    if (action === 'local_http_request') {
+        const method = typeof params?.method === 'string' && params.method.trim()
+            ? params.method.trim().toUpperCase()
+            : 'GET';
+        return method === 'GET' || method === 'HEAD';
+    }
+    return false;
+}
+
+export function isCompanionTransportError(err: unknown): {
+    isTransport: boolean;
+    /** Strictly true ONLY for TCP ECONNREFUSED (proving the daemon was not listening before request dispatch). */
+    isStrictConnRefused: boolean;
+    isConnectionReset: boolean;
+    isTimeout: boolean;
+} {
+    if (!err || typeof err !== 'object') {
+        return { isTransport: false, isStrictConnRefused: false, isConnectionReset: false, isTimeout: false };
+    }
+    const e = err as { name?: string; message?: string; code?: string; cause?: { code?: string; message?: string } };
+    const msg = `${e.message ?? ''} ${e.cause?.message ?? ''}`;
+    const code = String(e.code ?? e.cause?.code ?? '');
+    const isTimeout = e.name === 'TimeoutError'
+        || e.name === 'AbortError'
+        || code === 'ABORT_ERR'
+        || /aborted|timed?\s*out/i.test(msg);
+    const isStrictConnRefused = !isTimeout && (code === 'ECONNREFUSED' || /\bECONNREFUSED\b/i.test(msg));
+    const isConnectionReset = !isTimeout && !isStrictConnRefused && (
+        code === 'ECONNRESET'
+        || code === 'EPIPE'
+        || code === 'UND_ERR_SOCKET'
+        || code === 'UND_ERR_CONNECT_TIMEOUT'
+        || /ECONNRESET|EPIPE|socket|fetch failed|other side closed/i.test(msg)
+    );
+    return {
+        isTransport: isTimeout || isStrictConnRefused || isConnectionReset,
+        isStrictConnRefused,
+        isConnectionReset,
+        isTimeout,
+    };
+}
 
 function registerTunnelExitHook(): void {
     if (tunnelExitHookRegistered) return;
@@ -6639,23 +7108,56 @@ function companionTunnelKey(userSshDir: string, alias: string, host: string, ssh
     return `${resolve(userSshDir)}::${alias.trim().toLowerCase()}::${host}:${sshPort}->${remoteCompanionPort}`;
 }
 
+function teardownCompanionTunnel(tunnel: ActiveCompanionTunnel): void {
+    tunnel.closed = true;
+    if (tunnel.idleTimer) clearTimeout(tunnel.idleTimer);
+    if (activeCompanionTunnels.get(tunnel.key) === tunnel) {
+        activeCompanionTunnels.delete(tunnel.key);
+    }
+    killProcessTreeSync(tunnel.child.pid);
+}
+
 export function closeCompanionSshTunnel(userSshDir: string, alias: string): void {
     const prefix = `${resolve(userSshDir)}::${alias.trim().toLowerCase()}::`;
     for (const [key, tunnel] of Array.from(activeCompanionTunnels.entries())) {
         if (!key.startsWith(prefix)) continue;
-        tunnel.closed = true;
-        if (tunnel.idleTimer) clearTimeout(tunnel.idleTimer);
-        activeCompanionTunnels.delete(key);
-        killProcessTreeSync(tunnel.child.pid);
+        teardownCompanionTunnel(tunnel);
+    }
+}
+
+/**
+ * Retire a tunnel without killing concurrent in-flight requests sharing it:
+ * removes it from the active pool immediately so new calls open a fresh tunnel,
+ * and tears down the SSH child only once `inFlight` drops to 0.
+ */
+function retireCompanionTunnelGracefully(tunnel: ActiveCompanionTunnel | undefined): void {
+    if (!tunnel || tunnel.closed) return;
+    if (activeCompanionTunnels.get(tunnel.key) === tunnel) {
+        activeCompanionTunnels.delete(tunnel.key);
+    }
+    if (tunnel.inFlight <= 0) {
+        teardownCompanionTunnel(tunnel);
+    } else {
+        tunnel.pendingClose = true;
+    }
+}
+
+function releaseCompanionTunnelLease(tunnel: ActiveCompanionTunnel | undefined): void {
+    if (!tunnel) return;
+    tunnel.inFlight = Math.max(0, tunnel.inFlight - 1);
+    if (tunnel.pendingClose && tunnel.inFlight === 0 && !tunnel.closed) {
+        teardownCompanionTunnel(tunnel);
     }
 }
 
 function touchCompanionTunnel(tunnel: ActiveCompanionTunnel): void {
     if (tunnel.idleTimer) clearTimeout(tunnel.idleTimer);
     tunnel.idleTimer = setTimeout(() => {
-        tunnel.closed = true;
-        activeCompanionTunnels.delete(tunnel.key);
-        killProcessTreeSync(tunnel.child.pid);
+        if (tunnel.inFlight > 0) {
+            touchCompanionTunnel(tunnel);
+            return;
+        }
+        teardownCompanionTunnel(tunnel);
     }, SSH_TUNNEL_IDLE_MS);
     tunnel.idleTimer.unref?.();
 }
@@ -6670,20 +7172,24 @@ async function ensureCompanionSshTunnel(opts: {
     device: SharedLanDeviceEntry;
     remoteCompanionPort: number;
     platform?: NodeJS.Platform;
-}): Promise<{ ok: true; localPort: number } | { ok: false; error: string }> {
+}): Promise<{ ok: true; localPort: number; tunnel: ActiveCompanionTunnel } | { ok: false; error: string }> {
     registerTunnelExitHook();
     const key = companionTunnelKey(opts.userSshDir, opts.device.alias, opts.device.host, opts.device.port, opts.remoteCompanionPort);
     const existing = activeCompanionTunnels.get(key);
-    if (existing && !existing.closed && existing.child.exitCode === null && !existing.child.killed) {
-        touchCompanionTunnel(existing);
-        return { ok: true, localPort: existing.localPort };
+    if (existing && !existing.closed && !existing.pendingClose && existing.child.exitCode === null && !existing.child.killed) {
+        if (await probeLocalTcpPort(existing.localPort, 250)) {
+            touchCompanionTunnel(existing);
+            return { ok: true, localPort: existing.localPort, tunnel: existing };
+        }
+        // Stale tunnel whose local forward port died silently — retire cleanly before opening fresh.
+        retireCompanionTunnelGracefully(existing);
     }
     const inFlight = inFlightCompanionTunnels.get(key);
     if (inFlight) {
         try {
             const tunnel = await inFlight;
             touchCompanionTunnel(tunnel);
-            return { ok: true, localPort: tunnel.localPort };
+            return { ok: true, localPort: tunnel.localPort, tunnel };
         } catch (err) {
             return { ok: false, error: err instanceof Error ? err.message : String(err) };
         }
@@ -6751,6 +7257,8 @@ async function ensureCompanionSshTunnel(opts: {
                     child,
                     idleTimer: null,
                     closed: false,
+                    inFlight: 0,
+                    pendingClose: false,
                 };
                 activeCompanionTunnels.set(key, tunnel);
                 touchCompanionTunnel(tunnel);
@@ -6765,7 +7273,7 @@ async function ensureCompanionSshTunnel(opts: {
     inFlightCompanionTunnels.set(key, startPromise);
     try {
         const tunnel = await startPromise;
-        return { ok: true, localPort: tunnel.localPort };
+        return { ok: true, localPort: tunnel.localPort, tunnel };
     } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -6779,7 +7287,7 @@ async function resolveCompanionBaseUrl(opts: {
     companionPort: number;
     transport?: 'ssh_tunnel' | 'direct';
     platform?: NodeJS.Platform;
-}): Promise<{ ok: true; baseUrl: string; viaTunnel: boolean } | { ok: false; error: string }> {
+}): Promise<{ ok: true; baseUrl: string; viaTunnel: boolean; tunnel?: ActiveCompanionTunnel } | { ok: false; error: string }> {
     if (opts.transport === 'ssh_tunnel') {
         const tunnel = await ensureCompanionSshTunnel({
             userSshDir: opts.userSshDir,
@@ -6788,7 +7296,7 @@ async function resolveCompanionBaseUrl(opts: {
             platform: opts.platform,
         });
         if (!tunnel.ok) return tunnel;
-        return { ok: true, baseUrl: `http://127.0.0.1:${tunnel.localPort}`, viaTunnel: true };
+        return { ok: true, baseUrl: `http://127.0.0.1:${tunnel.localPort}`, viaTunnel: true, tunnel: tunnel.tunnel };
     }
     const hostLiteral = opts.device.host.includes(':') ? `[${opts.device.host}]` : opts.device.host;
     return { ok: true, baseUrl: `http://${hostLiteral}:${opts.companionPort}`, viaTunnel: false };
@@ -7670,6 +8178,7 @@ export type LanCompanionAction =
     | 'exec_poll'
     | 'exec_kill'
     | 'preview_inspect'
+    | 'local_http_request'
     | 'desktop_windows'
     | 'desktop_screenshot'
     | 'desktop_ui_inspect'
@@ -7696,6 +8205,7 @@ const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_t
     exec_poll: '/rpc/exec/poll',
     exec_kill: '/rpc/exec/kill',
     preview_inspect: '/rpc/preview/inspect',
+    local_http_request: '/rpc/local/http',
     desktop_windows: '/rpc/desktop/windows',
     desktop_screenshot: '/rpc/desktop/screenshot',
     desktop_ui_inspect: '/rpc/desktop/ui_inspect',
@@ -7719,10 +8229,23 @@ function resolveConfinedWorkspacePath(
     } catch {
         return { ok: false, error: 'Session workspace root does not exist or cannot be resolved.' };
     }
-    const destResolved = resolve(rootCanonical, workspaceRelPath);
+    const trimmedRel = workspaceRelPath.trim();
+    if (process.platform !== 'win32' && /^[a-zA-Z]:[\\/]/.test(trimmedRel)) {
+        return {
+            ok: false,
+            error: `workspacePath must be a path inside the current session workspace (${rootCanonical}), not a Windows drive path. Pass a relative path such as "report.xlsx".`,
+        };
+    }
+    const normalizedRel = process.platform !== 'win32' && !trimmedRel.startsWith('/')
+        ? trimmedRel.replace(/\\/g, '/')
+        : trimmedRel;
+    const destResolved = resolve(rootCanonical, normalizedRel);
     const rel = relative(rootCanonical, destResolved);
     if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-        return { ok: false, error: 'workspacePath must stay strictly inside the current session workspace.' };
+        return {
+            ok: false,
+            error: `workspacePath must stay strictly inside the current session workspace (${rootCanonical}). Pass a relative path inside the workspace (e.g. "output/report.xlsx").`,
+        };
     }
     const relSegments = rel.split(sep).filter(Boolean);
     let cursor = rootCanonical;
@@ -7772,26 +8295,14 @@ export async function invokeLanCompanionAction(opts: {
         };
     }
 
-    const endpointRes = await resolveCompanionBaseUrl({
-        userSshDir: opts.userSshDir,
-        device: dev,
-        companionPort: dev.companion.port,
-        transport: dev.companion.transport,
-    });
-    if (!endpointRes.ok) {
-        return {
-            ok: false,
-            error: `Failed to establish Companion transport to "${dev.alias}": ${endpointRes.error}`,
-        };
-    }
-    const baseUrl = endpointRes.baseUrl;
+    const companionMeta = dev.companion;
     const headers: Record<string, string> = {
-        Authorization: `Bearer ${dev.companion.authToken}`,
+        Authorization: `Bearer ${companionMeta.authToken}`,
         'Content-Type': 'application/json',
     };
     const timeoutMs = Math.min(180_000, Math.max(3000, opts.timeoutMs ?? (opts.action === 'exec' ? 60_000 : 25_000)));
 
-    try {
+    const executeOnce = async (baseUrl: string): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> => {
         if (opts.action === 'health') {
             const res = await fetch(`${baseUrl}/health`, {
                 method: 'GET',
@@ -7943,13 +8454,142 @@ export async function invokeLanCompanionAction(opts: {
             return { ok: cleaned.ok !== false, data: cleaned };
         }
         return { ok: data.ok !== false, data, ...(data.ok === false && typeof data.error === 'string' ? { error: data.error } : {}) };
+    };
+
+    const attemptRecoverCompanion = async (
+        failedTunnel?: ActiveCompanionTunnel,
+    ): Promise<{ recovered: boolean; baseUrl?: string; viaTunnel: boolean; tunnel?: ActiveCompanionTunnel; autoRestarted: boolean }> => {
+        if (failedTunnel) {
+            retireCompanionTunnelGracefully(failedTunnel);
+        }
+        let freshEndpoint = await resolveCompanionBaseUrl({
+            userSshDir: opts.userSshDir,
+            device: dev,
+            companionPort: companionMeta.port,
+            transport: companionMeta.transport,
+        });
+        if (freshEndpoint.ok) {
+            const quickHealth = await pollCompanionHealth(freshEndpoint.baseUrl, companionMeta.authToken!, 2_200);
+            if (quickHealth.ok) {
+                return {
+                    recovered: true,
+                    baseUrl: freshEndpoint.baseUrl,
+                    viaTunnel: freshEndpoint.viaTunnel,
+                    tunnel: freshEndpoint.tunnel,
+                    autoRestarted: false,
+                };
+            }
+            if (freshEndpoint.tunnel) {
+                retireCompanionTunnelGracefully(freshEndpoint.tunnel);
+            }
+        }
+        // SSH may still be reachable while the remote Companion daemon stopped (reboot/sleep/crash).
+        const autoHeal = await tryAutoRestartCompanionViaSsh({
+            userSshDir: opts.userSshDir,
+            device: dev,
+        });
+        if (!autoHeal.started && !autoHeal.alreadyRunning) {
+            return { recovered: false, viaTunnel: companionMeta.transport === 'ssh_tunnel', autoRestarted: false };
+        }
+        freshEndpoint = await resolveCompanionBaseUrl({
+            userSshDir: opts.userSshDir,
+            device: dev,
+            companionPort: companionMeta.port,
+            transport: companionMeta.transport,
+        });
+        if (!freshEndpoint.ok) {
+            return { recovered: false, viaTunnel: companionMeta.transport === 'ssh_tunnel', autoRestarted: autoHeal.started };
+        }
+        const postRestartHealth = await pollCompanionHealth(freshEndpoint.baseUrl, companionMeta.authToken!, 6_000);
+        if (postRestartHealth.ok) {
+            return {
+                recovered: true,
+                baseUrl: freshEndpoint.baseUrl,
+                viaTunnel: freshEndpoint.viaTunnel,
+                tunnel: freshEndpoint.tunnel,
+                autoRestarted: autoHeal.started,
+            };
+        }
+        return { recovered: false, viaTunnel: freshEndpoint.viaTunnel, autoRestarted: autoHeal.started };
+    };
+
+    const runWithTunnelLease = async (
+        baseUrl: string,
+        tunnel?: ActiveCompanionTunnel,
+    ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> => {
+        if (tunnel) tunnel.inFlight += 1;
+        try {
+            return await executeOnce(baseUrl);
+        } finally {
+            releaseCompanionTunnelLease(tunnel);
+        }
+    };
+
+    let endpointRes = await resolveCompanionBaseUrl({
+        userSshDir: opts.userSshDir,
+        device: dev,
+        companionPort: companionMeta.port,
+        transport: companionMeta.transport,
+    });
+    if (!endpointRes.ok) {
+        const recovery = await attemptRecoverCompanion();
+        if (recovery.recovered && recovery.baseUrl) {
+            endpointRes = {
+                ok: true,
+                baseUrl: recovery.baseUrl,
+                viaTunnel: recovery.viaTunnel,
+                tunnel: recovery.tunnel,
+            };
+        } else {
+            return {
+                ok: false,
+                error: `Failed to establish Companion transport to "${dev.alias}": ${endpointRes.error}`,
+            };
+        }
+    }
+
+    try {
+        return await runWithTunnelLease(endpointRes.baseUrl, endpointRes.tunnel);
     } catch (err) {
-        if (endpointRes.viaTunnel) {
-            closeCompanionSshTunnel(opts.userSshDir, dev.alias);
+        const transportErr = isCompanionTransportError(err);
+        if (endpointRes.viaTunnel && endpointRes.tunnel) {
+            retireCompanionTunnelGracefully(endpointRes.tunnel);
+        }
+        if (transportErr.isTransport) {
+            const recovery = await attemptRecoverCompanion(endpointRes.tunnel);
+            if (recovery.recovered && recovery.baseUrl) {
+                // Retry mutating actions ONLY on strict TCP ECONNREFUSED (proving the daemon was not listening
+                // before any request bytes were processed). If Companion crashed mid-action and auto-restarted,
+                // keep the recovered tunnel ready and ask the caller to inspect state instead of blindly replaying.
+                const safeToRetry = isSafeRetryCompanionAction(opts.action, opts.params)
+                    || transportErr.isStrictConnRefused;
+                if (safeToRetry) {
+                    try {
+                        const retried = await runWithTunnelLease(recovery.baseUrl, recovery.tunnel);
+                        if (retried.ok && retried.data) {
+                            retried.data.autoRecovered = true;
+                            if (recovery.autoRestarted) retried.data.companionAutoRestarted = true;
+                        }
+                        return retried;
+                    } catch (retryErr) {
+                        if (recovery.viaTunnel && recovery.tunnel) {
+                            retireCompanionTunnelGracefully(recovery.tunnel);
+                        }
+                        return {
+                            ok: false,
+                            error: `Failed to reach Yulor Companion on "${dev.alias}" after auto-recovery (${recovery.viaTunnel ? 'encrypted SSH tunnel' : `${dev.host}:${companionMeta.port}`}): ${retryErr instanceof Error ? retryErr.message : String(retryErr)}`,
+                        };
+                    }
+                }
+                return {
+                    ok: false,
+                    error: `Companion transport dropped during mutating action "${opts.action}" on "${dev.alias}" (${err instanceof Error ? err.message : String(err)}). Connection has been automatically restored; inspect state before retrying to avoid duplicate side effects.`,
+                };
+            }
         }
         return {
             ok: false,
-            error: `Failed to reach Yulor Companion on "${dev.alias}" (${endpointRes.viaTunnel ? 'encrypted SSH tunnel' : `${dev.host}:${dev.companion.port}`}): ${err instanceof Error ? err.message : String(err)}`,
+            error: `Failed to reach Yulor Companion on "${dev.alias}" (${endpointRes.viaTunnel ? 'encrypted SSH tunnel' : `${dev.host}:${companionMeta.port}`}): ${err instanceof Error ? err.message : String(err)}`,
         };
     }
 }

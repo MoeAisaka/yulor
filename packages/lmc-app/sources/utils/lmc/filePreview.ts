@@ -225,3 +225,74 @@ export function staticHtmlPreview(source: string): string {
     });
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"></head><body>${template.innerHTML}</body></html>`;
 }
+
+/**
+ * Opaque-origin CSP for interactive HTML previews. Inline/blob scripts and
+ * styles run, while subresource/network/form exfiltration paths (fetch, XHR,
+ * WebSocket, remote images, frames, forms) stay closed. External anchor hrefs
+ * and link tags are stripped below; note that browser `allow-scripts` iframes
+ * inherently retain JS `location.href` self-navigation within the opaque frame.
+ */
+export const INTERACTIVE_HTML_CSP = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+
+const INTERACTIVE_STRIPPED_SELECTOR = 'base, link, meta[http-equiv], iframe, frame, frameset, object, embed, portal, fencedframe';
+const DARK_CANVAS_STYLE = ':root{color-scheme:dark}html,body{background:#111111;color:#EDEDED}';
+
+/** True when the markup requests a script from a remote URL (`http(s):` or protocol-relative). Pure text scan, nothing is executed. */
+export function detectExternalScriptRefs(source: string): boolean {
+    const tag = /<script\b[^>]*>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = tag.exec(source))) {
+        const src = /\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(match[0]);
+        const value = (src?.[1] ?? src?.[2] ?? src?.[3] ?? '').trim();
+        if (/^(?:https?:)?\/\//i.test(value)) return true;
+    }
+    return false;
+}
+
+function isSafeFragmentHref(raw: string | null): boolean {
+    if (!raw) return false;
+    return raw.trim().startsWith('#');
+}
+
+/**
+ * Builds a self-contained interactive document for a sandboxed iframe
+ * (`sandbox="allow-scripts allow-forms"`, no same-origin). Framing, `<link>`,
+ * document-policy tags and non-fragment anchor URLs are removed; scripts,
+ * styles, inline handlers, `#fragment` TOC anchors, SVG, canvas and forms are
+ * kept. Works for full documents and bare fragments.
+ */
+export function interactiveHtmlPreview(source: string, opts: { dark?: boolean } = {}): string {
+    // DOMParser keeps parsed scripts inert, so nothing runs while sanitising.
+    const parsed = new DOMParser().parseFromString(source, 'text/html');
+    parsed.querySelectorAll(INTERACTIVE_STRIPPED_SELECTOR).forEach(node => node.remove());
+    parsed.querySelectorAll('a[href], a[xlink\\:href], area[href], area[xlink\\:href]').forEach(node => {
+        if (!isSafeFragmentHref(node.getAttribute('href'))) {
+            node.removeAttribute('href');
+        }
+        if (!isSafeFragmentHref(node.getAttribute('xlink:href'))) {
+            node.removeAttribute('xlink:href');
+        }
+    });
+    const head = parsed.head;
+    const policy = parsed.createElement('meta');
+    policy.setAttribute('http-equiv', 'Content-Security-Policy');
+    policy.setAttribute('content', INTERACTIVE_HTML_CSP);
+    const charset = parsed.createElement('meta');
+    charset.setAttribute('charset', 'utf-8');
+    // The policy must come first so it covers every script that follows.
+    head.insertBefore(charset, head.firstChild);
+    head.insertBefore(policy, charset.nextSibling);
+    if (!head.querySelector('meta[name="viewport"]')) {
+        const viewport = parsed.createElement('meta');
+        viewport.setAttribute('name', 'viewport');
+        viewport.setAttribute('content', 'width=device-width,initial-scale=1');
+        head.insertBefore(viewport, policy.nextSibling);
+    }
+    if (opts.dark) {
+        const style = parsed.createElement('style');
+        style.textContent = DARK_CANVAS_STYLE;
+        head.appendChild(style);
+    }
+    return `<!doctype html>${parsed.documentElement.outerHTML}`;
+}

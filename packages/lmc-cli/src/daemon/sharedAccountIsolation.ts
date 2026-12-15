@@ -1498,6 +1498,8 @@ export interface PrepareAgySharedAccountIsolationOptions {
     portRange?: SharedAccountPortRange;
     /** Optional Marketplace runtime bundle for syncing per-account skills & workflows. */
     marketplaceBundle?: MarketplaceRuntimeBundle | null;
+    /** When true, the runtime Marketplace fetch failed transiently (e.g. server restart); preserve last-known managed MCP entries rather than wiping them. */
+    preserveManagedMcpsOnMissingBundle?: boolean;
 }
 
 export interface AgySharedAccountIsolation {
@@ -1507,6 +1509,11 @@ export interface AgySharedAccountIsolation {
     installationIdLinked: boolean;
     env: Record<string, string>;
     syncWorkspaceMcpConfig: () => void;
+    updateManagedMcpServers: (servers: Record<string, Record<string, unknown>> | undefined, opts?: { preserveOnEmpty?: boolean }) => void;
+    applyRecoveredMarketplaceBundle: (
+        bundle: MarketplaceRuntimeBundle,
+        managedMcpServers: Record<string, Record<string, unknown>> | undefined,
+    ) => void;
     cleanupLinksForTesting?: () => void;
 }
 
@@ -1641,25 +1648,33 @@ export function prepareAgySharedAccountIsolation(
             linkedPluginPaths.push(sshLinkPath);
         }
     }
-    const agyMemoryEnabled = !(opts.marketplaceBundle && !opts.marketplaceBundle.builtinRequiredMcps.includes('nowledge-mem'));
-    syncSharedUserRulesFiles({
-        userRoot: opts.userRoot ?? profileRoot,
-        spaceId: agyMemoryEnabled ? opts.spaceId : undefined,
-        memoryEnabled: agyMemoryEnabled,
-        devices: opts.lanDevices,
-        sshConfigPath: opts.sshConfigPath,
-        portRange: opts.portRange,
-        aiPersonalizationBlock: opts.marketplaceBundle
-            ? renderAiPersonalizationPromptBlock(opts.marketplaceBundle)
-            : undefined,
-        pinnedContextsBlock: opts.marketplaceBundle
-            ? renderPinnedContextsPromptBlock(opts.marketplaceBundle)
-            : undefined,
-        marketplaceCatalogBlock: opts.marketplaceBundle
-            ? renderMarketplaceCatalogPromptBlock(opts.marketplaceBundle, { actorRole: 'member' })
-            : undefined,
-        extraManagedTargets: [join(geminiDir, 'AGENTS.md')],
-    });
+    const rulesTargetPath = join(geminiDir, 'AGENTS.md');
+    const syncRulesForBundle = (bundle: MarketplaceRuntimeBundle | null | undefined) => {
+        const agyMemoryEnabled = !(bundle && !bundle.builtinRequiredMcps.includes('nowledge-mem'));
+        syncSharedUserRulesFiles({
+            userRoot: opts.userRoot ?? profileRoot,
+            spaceId: agyMemoryEnabled ? opts.spaceId : undefined,
+            memoryEnabled: agyMemoryEnabled,
+            devices: opts.lanDevices,
+            sshConfigPath: opts.sshConfigPath,
+            portRange: opts.portRange,
+            aiPersonalizationBlock: bundle
+                ? renderAiPersonalizationPromptBlock(bundle)
+                : undefined,
+            pinnedContextsBlock: bundle
+                ? renderPinnedContextsPromptBlock(bundle)
+                : undefined,
+            marketplaceCatalogBlock: bundle
+                ? renderMarketplaceCatalogPromptBlock(bundle, { actorRole: 'member' })
+                : undefined,
+            extraManagedTargets: [rulesTargetPath],
+        });
+    };
+    // When boot-time marketplace fetch failed transiently and rules already exist on disk,
+    // keep the last-known pinned contexts and memory policy intact until recovery completes.
+    if (!(opts.preserveManagedMcpsOnMissingBundle === true && !opts.marketplaceBundle && existsSync(rulesTargetPath))) {
+        syncRulesForBundle(opts.marketplaceBundle);
+    }
     const pluginsDir = join(geminiConfigDir, 'plugins');
     const managedPluginsManifest = join(profileRoot, '.lmc-managed-plugins.json');
     const previousManagedNames: string[] = (() => {
@@ -1699,7 +1714,8 @@ export function prepareAgySharedAccountIsolation(
         writeFileSync(managedPluginsManifest, JSON.stringify(nextManagedNames, null, 2), { mode: 0o600 });
     }
 
-    const managedAgyServers = normalizeMcpServersForAgy(opts.managedMcpServers ?? {});
+    let managedAgyServers = normalizeMcpServersForAgy(opts.managedMcpServers ?? {});
+    let preserveManagedOnMissing = opts.preserveManagedMcpsOnMissingBundle === true;
     const ignoreWorkspace = opts.ignoreWorkspaceConfig === true;
     const mcpConfigPath = join(geminiConfigDir, 'mcp_config.json');
     const managedMcpsManifest = join(profileRoot, '.lmc-managed-mcps.json');
@@ -1715,8 +1731,10 @@ export function prepareAgySharedAccountIsolation(
     const syncWorkspaceMcpConfig = () => {
         const previousManagedMcps = new Set(readManagedMcpNames());
         const existingProfileServers = stripStaleManagedProxyServers(readMcpJsonServers(mcpConfigPath));
-        for (const prevName of previousManagedMcps) {
-            delete existingProfileServers[prevName];
+        if (!preserveManagedOnMissing) {
+            for (const prevName of previousManagedMcps) {
+                delete existingProfileServers[prevName];
+            }
         }
         const workspaceServers = ignoreWorkspace
             ? {}
@@ -1741,10 +1759,31 @@ export function prepareAgySharedAccountIsolation(
             try { unlinkSync(tmpPath); } catch {}
             writeFileSync(mcpConfigPath, serialized, { mode: 0o600 });
         }
-        const nextManagedMcps = Object.keys(managedAgyServers);
-        if (nextManagedMcps.length > 0 || previousManagedMcps.size > 0) {
-            writeFileSync(managedMcpsManifest, JSON.stringify(nextManagedMcps, null, 2), { mode: 0o600 });
+        if (!preserveManagedOnMissing) {
+            const nextManagedMcps = Object.keys(managedAgyServers);
+            if (nextManagedMcps.length > 0 || previousManagedMcps.size > 0) {
+                writeFileSync(managedMcpsManifest, JSON.stringify(nextManagedMcps, null, 2), { mode: 0o600 });
+            }
         }
+    };
+    const updateManagedMcpServers = (
+        servers: Record<string, Record<string, unknown>> | undefined,
+        updateOpts?: { preserveOnEmpty?: boolean },
+    ) => {
+        managedAgyServers = normalizeMcpServersForAgy(servers ?? {});
+        preserveManagedOnMissing = updateOpts?.preserveOnEmpty === true;
+        syncWorkspaceMcpConfig();
+    };
+    const applyRecoveredMarketplaceBundle = (
+        bundle: MarketplaceRuntimeBundle,
+        servers: Record<string, Record<string, unknown>> | undefined,
+    ) => {
+        materializeMarketplaceSkillsAndWorkflows(bundle, {
+            skillDirs: [join(agyCliHomeDir, 'skills'), join(profileHomeDir, '.agents', 'skills')],
+            workflowDirs: [join(agyCliHomeDir, 'global_workflows')],
+        });
+        syncRulesForBundle(bundle);
+        updateManagedMcpServers(servers, { preserveOnEmpty: false });
     };
     syncWorkspaceMcpConfig();
 
@@ -1763,6 +1802,8 @@ export function prepareAgySharedAccountIsolation(
         installationIdLinked,
         env,
         syncWorkspaceMcpConfig,
+        updateManagedMcpServers,
+        applyRecoveredMarketplaceBundle,
         cleanupLinksForTesting: () => {
             for (const linkCandidate of [
                 join(agyCliHomeDir, 'bin'),

@@ -824,12 +824,12 @@ export class WorkspaceBrowserHandoffManager {
         };
         error?: string;
     }> {
-        try {
-            let { target, targets } = await this.attachTarget(undefined, { refreshTargets: true });
+        const runStart = async (forceInstance: boolean) => {
+            let { target, targets } = await this.attachTarget(undefined, { refreshTargets: true, forceInstance });
             if (opts.url) {
                 const safeUrl = normalizeHttpUrl(opts.url);
                 if (!safeUrl) {
-                    return { ok: false, error: '仅支持 http/https 网址导航' };
+                    return { ok: false as const, error: '仅支持 http/https 网址导航' };
                 }
                 await this.cdp.send('Page.navigate', { url: safeUrl });
                 await new Promise((r) => setTimeout(r, 350));
@@ -847,8 +847,6 @@ export class WorkspaceBrowserHandoffManager {
                 tabCount: targets.length,
                 updatedAt: Date.now(),
             };
-            this.setHandoffLock(true);
-            this.emitMeta(meta);
             let initialFrame: { imageBase64: string; mimeType: string; frameHash: string; width: number; height: number } | undefined;
             if (opts.includeInitialFrame) {
                 const format = opts.format === 'jpeg' ? 'jpeg' : 'webp';
@@ -868,14 +866,27 @@ export class WorkspaceBrowserHandoffManager {
                     };
                 }
             }
+            this.setHandoffLock(true);
+            this.emitMeta(meta);
             return {
-                ok: true,
+                ok: true as const,
                 meta,
                 tabs: this.toTabSummaries(targets),
                 ...(initialFrame ? { frame: initialFrame } : {}),
             };
-        } catch (error) {
-            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        };
+
+        try {
+            return await runStart(false);
+        } catch {
+            // Stale CDP socket or restarted Chrome instance — reset cache and reconnect once.
+            this.resetConnectionCache();
+            this.cdp.close();
+            try {
+                return await runStart(true);
+            } catch (retryError) {
+                return { ok: false, error: retryError instanceof Error ? retryError.message : String(retryError) };
+            }
         }
     }
 

@@ -52,8 +52,17 @@ function extractHttpError(error: unknown, fallback: string): string {
     if (axios.isAxiosError(error)) {
         const status = error.response?.status;
         const data = error.response?.data as Record<string, any> | undefined;
-        const msg = data?.errorDetail?.message || data?.error || error.message;
-        return status ? `HTTP ${status}: ${msg}` : String(msg || fallback);
+        const baseMsg = data?.errorDetail?.message || data?.error || error.message;
+        let msg = String(baseMsg || fallback);
+        if (Array.isArray(data?.issues) && data.issues.length > 0 && !msg.includes('(')) {
+            const detail = data.issues
+                .slice(0, 4)
+                .map((it: any) => (it?.path && it.path !== '(root)' ? `${it.path}: ${it.message}` : String(it?.message ?? '')))
+                .filter(Boolean)
+                .join('; ');
+            if (detail) msg = `${msg} (${detail})`;
+        }
+        return status ? `HTTP ${status}: ${msg}` : msg;
     }
     return error instanceof Error ? error.message : fallback;
 }
@@ -1367,7 +1376,7 @@ export async function runListMarketplace(
 export async function runManageExtensions(
     port: YulorToolPort,
     args: {
-        action: 'enable' | 'disable' | 'configure' | 'create_custom' | 'update_custom' | 'delete_custom';
+        action: 'enable' | 'disable' | 'configure' | 'probe' | 'create_custom' | 'update_custom' | 'delete_custom';
         item_id?: string;
         config?: Record<string, string>;
         secrets?: Record<string, string>;
@@ -1376,6 +1385,15 @@ export async function runManageExtensions(
 ): Promise<YulorToolResponse> {
     try {
         switch (args.action) {
+            case 'probe': {
+                if (!args.item_id) return { isError: true, text: 'probe requires item_id.' };
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/marketplace/items/${encodeURIComponent(args.item_id)}/probe`,
+                    {},
+                );
+                return { isError: false, text: compactJson(res) };
+            }
             case 'enable':
             case 'disable':
             case 'configure': {

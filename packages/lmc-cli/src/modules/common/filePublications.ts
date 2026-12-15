@@ -1,12 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import type { SavedFile } from './fileAssets';
 export type FilePublication = { id: string; state: 'uploading' | 'ready' | 'failed'; bytes: number; total: number; file?: SavedFile; error?: string };
+export interface FilePublicationStartOptions {
+    displayName?: string;
+    cleanupOnFinish?: () => Promise<void> | void;
+}
 type Job = { path: string; value: FilePublication; controller: AbortController; done: Promise<void> };
 /** RPC calls observe a bounded job; the upload never holds a 30-second RPC open. */
 export class FilePublications {
     private jobs = new Map<string, Job>();
-    constructor(private publish: (path: string, progress: (bytes: number, total: number) => void, signal: AbortSignal) => Promise<SavedFile>) {}
-    start(path: string, requestId: string = randomUUID()): FilePublication {
+    constructor(
+        private publish: (
+            path: string,
+            progress: (bytes: number, total: number) => void,
+            signal: AbortSignal,
+            options?: { displayName?: string },
+        ) => Promise<SavedFile>,
+    ) {}
+    start(path: string, requestId: string = randomUUID(), options?: FilePublicationStartOptions): FilePublication {
         if (!/^[a-f0-9-]{36}$/i.test(requestId)) throw new Error('无效的保存请求');
         const prior = this.jobs.get(requestId);
         if (prior) { if (prior.path !== path) throw new Error('保存请求已用于其他文件'); return { ...prior.value }; }
@@ -16,9 +27,14 @@ export class FilePublications {
         const controller = new AbortController();
         const job: Job = { path, value, controller, done: Promise.resolve() };
         this.jobs.set(requestId, job);
-        job.done = this.publish(path, (bytes, total) => { value.bytes = bytes; value.total = total; }, controller.signal)
+        job.done = this.publish(path, (bytes, total) => { value.bytes = bytes; value.total = total; }, controller.signal, options?.displayName ? { displayName: options.displayName } : undefined)
             .then(file => { value.state = 'ready'; value.file = file; })
-            .catch(error => { value.state = 'failed'; value.error = error instanceof Error ? error.message : '保存失败'; });
+            .catch(error => { value.state = 'failed'; value.error = error instanceof Error ? error.message : '保存失败'; })
+            .finally(async () => {
+                if (options?.cleanupOnFinish) {
+                    try { await options.cleanupOnFinish(); } catch {}
+                }
+            });
         return { ...value };
     }
     async status(id: string, waitMs = 0): Promise<FilePublication> {

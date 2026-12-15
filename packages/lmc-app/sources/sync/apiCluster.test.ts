@@ -11,6 +11,7 @@ import {
     fetchClusterOverview,
     rebalanceClusterSession,
     resetClusterBreakers,
+    updateClusterMachineTags,
     updateClusterSettings,
     updateMachineClusterMode,
 } from './apiCluster';
@@ -43,6 +44,32 @@ describe('cluster API client', () => {
             ['POST', '/v1/lmc/cluster/breakers/reset', { key: 'machine:m1' }],
             ['POST', '/v1/lmc/cluster/runs', { requestId: 'r', engine: 'codex', project: 'default' }],
             ['POST', '/v1/lmc/runtime/s%201/rebalance', {}],
+        ]);
+    });
+
+    it('replaces a host\u2019s affinity tags and forwards tag constraints on runs', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ machineId: 'm/1', tags: ['gpu'], mode: 'cluster' }) });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const saved = await updateClusterMachineTags('m/1', ['gpu']);
+        await updateClusterMachineTags('m1', []);
+        await createClusterSession({
+            requestId: 'r',
+            engine: 'codex',
+            requiredTags: ['intranet-db'],
+            preferredTags: ['gpu'],
+        });
+
+        expect(saved).toEqual({ machineId: 'm/1', tags: ['gpu'], mode: 'cluster' });
+        const calls = fetchMock.mock.calls.map(([url, init]) => [
+            init.method,
+            String(url).replace('https://yulor.example.com', ''),
+            JSON.parse(init.body),
+        ]);
+        expect(calls).toEqual([
+            ['PUT', '/v1/lmc/cluster/machines/m%2F1/tags', { tags: ['gpu'] }],
+            ['PUT', '/v1/lmc/cluster/machines/m1/tags', { tags: [] }],
+            ['POST', '/v1/lmc/cluster/runs', { requestId: 'r', engine: 'codex', requiredTags: ['intranet-db'], preferredTags: ['gpu'] }],
         ]);
     });
 

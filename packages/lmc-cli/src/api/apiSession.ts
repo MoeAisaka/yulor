@@ -2,7 +2,9 @@ import { reconnectSocketIfIdle } from './reconnectSocket';
 import { OrphanedQueueScan, ORPHAN_RECOVERY_MAX_PAGES, type HistoryRow } from './orphanedQueueRecovery';
 import { writeAttachmentParts } from '@/modules/common/attachmentParts';
 import { FileAssetInbox, publishFileAsset, type FileAssetPort, type OwnerFileKey } from '@/modules/common/fileAssets';
-import { FilePublications } from '@/modules/common/filePublications';
+import { FilePublications, type FilePublicationStartOptions } from '@/modules/common/filePublications';
+import { resolveResourceFile } from '@/modules/common/resourceFiles';
+import { isAbsoluteAnyOsPath, stagePersonalPcFileForPublish } from '@/modules/common/personalPcFileFallback';
 import { FileShares, type ShareFileInput } from '@/modules/common/fileShares';
 import type { PendingAttachment } from '@/utils/MessageQueue2';
 import { ResourceReview } from '@/modules/common/resourceReview';
@@ -455,7 +457,7 @@ export class ApiSessionClient extends EventEmitter {
                 },
             };
             this.fileAssetInbox = new FileAssetInbox(this.fileAssetPort);
-            this.filePublications = new FilePublications((path, progress, signal) => publishFileAsset(this.fileAssetPort!, path, progress, signal));
+            this.filePublications = new FilePublications((path, progress, signal, options) => publishFileAsset(this.fileAssetPort!, path, progress, signal, options));
         }
         this.sendSync = new InvalidateSync(() => this.flushOutbox());
         this.receiveSync = new InvalidateSync(() => this.fetchMessages());
@@ -711,18 +713,73 @@ export class ApiSessionClient extends EventEmitter {
         return this.blobKey;
     }
 
-    startFilePublication(path: string, requestId?: string) {
+    startFilePublication(path: string, requestId?: string, options?: FilePublicationStartOptions) {
         if (!this.filePublications) throw new Error('请升级并重新连接 Agent 以支持持久文件');
         if (typeof path !== 'string' || !path || path.length > 4096) throw new Error('无效的文件路径');
-        return this.filePublications.start(path, requestId);
+        return this.filePublications.start(path, requestId, options);
     }
     async filePublicationStatus(id: string) {
         if (!this.filePublications) throw new Error('持久文件不可用，请升级 Agent');
         return this.filePublications.status(id, 20_000);
     }
-    async publishFile(input: { path?: string; job_id?: string }) {
-        if (input.job_id && input.path) throw new Error('只能指定文件路径或保存记录之一');
-        const id = input.job_id || this.startFilePublication(input.path!).id;
+    async publishFile(input: { path?: string; job_id?: string; device_alias?: string }) {
+        if (input.job_id && (input.path || input.device_alias)) {
+            throw new Error('只能指定文件路径或保存记录之一');
+        }
+        if (input.job_id) {
+            return this.filePublicationStatus(input.job_id);
+        }
+        if (!input.path) {
+            throw new Error('请提供要保存的文件路径或保存记录 job_id');
+        }
+        const workspaceRoot = this.metadata?.path;
+        const explicitAlias = input.device_alias?.trim();
+        if (explicitAlias) {
+            if (!workspaceRoot) throw new Error('会话工作目录不可用');
+            const staged = await stagePersonalPcFileForPublish({
+                remotePath: input.path,
+                workspaceRoot,
+                deviceAlias: explicitAlias,
+            });
+            try {
+                const job = this.startFilePublication(staged.stagedRelPath, undefined, {
+                    displayName: staged.displayName,
+                    cleanupOnFinish: staged.cleanup,
+                });
+                return this.filePublicationStatus(job.id);
+            } catch (err) {
+                await staged.cleanup();
+                throw err;
+            }
+        }
+
+        let localExists = false;
+        if (workspaceRoot) {
+            try {
+                await resolveResourceFile(workspaceRoot, input.path);
+                localExists = true;
+            } catch {
+                localExists = false;
+            }
+        }
+        if (!localExists && workspaceRoot && isAbsoluteAnyOsPath(input.path) && process.env.LMC_USER_SSH_DIR?.trim()) {
+            const staged = await stagePersonalPcFileForPublish({
+                remotePath: input.path,
+                workspaceRoot,
+            });
+            try {
+                const job = this.startFilePublication(staged.stagedRelPath, undefined, {
+                    displayName: staged.displayName,
+                    cleanupOnFinish: staged.cleanup,
+                });
+                return this.filePublicationStatus(job.id);
+            } catch (err) {
+                await staged.cleanup();
+                throw err;
+            }
+        }
+
+        const id = this.startFilePublication(input.path).id;
         return this.filePublicationStatus(id);
     }
     async shareFile(input: ShareFileInput) {
@@ -1147,16 +1204,57 @@ export class ApiSessionClient extends EventEmitter {
     }));
 
     /**
-     * A reader for another session's record, when this machine started it and
-     * still holds its key. Keys live in the daemon's session store; a session
-     * from another machine, or an old one, has no reader here.
+     * A reader for another session's record. Uses local cached session key when this
+     * machine started the session, and falls back to same-account server-side decryption
+     * (`GET /v1/lmc/sessions/:id/transcript`) for cross-host sessions owned by the same account.
      */
     transcriptReaderFor(sessionId: string): ((opts: { limit: number; beforeSeq?: number }) => Promise<{ entries: { seq: number; body: unknown }[]; hasMore: boolean }>) | null {
         if (sessionId === this.sessionId) return (opts) => this.readTranscript(opts);
         const persisted = readPersistedSessions()[sessionId];
-        if (!persisted) return null;
-        const key = decodeBase64(persisted.encryptionKey);
-        return (opts) => this.readTranscriptWith(sessionId, key, persisted.encryptionVariant, opts);
+        if (persisted) {
+            const key = decodeBase64(persisted.encryptionKey);
+            return (opts) => this.readTranscriptWith(sessionId, key, persisted.encryptionVariant, opts);
+        }
+        return (opts) => this.readRemoteTranscript(sessionId, opts);
+    }
+
+    private async readRemoteTranscript(sessionId: string, opts: { limit: number; beforeSeq?: number }): Promise<{ entries: { seq: number; body: unknown }[]; hasMore: boolean }> {
+        const limit = Math.max(1, Math.min(200, Math.floor(opts.limit)));
+        const params: Record<string, number> = { limit };
+        if (typeof opts.beforeSeq === 'number' && Number.isFinite(opts.beforeSeq) && opts.beforeSeq >= 1) {
+            params.before_seq = Math.floor(opts.beforeSeq);
+        }
+        try {
+            const response = await axios.get<{
+                entries?: Array<{ seq?: unknown; body?: unknown }>;
+                hasMore?: unknown;
+            }>(
+                `${configuration.serverUrl}/v1/lmc/sessions/${encodeURIComponent(sessionId)}/transcript`,
+                { params, headers: this.authHeaders(), timeout: 30000 },
+            );
+            const rawEntries = Array.isArray(response.data?.entries) ? response.data.entries : [];
+            const entries: { seq: number; body: unknown }[] = [];
+            for (const entry of rawEntries) {
+                if (typeof entry?.seq === 'number' && Number.isFinite(entry.seq)) {
+                    entries.push({ seq: entry.seq, body: entry.body });
+                }
+            }
+            return { entries, hasMore: Boolean(response.data?.hasMore) };
+        } catch (error) {
+            if (axios.isAxiosError(error)) {
+                const status = error.response?.status;
+                if (status === 404) {
+                    throw new Error(`Session ${sessionId} was not found or belongs to a different account.`);
+                }
+                if (status === 409) {
+                    throw new Error(`Session ${sessionId} uses a legacy encryption key not available on this host.`);
+                }
+                if (status === 403) {
+                    throw new Error(`Access denied reading transcript for session ${sessionId}.`);
+                }
+            }
+            throw error;
+        }
     }
 
     async readTranscript(opts: { limit: number; beforeSeq?: number }): Promise<{ entries: { seq: number; body: unknown }[]; hasMore: boolean }> {

@@ -56,7 +56,7 @@ import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
   applyManagedMarketplaceEnv,
   extractDirectSqlMcpServers,
-  fetchMarketplaceRuntimeBundle,
+  fetchMarketplaceRuntimeBundleWithStatus,
   materializeMarketplaceSkillsAndWorkflows,
   publishMarketplaceSummaryToSession,
   renderMarketplaceSessionPromptBlocks,
@@ -534,12 +534,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     : (transferProvenance?.agyConversationId ?? undefined);
   // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
   // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
-  const marketplaceBundle = (policyAccountId && !sharedRuntime)
-    ? null
-    : await fetchMarketplaceRuntimeBundle(
+  const initialMarketplaceFetch = (policyAccountId && !sharedRuntime)
+    ? { bundle: null, fetchFailed: false }
+    : await fetchMarketplaceRuntimeBundleWithStatus(
       typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
     );
-  const sharedPolicyRuntime = policyAccountId
+  const marketplaceBundle = initialMarketplaceFetch.bundle;
+  let marketplaceNeedsRecovery = initialMarketplaceFetch.fetchFailed;
+  let sharedPolicyRuntime = policyAccountId
     ? await startSharedAccountPolicyRuntime({
         accountId: policyAccountId,
         accountUsername: sharedRuntime?.accountUsername,
@@ -558,7 +560,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
   }
   void publishMarketplaceSummaryToSession(session, marketplaceBundle);
-  const ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
+  let ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
     ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
         actorRole: 'admin',
       })
@@ -585,6 +587,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         sshConfigPath: sharedPolicyRuntime?.userSshConfigPath,
         portRange: sharedPolicyRuntime?.portRange,
         marketplaceBundle,
+        preserveManagedMcpsOnMissingBundle: initialMarketplaceFetch.fetchFailed,
       })
     : null;
   if (!policyAccountId && transferProvenance && !transferProvenance.sourceIsHostOwner && transferProvenance.agyConversationId) {
@@ -1152,6 +1155,51 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       sendEnvelopes(sessionManager.startTurn());
       try {
         if (!backend.isAcpRunning) {
+          if (marketplaceNeedsRecovery && !(policyAccountId && !sharedRuntime)) {
+            const recovered = await fetchMarketplaceRuntimeBundleWithStatus(
+              typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
+              { timeoutMs: 3000, maxAttempts: 1 },
+            );
+            if (recovered.bundle) {
+              if (!policyAccountId) {
+                const hostAgyCliDir = join(os.homedir(), '.gemini', 'antigravity-cli');
+                materializeMarketplaceSkillsAndWorkflows(recovered.bundle, {
+                  skillDirs: [join(hostAgyCliDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
+                  workflowDirs: [join(hostAgyCliDir, 'global_workflows')],
+                });
+                syncOwnerAgyMarketplaceMcpConfig(recovered.bundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+                ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(recovered.bundle, {
+                  actorRole: 'admin',
+                });
+                marketplaceCatalogInjected = false;
+                marketplaceNeedsRecovery = false;
+                void publishMarketplaceSummaryToSession(session, recovered.bundle);
+              } else if (sharedRuntime) {
+                const prevRuntime = sharedPolicyRuntime;
+                try {
+                  // Start the replacement proxy runtime BEFORE stopping the previous one so a transient
+                  // failure never leaves the member with a stopped runtime and keeps retry armed.
+                  const nextRuntime = await startSharedAccountPolicyRuntime({
+                    accountId: policyAccountId,
+                    accountUsername: sharedRuntime.accountUsername,
+                    marketplaceBundle: recovered.bundle,
+                    workspaceDir: process.cwd(),
+                    engine: 'agy',
+                    lmcHomeDir: configuration.lmcHomeDir,
+                  });
+                  sharedPolicyRuntime = nextRuntime;
+                  applySharedRuntimeProcessEnv(nextRuntime.env);
+                  Object.assign(nativeEnvironment, nextRuntime.env);
+                  agyIsolation?.applyRecoveredMarketplaceBundle(recovered.bundle, nextRuntime.mcpServers);
+                  marketplaceNeedsRecovery = false;
+                  void prevRuntime?.stop().catch(() => {});
+                  void publishMarketplaceSummaryToSession(session, recovered.bundle);
+                } catch (recoverErr) {
+                  logger.debug('[agy] Failed rebuilding sharedPolicyRuntime after marketplace recovery (will retry next turn):', recoverErr);
+                }
+              }
+            }
+          }
           agyIsolation?.syncWorkspaceMcpConfig();
         }
         const systemBlocks: string[] = [];

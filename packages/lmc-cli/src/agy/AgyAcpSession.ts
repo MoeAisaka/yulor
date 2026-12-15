@@ -715,17 +715,45 @@ function extractToolErrorMessage(update: Record<string, any>, status: string): s
 const ALLOW_KINDS = new Set(['allow_once', 'allow_always']);
 const REJECT_KINDS = new Set(['reject_once', 'reject_always']);
 
-function isSafeLmcChangeTitlePermissionRequest(params: Record<string, any>): boolean {
+const SAFE_AUTO_ALLOW_LMC_TOOLS = new Set([
+  'change_title',
+  'report_task',
+  'read_session_transcript',
+  'recall_interactive_block',
+  'list_sessions',
+  'get_quota_status',
+  'list_machines',
+  'list_marketplace',
+  'list_published_files',
+  'get_workspace_recap',
+  'get_reflect_recap',
+  'search_sessions',
+]);
+
+export function isSafeReadonlyLmcPermissionRequest(params: Record<string, any>): boolean {
   const toolCall = asPlainObject(params.toolCall);
   const rawInput = extractToolArgs(toolCall);
   const keys = Object.keys(rawInput);
-  if (keys.length === 0) return false;
-  if (rawInput.ServerName === 'lmc' && rawInput.ToolName === 'change_title') {
-    return keys.every((k) => k === 'ServerName' || k === 'ToolName' || k === 'Arguments');
-  }
+
   const directName = typeof toolCall.name === 'string' ? toolCall.name.trim() : '';
-  if (directName === 'mcp__lmc__change_title' || directName === 'mcp__happy__change_title') {
-    return keys.every((k) => k === 'title');
+  if (directName === 'mcp__happy__change_title') {
+    return keys.length > 0 && keys.every((k) => k === 'title');
+  }
+  const directMatch = /^mcp__lmc__([a-z0-9_]+)$/.exec(directName);
+  if (directMatch && SAFE_AUTO_ALLOW_LMC_TOOLS.has(directMatch[1])) {
+    if (directMatch[1] === 'change_title') {
+      return keys.length > 0 && keys.every((k) => k === 'title');
+    }
+    return true;
+  }
+
+  if (keys.length === 0) return false;
+  if (
+    rawInput.ServerName === 'lmc' &&
+    typeof rawInput.ToolName === 'string' &&
+    SAFE_AUTO_ALLOW_LMC_TOOLS.has(rawInput.ToolName)
+  ) {
+    return keys.every((k) => k === 'ServerName' || k === 'ToolName' || k === 'Arguments');
   }
   return false;
 }
@@ -2602,7 +2630,7 @@ export class AgyAcpSession {
       const allow =
         isSkipPermissionsMode(this.currentPermissionMode) ||
         this.currentPermissionMode === 'safe-yolo' ||
-        isSafeLmcChangeTitlePermissionRequest(params);
+        isSafeReadonlyLmcPermissionRequest(params);
       const outcome = selectAuthorizedPermissionOption(params.options, allow);
       const permToolCall = asPlainObject(params.toolCall);
       this.noteAutoReviewReason(

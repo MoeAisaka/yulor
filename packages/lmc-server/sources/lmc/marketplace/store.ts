@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
+import type { MarketplaceProbeTarget } from './probe';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
 import {
     interpolateSecretTemplates,
@@ -886,6 +887,7 @@ function resolveRuntimeMcpServer(
     secretLookup: ReadonlyMap<string, string>,
     role: AccountRole = 'member',
     identity?: MarketplaceRuntimeIdentity | null,
+    provenance?: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean },
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
     if (!spec || spec.transport === 'builtin') return null;
@@ -894,6 +896,9 @@ function resolveRuntimeMcpServer(
     const isLocked = entry.coreLocked || entry.policy === 'required' || Boolean(managed?.locked);
 
     const fieldValues: Record<string, string> = {};
+    const fieldRawValues: Record<string, string> = {};
+    const fieldSourceFromAdmin: Record<string, boolean> = {};
+    const fieldUsedManagedSecret: Record<string, boolean> = {};
     const fieldFromAdmin: Record<string, boolean> = {};
     for (const field of spec.fields) {
         let rawVal: string | undefined;
@@ -938,6 +943,7 @@ function resolveRuntimeMcpServer(
                 rawVal = sub.config[field.key].trim();
             } else if (typeof field.defaultValue === 'string' && field.defaultValue.trim().length > 0) {
                 rawVal = field.defaultValue.trim();
+                if (entry.scope === 'team') fromAdmin = true;
             }
         }
 
@@ -954,26 +960,53 @@ function resolveRuntimeMcpServer(
             blindProxy = true;
         }
         fieldValues[field.key] = interpolated.value;
+        fieldRawValues[field.key] = rawVal.trim();
+        fieldSourceFromAdmin[field.key] = fromAdmin;
+        fieldUsedManagedSecret[field.key] = interpolated.usedManagedSecret;
         fieldFromAdmin[field.key] = fromAdmin || interpolated.usedManagedSecret;
     }
 
     if (spec.transport === 'http' || spec.transport === 'sse') {
-        let resolvedUrl = spec.url ?? '';
+        // Compute `urlFromAdmin` strictly from raw template provenance BEFORE secret interpolation
+        // so a member cannot forge admin provenance by embedding `${secret:...}` into a personal URL.
+        // Only a pure whole-value `${secret:KEY}` (entire URL owned by the admin vault) counts as admin-sourced.
+        const PURE_SECRET_REF_RE = /^\$\{secret:[A-Za-z0-9_.-]+\}$/;
+        let rawUrlTemplate = (spec.url ?? '').trim();
+        let resolvedUrl = rawUrlTemplate;
         let urlFromAdmin = entry.scope === 'team';
+        let urlUsedManagedSecret = false;
+        let urlFromField = false;
         for (const field of spec.fields) {
             const val = fieldValues[field.key];
             if (!val) continue;
             if (field.target === 'url') {
+                urlFromField = true;
+                rawUrlTemplate = fieldRawValues[field.key] ?? '';
                 resolvedUrl = val;
-                urlFromAdmin = Boolean(fieldFromAdmin[field.key]);
+                urlUsedManagedSecret = Boolean(fieldUsedManagedSecret[field.key]);
+                urlFromAdmin = Boolean(fieldSourceFromAdmin[field.key])
+                    || (urlUsedManagedSecret && PURE_SECRET_REF_RE.test(rawUrlTemplate));
             }
         }
-        const urlRes = interpolateSecretTemplates(resolvedUrl.trim(), secretLookup);
-        if (urlRes.usedManagedSecret) {
-            blindProxy = true;
-            urlFromAdmin = true;
+        if (!urlFromField) {
+            const urlRes = interpolateSecretTemplates(resolvedUrl, secretLookup);
+            if (urlRes.usedManagedSecret) {
+                blindProxy = true;
+                urlUsedManagedSecret = true;
+                if (PURE_SECRET_REF_RE.test(rawUrlTemplate)) {
+                    urlFromAdmin = true;
+                }
+            }
+            resolvedUrl = urlRes.value;
         }
-        resolvedUrl = urlRes.value;
+        // Never interpolate blind admin-managed secrets inside a member-authored URL (prevents query-string exfiltration & RFC1918 bypass).
+        if (!urlFromAdmin && role !== 'admin' && urlUsedManagedSecret) {
+            if (provenance) {
+                provenance.urlFromAdmin = false;
+                provenance.hasAdminSecretHeaders = true;
+            }
+            return null;
+        }
 
         // Direct read-only SQL connection (mysql:// / postgresql://) executed strictly in host Agent memory.
         const sqlDialect = entrySupportsDirectSqlUrl(entry) ? detectDirectSqlDialect(resolvedUrl) : null;
@@ -1007,14 +1040,19 @@ function resolveRuntimeMcpServer(
         }
 
         const headers: Record<string, string> = {};
+        let hasAdminSecretHeaders = false;
         let cachedIdentityToken: string | null | undefined;
-        const resolveHeaderTemplate = (rawTemplate: string): { value: string; failed: boolean } => {
+        const resolveHeaderTemplate = (rawTemplate: string, fromTeamScope = false): { value: string; failed: boolean } => {
             // Check the raw admin template BEFORE secret interpolation so a user-controlled
             // secret value can never inject `${yulor:identityToken}` and trigger signing.
             const wantsIdentity = rawTemplate.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER);
             if (!wantsIdentity) {
                 const res = interpolateSecretTemplates(rawTemplate, secretLookup);
-                if (res.usedManagedSecret) blindProxy = true;
+                if (res.usedManagedSecret) {
+                    blindProxy = true;
+                    hasAdminSecretHeaders = true;
+                }
+                if (fromTeamScope && res.value) hasAdminSecretHeaders = true;
                 return { value: res.value, failed: false };
             }
             // Strictly restrict signed caller identity assertions to admin-published team MCPs
@@ -1031,6 +1069,7 @@ function resolveRuntimeMcpServer(
                 return { value: '', failed: true };
             }
             blindProxy = true;
+            hasAdminSecretHeaders = true;
             const resolvedSegments = rawTemplate.split(YULOR_IDENTITY_TOKEN_PLACEHOLDER).map((seg) => {
                 const res = interpolateSecretTemplates(seg, secretLookup);
                 if (res.usedManagedSecret) blindProxy = true;
@@ -1044,7 +1083,7 @@ function resolveRuntimeMcpServer(
 
         if (spec.headers) {
             for (const [hk, hv] of Object.entries(spec.headers)) {
-                const res = resolveHeaderTemplate(hv);
+                const res = resolveHeaderTemplate(hv, entry.scope === 'team');
                 if (res.failed) return null;
                 if (res.value) headers[hk] = res.value;
             }
@@ -1058,7 +1097,7 @@ function resolveRuntimeMcpServer(
                 if (!headerName) continue;
                 try {
                     const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
-                    const res = resolveHeaderTemplate(plain);
+                    const res = resolveHeaderTemplate(plain, entry.scope === 'team');
                     if (res.failed) return null;
                     if (res.value) headers[headerName] = res.value;
                     blindProxy = true;
@@ -1075,7 +1114,16 @@ function resolveRuntimeMcpServer(
                     ? `${field.valuePrefix}${val}`
                     : val;
                 headers[field.targetName] = prefixed;
+                if (fieldFromAdmin[field.key]) hasAdminSecretHeaders = true;
             }
+        }
+        if (provenance) {
+            provenance.urlFromAdmin = urlFromAdmin;
+            provenance.hasAdminSecretHeaders = hasAdminSecretHeaders;
+        }
+        // Defense in depth: never forward admin/team-managed secret headers to a member-overridden URL.
+        if (!urlFromAdmin && role !== 'admin' && hasAdminSecretHeaders) {
+            return null;
         }
 
         // Always proxy remote HTTP/SSE MCPs when blindProxy is true or headers exist so tokens stay in proxy memory.
@@ -2446,6 +2494,80 @@ export const marketplaceStore = {
             prompt,
             requiredMcps: entry.workflow.requiredMcps,
             requiredSkills: entry.workflow.requiredSkills,
+        };
+    },
+
+    // ── Live MCP Health Probe Target Resolution (Never returns secrets to client) ──
+
+    resolveMcpItemForProbe(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        identity?: MarketplaceRuntimeIdentity | null,
+    ): MarketplaceProbeTarget {
+        const state = readState();
+        const acct = state.accounts[accountId];
+        const entries = collectCatalogEntriesForAccount(state, accountId, canManageTeamCapabilities(role));
+        const entry = entries.find((e) => e.id === itemId);
+        if (!entry || entry.policy === 'disabled') {
+            throw new AccessError(404, 'item_not_found', `未找到能力项：${itemId}`);
+        }
+        if (entry.kind !== 'mcp' || !entry.mcp) {
+            throw new AccessError(400, 'not_an_mcp', '仅 MCP 类型能力支持连接检测');
+        }
+        const sub = acct?.subscriptions[entry.id];
+        const managed = acct?.managedItemOverrides[entry.id];
+        const view = buildResolvedItemView(entry, sub, managed, role, accountId);
+        if (view.lockReason === 'admin_grant_required') {
+            throw new AccessError(403, 'admin_grant_required', '该能力需管理员授权后方可使用');
+        }
+        if (entry.mcp.transport === 'builtin') {
+            return {
+                kind: 'builtin',
+                itemId: entry.id,
+                serverName: entry.mcp.serverName,
+                missingFields: view.missingRequiredFields,
+            };
+        }
+        if (view.missingRequiredFields.length > 0) {
+            return {
+                kind: 'missing_fields',
+                itemId: entry.id,
+                serverName: entry.mcp.serverName,
+                transport: entry.mcp.transport,
+                missingFields: view.missingRequiredFields,
+            };
+        }
+        const vault = openSecretVault(accountId, acct);
+        const provenance = { urlFromAdmin: false, hasAdminSecretHeaders: false };
+        const resolved = resolveRuntimeMcpServer(
+            accountId,
+            entry,
+            sub,
+            managed,
+            vault.lookup,
+            role,
+            identity,
+            provenance,
+        );
+        if (!resolved) {
+            const blockedSecretForward = !provenance.urlFromAdmin && role !== 'admin' && provenance.hasAdminSecretHeaders;
+            return {
+                kind: 'invalid_config',
+                itemId: entry.id,
+                serverName: entry.mcp.serverName,
+                transport: entry.mcp.transport,
+                reason: blockedSecretForward
+                    ? '拒绝向非管理员控制的地址发送托管凭据，请核对 MCP 地址配置'
+                    : '连接地址格式无效、包含未配置密钥占位符，或指向受限本机地址',
+            };
+        }
+        return {
+            kind: 'resolved',
+            itemId: entry.id,
+            serverName: resolved.serverName,
+            spec: resolved,
+            isAdminControlled: provenance.urlFromAdmin || role === 'admin',
         };
     },
 

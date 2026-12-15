@@ -136,7 +136,7 @@ vi.mock('@/utils/lmc/openSavedFileQuickActions', () => ({
     resolveBoundDeviceDownloadDir: () => '~/Downloads/Yulor',
 }));
 vi.mock('@/utils/lmc/yulorTier', () => ({
-    LATEST_COMPANION_VERSION: '1.5.0',
+    LATEST_COMPANION_VERSION: '1.6.0',
     isCompanionOutdated: () => false,
     resolveYulorTier: () => null,
 }));

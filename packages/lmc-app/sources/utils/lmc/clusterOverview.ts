@@ -32,6 +32,8 @@ export type ClusterNodeView = {
     busyRequests: number;
     engines: SharedMachineEngine[];
     egress: ClusterNodeEgressView | null;
+    /** Network-affinity tags set by an admin; empty when none or unsupported. */
+    tags: string[];
 };
 
 export type ClusterBreakerView = {
@@ -58,6 +60,26 @@ const count = (...values: unknown[]): number => {
     const found = values.find((value) => typeof value === 'number' && Number.isFinite(value));
     return typeof found === 'number' ? Math.max(0, found) : 0;
 };
+export const MAX_CLUSTER_TAGS = 12;
+const CLUSTER_TAG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/** Trims and lowercases a user-typed tag; null when it is not a valid `[a-z0-9][a-z0-9_-]{0,31}` tag. */
+export function normalizeClusterTag(input: string): string | null {
+    const tag = input.trim().toLowerCase();
+    return CLUSTER_TAG_PATTERN.test(tag) ? tag : null;
+}
+
+function readTags(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    const out: string[] = [];
+    for (const entry of value) {
+        const tag = typeof entry === 'string' ? normalizeClusterTag(entry) : null;
+        if (tag && !out.includes(tag)) out.push(tag);
+        if (out.length >= MAX_CLUSTER_TAGS) break;
+    }
+    return out;
+}
+
 const isEngine = (value: unknown): value is SharedMachineEngine =>
     typeof value === 'string' && (SHARED_MACHINE_ENGINES as readonly string[]).includes(value);
 
@@ -131,6 +153,7 @@ function readNode(raw: unknown): ClusterNodeView | null {
         busyRequests: pools.reduce((sum, pool) => sum + count(pool.busyRequests), 0),
         engines: SHARED_MACHINE_ENGINES.filter((engine) => availability[engine] === true),
         egress: readNodeEgress(raw.egress),
+        tags: readTags(raw.tags),
     };
 }
 

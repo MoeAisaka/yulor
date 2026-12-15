@@ -25,4 +25,32 @@ describe('file publication jobs', () => {
         expect((await jobs.status(first.id)).state).toBe('failed');
         expect((await jobs.status(second.id)).error).toBe('cancelled');
     });
+
+    it('forwards displayName and runs cleanupOnFinish after both ready and failed uploads', async () => {
+        const cleanupOk = vi.fn(async () => undefined);
+        const cleanupFail = vi.fn(async () => undefined);
+        const publish = vi.fn(async (path: string, _progress: unknown, _signal: AbortSignal, options?: { displayName?: string }) => {
+            if (path.includes('fail')) throw new Error('upload boom');
+            return { id: randomUUID(), name: options?.displayName ?? path, size: 10, mimeType: 'text/plain' };
+        });
+        const jobs = new FilePublications(publish);
+        const okJob = jobs.start('.yulor-publish-stage/abc-temp.xlsx', randomUUID(), {
+            displayName: '最终报表.xlsx',
+            cleanupOnFinish: cleanupOk,
+        });
+        const okStatus = await jobs.status(okJob.id, 100);
+        expect(okStatus.state).toBe('ready');
+        expect(okStatus.file?.name).toBe('最终报表.xlsx');
+        await new Promise((r) => setTimeout(r, 10));
+        expect(cleanupOk).toHaveBeenCalledTimes(1);
+
+        const failJob = jobs.start('.yulor-publish-stage/fail.xlsx', randomUUID(), {
+            displayName: '失败.xlsx',
+            cleanupOnFinish: cleanupFail,
+        });
+        const failStatus = await jobs.status(failJob.id, 100);
+        expect(failStatus.state).toBe('failed');
+        await new Promise((r) => setTimeout(r, 10));
+        expect(cleanupFail).toHaveBeenCalledTimes(1);
+    });
 });

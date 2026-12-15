@@ -40,10 +40,11 @@ import {
 } from '@/sync/apiTrafficEgress';
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import { useAllMachines, useSetting } from '@/sync/storage';
-import { updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiCluster';
+import { updateClusterMachineTags, updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiCluster';
 import { formatMachineRevocationDrainNotice } from '@/utils/lmc/sessionDrainCopy';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
 import { ClusterOverviewCard } from '@/components/lmc/cluster/ClusterOverviewCard';
+import { ClusterMachineTagsRow } from '@/components/lmc/cluster/ClusterMachineTagsRow';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { presentClusterNodeEgress, type ClusterNodeEgressView } from '@/utils/lmc/clusterOverview';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
@@ -118,6 +119,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     const clusterOverview = useClusterOverview(canManageDevices || currentAccount.isCoAdmin, 20_000);
     const [modeOverrides, setModeOverrides] = React.useState<Record<string, MachineClusterMode>>({});
     const [savingModeId, setSavingModeId] = React.useState<string | null>(null);
+    const [savingTagsId, setSavingTagsId] = React.useState<string | null>(null);
     const clusterModes = React.useMemo(() => {
         const modes: Record<string, MachineClusterMode> = {};
         for (const node of clusterOverview.view?.nodes ?? []) modes[node.machineId] = node.mode;
@@ -147,6 +149,24 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
             setSavingModeId((cur) => (cur === machineId ? null : cur));
         }
     }, [refreshClusterOverview]);
+
+    /** Persists the full tag list; the chips re-read the refreshed overview, so a failure changes nothing. */
+    const handleClusterTagsChange = React.useCallback(async (machineId: string, tags: string[]): Promise<boolean> => {
+        setSavingTagsId(machineId);
+        try {
+            await updateClusterMachineTags(machineId, tags);
+            await refreshClusterOverview();
+            return true;
+        } catch (err) {
+            Modal.alert(
+                t('common.error'),
+                err instanceof Error ? err.message : (zh ? '保存网络亲和标签失败' : 'Failed to save affinity tags'),
+            );
+            return false;
+        } finally {
+            setSavingTagsId((cur) => (cur === machineId ? null : cur));
+        }
+    }, [refreshClusterOverview, zh]);
 
     const boundCountByEgressId = React.useMemo(() => {
         const counts: Record<string, number> = {};
@@ -368,6 +388,9 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                         clusterEgress={clusterNode?.egress ?? null}
                                         savingClusterMode={savingModeId === machine.id}
                                         onChangeClusterMode={(mode) => void handleClusterModeChange(machine.id, mode)}
+                                        clusterTags={clusterNode?.tags ?? []}
+                                        savingClusterTags={savingTagsId === machine.id}
+                                        onChangeClusterTags={canManageDevices ? (tags) => handleClusterTagsChange(machine.id, tags) : undefined}
                                         egresses={trafficEgresses}
                                         egressBinding={binding}
                                         boundEgress={boundEgress}
@@ -790,6 +813,9 @@ function DeviceCard({
     clusterEgress,
     savingClusterMode,
     onChangeClusterMode,
+    clusterTags,
+    savingClusterTags,
+    onChangeClusterTags,
     egresses,
     egressBinding,
     boundEgress,
@@ -811,6 +837,10 @@ function DeviceCard({
     clusterEgress: ClusterNodeEgressView | null;
     savingClusterMode: boolean;
     onChangeClusterMode: (next: MachineClusterMode) => void;
+    clusterTags: string[];
+    savingClusterTags: boolean;
+    /** Only passed for administrators who may manage devices. */
+    onChangeClusterTags?: (tags: string[]) => Promise<boolean>;
     egresses: TrafficEgressProfile[];
     egressBinding: MachineTrafficEgressBinding | null;
     boundEgress: TrafficEgressProfile | null;
@@ -1031,6 +1061,16 @@ function DeviceCard({
                                 {clusterMode === 'cluster' ? modeCopy.clusterHint : modeCopy.pinnedHint}
                             </Text>
                         </View>
+                    )}
+
+                    {clusterMode && onChangeClusterTags && (
+                        <ClusterMachineTagsRow
+                            machineId={machine.id}
+                            tags={clusterTags}
+                            saving={savingClusterTags}
+                            zh={zh}
+                            onChange={onChangeClusterTags}
+                        />
                     )}
 
                     {/* Custom Traffic Egress Binding selector */}

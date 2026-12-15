@@ -95,21 +95,102 @@ async function main() {
   }
 
   let httpClient: Client | null = null;
+  let connectingPromise: Promise<Client> | null = null;
+
+  const READONLY_BRIDGE_TOOLS = new Set([
+    'list_sessions',
+    'read_session_transcript',
+    'recall_interactive_block',
+    'get_quota_status',
+    'list_machines',
+    'get_workspace_recap',
+    'get_reflect_recap',
+    'search_sessions',
+    'list_published_files',
+    'list_marketplace',
+    'list_checkpoints',
+    'diff_checkpoint',
+    'list_review_items',
+    'preview_status',
+    'preview_inspect',
+    'browser_inspect_diagnostics',
+  ]);
+
+  function isBridgeTransportDrop(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { name?: string; code?: string; message?: string; cause?: { code?: string; message?: string } };
+    const code = String(e.code ?? e.cause?.code ?? '');
+    const msg = `${e.message ?? ''} ${e.cause?.message ?? ''}`;
+    // Never classify request timeouts as pre-execution drops; the server may still be running the tool.
+    if (e.name === 'TimeoutError' || e.name === 'AbortError' || code === 'ABORT_ERR' || /timed?\s*out|-32001/i.test(msg)) {
+      return false;
+    }
+    return code === 'ECONNREFUSED'
+      || code === 'ECONNRESET'
+      || code === 'EPIPE'
+      || code === 'UND_ERR_SOCKET'
+      || /ECONNREFUSED|ECONNRESET|EPIPE|fetch failed|other side closed|session not found|404/i.test(msg);
+  }
+
+  async function resetHttpClient(staleClient: Client | null): Promise<void> {
+    // Only reset the exact client instance that failed; never tear down a healthy client
+    // established concurrently by another call.
+    if (!staleClient || httpClient !== staleClient) return;
+    httpClient = null;
+    try {
+      await staleClient.close();
+    } catch {
+      // Best-effort cleanup of broken HTTP transport
+    }
+  }
 
   async function ensureHttpClient(): Promise<Client> {
     if (httpClient) return httpClient;
-    const client = new Client(
-      { name: 'happy-stdio-bridge', version: '1.0.0' },
-      { capabilities: {} }
-    );
+    if (connectingPromise) return connectingPromise;
+    connectingPromise = (async () => {
+      const client = new Client(
+        { name: 'happy-stdio-bridge', version: '1.0.0' },
+        { capabilities: {} }
+      );
+      const transport = new StreamableHTTPClientTransport(
+        new URL(baseUrl),
+        authToken ? { requestInit: { headers: { Authorization: `Bearer ${authToken}` } } } : undefined,
+      );
+      await client.connect(transport);
+      httpClient = client;
+      return client;
+    })().finally(() => {
+      connectingPromise = null;
+    });
+    return connectingPromise;
+  }
 
-    const transport = new StreamableHTTPClientTransport(
-      new URL(baseUrl),
-      authToken ? { requestInit: { headers: { Authorization: `Bearer ${authToken}` } } } : undefined,
-    );
-    await client.connect(transport);
-    httpClient = client;
-    return client;
+  async function callForwardedTool(name: string, args: Record<string, unknown>): Promise<any> {
+    // Phase 1: connect (safe to retry once before any tool request is sent).
+    let client: Client;
+    try {
+      client = await ensureHttpClient();
+    } catch {
+      client = await ensureHttpClient();
+    }
+    // Phase 2: dispatch tool call. Never blindly replay mutating tools after dispatch;
+    // only reset the broken transport for subsequent calls, and retry strictly read-only tools on transport drop.
+    try {
+      return await client.callTool({ name, arguments: args });
+    } catch (firstErr) {
+      if (isBridgeTransportDrop(firstErr)) {
+        await resetHttpClient(client);
+        if (READONLY_BRIDGE_TOOLS.has(name)) {
+          try {
+            const freshClient = await ensureHttpClient();
+            return await freshClient.callTool({ name, arguments: args });
+          } catch {
+            throw firstErr;
+          }
+        }
+      }
+      throw firstErr;
+    }
   }
 
   // Create STDIO MCP server
@@ -118,11 +199,11 @@ async function main() {
     version: '1.0.0',
   });
   server.registerTool('publish_file', FILE_PUBLISH_TOOL, async (args) => {
-    try { return await (await ensureHttpClient()).callTool({ name: 'publish_file', arguments: args }) as any; }
+    try { return await callForwardedTool('publish_file', args as Record<string, unknown>); }
     catch { return { isError: true, content: [{ type: 'text' as const, text: 'Persistent file publishing is unavailable. Upgrade the LMC center and Agent, then retry.' }] }; }
   });
   server.registerTool('share_file', FILE_SHARE_TOOL, async (args) => {
-    try { return await (await ensureHttpClient()).callTool({ name: 'share_file', arguments: args }) as any; }
+    try { return await callForwardedTool('share_file', args as Record<string, unknown>); }
     catch { return { isError: true, content: [{ type: 'text' as const, text: 'File sharing is unavailable. Use the signed-in LMC file page or upgrade the Agent.' }] }; }
   });
 
@@ -138,8 +219,7 @@ async function main() {
     },
     async (args) => {
       try {
-        const client = await ensureHttpClient();
-        const response = await client.callTool({ name: 'change_title', arguments: args });
+        const response = await callForwardedTool('change_title', args as Record<string, unknown>);
         // Pass-through response from HTTP server
         return response as any;
       } catch (error) {
@@ -159,8 +239,7 @@ async function main() {
   // support answers with its own error rather than going missing.
   const forward = (name: string) => async (args: Record<string, unknown>) => {
     try {
-      const client = await ensureHttpClient();
-      return await client.callTool({ name, arguments: args }) as any;
+      return await callForwardedTool(name, args);
     } catch (error) {
       return {
         content: [{ type: 'text', text: `${name} failed: ${error instanceof Error ? error.message : String(error)}` }],
@@ -215,12 +294,12 @@ async function main() {
   server.registerTool(
     'read_session_transcript',
     {
-      description: 'Read this session\'s transcript — or another session\'s transcript held on this machine by passing session_id — covering every engine that has worked on it. Returns the most recent messages first; pass before_seq to page further back.',
+      description: 'Read this session\'s transcript — or another same-account session\'s transcript (local or cross-host) by passing session_id — covering every engine that has worked on it. Returns the most recent messages first; pass before_seq to page further back.',
       title: 'Read Session Transcript',
       inputSchema: {
         count: z.number().int().min(1).max(200).optional().describe('How many messages to read (default 60).'),
         before_seq: z.number().int().min(1).optional().describe('Read the messages before this sequence number; the previous page tells you which value to pass.'),
-        session_id: z.string().min(1).max(128).optional().describe('Optional other session id held on this machine; omit to read the current session.'),
+        session_id: z.string().min(1).max(128).optional().describe('Optional other same-account session id (local or cross-host); omit to read the current session.'),
       },
     },
     forward('read_session_transcript'),
@@ -229,11 +308,11 @@ async function main() {
   server.registerTool(
     'recall_interactive_block',
     {
-      description: 'Fetch the HTML source of an interactive answer (an ```lmc-ui``` block) written earlier, by its id, so you can show it again with a ref or write a changed version. Defaults to this session; pass session_id for a block from another session on this machine (nmem notes carry both ids).',
+      description: 'Fetch the HTML source of an interactive answer (an ```lmc-ui``` block) written earlier, by its id, so you can show it again with a ref or write a changed version. Defaults to this session; pass session_id for a block from another same-account session (local or cross-host; nmem notes carry both ids).',
       title: 'Recall Interactive Block',
       inputSchema: {
         id: z.string().min(1).max(40).describe('The block id from its fence (id=...).'),
-        session_id: z.string().optional().describe('Another session on this machine; omit for this one.'),
+        session_id: z.string().optional().describe('Another same-account session (local or cross-host); omit for this one.'),
       },
     },
     forward('recall_interactive_block'),

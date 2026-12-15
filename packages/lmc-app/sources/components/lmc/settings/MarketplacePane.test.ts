@@ -14,10 +14,25 @@ const {
     formatNoticeMock,
     mockWindowWidth,
     mockSessionsState,
+    mockProfileState,
+    notifyProfileListeners,
+    subscribeProfileListeners,
     refreshSessionCliMock,
-} = vi.hoisted(() => ({
-    mockWindowWidth: { current: 1024 },
-    mockSessionsState: { current: {} as Record<string, any> },
+    probeMock,
+} = vi.hoisted(() => {
+    const listeners = new Set<() => void>();
+    return {
+        probeMock: vi.fn(),
+        mockWindowWidth: { current: 1024 },
+        mockSessionsState: { current: {} as Record<string, any> },
+        mockProfileState: { current: { id: 'acct-a' } as { id?: string } | null },
+        notifyProfileListeners: () => {
+            for (const fn of listeners) fn();
+        },
+        subscribeProfileListeners: (fn: () => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+        },
     refreshSessionCliMock: vi.fn().mockResolvedValue(undefined),
     mockMarketplaceState: {
         loaded: true,
@@ -233,7 +248,8 @@ const {
     modalAlertMock: vi.fn(),
     toastMock: vi.fn(),
     formatNoticeMock: vi.fn(),
-}));
+    };
+});
 
 vi.mock('react-native', () => ({
     View: 'View',
@@ -285,9 +301,18 @@ vi.mock('@/text', () => ({
     isChineseLanguage: () => true,
     t: (k: string) => k,
 }));
-vi.mock('@/sync/storage', () => ({
-    storage: { getState: () => ({ currentViewingSessionId: 'sess-1', sessions: mockSessionsState.current }) },
-}));
+vi.mock('@/sync/storage', () => {
+    const getState = () => ({
+        currentViewingSessionId: 'sess-1',
+        sessions: mockSessionsState.current,
+        profile: mockProfileState.current,
+    });
+    const storageFn = Object.assign(
+        (selector: (s: any) => any) => React.useSyncExternalStore(subscribeProfileListeners, () => selector(getState())),
+        { getState },
+    );
+    return { storage: storageFn };
+});
 vi.mock('@/sync/sessionConfiguration', () => ({
     refreshSessionCli: refreshSessionCliMock,
     formatSessionRefreshNotice: (...args: unknown[]) => { formatNoticeMock(...args); return 'refreshed'; },
@@ -318,9 +343,31 @@ vi.mock('@/sync/apiMarketplace', () => ({
     createPersonalMarketplaceItem: vi.fn(),
     createAdminMarketplaceItem: vi.fn(),
     renderMarketplaceWorkflow: vi.fn(),
+    probeMarketplaceMcp: probeMock,
 }));
 
 import { MarketplacePane } from './MarketplacePane';
+import { ItemConfigOverlay, ItemDetailOverlay } from './MarketplaceOverlay';
+
+function textOf(node: any): string {
+    return (node.children ?? []).map((child: any) => (typeof child === 'string' ? child : textOf(child))).join('');
+}
+function byTestId(tree: any, testID: string) {
+    return tree.root.findAll((n: any) => n.props?.testID === testID && typeof n.type === 'string');
+}
+function probeResult(over: Record<string, unknown>) {
+    return {
+        itemId: 'dingtalk-docs',
+        serverName: 'dingtalk-docs',
+        transport: 'http',
+        ok: true,
+        status: 'healthy',
+        latencyMs: 42,
+        hint: '',
+        checkedAt: 1,
+        ...over,
+    };
+}
 
 describe('MarketplacePane', () => {
     beforeEach(() => {
@@ -584,5 +631,208 @@ describe('MarketplacePane', () => {
             }
             vi.unstubAllGlobals();
         }
+    });
+
+    describe('live MCP probe', () => {
+        beforeEach(() => {
+            probeMock.mockReset();
+            mockProfileState.current = { id: 'acct-a' };
+        });
+
+        async function mount() {
+            vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(MarketplacePane, {}));
+            });
+            return tree;
+        }
+
+        it('offers a Test button only on server-probable enabled MCP cards (excludes local/disabled/ungranted)', async () => {
+            const tree = await mount();
+            try {
+                expect(byTestId(tree, 'marketplace-probe-dingtalk-docs')).toHaveLength(1);
+                // Host-local discovered MCPs (scope: 'local') must NOT be probed via server API (would 404).
+                expect(byTestId(tree, 'marketplace-probe-local-mcp-chrome-bridge')).toHaveLength(0);
+                // Disabled MCP and non-MCP kinds never get one.
+                expect(byTestId(tree, 'marketplace-probe-fetch')).toHaveLength(0);
+                expect(byTestId(tree, 'marketplace-probe-wf-daily-recap')).toHaveLength(0);
+                expect(byTestId(tree, 'marketplace-probe-all-mcps')).toHaveLength(1);
+            } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('shows a healthy pill with tool count and latency and no hint', async () => {
+            probeMock.mockResolvedValue(probeResult({ toolsCount: 7 }));
+            const tree = await mount();
+            try {
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                expect(probeMock).toHaveBeenCalledWith('dingtalk-docs');
+                expect(textOf(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')[0])).toBe('已连通 · 7 工具 · 42ms');
+                expect(byTestId(tree, 'marketplace-probe-hint-dingtalk-docs')).toHaveLength(0);
+
+                probeMock.mockResolvedValue(probeResult({ toolsCount: undefined }));
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                expect(textOf(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')[0])).toBe('已连通 · 42ms');
+            } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('shows danger pill with HTTP status and an actionable hint for auth_failed 401', async () => {
+            probeMock.mockResolvedValue(probeResult({
+                ok: false, status: 'auth_failed', httpStatus: 401, hint: 'Token rejected. Re-enter the access token.',
+            }));
+            const tree = await mount();
+            try {
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                expect(textOf(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')[0])).toBe('鉴权失败 401');
+                const hint = byTestId(tree, 'marketplace-probe-hint-dingtalk-docs');
+                expect(hint).toHaveLength(1);
+                expect(textOf(hint[0])).toBe('Token rejected. Re-enter the access token.');
+                expect(hint[0].props.style.color).toBe('#BE123C');
+            } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('maps every non-healthy status and request errors to the right pill', async () => {
+            const cases: Array<[Record<string, unknown>, string]> = [
+                [{ ok: false, status: 'bad_request', httpStatus: 400, hint: 'h' }, '握手异常 400'],
+                [{ ok: false, status: 'bad_request', hint: 'h' }, '握手异常'],
+                [{ ok: false, status: 'timeout', hint: 'h' }, '连接超时'],
+                [{ ok: false, status: 'unreachable', hint: 'h' }, '无法连接'],
+                [{ ok: false, status: 'not_configured', missingFields: ['url'], hint: 'Fill in url' }, '待配置'],
+                [{ ok: true, status: 'configured_local', hint: 'Runs on the host' }, '宿主机就绪'],
+            ];
+            const tree = await mount();
+            try {
+                for (const [over, label] of cases) {
+                    probeMock.mockResolvedValue(probeResult(over));
+                    await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                    expect(textOf(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')[0])).toBe(label);
+                    // Any non-healthy outcome carries a diagnostic hint.
+                    expect(byTestId(tree, 'marketplace-probe-hint-dingtalk-docs')).toHaveLength(1);
+                }
+                probeMock.mockRejectedValue(new Error('network down'));
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                expect(textOf(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')[0])).toBe('无法连接');
+                expect(textOf(byTestId(tree, 'marketplace-probe-hint-dingtalk-docs')[0])).toBe('network down');
+            } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('tests all enabled MCPs with at most 3 probes in flight', async () => {
+            const prevItems = mockMarketplaceState.data.items;
+            const extra = ['a', 'b', 'c', 'd'].map((k) => ({
+                ...prevItems.find((i: any) => i.id === 'dingtalk-docs'),
+                id: `extra-${k}`, name: `Extra ${k}`, nameEn: `Extra ${k}`, locked: false, lockReason: null,
+                mcp: { serverName: `extra-${k}`, transport: 'http', fields: [] },
+            }));
+            mockMarketplaceState.data.items = [...prevItems, ...extra] as any;
+            let inFlight = 0;
+            let maxInFlight = 0;
+            const resolvers: Array<() => void> = [];
+            probeMock.mockImplementation((id: string) => new Promise((resolve) => {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                resolvers.push(() => { inFlight -= 1; resolve(probeResult({ itemId: id, toolsCount: 1 })); });
+            }));
+            const tree = await mount();
+            try {
+                await act(async () => { byTestId(tree, 'marketplace-probe-all-mcps')[0].props.onPress(); });
+                expect(probeMock).toHaveBeenCalledTimes(3);
+                expect(maxInFlight).toBe(3);
+                // Drain: every release lets the next queued probe start.
+                while (resolvers.length > 0) {
+                    await act(async () => { resolvers.shift()!(); await Promise.resolve(); await Promise.resolve(); });
+                }
+                // 1 base server-probable enabled MCP (dingtalk-docs; local-mcp-chrome-bridge excluded) + 4 extras = 5.
+                expect(probeMock).toHaveBeenCalledTimes(5);
+                expect(maxInFlight).toBe(3);
+                expect(new Set(probeMock.mock.calls.map((c) => c[0])).size).toBe(5);
+                expect(probeMock.mock.calls.map((c) => c[0])).not.toContain('local-mcp-chrome-bridge');
+                expect(textOf(byTestId(tree, 'marketplace-probe-pill-extra-d')[0])).toContain('已连通');
+            } finally {
+                mockMarketplaceState.data.items = prevItems;
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('clears a stale probe result when that item\'s config is saved, and ignores a late response', async () => {
+            probeMock.mockResolvedValue(probeResult({ ok: false, status: 'auth_failed', httpStatus: 401, hint: 'Expired token' }));
+            const tree = await mount();
+            try {
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(1);
+
+                const item = mockMarketplaceState.data.items.find((i: any) => i.id === 'dingtalk-docs');
+                await act(async () => { tree.root.findByType(ItemDetailOverlay).props.onConfigure(item); });
+                await act(async () => { await tree.root.findByType(ItemConfigOverlay).props.onSaved(); });
+                expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(0);
+                expect(byTestId(tree, 'marketplace-probe-hint-dingtalk-docs')).toHaveLength(0);
+
+                // A probe still in flight when the config is saved must not resurrect the old result.
+                let release: (v: unknown) => void = () => {};
+                probeMock.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                await act(async () => { await tree.root.findByType(ItemConfigOverlay).props.onSaved(); });
+                await act(async () => { release(probeResult({ ok: false, status: 'unreachable', hint: 'late' })); await Promise.resolve(); });
+                expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(0);
+            } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('clears probe badges synchronously and discards late responses across account switches', async () => {
+            let release: (v: unknown) => void = () => {};
+            probeMock
+                .mockResolvedValueOnce(probeResult({ toolsCount: 4 }))
+                .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+            const tree = await mount();
+            try {
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(1);
+
+                // Start a second probe under acct-a, then switch to acct-b via reactive store notification before it resolves.
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                await act(async () => {
+                    mockProfileState.current = { id: 'acct-b' };
+                    notifyProfileListeners();
+                });
+                expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(0);
+
+                // Late settlement from acct-a must NOT leak into acct-b.
+                await act(async () => { release(probeResult({ ok: false, status: 'auth_failed', httpStatus: 401, hint: 'acct-a secret' })); await Promise.resolve(); });
+                expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(0);
+                expect(byTestId(tree, 'marketplace-probe-hint-dingtalk-docs')).toHaveLength(0);
+            } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('does not update state after unmount', async () => {
+            let release: (v: unknown) => void = () => {};
+            probeMock.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+            const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+            const tree = await mount();
+            await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+            await act(async () => tree.unmount());
+            await act(async () => { release(probeResult({})); await Promise.resolve(); });
+            // Ignore the renderer's own deprecation notice; anything else (e.g. a state update on an unmounted component) is a failure.
+            const relevant = errors.mock.calls.filter((c) => !String(c[0]).includes('react-test-renderer is deprecated'));
+            expect(relevant).toEqual([]);
+            errors.mockRestore();
+            vi.unstubAllGlobals();
+        });
     });
 });

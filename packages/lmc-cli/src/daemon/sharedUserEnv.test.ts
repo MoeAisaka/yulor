@@ -22,6 +22,7 @@ import {
     computeSshPublicKeyFingerprint,
     ensureSharedAccountSsh,
     exportSharedAccountSshProfile,
+    normalizeLanCompanionSecurityPolicy,
     refreshExistingSharedUserSshWrappers,
     removeSharedLanDevice,
     SHARED_LAN_DEVICES_BEGIN,
@@ -547,5 +548,42 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         });
         expect(secondSync.ok).toBe(true);
         expect(secondSync.skipped).toBe(true);
+    });
+
+    it('normalizes allowedLocalPorts & defaultWorkspaces and renders them into AGENTS.md device rules', () => {
+        const tmpRoot = mkdtempSync(join(os.tmpdir(), 'yulor-policy-rules-'));
+        tempDirs.push(tmpRoot);
+        const policy = normalizeLanCompanionSecurityPolicy({
+            allowedLocalPorts: [3000, '8080', 80, 65536, 3000, 'not-a-port'],
+            defaultWorkspaces: [' D:\\workspace\\app ', 'D:\\workspace\\app', ''],
+        });
+        expect(policy.allowedLocalPorts).toEqual([3000, 8080]);
+        expect(policy.defaultWorkspaces).toEqual(['D:\\workspace\\app']);
+
+        syncSharedUserRulesFiles({
+            userRoot: tmpRoot,
+            devices: [
+                {
+                    alias: 'dev-win',
+                    host: '192.168.1.50',
+                    port: 22,
+                    username: 'alice',
+                    os: 'windows',
+                    verifiedAt: new Date().toISOString(),
+                    lastTestStatus: 'ok',
+                    companion: {
+                        installed: true,
+                        version: '1.6.0',
+                        port: 39100,
+                        transport: 'ssh_tunnel',
+                        installedAt: new Date().toISOString(),
+                        policy,
+                    },
+                },
+            ],
+        });
+        const agentsMd = readFileSync(join(tmpRoot, 'AGENTS.md'), 'utf8');
+        expect(agentsMd).toContain('Default project dirs: `D:\\workspace\\app`');
+        expect(agentsMd).toContain('Allowed local HTTP ports (`local_http_request`): `127.0.0.1:3000`, `127.0.0.1:8080`');
     });
 });

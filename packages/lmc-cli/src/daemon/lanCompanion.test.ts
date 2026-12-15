@@ -8,6 +8,8 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import {
+    buildPosixAutoStartCompanionSh,
+    buildWindowsAutoStartCompanionPs1,
     buildWindowsEncodedPsCommand,
     buildWindowsInstallPs1,
     buildWindowsUninstallPs1,
@@ -15,6 +17,8 @@ import {
     decodeWindowsSshOutput,
     extractNodeExeFromZipBuffer,
     invokeLanCompanionAction,
+    isCompanionTransportError,
+    isSafeRetryCompanionAction,
     sanitizeLocalWinNodeAsset,
     YULOR_COMPANION_VERSION,
 } from './lanCompanion';
@@ -990,7 +994,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.5.0');
+        expect(YULOR_COMPANION_VERSION).toBe('1.6.0');
         const generated = buildYulorCompanionScript();
         // Verify cross-platform non-intrusive primitives exist in generated script
         expect(generated).toContain('PrintWindow');
@@ -1081,7 +1085,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.5.0');
+        expect(health.data?.version).toBe(YULOR_COMPANION_VERSION);
         expect((health.data?.capabilities as string[])).toContain('browser_action');
         expect((health.data?.nonIntrusive as any)?.browserCdpControl).toBe(true);
         if (health.data?.desktopAvailable) {
@@ -1768,4 +1772,297 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         const psUninstall = buildWindowsUninstallPs1({ removeFileName: 'member-remove-123.json' });
         expect(psUninstall).toContain('Join-Path $base "runtime\\node.exe"');
     });
+
+    it('generates lightweight OS auto-start scripts and classifies safe retries vs mutating actions', () => {
+        const winRestart = buildWindowsAutoStartCompanionPs1();
+        expect(winRestart).toContain('Start-ScheduledTask -TaskName "YulorCompanion"');
+        expect(winRestart).toContain('runtime\\node.exe');
+        expect(winRestart).toContain('COMPANION_AUTO_STARTED');
+
+        const macRestart = buildPosixAutoStartCompanionSh('macos');
+        expect(macRestart).toContain('COMPANION_ALREADY_RUNNING');
+        expect(macRestart).toContain('launchctl kickstart "gui/$UID_NUM/cn.yulor.companion"');
+        expect(macRestart).not.toContain('kickstart -k');
+        expect(macRestart).toContain('COMPANION_AUTO_STARTED');
+
+        const linuxRestart = buildPosixAutoStartCompanionSh('linux');
+        expect(linuxRestart).toContain('COMPANION_ALREADY_RUNNING');
+        expect(linuxRestart).toContain('systemctl --user start yulor-companion.service');
+        expect(linuxRestart).not.toContain('systemctl --user restart');
+        expect(linuxRestart).toContain('COMPANION_AUTO_STARTED');
+
+        expect(isSafeRetryCompanionAction('health')).toBe(true);
+        expect(isSafeRetryCompanionAction('fs_read')).toBe(true);
+        expect(isSafeRetryCompanionAction('desktop_screenshot')).toBe(true);
+        expect(isSafeRetryCompanionAction('git', { action: 'status' })).toBe(true);
+        expect(isSafeRetryCompanionAction('git', { action: 'branch' })).toBe(false);
+        expect(isSafeRetryCompanionAction('git', { action: 'commit' })).toBe(false);
+        expect(isSafeRetryCompanionAction('exec')).toBe(false);
+        expect(isSafeRetryCompanionAction('fs_write')).toBe(false);
+        expect(isSafeRetryCompanionAction('desktop_action')).toBe(false);
+
+        const refused = Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+        expect(isCompanionTransportError(refused)).toEqual({
+            isTransport: true,
+            isStrictConnRefused: true,
+            isConnectionReset: false,
+            isTimeout: false,
+        });
+        const reset = Object.assign(new Error('other side closed'), { cause: { code: 'ECONNRESET' } });
+        expect(isCompanionTransportError(reset)).toEqual({
+            isTransport: true,
+            isStrictConnRefused: false,
+            isConnectionReset: true,
+            isTimeout: false,
+        });
+        const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+        expect(isCompanionTransportError(timeout)).toEqual({
+            isTransport: true,
+            isStrictConnRefused: false,
+            isConnectionReset: false,
+            isTimeout: true,
+        });
+
+        const script = buildYulorCompanionScript();
+        expect(script).toContain('--remote-debugging-port=');
+        expect(script).toContain('Quick command:');
+        expect(isSafeRetryCompanionAction('local_http_request')).toBe(true);
+        expect(isSafeRetryCompanionAction('local_http_request', { method: 'GET' })).toBe(true);
+        expect(isSafeRetryCompanionAction('local_http_request', { method: 'HEAD' })).toBe(true);
+        expect(isSafeRetryCompanionAction('local_http_request', { method: 'POST' })).toBe(false);
+        expect(isSafeRetryCompanionAction('local_http_request', { method: 'DELETE' })).toBe(false);
+    });
+
+    it('proxies allowlisted 127.0.0.1 local HTTP ports in Companion v1.6.0, blocks unlisted/own ports, redacts audit secrets, and normalizes relative workspace paths', async () => {
+        const tmpRoot = mkdtempSync(join(os.tmpdir(), 'yulor-comp-localhttp-'));
+        tempDirs.push(tmpRoot);
+        const compHome = join(tmpRoot, 'comp-home');
+        const userSshDir = join(tmpRoot, 'ssh');
+        const workspaceDir = join(tmpRoot, 'workspace');
+        const pcWorkDir = join(tmpRoot, 'pc-work');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(userSshDir, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+        mkdirSync(pcWorkDir, { recursive: true });
+        writeFileSync(join(pcWorkDir, 'sample.txt'), 'BACKSLASH_SYNC_OK', 'utf8');
+
+        // Start a local target HTTP API server on 127.0.0.1
+        const targetPort = await getFreePort();
+        const apiServer = http.createServer((req, res) => {
+            const chunks: Buffer[] = [];
+            req.on('data', (c) => chunks.push(Buffer.from(c)));
+            req.on('end', () => {
+                const rawBody = Buffer.concat(chunks).toString('utf8');
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    method: req.method,
+                    url: req.url,
+                    authSeen: Boolean(req.headers.authorization),
+                    body: rawBody,
+                }));
+            });
+        });
+        await new Promise<void>((r) => apiServer.listen(targetPort, '127.0.0.1', () => r()));
+        servers.push(apiServer);
+
+        const compPort = await getFreePort();
+        const token = randomBytes(24).toString('hex');
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        writeFileSync(join(compHome, 'config.json'), JSON.stringify({
+            schemaVersion: 2,
+            alias: 'local-api-pc',
+            port: compPort,
+            bindHost: '127.0.0.1',
+            allowedHosts: ['127.0.0.1', '::1'],
+            members: {
+                'member-a': {
+                    accountId: 'member-a',
+                    alias: 'local-api-pc',
+                    tokenHash,
+                    allowDesktop: false,
+                    allowBrowser: false,
+                    policy: {
+                        preset: 'strict',
+                        allowExec: true,
+                        blockDangerousCommands: true,
+                        allowFsWrite: true,
+                        allowDesktop: false,
+                        allowClipboard: false,
+                        allowBrowser: false,
+                        auditLog: true,
+                        allowedRoots: [],
+                        allowedLocalPorts: [],
+                        defaultWorkspaces: [],
+                        customDenyPatterns: [],
+                        customAllowPatterns: [],
+                    },
+                },
+            },
+        }), 'utf8');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+            proc.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion exited early (${code})`));
+            });
+        });
+
+        writeSharedLanDevices(join(userSshDir, 'lan-devices.json'), [
+            {
+                alias: 'local-api-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'demo',
+                os: 'macos',
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: YULOR_COMPANION_VERSION,
+                    port: compPort,
+                    transport: 'direct',
+                    authToken: token,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ]);
+
+        // 1. Blocked by default when allowedLocalPorts is empty
+        const blockedEmpty = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'local_http_request',
+            params: { port: targetPort, method: 'GET', path: '/ping' },
+        });
+        expect(blockedEmpty.ok).toBe(false);
+        expect(blockedEmpty.error).toContain('allowedLocalPorts');
+
+        // 2. Allow targetPort (and even mistakenly include compPort) + defaultWorkspaces
+        const polRes = await fetch(`http://127.0.0.1:${compPort}/rpc/policy/update`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                policy: {
+                    allowedLocalPorts: [targetPort, compPort, 80, 99999],
+                    defaultWorkspaces: ['/Users/demo/project-alpha', '/Users/demo/project-alpha'],
+                },
+            }),
+        });
+        const polJson = await polRes.json() as any;
+        expect(polJson.ok).toBe(true);
+        expect(polJson.policy.allowedLocalPorts).toEqual([targetPort, compPort]);
+        expect(polJson.policy.defaultWorkspaces).toEqual(['/Users/demo/project-alpha']);
+
+        // /health exposes local_http_request capability + policy fields
+        const health = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'health',
+        });
+        expect(health.ok).toBe(true);
+        expect(health.data?.version).toBe('1.6.0');
+        expect(health.data?.capabilities).toContain('local_http_request');
+
+        // 3. Allowed port GET + POST succeed
+        const getRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'local_http_request',
+            params: {
+                port: targetPort,
+                method: 'GET',
+                path: '/v1/status?secret=SUPER_QUERY_TOKEN_999',
+                headers: { Authorization: 'Bearer SUPER_HEADER_TOKEN_888' },
+            },
+        });
+        expect(getRes.ok).toBe(true);
+        expect(getRes.data?.status).toBe(200);
+        const parsedGet = JSON.parse(String(getRes.data?.body || '{}'));
+        expect(parsedGet.method).toBe('GET');
+        expect(parsedGet.url).toBe('/v1/status?secret=SUPER_QUERY_TOKEN_999');
+        expect(parsedGet.authSeen).toBe(true);
+
+        const postRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'local_http_request',
+            params: {
+                port: targetPort,
+                method: 'POST',
+                path: '/v1/echo',
+                json: { hello: 'world' },
+            },
+        });
+        expect(postRes.ok).toBe(true);
+        const parsedPost = JSON.parse(String(postRes.data?.body || '{}'));
+        expect(parsedPost.method).toBe('POST');
+        expect(parsedPost.body).toBe('{"hello":"world"}');
+
+        // 4. Companion own listening port is ALWAYS refused even if listed in allowedLocalPorts
+        const ownPortRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'local_http_request',
+            params: { port: compPort, method: 'GET', path: '/health' },
+        });
+        expect(ownPortRes.ok).toBe(false);
+        expect(ownPortRes.error).toContain('Companion listening port');
+
+        // 5. Authority-confusion path '//evil.com' is refused
+        const badPathRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'local_http_request',
+            params: { port: targetPort, method: 'GET', path: '//evil.com/steal' },
+        });
+        expect(badPathRes.ok).toBe(false);
+
+        // 6. Audit log records endpoint without leaking query tokens or Authorization header
+        const auditText = readFileSync(join(compHome, 'audit.jsonl'), 'utf8');
+        expect(auditText).toContain('/rpc/local/http');
+        expect(auditText).toContain(`GET 127.0.0.1:${targetPort}/v1/status [200]`);
+        expect(auditText).not.toContain('SUPER_QUERY_TOKEN_999');
+        expect(auditText).not.toContain('SUPER_HEADER_TOKEN_888');
+
+        // 7. Relative backslash path in sync_to_workspace normalizes cleanly & escape error cites workspaceRoot
+        const backslashSync = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'sync_to_workspace',
+            params: { remotePath: join(pcWorkDir, 'sample.txt'), workspacePath: 'nested\\copied.txt' },
+        });
+        expect(backslashSync.ok).toBe(true);
+        expect(readFileSync(join(workspaceDir, 'nested', 'copied.txt'), 'utf8')).toBe('BACKSLASH_SYNC_OK');
+
+        const escapeSync = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'local-api-pc',
+            action: 'sync_to_workspace',
+            params: { remotePath: join(pcWorkDir, 'sample.txt'), workspacePath: '../escape.txt' },
+        });
+        expect(escapeSync.ok).toBe(false);
+        expect(escapeSync.error).toContain('nested'.replace('nested', 'workspace'));
+    }, 25_000);
 });

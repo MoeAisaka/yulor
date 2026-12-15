@@ -104,9 +104,9 @@ export function createMcpServer(
     relation: (otherSessionId: string) => Relation = () => null,
     onBoard: ((update: (m: import('@/api/types').Metadata) => import('@/api/types').Metadata) => Promise<void>) | null = null,
     orchestration: OrchestrationPort | null = null,
-    /** Reads another session's transcript when this machine holds its key; null when it does not. */
+    /** Reads another session's transcript (local key or cross-host same-account server fallback). */
     transcriptOf: ((sessionId: string) => TranscriptReader | null) | null = null,
-    publishFile: ((input: { path?: string; job_id?: string }) => Promise<unknown>) | null = null,
+    publishFile: ((input: { path?: string; job_id?: string; device_alias?: string }) => Promise<unknown>) | null = null,
     shareFile: ((input: ShareFileInput) => Promise<unknown>) | null = null,
     yulor: YulorToolPort | null = null,
     workspace: WorkspaceSessionHub | null = null,
@@ -138,12 +138,12 @@ export function createMcpServer(
     // want to check, and MCP clients read the tool list once at startup.
     if (transcript) {
         mcp.registerTool('read_session_transcript', {
-            description: 'Read this session\'s transcript — or another session\'s transcript held on this machine by passing session_id — covering every engine that has worked on it. Returns the most recent messages first; pass before_seq to page further back.',
+            description: 'Read this session\'s transcript — or another same-account session\'s transcript (local or cross-host) by passing session_id — covering every engine that has worked on it. Returns the most recent messages first; pass before_seq to page further back.',
             title: 'Read Session Transcript',
             inputSchema: {
                 count: z.number().int().min(1).max(200).optional().describe('How many messages to read (default 60).'),
                 before_seq: z.number().int().min(1).optional().describe('Read the messages before this sequence number; the previous page tells you which value to pass.'),
-                session_id: z.string().min(1).max(128).optional().describe('Optional other session id held on this machine; omit to read the current session.'),
+                session_id: z.string().min(1).max(128).optional().describe('Optional other same-account session id (local or cross-host); omit to read the current session.'),
             },
         }, async (args) => {
             try {

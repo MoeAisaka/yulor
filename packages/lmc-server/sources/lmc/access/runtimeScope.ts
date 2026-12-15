@@ -33,7 +33,10 @@ export async function allowsRuntimeHttp(
     // Allow read-only transcript fetch (`read_session_transcript` / `recall_interactive_block`)
     // for another session owned by the exact same account (`accountId`). Cross-account
     // sessions (owner, other members, web-shared sessions) and all writes remain denied.
-    const transcriptMatch = method === 'GET' ? pathname.match(/^\/v3\/sessions\/([\w-]{1,191})\/messages$/) : null;
+    const transcriptMatch = method === 'GET'
+        ? (pathname.match(/^\/v3\/sessions\/([\w-]{1,191})\/messages$/)
+            ?? pathname.match(/^\/v1\/lmc\/sessions\/([\w-]{1,191})\/transcript$/))
+        : null;
     if (transcriptMatch && accountId) {
         const row = await db.session.findUnique({ where: { id: transcriptMatch[1] }, select: { accountId: true } });
         return row?.accountId === accountId;
@@ -76,6 +79,7 @@ export async function allowsRuntimeHttp(
     if (method === 'GET' && (pathname === '/v1/lmc/marketplace' || pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/prompt-suggestions')) return true;
     if (method === 'POST' && (pathname === '/v1/lmc/marketplace/custom' || pathname === '/v1/lmc/marketplace/prompt-optimize')) return true;
     if (method === 'PUT' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/subscription$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/probe$/.test(pathname)) return true;
     if (['PATCH', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/custom\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/workflows\/[A-Za-z0-9._-]{1,64}\/render$/.test(pathname)) return true;
 

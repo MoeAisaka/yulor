@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { invokeLanCompanionAction } from '@/daemon/lanCompanion';
 import { readSharedLanDevices, type SharedLanDeviceEntry } from '@/daemon/sharedUserEnv';
@@ -116,6 +117,92 @@ export function selectCandidateLanDevices(
     };
 
     return [...filtered].sort((a, b) => score(b) - score(a)).slice(0, 2);
+}
+
+export interface StagedPersonalPcPublishFile {
+    stagedRelPath: string;
+    stagedAbsPath: string;
+    displayName: string;
+    alias: string;
+    remotePath: string;
+    cleanup: () => Promise<void>;
+}
+
+/**
+ * Pull a file from a bound personal PC via Yulor Companion into a temporary
+ * staging path inside the current session workspace so `publish_file` can upload
+ * it cleanly with its original basename and remove the temp copy once finished.
+ */
+export async function stagePersonalPcFileForPublish(opts: {
+    remotePath: string;
+    workspaceRoot: string;
+    deviceAlias?: string;
+    userSshDir?: string;
+    invokeAction?: typeof invokeLanCompanionAction;
+}): Promise<StagedPersonalPcPublishFile> {
+    const userSshDir = (opts.userSshDir ?? process.env.LMC_USER_SSH_DIR ?? '').trim();
+    if (!userSshDir) {
+        throw new Error('当前会话未绑定个人电脑 SSH 环境，无法从个人电脑直接发布文件');
+    }
+    const devices = readSharedLanDevices(join(userSshDir, 'lan-devices.json'));
+    const explicitAlias = opts.deviceAlias?.trim();
+    let candidates: SharedLanDeviceEntry[];
+    if (explicitAlias) {
+        const match = devices.find((d) => d.alias.toLowerCase() === explicitAlias.toLowerCase());
+        if (!match) {
+            throw new Error(`未找到已绑定的个人电脑别名 "${explicitAlias}"`);
+        }
+        if (!match.companion?.installed || !match.companion.authToken) {
+            throw new Error(`个人电脑 "${match.alias}" 尚未启用 Yulor Companion，请先安装增强组件或用 scp 复制到工作区后再发布`);
+        }
+        candidates = [match];
+    } else {
+        candidates = selectCandidateLanDevices(devices, opts.remotePath);
+        if (candidates.length === 0) {
+            throw new Error('未在当前会话工作区找到该文件，且没有匹配系统类型并启用 Yulor Companion 的个人电脑');
+        }
+    }
+
+    const rawBase = extractAnyOsBasename(opts.remotePath);
+    const safeStageName = rawBase.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 80) || 'file';
+    const stageRelPath = `.yulor-publish-stage/${randomUUID().slice(0, 8)}-${safeStageName}`;
+    const invoke = opts.invokeAction ?? invokeLanCompanionAction;
+
+    let lastError = '无法从个人电脑读取文件';
+    for (const dev of candidates) {
+        const res = await invoke({
+            userSshDir,
+            workspaceRoot: opts.workspaceRoot,
+            alias: dev.alias,
+            action: 'sync_to_workspace',
+            params: {
+                remotePath: opts.remotePath,
+                workspacePath: stageRelPath,
+            },
+            timeoutMs: 30_000,
+        });
+        if (res.ok && res.data && typeof res.data.workspacePath === 'string') {
+            const stagedAbsPath = res.data.workspacePath;
+            const resolvedRemote = typeof res.data.remotePath === 'string' && res.data.remotePath.trim()
+                ? res.data.remotePath.trim()
+                : opts.remotePath;
+            return {
+                stagedRelPath: stageRelPath,
+                stagedAbsPath,
+                displayName: extractAnyOsBasename(resolvedRemote),
+                alias: dev.alias,
+                remotePath: resolvedRemote,
+                cleanup: async () => {
+                    await unlink(stagedAbsPath).catch(() => {});
+                },
+            };
+        }
+        if (res.error) lastError = res.error;
+    }
+
+    throw new Error(
+        `无法从个人电脑发布文件：${lastError}${/exceeds|too large|上限/i.test(lastError) ? '（大文件请先 scp 到会话工作区再调用 publish_file）' : ''}`,
+    );
 }
 
 export async function tryReadPersonalPcFile(

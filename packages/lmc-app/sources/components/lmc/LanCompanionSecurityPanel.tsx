@@ -43,6 +43,55 @@ function parseLines(raw: string, maxItems: number): string[] {
     return out;
 }
 
+export const MAX_ALLOWED_LOCAL_PORTS = 16;
+export const MIN_LOCAL_PORT = 1024;
+export const MAX_LOCAL_PORT = 65535;
+export const MAX_DEFAULT_WORKSPACES = 8;
+export const MAX_WORKSPACE_PATH_LENGTH = 300;
+
+/**
+ * Parses a comma/space/semicolon separated port list. Keeps first-seen order,
+ * drops duplicates, and reports every token it could not use (not a whole
+ * number, outside 1024..65535, or beyond the 16-port cap) so the UI can say so.
+ */
+export function parsePortList(raw: string): { ports: number[]; ignored: string[] } {
+    const ports: number[] = [];
+    const ignored: string[] = [];
+    for (const token of raw.split(/[\s,;，、]+/)) {
+        if (!token) continue;
+        const port = /^\d{1,5}$/.test(token) ? Number(token) : NaN;
+        if (!Number.isInteger(port) || port < MIN_LOCAL_PORT || port > MAX_LOCAL_PORT) {
+            ignored.push(token);
+            continue;
+        }
+        if (ports.includes(port)) continue;
+        if (ports.length >= MAX_ALLOWED_LOCAL_PORTS) {
+            ignored.push(token);
+            continue;
+        }
+        ports.push(port);
+    }
+    return { ports, ignored };
+}
+
+/** One path per line: trimmed, unique, at most 8 entries of at most 300 characters. */
+export function parseWorkspaceLines(raw: string): { paths: string[]; ignored: number } {
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    let ignored = 0;
+    for (const part of raw.split(/\r?\n/)) {
+        const clean = part.trim();
+        if (!clean || seen.has(clean)) continue;
+        if (clean.length > MAX_WORKSPACE_PATH_LENGTH || paths.length >= MAX_DEFAULT_WORKSPACES) {
+            ignored += 1;
+            continue;
+        }
+        seen.add(clean);
+        paths.push(clean);
+    }
+    return { paths, ignored };
+}
+
 function buildPresetPolicy(
     preset: Exclude<LanCompanionSecurityPreset, 'custom'>,
     prev: LanCompanionSecurityPolicy,
@@ -60,6 +109,8 @@ function buildPresetPolicy(
             allowedRoots: [],
             customDenyPatterns: [],
             customAllowPatterns: prev.customAllowPatterns,
+            allowedLocalPorts: prev.allowedLocalPorts,
+            defaultWorkspaces: prev.defaultWorkspaces,
         };
     }
     if (preset === 'readonly') {
@@ -75,6 +126,8 @@ function buildPresetPolicy(
             allowedRoots: prev.allowedRoots,
             customDenyPatterns: prev.customDenyPatterns,
             customAllowPatterns: prev.customAllowPatterns,
+            allowedLocalPorts: prev.allowedLocalPorts,
+            defaultWorkspaces: prev.defaultWorkspaces,
         };
     }
     return {
@@ -89,6 +142,8 @@ function buildPresetPolicy(
         allowedRoots: prev.allowedRoots,
         customDenyPatterns: prev.customDenyPatterns,
         customAllowPatterns: prev.customAllowPatterns,
+        allowedLocalPorts: prev.allowedLocalPorts,
+        defaultWorkspaces: prev.defaultWorkspaces,
     };
 }
 
@@ -143,6 +198,8 @@ export function LanCompanionSecurityPanel({
     const [rootsText, setRootsText] = React.useState(() => basePolicy.allowedRoots.join('\n'));
     const [denyText, setDenyText] = React.useState(() => basePolicy.customDenyPatterns.join('\n'));
     const [allowText, setAllowText] = React.useState(() => basePolicy.customAllowPatterns.join('\n'));
+    const [workspacesText, setWorkspacesText] = React.useState(() => basePolicy.defaultWorkspaces.join('\n'));
+    const [portsText, setPortsText] = React.useState(() => basePolicy.allowedLocalPorts.join(', '));
     const [saving, setSaving] = React.useState(false);
     const [syncingLive, setSyncingLive] = React.useState(false);
     const [saveFeedback, setSaveFeedback] = React.useState<{ ok: boolean; message: string } | null>(null);
@@ -162,9 +219,13 @@ export function LanCompanionSecurityPanel({
             allowedRoots: parseLines(rootsText, 20),
             customDenyPatterns: parseLines(denyText, 40),
             customAllowPatterns: parseLines(allowText, 40),
+            allowedLocalPorts: parsePortList(portsText).ports,
+            defaultWorkspaces: parseWorkspaceLines(workspacesText).paths,
         }),
-        [allowText, denyText, draft, rootsText],
+        [allowText, denyText, draft, portsText, rootsText, workspacesText],
     );
+    const portsParse = React.useMemo(() => parsePortList(portsText), [portsText]);
+    const workspacesParse = React.useMemo(() => parseWorkspaceLines(workspacesText), [workspacesText]);
     const isDirty = React.useMemo(
         () => JSON.stringify(normalizedDraft) !== policyKey,
         [normalizedDraft, policyKey],
@@ -181,6 +242,8 @@ export function LanCompanionSecurityPanel({
         setRootsText(basePolicy.allowedRoots.join('\n'));
         setDenyText(basePolicy.customDenyPatterns.join('\n'));
         setAllowText(basePolicy.customAllowPatterns.join('\n'));
+        setWorkspacesText(basePolicy.defaultWorkspaces.join('\n'));
+        setPortsText(basePolicy.allowedLocalPorts.join(', '));
     }, [device.alias, policyKey]);
 
     // Quietly hydrate live `~/.yulor-companion/policy.json` from the PC when opening
@@ -209,6 +272,8 @@ export function LanCompanionSecurityPanel({
                     setRootsText(merged.allowedRoots.join('\n'));
                     setDenyText(merged.customDenyPatterns.join('\n'));
                     setAllowText(merged.customAllowPatterns.join('\n'));
+                    setWorkspacesText(merged.defaultWorkspaces.join('\n'));
+                    setPortsText(merged.allowedLocalPorts.join(', '));
                 }
             })
             .catch(() => {})
@@ -252,6 +317,8 @@ export function LanCompanionSecurityPanel({
             allowedRoots: parseLines(rootsText, 20),
             customDenyPatterns: parseLines(denyText, 40),
             customAllowPatterns: parseLines(allowText, 40),
+            allowedLocalPorts: parsePortList(portsText).ports,
+            defaultWorkspaces: parseWorkspaceLines(workspacesText).paths,
         });
         setDraft(next);
         if (nextPreset === 'unrestricted') {
@@ -277,6 +344,8 @@ export function LanCompanionSecurityPanel({
             allowedRoots: parseLines(rootsText, 20),
             customDenyPatterns: parseLines(denyText, 40),
             customAllowPatterns: parseLines(allowText, 40),
+            allowedLocalPorts: parsePortList(portsText).ports,
+            defaultWorkspaces: parseWorkspaceLines(workspacesText).paths,
         };
         setSaving(true);
         setSaveFeedback(null);
@@ -287,10 +356,14 @@ export function LanCompanionSecurityPanel({
             }
             if (res.ok) {
                 if (res.policy) {
-                    setDraft(res.policy);
-                    setRootsText(res.policy.allowedRoots.join('\n'));
-                    setDenyText(res.policy.customDenyPatterns.join('\n'));
-                    setAllowText(res.policy.customAllowPatterns.join('\n'));
+                    // Older servers omit the v1.6.0 fields: fall back to empty lists.
+                    const saved: LanCompanionSecurityPolicy = { ...DEFAULT_LAN_COMPANION_SECURITY_POLICY, ...res.policy };
+                    setDraft(saved);
+                    setRootsText(saved.allowedRoots.join('\n'));
+                    setDenyText(saved.customDenyPatterns.join('\n'));
+                    setAllowText(saved.customAllowPatterns.join('\n'));
+                    setWorkspacesText(saved.defaultWorkspaces.join('\n'));
+                    setPortsText(saved.allowedLocalPorts.join(', '));
                 }
                 setSaveFeedback({
                     ok: true,
@@ -699,6 +772,74 @@ export function LanCompanionSecurityPanel({
                         autoCorrect={false}
                         style={textAreaStyle}
                     />
+                </View>
+
+                <View style={{ gap: 4 }}>
+                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '常用项目目录（每行一个，最多 8 个）' : 'Default Project Directories (one per line, up to 8)'}
+                    </Text>
+                    <TextInput
+                        testID="companion-default-workspaces-input"
+                        accessibilityLabel={zh ? '常用项目目录' : 'Default Project Directories'}
+                        value={workspacesText}
+                        onChangeText={(txt) => {
+                            setWorkspacesText(txt);
+                            setSaveFeedback(null);
+                        }}
+                        editable={!saving && !policyLocked}
+                        multiline
+                        placeholder={device.os === 'windows' ? 'D:\\work\\my-project' : '~/work/app'}
+                        placeholderTextColor={theme.colors.textSecondary}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={textAreaStyle}
+                    />
+                    <Text style={{ fontSize: 11, lineHeight: 15.5, color: theme.colors.textSecondary }}>
+                        {zh
+                            ? '这些目录会在新会话中自动记住，无需每次重复输入。'
+                            : 'These directories are remembered automatically in new sessions, so you do not have to repeat them.'}
+                    </Text>
+                    {workspacesParse.ignored > 0 && (
+                        <Text testID="companion-default-workspaces-note" style={{ fontSize: 11, lineHeight: 15.5, color: theme.dark ? '#FBBF24' : '#B45309' }}>
+                            {zh
+                                ? `已忽略 ${workspacesParse.ignored} 行（超出 8 个或单行超过 300 字符）。`
+                                : `Ignored ${workspacesParse.ignored} line(s) (more than 8 entries or over 300 characters).`}
+                        </Text>
+                    )}
+                </View>
+
+                <View style={{ gap: 4 }}>
+                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {zh ? '本机服务允许端口（127.0.0.1）' : 'Allowed Localhost Ports (127.0.0.1)'}
+                    </Text>
+                    <TextInput
+                        testID="companion-allowed-local-ports-input"
+                        accessibilityLabel={zh ? '本机服务允许端口' : 'Allowed Localhost Ports'}
+                        value={portsText}
+                        onChangeText={(txt) => {
+                            setPortsText(txt);
+                            setSaveFeedback(null);
+                        }}
+                        editable={!saving && !policyLocked}
+                        keyboardType="numbers-and-punctuation"
+                        placeholder="4224, 8000"
+                        placeholderTextColor={theme.colors.textSecondary}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{ ...textAreaStyle, minHeight: 36, textAlignVertical: 'center' as const }}
+                    />
+                    <Text style={{ fontSize: 11, lineHeight: 15.5, color: theme.colors.textSecondary }}>
+                        {zh
+                            ? '默认留空即全部拦截；仅列出的 127.0.0.1 端口可经加密 SSH 隧道访问（1024–65535，最多 16 个，逗号或空格分隔）。'
+                            : 'Empty by default (blocked). Only the listed 127.0.0.1 ports are reachable over the encrypted SSH tunnel (1024-65535, up to 16, comma or space separated).'}
+                    </Text>
+                    {portsParse.ignored.length > 0 && (
+                        <Text testID="companion-allowed-local-ports-note" style={{ fontSize: 11, lineHeight: 15.5, color: theme.dark ? '#FBBF24' : '#B45309' }}>
+                            {zh
+                                ? `已忽略无效端口：${portsParse.ignored.slice(0, 6).join('、')}${portsParse.ignored.length > 6 ? '…' : ''}（仅支持 1024–65535，最多 16 个）。`
+                                : `Ignored invalid ports: ${portsParse.ignored.slice(0, 6).join(', ')}${portsParse.ignored.length > 6 ? '…' : ''} (only 1024-65535, up to 16).`}
+                        </Text>
+                    )}
                 </View>
             </View>
 

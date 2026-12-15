@@ -38,7 +38,7 @@ export const SHARED_RULES_BEGIN = '<!-- YULOR-SHARED-GLOBAL-RULES BEGIN -->';
 export const SHARED_RULES_END = '<!-- YULOR-SHARED-GLOBAL-RULES END -->';
 export const SHARED_LAN_DEVICES_BEGIN = '<!-- YULOR-LAN-DEVICES BEGIN -->';
 export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
-export const LATEST_YULOR_COMPANION_VERSION = '1.5.0';
+export const LATEST_YULOR_COMPANION_VERSION = '1.6.0';
 
 export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
 
@@ -54,6 +54,8 @@ export interface LanCompanionSecurityPolicy {
     allowBrowser: boolean;
     auditLog: boolean;
     allowedRoots: string[];
+    allowedLocalPorts?: number[];
+    defaultWorkspaces?: string[];
     customDenyPatterns: string[];
     customAllowPatterns: string[];
 }
@@ -80,9 +82,27 @@ export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy =
     allowBrowser: true,
     auditLog: true,
     allowedRoots: [],
+    allowedLocalPorts: [],
+    defaultWorkspaces: [],
     customDenyPatterns: [],
     customAllowPatterns: [],
 };
+
+function normalizePolicyPortList(raw: unknown, maxItems = 16): number[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const item of raw) {
+        const n = typeof item === 'number'
+            ? item
+            : (typeof item === 'string' && item.trim() !== '' ? Number(item.trim()) : NaN);
+        if (!Number.isInteger(n) || n < 1024 || n > 65535 || seen.has(n)) continue;
+        seen.add(n);
+        out.push(n);
+        if (out.length >= maxItems) break;
+    }
+    return out;
+}
 
 function normalizePolicyStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
     if (!Array.isArray(raw)) return [];
@@ -124,6 +144,12 @@ export function normalizeLanCompanionSecurityPolicy(
     const allowedRoots = obj.allowedRoots !== undefined
         ? normalizePolicyStringList(obj.allowedRoots, 20, 300)
         : normalizePolicyStringList(base.allowedRoots, 20, 300);
+    const allowedLocalPorts = obj.allowedLocalPorts !== undefined
+        ? normalizePolicyPortList(obj.allowedLocalPorts, 16)
+        : normalizePolicyPortList(base.allowedLocalPorts, 16);
+    const defaultWorkspaces = obj.defaultWorkspaces !== undefined
+        ? normalizePolicyStringList(obj.defaultWorkspaces, 8, 300)
+        : normalizePolicyStringList(base.defaultWorkspaces, 8, 300);
     const customDenyPatterns = obj.customDenyPatterns !== undefined
         ? normalizePolicyStringList(obj.customDenyPatterns, 40, 200)
         : normalizePolicyStringList(base.customDenyPatterns, 40, 200);
@@ -149,6 +175,8 @@ export function normalizeLanCompanionSecurityPolicy(
         allowBrowser,
         auditLog,
         allowedRoots,
+        allowedLocalPorts,
+        defaultWorkspaces,
         customDenyPatterns,
         customAllowPatterns,
     };
@@ -1262,17 +1290,28 @@ function renderLanDevicesBlock(devices: SharedLanDeviceEntry[], sshConfigPath?: 
             const companionNote = dev.companion?.installed
                 ? ` · **Yulor Companion v${dev.companion.version} READY** (${dev.companion.transport === 'ssh_tunnel' ? 'encrypted 127.0.0.1 SSH tunnel' : `port ${dev.companion.port}`}${companionOutdated ? `; ⚠️ UPDATE AVAILABLE → v${LATEST_YULOR_COMPANION_VERSION}: proactively guide member to click Update in Settings → Devices → Personal LAN Devices or run install_companion` : ''}; prefer \`lan_companion\` tool for fast local fs/edit/search/git/exec/async-jobs/preview/sync/desktop ops)`
                 : ` · SSH-only (**proactively offer optional one-click \`manage_lan_ssh(action="install_companion", alias="${dev.alias}")\`** for zero-credential encrypted-tunnel file/edit/sync/async-exec/preview/desktop acceleration)`;
-            lines.push(`- \`${dev.alias}\`: \`${dev.username}@${dev.host}${portNote}\` (${dev.os})${companionNote}`);
+            const defaultWorkspaces = (dev.companion?.policy?.defaultWorkspaces ?? [])
+                .map((dir) => dir.replace(/[\r\n`]+/g, ' ').replace(/<!--|-->/g, '').trim())
+                .filter(Boolean);
+            const allowedLocalPorts = dev.companion?.policy?.allowedLocalPorts ?? [];
+            const workspaceHint = defaultWorkspaces.length > 0
+                ? ` · Default project dirs: ${defaultWorkspaces.map((dir) => `\`${dir}\``).join(', ')}`
+                : '';
+            const portsHint = allowedLocalPorts.length > 0
+                ? ` · Allowed local HTTP ports (\`local_http_request\`): ${allowedLocalPorts.map((p) => `\`127.0.0.1:${p}\``).join(', ')}`
+                : '';
+            lines.push(`- \`${dev.alias}\`: \`${dev.username}@${dev.host}${portNote}\` (${dev.os})${companionNote}${workspaceHint}${portsHint}`);
         }
         lines.push(
             '',
             '**Personal PC Companion & File Transfer Hygiene (IMPORTANT)**:',
             '- Sessions ALWAYS run on the shared host with zero AI credentials on the member PC and zero reverse-proxying of Yulor.',
-            '- If a device has **Yulor Companion READY**, prefer the `lan_companion` tool (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`exec_start`/`exec_poll`/`exec_kill`/`preview_inspect`/`sync_to_workspace`/`sync_from_workspace`/`clipboard_read`/`clipboard_write`/`desktop_screenshot`/`desktop_windows`/`desktop_ui_inspect`/`desktop_ui_action`/`desktop_action`/`browser_tabs`/`browser_action`) over raw `ssh` — it communicates over an encrypted `127.0.0.1` SSH tunnel with zero open LAN ports and runs in the member\'s interactive desktop session (no Windows Session 0 limit, no quoting/stdin deadlocks, DPI-aware background screenshots). Always prefer zero-focus background methods (`browser_action` CDP, window-targeted `desktop_screenshot`, `desktop_ui_inspect` + `desktop_ui_action`) before hardware `desktop_action` so you do not steal the user\'s mouse or window focus.',
+            '- If a device has **Yulor Companion READY**, prefer the `lan_companion` tool (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`exec_start`/`exec_poll`/`exec_kill`/`preview_inspect`/`local_http_request`/`sync_to_workspace`/`sync_from_workspace`/`clipboard_read`/`clipboard_write`/`desktop_screenshot`/`desktop_windows`/`desktop_ui_inspect`/`desktop_ui_action`/`desktop_action`/`browser_tabs`/`browser_action`) over raw `ssh` — it communicates over an encrypted `127.0.0.1` SSH tunnel with zero open LAN ports and runs in the member\'s interactive desktop session (no Windows Session 0 limit, no quoting/stdin deadlocks, DPI-aware background screenshots). Always prefer zero-focus background methods (`browser_action` CDP, window-targeted `desktop_screenshot`, `desktop_ui_inspect` + `desktop_ui_action`) before hardware `desktop_action` so you do not steal the user\'s mouse or window focus.',
+            '- When a bound device lists **Default project dirs**, start codebase exploration/edits inside those directories first instead of asking the user for paths repeatedly. When it lists **Allowed local HTTP ports**, call `lan_companion(action="local_http_request")` directly to talk to localhost APIs/MCPs/dev servers on that PC.',
             '- If a device is still **SSH-only** and the user frequently transfers files, runs builds, or works on local apps, proactively ask if they want you to enable the optional SSH enhancement module via `manage_lan_ssh(action="install_companion", alias="<alias>")`.',
             '- NEVER pipe file contents through `ssh <alias> "powershell ... [Console]::In.ReadToEnd()"` on Windows targets — Windows OpenSSH stdin often deadlocks waiting for EOF and hangs the turn.',
             '- **Migrating Context & Skills from Other AI Products on the Member\'s PC**: If the member previously used another AI tool on their own computer, offer to read only the confirmed prior session transcripts, Skills, custom rules/workflows, or non-secret MCP configs via `lan_companion` / `ssh` (never copying credentials/tokens/unrelated chats), distill context into Yulor workspace docs or Nowledge Mem, and import their Skills/Rules/Workflows/MCPs directly via `manage_extensions` (+ in-place **Refresh session configuration**).',
-            '- For transferring files between host workspace and member PC, use `lan_companion(action="sync_from_workspace" | "sync_to_workspace")` (binary-safe, zero LLM token overhead) or `scp`. **Dual-Delivery File Card Rule**: whenever you generate or save user-requested deliverable files to the member\'s personal PC (e.g. `C:\\...` or `~/Desktop/...`), ALSO call `publish_file` on the workspace copy so the member gets clickable Yulor File Cards directly in chat for instant Web/mobile preview and one-tap download (never leave only raw PC paths or pasted code snippets).',
+            '- For transferring files between host workspace and member PC, use `lan_companion(action="sync_from_workspace" | "sync_to_workspace")` (binary-safe, zero LLM token overhead) or `scp`. **Dual-Delivery File Card Rule**: whenever you generate or save user-requested deliverable files to the member\'s personal PC (e.g. `C:\\...` or `~/Desktop/...`), ALSO call `publish_file` (either on the workspace copy or directly with `path` + `device_alias`) so the member gets clickable Yulor File Cards directly in chat for instant Web/mobile preview and one-tap download (never leave only raw PC paths or pasted code snippets).',
         );
     }
     lines.push(SHARED_LAN_DEVICES_END);

@@ -751,6 +751,7 @@ export async function createAndDispatchSharedWorkerRun(input: {
             throw new AccessError(404, 'hub_not_found', '指定的中枢会话不存在或不属于当前账号');
         }
         let inheritedProject = input.project?.trim() || undefined;
+        let inheritedPermissionMode: string | undefined = safePermissionMode;
         if (parentSession?.dataEncryptionKey) {
             const parentMeta = await lmcAuth.withResourceKey(
                 tx,
@@ -761,10 +762,28 @@ export async function createAndDispatchSharedWorkerRun(input: {
             if (parentOrch?.role === 'worker') {
                 throw new AccessError(403, 'worker_cannot_spawn', '执行单元不能再创建子执行单元，请向所属中枢汇报');
             }
+            const parentSharedLaunch = parentMeta?.sharedLaunch as { project?: unknown; permissionMode?: unknown } | undefined;
             if (!inheritedProject) {
-                const parentSharedLaunch = parentMeta?.sharedLaunch as { project?: unknown } | undefined;
                 if (typeof parentSharedLaunch?.project === 'string' && parentSharedLaunch.project.trim()) {
                     inheritedProject = parentSharedLaunch.project.trim();
+                }
+            }
+            // Inherit parent Hub's permission mode when the worker spawn omitted an explicit permissionMode,
+            // translating cross-engine full-autonomy tokens (`bypassPermissions` <-> `yolo`) without escalating beyond the Hub.
+            if (!inheritedPermissionMode) {
+                const rawParentPerm = (typeof parentMeta?.permissionMode === 'string' && parentMeta.permissionMode.trim())
+                    ? parentMeta.permissionMode.trim()
+                    : (typeof parentSharedLaunch?.permissionMode === 'string' && parentSharedLaunch.permissionMode.trim()
+                        ? parentSharedLaunch.permissionMode.trim()
+                        : '');
+                if (rawParentPerm && SHARED_PERMISSION_MODE_SET.has(rawParentPerm)) {
+                    if (input.engine === 'claude' && rawParentPerm === 'yolo') {
+                        inheritedPermissionMode = 'bypassPermissions';
+                    } else if ((input.engine === 'agy' || input.engine === 'codex') && rawParentPerm === 'bypassPermissions') {
+                        inheritedPermissionMode = 'yolo';
+                    } else {
+                        inheritedPermissionMode = rawParentPerm;
+                    }
                 }
             }
         }
@@ -783,7 +802,7 @@ export async function createAndDispatchSharedWorkerRun(input: {
                 ...(inheritedProject ? { project: inheritedProject } : {}),
                 ...(input.modelMode?.trim() ? { modelMode: input.modelMode.trim() } : {}),
                 ...(input.effortLevel?.trim() ? { effortLevel: input.effortLevel.trim() } : {}),
-                ...(safePermissionMode ? { permissionMode: safePermissionMode } : {}),
+                ...(inheritedPermissionMode ? { permissionMode: inheritedPermissionMode } : {}),
                 ...(input.fastMode === true ? { fastMode: true } : {}),
             };
             const now = Date.now();
@@ -2106,6 +2125,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             allowedRoots: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
             customDenyPatterns: z.array(z.string().trim().min(1).max(200)).max(40).optional(),
             customAllowPatterns: z.array(z.string().trim().min(1).max(200)).max(40).optional(),
+            allowedLocalPorts: z.array(z.number().int().min(1024).max(65535)).max(16).optional(),
+            defaultWorkspaces: z.array(z.string().trim().min(1).max(300)).max(8).optional(),
         }).strict();
 
         scope.post('/v1/lmc/machines/:id/ssh/:alias/companion/install', { bodyLimit: 16384 }, async req => {
@@ -3790,6 +3811,58 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 imported: commitResult.imported ?? {},
                 warnings: Array.isArray(commitResult.warnings) ? commitResult.warnings : [],
             };
+        });
+
+        // Cross-host same-account session transcript reader for `read_session_transcript` / `recall_interactive_block`.
+        // Strictly restricted to sessions owned by `actor.userId` with a server-sealed resource key (zero cross-account leakage).
+        scope.get('/v1/lmc/sessions/:id/transcript', async req => {
+            const actor = await identity(req.headers.authorization, ['device', 'session']);
+            const { id: targetSessionId } = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) }).parse(req.params);
+            const query = z.object({
+                limit: z.coerce.number().int().min(1).max(200).optional(),
+                before_seq: z.coerce.number().int().min(1).max(2_147_483_647).optional(),
+            }).parse(req.query ?? {});
+            const limit = query.limit ?? 60;
+            const beforeSeq = query.before_seq ?? 2_147_483_647;
+
+            return accessTransaction(async tx => {
+                const target = await tx.session.findUnique({
+                    where: { id: targetSessionId },
+                    select: { id: true, accountId: true, dataEncryptionKey: true },
+                });
+                if (!target || target.accountId !== actor.userId) {
+                    throw new AccessError(404, 'session_not_found', '目标会话不存在或不属于当前账号');
+                }
+                if (!target.dataEncryptionKey) {
+                    throw new AccessError(409, 'transcript_unsealed', '目标会话未托管跨机密钥，无法跨宿主机读取');
+                }
+                const rows = await tx.sessionMessage.findMany({
+                    where: { sessionId: target.id, seq: { lt: beforeSeq } },
+                    orderBy: { seq: 'desc' },
+                    take: limit + 1,
+                    select: { seq: true, content: true },
+                });
+                const hasMore = rows.length > limit;
+                const page = hasMore ? rows.slice(0, limit) : rows;
+                const entries = await lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: actor.userId, ownerKey: target.dataEncryptionKey, keyMode: 'sealed' },
+                    (key) => {
+                        const out: Array<{ seq: number; body: unknown }> = [];
+                        for (const row of page) {
+                            const content = row.content as { t?: unknown; c?: unknown } | null;
+                            if (!content || content.t !== 'encrypted' || typeof content.c !== 'string') continue;
+                            try {
+                                out.push({ seq: row.seq, body: decryptResourceJson(key, content.c) });
+                            } catch {
+                                // Skip frames that fail integrity check.
+                            }
+                        }
+                        return out;
+                    },
+                );
+                return { entries, hasMore };
+            });
         });
     });
 }

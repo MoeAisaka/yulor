@@ -13,6 +13,7 @@ import { accessTransaction } from './transaction';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole, type SharedMachineEngine } from './policy';
 import { decryptResourceJson } from './resourceCrypto';
 import { clusterStore } from './clusterStore';
+import { marketplaceStore } from '../marketplace/store';
 import {
     clusterBreakers,
     engineBreakerKey,
@@ -69,6 +70,7 @@ export interface ClusterNode {
     externalHosts?: AccountQuotaExternalHostConcurrency[];
     egress?: ClusterNodeEgress;
     activeRuns: number;
+    tags?: string[];
 }
 
 function rec(value: unknown): Record<string, unknown> | null {
@@ -434,6 +436,7 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
             ...(hostLoad.externalHosts ? { externalHosts: hostLoad.externalHosts } : {}),
             egress: parsedEgress,
             activeRuns,
+            tags: clusterStore.getMachineTags(machine.id),
         });
     }
     // Backfill per-host activeSessions from center DB runs for legacy agents that do not publish clusterPools.
@@ -533,8 +536,29 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
             memory: n.memory ?? null,
             egress: n.egress?.engines[engine] ?? null,
             modelCatalog: catalogIds(n.modelCatalogs[engine]),
+            tags: n.tags ?? [],
         };
     });
+}
+
+/** Collects host affinity tags preferred by the account's currently enabled Marketplace MCPs. */
+export function resolveAccountPreferredClusterTags(accountId: string, role: AccountRole): string[] {
+    try {
+        const view = marketplaceStore.getView(accountId, role);
+        const tags = new Set<string>();
+        for (const item of view.items) {
+            if (item.kind !== 'mcp' || !item.enabled) continue;
+            const reqTags = item.mcp?.requiredHostTags;
+            if (!Array.isArray(reqTags)) continue;
+            for (const tag of reqTags) {
+                const clean = tag.trim().toLowerCase();
+                if (clean) tags.add(clean);
+            }
+        }
+        return Array.from(tags);
+    } catch {
+        return [];
+    }
 }
 
 /** Engines `accountId` may use across the cluster (admin: all; member: clusterAccess; else none). */
@@ -591,6 +615,8 @@ export async function rebalanceClusterRun(input: {
     }
     if (session.active) return null;
 
+    const runAccount = await db.account.findUnique({ where: { id: run.accountId }, select: { role: true } }).catch(() => null);
+    const preferredTags = resolveAccountPreferredClusterTags(run.accountId, (runAccount?.role as AccountRole) ?? 'member');
     const nodes = await loadClusterNodes();
     const candidates = await buildClusterCandidates(nodes, engine, run.accountId);
     const settings = clusterStore.getSettings();
@@ -619,10 +645,10 @@ export async function rebalanceClusterRun(input: {
         ranked = [input.targetMachineId];
         reason = 'manual';
     } else {
-        const decision = shouldRebalanceClusterSession({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode });
+        const decision = shouldRebalanceClusterSession({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
         if (!decision.rebalance || !decision.target) {
             if (input.force) {
-                const best = selectClusterHost({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode });
+                const best = selectClusterHost({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
                 const peers = best.ranked.filter((r) => r.machineId !== run.machineId);
                 if (peers.length === 0) throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
                 ranked = peers.map((p) => p.machineId);
@@ -631,7 +657,7 @@ export async function rebalanceClusterRun(input: {
                 return null;
             }
         } else {
-            const sel = selectClusterHost({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode });
+            const sel = selectClusterHost({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
             ranked = [decision.target.machineId, ...sel.ranked.map((r) => r.machineId).filter((id) => id !== decision.target!.machineId && id !== run.machineId)];
             reason = decision.reason ?? 'score_delta';
         }

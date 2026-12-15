@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { WorkspaceBrowserHandoffManager } from './browserHandoffTools';
 import { createWorkspaceSessionHub } from './workspaceHub';
 
 function makeHarness(overrides: Record<string, any> = {}) {
@@ -139,6 +140,53 @@ describe('workspaceHub', () => {
             expect(res.isError).toBe(true);
             expect(res.text).toContain('shared device');
         } finally {
+            h.cleanup();
+        }
+    });
+
+    it('caps requestBrowserHandoff synchronous wait to 50s (default 45s) and returns non-error waitingForUser when user is still signing in', async () => {
+        const h = makeHarness();
+        const startSpy = vi.spyOn(WorkspaceBrowserHandoffManager.prototype, 'start').mockResolvedValue({
+            ok: true,
+            meta: {
+                id: 'browser-test',
+                status: 'awaiting_handoff',
+                url: 'https://example.com/login',
+                title: 'Login',
+                viewport: { width: 1280, height: 800 },
+                tabCount: 1,
+                updatedAt: Date.now(),
+            },
+            tabs: [],
+        });
+        const waitSpy = vi.spyOn(WorkspaceBrowserHandoffManager.prototype, 'waitForHandoff').mockResolvedValue(null);
+        const metaSpy = vi.spyOn(WorkspaceBrowserHandoffManager.prototype, 'getMeta').mockReturnValue({
+            id: 'browser-test',
+            status: 'awaiting_handoff',
+            url: 'https://example.com/login',
+            title: 'Login',
+            viewport: { width: 1280, height: 800 },
+            tabCount: 1,
+            updatedAt: Date.now(),
+        });
+        try {
+            const defaultRes = await h.hub.requestBrowserHandoff({ url: 'https://example.com/login' });
+            expect(defaultRes.isError).toBe(false);
+            expect(waitSpy).toHaveBeenLastCalledWith(45);
+            const parsedDefault = JSON.parse(defaultRes.text);
+            expect(parsedDefault.ok).toBe(true);
+            expect(parsedDefault.waitingForUser).toBe(true);
+            expect(parsedDefault.status).toBe('awaiting_handoff');
+            expect(parsedDefault.waitedSeconds).toBe(45);
+
+            const cappedRes = await h.hub.requestBrowserHandoff({ url: 'https://example.com/login', timeout_seconds: 300 });
+            expect(cappedRes.isError).toBe(false);
+            expect(waitSpy).toHaveBeenLastCalledWith(50);
+            expect(JSON.parse(cappedRes.text).waitedSeconds).toBe(50);
+        } finally {
+            startSpy.mockRestore();
+            waitSpy.mockRestore();
+            metaSpy.mockRestore();
             h.cleanup();
         }
     });

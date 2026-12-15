@@ -248,7 +248,7 @@ export const requestBrowserHandoffSchema = {
     wait_for_handoff: z.boolean().optional()
         .describe('If true (default), pause until the user finishes signing in and clicks "Hand back to Agent".'),
     timeout_seconds: z.number().int().min(15).max(900).optional()
-        .describe('Maximum seconds to wait when wait_for_handoff is true (default 300, max 900).'),
+        .describe('Synchronous wait slice in seconds when wait_for_handoff is true (default 45, capped at 50 per MCP call to prevent client RPC timeouts; browser stays open in awaiting_handoff state if user is still signing in).'),
 };
 
 export const browserInspectDiagnosticsSchema = {

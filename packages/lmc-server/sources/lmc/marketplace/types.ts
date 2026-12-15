@@ -60,6 +60,8 @@ export const McpSpecSchema = z.object({
     env: z.record(z.string().min(1).max(128), z.string().max(2048)).optional(),
     cwd: z.string().max(512).optional(),
     fields: z.array(MarketplaceFieldSpecSchema).max(24).default([]),
+    /** Optional compute-cluster host affinity tags (e.g. `intranet-db`) preferred when this MCP is enabled. */
+    requiredHostTags: z.array(z.string().trim().toLowerCase().regex(SAFE_SLUG_RE)).max(8).optional(),
 }).strict();
 export type McpSpec = z.infer<typeof McpSpecSchema>;
 

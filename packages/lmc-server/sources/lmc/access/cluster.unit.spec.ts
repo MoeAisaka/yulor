@@ -520,4 +520,52 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
         expect(pools.claude?.sevenDayResetsAt).toBe(expectedMs);
         expect(pools.agy?.sevenDayResetsAt).toBe(expectedMs);
     });
+
+    it('enforces requiredTags hard filtering and preferredTags soft affinity scoring in selectClusterHost', () => {
+        const hostPlain = {
+            machineId: 'm-plain',
+            mode: 'cluster' as const,
+            active: true,
+            cliAvailability: { agy: true },
+            quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80 },
+            tags: ['linux'],
+        };
+        const hostDb = {
+            machineId: 'm-db',
+            mode: 'cluster' as const,
+            active: true,
+            cliAvailability: { agy: true },
+            quota: { sevenDayRemainingPct: 75, fiveHourRemainingPct: 75 },
+            tags: ['intranet-db', 'windows'],
+        };
+        // Hard filter excludes nodes missing requiredTags
+        const hard = selectClusterHost({
+            engine: 'agy',
+            candidates: [hostPlain, hostDb],
+            activeBreakers: new Set(),
+            settings: DEFAULT_CLUSTER_SETTINGS,
+            requiredTags: ['intranet-db'],
+        });
+        expect(hard.best?.machineId).toBe('m-db');
+        expect(hard.excluded['m-plain']).toBe('missing_required_tags');
+
+        // Soft preference promotes matching tagged host without blocking fallback when none match
+        const soft = selectClusterHost({
+            engine: 'agy',
+            candidates: [hostPlain, hostDb],
+            activeBreakers: new Set(),
+            settings: DEFAULT_CLUSTER_SETTINGS,
+            preferredTags: ['intranet-db'],
+        });
+        expect(soft.best?.machineId).toBe('m-db');
+
+        const fallback = selectClusterHost({
+            engine: 'agy',
+            candidates: [hostPlain],
+            activeBreakers: new Set(),
+            settings: DEFAULT_CLUSTER_SETTINGS,
+            preferredTags: ['intranet-db'],
+        });
+        expect(fallback.best?.machineId).toBe('m-plain');
+    });
 });

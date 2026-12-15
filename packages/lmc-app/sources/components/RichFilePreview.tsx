@@ -3,7 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
-import { readTableSample, staticHtmlPreview, type FilePreviewData } from '@/utils/lmc/filePreview';
+import { detectExternalScriptRefs, interactiveHtmlPreview, readTableSample, staticHtmlPreview, type FilePreviewData } from '@/utils/lmc/filePreview';
 import type { DocxBlock } from '@/utils/lmc/officePreview';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { getCurrentLanguage, t } from '@/text';
@@ -167,24 +167,40 @@ function SvgPreview({ url, name, theme, fill, onError }: { url: string; name: st
     </div>;
 }
 
+/** Interactive/static preview copy (zh / en; other locales fall back to en). */
+function htmlModeCopy() {
+    const zh = getCurrentLanguage().toLowerCase().startsWith('zh');
+    return zh
+        ? { mode: '预览模式', interactive: '交互', static: '静态', externalHint: '安全沙箱已启用本地交互脚本，外部远程脚本请求已默认拦截。' }
+        : { mode: 'Preview mode', interactive: 'Interactive', static: 'Static', externalHint: 'Local interactive scripts are active in an isolated sandbox; external script requests are blocked.' };
+}
+
 function HtmlPreview({ source, name, theme, fill }: { source: string; name: string; theme: Theme; fill: boolean }) {
     const copy = getV280CopyA(getCurrentLanguage()).preview;
+    const modeCopy = htmlModeCopy();
+    const [mode, setMode] = React.useState<'interactive' | 'static'>('interactive');
     const [canvas, setCanvas] = React.useState<'light' | 'dark'>('light');
     const [viewport, setViewport] = React.useState<'desktop' | 'mobile'>('desktop');
+    const interactive = mode === 'interactive';
     const doc = React.useMemo(() => {
+        if (interactive) return interactiveHtmlPreview(source, { dark: canvas === 'dark' });
         const page = staticHtmlPreview(source);
         if (canvas === 'light') return page;
         // Inline style is allowed by the preview CSP; scripts and network stay blocked.
         return page.replace('</head>', '<style>:root{color-scheme:dark}html,body{background:#111111;color:#EDEDED}</style></head>');
-    }, [source, canvas]);
+    }, [source, canvas, interactive]);
+    const showExternalHint = React.useMemo(() => interactive && detectExternalScriptRefs(source), [interactive, source]);
     const dark = canvas === 'dark';
     return <div style={{ display: 'flex', flexDirection: 'column', height: fill ? '100%' : undefined, minHeight: 0 }}>
         <Toolbar theme={theme}>
+            <Segmented theme={theme} label={modeCopy.mode} value={mode} onChange={setMode} options={[{ id: 'interactive', label: modeCopy.interactive }, { id: 'static', label: modeCopy.static }]} />
             <Segmented theme={theme} label={copy.canvasLight} value={canvas} onChange={setCanvas} options={[{ id: 'light', label: copy.canvasLight }, { id: 'dark', label: copy.canvasDark }]} />
             <Segmented theme={theme} label={copy.viewportDesktop} value={viewport} onChange={setViewport} options={[{ id: 'desktop', label: copy.viewportDesktop }, { id: 'mobile', label: copy.viewportMobile }]} />
         </Toolbar>
+        {showExternalHint && <div role="note" data-testid="html-preview-external-hint" style={{ fontSize: 12, lineHeight: '17px', color: theme.colors.textSecondary, padding: '0 2px 8px' }}>{modeCopy.externalHint}</div>}
         <div style={{ flex: fill ? 1 : undefined, minHeight: 0, overflowX: 'auto', maxWidth: '100%' }}>
-            <iframe srcDoc={doc} title={name} sandbox="" referrerPolicy="no-referrer" style={{
+            {/* Never add allow-same-origin / allow-top-navigation / allow-popups: scripts must stay in an opaque origin. */}
+            <iframe key={mode} srcDoc={doc} title={name} sandbox={interactive ? 'allow-scripts allow-forms' : ''} referrerPolicy="no-referrer" style={{
                 display: 'block', border: viewport === 'mobile' ? `1px solid ${lmcColors(theme).border}` : 0, borderRadius: viewport === 'mobile' ? 12 : 0,
                 width: viewport === 'mobile' ? 390 : '100%', maxWidth: viewport === 'mobile' ? 'none' : '100%', margin: '0 auto',
                 height: fill ? '100%' : 'min(60vh, 560px)', background: dark ? '#111111' : 'white',

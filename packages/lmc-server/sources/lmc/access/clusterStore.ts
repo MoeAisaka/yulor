@@ -10,13 +10,35 @@ import { AccessError } from './policy';
  */
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,191}$/;
+export const CLUSTER_TAG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const MAX_CLUSTER_MACHINE_TAGS = 12;
 
 export const MACHINE_CLUSTER_MODES = ['pinned', 'cluster'] as const;
 export type MachineClusterMode = (typeof MACHINE_CLUSTER_MODES)[number];
 
+export const ClusterMachineTagsSchema = z
+    .array(z.string().trim().toLowerCase().regex(CLUSTER_TAG_RE))
+    .max(MAX_CLUSTER_MACHINE_TAGS);
+
+export function normalizeClusterTags(raw: readonly string[] | undefined): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim().toLowerCase();
+        if (!CLUSTER_TAG_RE.test(clean) || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= MAX_CLUSTER_MACHINE_TAGS) break;
+    }
+    return out;
+}
+
 export const ClusterMachineConfigSchema = z
     .object({
         mode: z.enum(MACHINE_CLUSTER_MODES),
+        tags: ClusterMachineTagsSchema.optional(),
         updatedAt: z.string().min(1).max(64),
         updatedBy: z.string().regex(SAFE_ID).optional(),
     })
@@ -133,16 +155,50 @@ export const clusterStore = {
             .map(([id]) => id)
             .sort();
     },
+    getMachineTags(machineId: string): string[] {
+        if (!SAFE_ID.test(machineId)) return [];
+        return normalizeClusterTags(readState().machines[machineId]?.tags);
+    },
+    listMachineTags(machineIds?: readonly string[]): Record<string, string[]> {
+        const state = readState();
+        const out: Record<string, string[]> = {};
+        const ids = machineIds ?? Object.keys(state.machines);
+        for (const id of ids) out[id] = normalizeClusterTags(state.machines[id]?.tags);
+        return out;
+    },
+    setMachineTags(machineId: string, tags: readonly string[], actorId: string): ClusterMachineConfig {
+        if (!SAFE_ID.test(machineId)) throw new AccessError(400, 'invalid_machine', '设备 ID 无效');
+        const validated = ClusterMachineTagsSchema.parse(tags);
+        const deduped = normalizeClusterTags(validated);
+        const state = readStateForMutation();
+        const prev = state.machines[machineId];
+        const mode: MachineClusterMode = prev?.mode ?? 'pinned';
+        const next: ClusterMachineConfig = {
+            mode,
+            ...(deduped.length > 0 ? { tags: deduped } : {}),
+            updatedAt: new Date().toISOString(),
+            ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
+        };
+        if (mode === 'pinned' && deduped.length === 0) {
+            delete state.machines[machineId];
+        } else {
+            state.machines[machineId] = next;
+        }
+        writeState(state);
+        return next;
+    },
     setMachineMode(machineId: string, mode: MachineClusterMode, actorId: string): ClusterMachineConfig {
         if (!SAFE_ID.test(machineId)) throw new AccessError(400, 'invalid_machine', '设备 ID 无效');
         const parsedMode = z.enum(MACHINE_CLUSTER_MODES).parse(mode);
         const state = readStateForMutation();
+        const prevTags = normalizeClusterTags(state.machines[machineId]?.tags);
         const next: ClusterMachineConfig = {
             mode: parsedMode,
+            ...(prevTags.length > 0 ? { tags: prevTags } : {}),
             updatedAt: new Date().toISOString(),
             ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
         };
-        if (parsedMode === 'pinned') {
+        if (parsedMode === 'pinned' && prevTags.length === 0) {
             delete state.machines[machineId];
         } else {
             state.machines[machineId] = next;

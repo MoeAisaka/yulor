@@ -23,11 +23,13 @@ import {
     deleteAdminMarketplaceItem,
     deletePersonalMarketplaceItem,
     estimateContextTokens,
+    probeMarketplaceMcp,
     setAdminMarketplacePolicy,
     updateMarketplaceSubscription,
     useMarketplaceStore,
     type MarketplaceItemView,
     type MarketplaceKind,
+    type MarketplaceMcpProbeResult,
     type MarketplacePolicy,
 } from '@/sync/apiMarketplace';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
@@ -45,6 +47,50 @@ type KindTab = MarketplaceKind;
 type FilterPill = 'all' | 'enabled' | 'available' | 'locked';
 
 const KIND_ORDER: readonly KindTab[] = ['mcp', 'skill', 'workflow', 'context'];
+
+/** Probes run at most this many at a time ("Test all MCPs"). */
+const PROBE_CONCURRENCY = 3;
+
+type ProbeState = { loading: boolean; result?: MarketplaceMcpProbeResult; error?: string };
+type ProbeTone = 'ok' | 'neutral' | 'warn' | 'danger';
+
+/** Pill label + tone for a probe outcome; a thrown request error counts as unreachable. */
+function describeProbe(state: ProbeState, zh: boolean): { label: string; tone: ProbeTone } | null {
+    if (state.loading && !state.result && !state.error) return null;
+    const result = state.result;
+    if (!result) {
+        return state.error ? { label: zh ? '无法连接' : 'Unreachable', tone: 'danger' } : null;
+    }
+    const http = result.httpStatus ? ` ${result.httpStatus}` : '';
+    switch (result.status) {
+        case 'healthy': {
+            const parts = [zh ? '已连通' : 'Connected'];
+            if (result.toolsCount != null) parts.push(zh ? `${result.toolsCount} 工具` : `${result.toolsCount} tools`);
+            parts.push(`${Math.max(0, Math.round(result.latencyMs))}ms`);
+            return { label: parts.join(' · '), tone: 'ok' };
+        }
+        case 'configured_local':
+            return { label: zh ? '宿主机就绪' : 'Host ready', tone: 'neutral' };
+        case 'not_configured':
+            return { label: zh ? '待配置' : 'Needs config', tone: 'warn' };
+        case 'auth_failed':
+            return { label: `${zh ? '鉴权失败' : 'Auth failed'}${http}`, tone: 'danger' };
+        case 'bad_request':
+            return { label: `${zh ? '握手异常' : 'Handshake error'}${http}`, tone: 'danger' };
+        case 'timeout':
+            return { label: zh ? '连接超时' : 'Timed out', tone: 'danger' };
+        default:
+            return { label: zh ? '无法连接' : 'Unreachable', tone: 'danger' };
+    }
+}
+
+function probeHintText(state: ProbeState): string | null {
+    const result = state.result;
+    if (!result) return state.error ?? null;
+    if (result.ok && result.status === 'healthy') return null;
+    if (result.hint) return result.hint;
+    return result.missingFields?.length ? result.missingFields.join(', ') : null;
+}
 
 function PersonLockGlyph({ color }: { color: string }) {
     return (
@@ -72,6 +118,25 @@ function compactTileName(item: MarketplaceItemView, zh: boolean): string {
 function formatCompactTokens(tokens: number): string {
     if (tokens >= 1000) return `~${(tokens / 1000).toFixed(1)}k tok`;
     return `~${tokens} tok`;
+}
+
+function canProbeMcp(item: MarketplaceItemView): boolean {
+    return item.kind === 'mcp'
+        && item.enabled
+        && item.scope !== 'local'
+        && item.policy !== 'disabled'
+        && item.lockReason !== 'admin_grant_required';
+}
+
+function readActiveAccountScope(): string {
+    return storage.getState?.()?.profile?.id ?? '';
+}
+
+function useActiveAccountScope(): string {
+    if (typeof storage === 'function') {
+        return storage((s) => s.profile?.id ?? '');
+    }
+    return readActiveAccountScope();
 }
 
 export const MarketplacePane = React.memo(function MarketplacePane({
@@ -102,6 +167,112 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const [showInstalledModal, setShowInstalledModal] = React.useState(false);
     const [hasLocalChange, setHasLocalChange] = React.useState(false);
     const [refreshingSession, setRefreshingSession] = React.useState(false);
+    const [probesState, setProbesState] = React.useState<{ scope: string; byId: Record<string, ProbeState> }>(() => ({
+        scope: readActiveAccountScope(),
+        byId: {},
+    }));
+    const [probingAll, setProbingAll] = React.useState(false);
+    // Probe results belong strictly to one account and one saved configuration.
+    // Subscribe reactively to profile.id and scope-gate render reads so switching
+    // accounts never flashes or leaks another account's probe badges.
+    const accountScope = useActiveAccountScope();
+    const probeTokensRef = React.useRef<Record<string, number>>({});
+    const probeInflightRef = React.useRef<Record<string, Promise<void>>>({});
+    const probeAllRunRef = React.useRef(0);
+    const mountedRef = React.useRef(true);
+    const lastScopeRef = React.useRef(accountScope);
+
+    // Synchronously invalidate tokens & in-flight map on account switch so
+    // any settling response from the previous account is immediately rejected.
+    if (lastScopeRef.current !== accountScope) {
+        lastScopeRef.current = accountScope;
+        probeAllRunRef.current += 1;
+        for (const id of Object.keys(probeTokensRef.current)) probeTokensRef.current[id] += 1;
+        probeInflightRef.current = {};
+    }
+
+    const probes = probesState.scope === accountScope ? probesState.byId : {};
+
+    const invalidateAllProbes = React.useCallback(() => {
+        const activeScope = readActiveAccountScope();
+        probeAllRunRef.current += 1;
+        for (const id of Object.keys(probeTokensRef.current)) probeTokensRef.current[id] += 1;
+        probeInflightRef.current = {};
+        setProbesState({ scope: activeScope, byId: {} });
+        setProbingAll(false);
+    }, []);
+
+    const clearProbe = React.useCallback((itemId: string) => {
+        probeTokensRef.current[itemId] = (probeTokensRef.current[itemId] ?? 0) + 1;
+        delete probeInflightRef.current[itemId];
+        setProbesState((prev) => {
+            if (!(itemId in prev.byId)) return prev;
+            const nextById = { ...prev.byId };
+            delete nextById[itemId];
+            return { scope: prev.scope, byId: nextById };
+        });
+    }, []);
+
+    React.useEffect(() => {
+        if (probesState.scope !== accountScope) {
+            setProbesState({ scope: accountScope, byId: {} });
+            setProbingAll(false);
+        }
+    }, [accountScope, probesState.scope]);
+
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            probeAllRunRef.current += 1;
+            for (const id of Object.keys(probeTokensRef.current)) probeTokensRef.current[id] += 1;
+        };
+    }, []);
+
+    const runProbe = React.useCallback((itemId: string): Promise<void> => {
+        const existing = probeInflightRef.current[itemId];
+        if (existing) return existing;
+        const startScope = readActiveAccountScope();
+        const token = (probeTokensRef.current[itemId] ?? 0) + 1;
+        probeTokensRef.current[itemId] = token;
+        const isCurrent = () =>
+            mountedRef.current
+            && probeTokensRef.current[itemId] === token
+            && lastScopeRef.current === startScope
+            && readActiveAccountScope() === startScope;
+        setProbesState((prev) => {
+            const base = prev.scope === startScope ? prev.byId : {};
+            return {
+                scope: startScope,
+                byId: { ...base, [itemId]: { loading: true, result: base[itemId]?.result } },
+            };
+        });
+        const job = (async () => {
+            try {
+                const result = await probeMarketplaceMcp(itemId);
+                if (isCurrent()) {
+                    setProbesState((prev) => ({
+                        scope: startScope,
+                        byId: { ...(prev.scope === startScope ? prev.byId : {}), [itemId]: { loading: false, result } },
+                    }));
+                }
+            } catch (err) {
+                if (isCurrent()) {
+                    setProbesState((prev) => ({
+                        scope: startScope,
+                        byId: {
+                            ...(prev.scope === startScope ? prev.byId : {}),
+                            [itemId]: { loading: false, error: err instanceof Error ? err.message : String(err) },
+                        },
+                    }));
+                }
+            } finally {
+                if (probeTokensRef.current[itemId] === token) delete probeInflightRef.current[itemId];
+            }
+        })();
+        probeInflightRef.current[itemId] = job;
+        return job;
+    }, []);
 
     const isCompact = width < 680;
     const items = data?.items ?? [];
@@ -232,6 +403,27 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         });
     }, [visibleItemsAllKinds, kindTab, filterPill, query]);
 
+    const enabledMcpIds = React.useMemo(
+        () => visibleItemsAllKinds.filter(canProbeMcp).map((item) => item.id),
+        [visibleItemsAllKinds],
+    );
+
+    const handleProbeAll = React.useCallback(async () => {
+        if (probingAll || enabledMcpIds.length === 0) return;
+        const run = probeAllRunRef.current + 1;
+        probeAllRunRef.current = run;
+        setProbingAll(true);
+        const queue = [...enabledMcpIds];
+        const worker = async () => {
+            while (queue.length > 0 && probeAllRunRef.current === run && mountedRef.current) {
+                const id = queue.shift()!;
+                await runProbe(id);
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, queue.length) }, worker));
+        if (probeAllRunRef.current === run && mountedRef.current) setProbingAll(false);
+    }, [enabledMcpIds, probingAll, runProbe]);
+
     const handleToggle = React.useCallback(async (item: MarketplaceItemView, nextEnabled: boolean) => {
         if (item.locked) return;
         if (nextEnabled && item.kind === 'mcp' && item.missingRequiredFields.length > 0) {
@@ -242,6 +434,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         setBusyItemId(item.id);
         try {
             await updateMarketplaceSubscription(item.id, { enabled: nextEnabled });
+            clearProbe(item.id);
             setHasLocalChange(true);
             await refresh(true);
         } catch (err) {
@@ -249,12 +442,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         } finally {
             setBusyItemId(null);
         }
-    }, [refresh, zh]);
+    }, [clearProbe, refresh, zh]);
 
     const handlePolicyChange = React.useCallback(async (item: MarketplaceItemView, policy: MarketplacePolicy) => {
         setBusyItemId(item.id);
         try {
             await setAdminMarketplacePolicy(item.id, policy);
+            clearProbe(item.id);
             setHasLocalChange(true);
             await refresh(true);
         } catch (err) {
@@ -262,7 +456,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         } finally {
             setBusyItemId(null);
         }
-    }, [refresh, zh]);
+    }, [clearProbe, refresh, zh]);
 
     const handleDeleteCustom = React.useCallback(async (item: MarketplaceItemView) => {
         const confirmed = await Modal.confirm(
@@ -275,6 +469,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         try {
             if (item.scope === 'team') await deleteAdminMarketplaceItem(item.id);
             else await deletePersonalMarketplaceItem(item.id);
+            clearProbe(item.id);
             setHasLocalChange(true);
             await refresh(true);
         } catch (err) {
@@ -282,7 +477,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         } finally {
             setBusyItemId(null);
         }
-    }, [refresh, zh]);
+    }, [clearProbe, refresh, zh]);
 
     const handleInsertWorkflowPrompt = React.useCallback((prompt: string) => {
         const currentSessionId = storage.getState().currentViewingSessionId;
@@ -493,6 +688,90 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         );
     };
 
+    const probeToneStyle = (tone: ProbeTone) => {
+        const dark = theme.dark;
+        switch (tone) {
+            case 'ok':
+                return { bg: dark ? 'rgba(52,211,153,0.14)' : 'rgba(16,185,129,0.10)', fg: dark ? '#6EE7B7' : '#047857' };
+            case 'warn':
+                return { bg: dark ? 'rgba(251,191,36,0.14)' : 'rgba(245,158,11,0.12)', fg: dark ? '#FCD34D' : '#B45309' };
+            case 'danger':
+                return { bg: dark ? 'rgba(251,113,133,0.15)' : 'rgba(225,29,72,0.09)', fg: dark ? '#FDA4AF' : '#BE123C' };
+            default:
+                return { bg: subtlePillBg, fg: theme.colors.textSecondary };
+        }
+    };
+
+    /** Live-probe controls for a server-probable enabled MCP: Test button, result pill, and a fix-it hint. */
+    const renderProbeRow = (item: MarketplaceItemView) => {
+        if (!canProbeMcp(item)) return null;
+        const state = probes[item.id] ?? { loading: false };
+        const described = describeProbe(state, zh);
+        const hint = probeHintText(state);
+        const tone = described ? probeToneStyle(described.tone) : null;
+        const indent = isCompact ? 59 : 65;
+        return (
+            <View testID={`marketplace-probe-row-${item.id}`} style={{ paddingLeft: indent, paddingRight: 4, paddingBottom: 6, gap: 4 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <Pressable
+                        testID={`marketplace-probe-${item.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? `检测连接：${zh ? item.name : item.nameEn}` : `Test connection: ${item.nameEn}`}
+                        disabled={state.loading}
+                        hitSlop={4}
+                        onPress={(e: any) => {
+                            e?.stopPropagation?.();
+                            void runProbe(item.id);
+                        }}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            height: 22,
+                            paddingHorizontal: 8,
+                            borderRadius: 11,
+                            flexShrink: 0,
+                            backgroundColor: subtlePillBg,
+                            opacity: pressed ? 0.65 : 1,
+                        })}
+                    >
+                        {state.loading ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
+                        <Text
+                            numberOfLines={1}
+                            style={{ fontSize: 11, lineHeight: 15, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}
+                        >
+                            {zh ? '检测连接' : 'Test'}
+                        </Text>
+                    </Pressable>
+                    {described && tone ? (
+                        <View
+                            testID={`marketplace-probe-pill-${item.id}`}
+                            accessibilityLabel={described.label}
+                            style={{ height: 22, paddingHorizontal: 8, borderRadius: 11, justifyContent: 'center', flexShrink: 1, backgroundColor: tone.bg }}
+                        >
+                            <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 15, color: tone.fg, ...Typography.default('semiBold') }}>
+                                {described.label}
+                            </Text>
+                        </View>
+                    ) : null}
+                </View>
+                {hint ? (
+                    <Text
+                        testID={`marketplace-probe-hint-${item.id}`}
+                        style={{
+                            fontSize: 11.5,
+                            lineHeight: 16,
+                            color: described?.tone === 'danger' ? probeToneStyle('danger').fg : theme.colors.textSecondary,
+                            ...Typography.default(),
+                        }}
+                    >
+                        {hint}
+                    </Text>
+                ) : null}
+            </View>
+        );
+    };
+
     const renderItemRow = (item: MarketplaceItemView, index: number, total: number) => {
         const displayTitle = zh ? item.name : item.nameEn;
         const displayDesc = zh ? item.description : item.descriptionEn;
@@ -516,101 +795,104 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         return (
             <View
                 key={item.id}
-                testID={`marketplace-card-${item.id}`}
                 style={{
                     opacity: item.policy === 'disabled' ? 0.5 : 1,
                     justifyContent: 'flex-start',
                 }}
             >
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={displayTitle}
-                    onPress={() => setDetailItemId(item.id)}
-                    style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 13,
-                        paddingVertical: isCompact ? 11 : 9,
-                        paddingHorizontal: isCompact ? 2 : 8,
-                        borderRadius: 12,
-                        backgroundColor: pressed
-                            ? (theme.dark ? 'rgba(255,255,255,0.055)' : 'rgba(15,23,42,0.04)')
-                            : 'transparent',
-                    })}
-                >
-                    <MarketplaceSquircleIcon item={item} size={44} />
+                <View testID={`marketplace-card-${item.id}`}>
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={displayTitle}
+                        onPress={() => setDetailItemId(item.id)}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 13,
+                            paddingVertical: isCompact ? 11 : 9,
+                            paddingHorizontal: isCompact ? 2 : 8,
+                            borderRadius: 12,
+                            backgroundColor: pressed
+                                ? (theme.dark ? 'rgba(255,255,255,0.055)' : 'rgba(15,23,42,0.04)')
+                                : 'transparent',
+                        })}
+                    >
+                        <MarketplaceSquircleIcon item={item} size={44} />
 
-                    <View style={{ flex: 1, minWidth: 0, gap: 2.5 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 2.5 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                <Text
+                                    numberOfLines={1}
+                                    style={{
+                                        fontSize: 14.5,
+                                        lineHeight: 19.5,
+                                        color: theme.colors.text,
+                                        flexShrink: 1,
+                                        ...Typography.default('semiBold'),
+                                    }}
+                                >
+                                    {displayTitle}
+                                </Text>
+                                {item.scope === 'team' ? (
+                                    <View
+                                        testID={`marketplace-team-badge-${item.id}`}
+                                        style={{
+                                            paddingHorizontal: 5.5,
+                                            paddingVertical: 1,
+                                            borderRadius: 5,
+                                            flexShrink: 0,
+                                            backgroundColor: theme.dark ? 'rgba(59,130,246,0.18)' : 'rgba(29,78,216,0.09)',
+                                        }}
+                                    >
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{
+                                                fontSize: 10,
+                                                lineHeight: 14,
+                                                color: theme.dark ? '#93C5FD' : '#1D4ED8',
+                                                ...Typography.default('semiBold'),
+                                            }}
+                                        >
+                                            {zh ? '团队' : 'Team'}
+                                        </Text>
+                                    </View>
+                                ) : null}
+                                {inlineHint ? (
+                                    <Text
+                                        testID={item.kind === 'context' ? `marketplace-context-tokens-${item.id}` : undefined}
+                                        numberOfLines={1}
+                                        style={{
+                                            fontSize: 11.5,
+                                            lineHeight: 16,
+                                            color: item.kind === 'context' && contextTokens > 1500
+                                                ? '#D97706'
+                                                : colors.tertiary,
+                                            flexShrink: 0,
+                                            ...Typography.mono(),
+                                        }}
+                                    >
+                                        {inlineHint}
+                                    </Text>
+                                ) : null}
+                            </View>
                             <Text
                                 numberOfLines={1}
                                 style={{
-                                    fontSize: 14.5,
-                                    lineHeight: 19.5,
-                                    color: theme.colors.text,
-                                    flexShrink: 1,
-                                    ...Typography.default('semiBold'),
+                                    fontSize: 12.5,
+                                    lineHeight: 17.5,
+                                    color: theme.colors.textSecondary,
+                                    ...Typography.default(),
                                 }}
                             >
-                                {displayTitle}
+                                {displayDesc}
                             </Text>
-                            {item.scope === 'team' ? (
-                                <View
-                                    testID={`marketplace-team-badge-${item.id}`}
-                                    style={{
-                                        paddingHorizontal: 5.5,
-                                        paddingVertical: 1,
-                                        borderRadius: 5,
-                                        flexShrink: 0,
-                                        backgroundColor: theme.dark ? 'rgba(59,130,246,0.18)' : 'rgba(29,78,216,0.09)',
-                                    }}
-                                >
-                                    <Text
-                                        numberOfLines={1}
-                                        style={{
-                                            fontSize: 10,
-                                            lineHeight: 14,
-                                            color: theme.dark ? '#93C5FD' : '#1D4ED8',
-                                            ...Typography.default('semiBold'),
-                                        }}
-                                    >
-                                        {zh ? '团队' : 'Team'}
-                                    </Text>
-                                </View>
-                            ) : null}
-                            {inlineHint ? (
-                                <Text
-                                    testID={item.kind === 'context' ? `marketplace-context-tokens-${item.id}` : undefined}
-                                    numberOfLines={1}
-                                    style={{
-                                        fontSize: 11.5,
-                                        lineHeight: 16,
-                                        color: item.kind === 'context' && contextTokens > 1500
-                                            ? '#D97706'
-                                            : colors.tertiary,
-                                        flexShrink: 0,
-                                        ...Typography.mono(),
-                                    }}
-                                >
-                                    {inlineHint}
-                                </Text>
-                            ) : null}
                         </View>
-                        <Text
-                            numberOfLines={1}
-                            style={{
-                                fontSize: 12.5,
-                                lineHeight: 17.5,
-                                color: theme.colors.textSecondary,
-                                ...Typography.default(),
-                            }}
-                        >
-                            {displayDesc}
-                        </Text>
-                    </View>
 
-                    {renderActionButton(item)}
-                </Pressable>
+                        {renderActionButton(item)}
+                    </Pressable>
+                </View>
+
+                {renderProbeRow(item)}
 
                 {showAdminFooter ? (
                     <View
@@ -1365,6 +1647,32 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             >
                                 {kindSummary.text}
                             </Text>
+                            {kindTab === 'mcp' && enabledMcpIds.length > 0 ? (
+                                <Pressable
+                                    testID="marketplace-probe-all-mcps"
+                                    accessibilityRole="button"
+                                    accessibilityLabel={zh ? '检测全部 MCP' : 'Test all MCPs'}
+                                    disabled={probingAll}
+                                    hitSlop={4}
+                                    onPress={() => void handleProbeAll()}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 5,
+                                        height: 24,
+                                        paddingHorizontal: 9,
+                                        borderRadius: 12,
+                                        flexShrink: 0,
+                                        backgroundColor: subtlePillBg,
+                                        opacity: pressed ? 0.65 : 1,
+                                    })}
+                                >
+                                    {probingAll ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
+                                    <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {zh ? '检测全部 MCP' : 'Test MCPs'}
+                                    </Text>
+                                </Pressable>
+                            ) : null}
                         </View>
                     </View>
                 </View>
@@ -1545,7 +1853,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             <ManagedSecretsOverlay
                 visible={showSecretsModal}
                 managedSecrets={managedSecrets}
-                onClose={() => setShowSecretsModal(false)}
+                onClose={() => {
+                    // Managed secrets feed admin-managed MCPs; earlier results may be stale.
+                    invalidateAllProbes();
+                    setShowSecretsModal(false);
+                }}
             />
             <InstalledOverviewOverlay
                 visible={showInstalledModal}
@@ -1558,6 +1870,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 managedSecrets={managedSecrets}
                 onClose={() => setConfigItem(null)}
                 onSaved={() => {
+                    // Saved config/secrets invalidate any earlier probe result for this item.
+                    if (configItem) clearProbe(configItem.id);
                     setHasLocalChange(true);
                     return refresh(true);
                 }}
@@ -1568,6 +1882,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 defaultKind={kindTab}
                 onClose={() => setShowCustomCreator(false)}
                 onCreated={() => {
+                    invalidateAllProbes();
                     setHasLocalChange(true);
                     return refresh(true);
                 }}

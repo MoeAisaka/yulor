@@ -1678,4 +1678,45 @@ describe('ApiSessionClient v3 messages API migration', () => {
         });
         await client.close();
     });
+
+    it('falls back to cross-host same-account GET /v1/lmc/sessions/:id/transcript when session key is not persisted locally', async () => {
+        const client = new ApiSessionClient('fake-token', session);
+        mockAxiosGet.mockResolvedValueOnce({
+            data: {
+                entries: [
+                    { seq: 5, body: { role: 'user', content: { type: 'text', text: 'hello from host B' } } },
+                    { seq: 6, body: { role: 'agent', content: { type: 'text', text: 'replied on host B' } } },
+                ],
+                hasMore: true,
+            },
+        });
+
+        const reader = client.transcriptReaderFor('remote-host-session-123');
+        expect(reader).not.toBeNull();
+        const page = await reader!({ limit: 40, beforeSeq: 10 });
+        expect(mockAxiosGet).toHaveBeenCalledWith(
+            'https://server.test/v1/lmc/sessions/remote-host-session-123/transcript',
+            expect.objectContaining({
+                params: { limit: 40, before_seq: 10 },
+                headers: expect.objectContaining({ Authorization: 'Bearer fake-token' }),
+            }),
+        );
+        expect(page.hasMore).toBe(true);
+        expect(page.entries).toHaveLength(2);
+        expect(page.entries[0]?.seq).toBe(5);
+
+        mockAxiosGet.mockRejectedValueOnce(Object.assign(new Error('Not found'), {
+            isAxiosError: true,
+            response: { status: 404 },
+        }));
+        await expect(reader!({ limit: 20 })).rejects.toThrow('different account');
+
+        mockAxiosGet.mockRejectedValueOnce(Object.assign(new Error('Conflict'), {
+            isAxiosError: true,
+            response: { status: 409 },
+        }));
+        await expect(reader!({ limit: 20 })).rejects.toThrow('legacy encryption key');
+
+        await client.close();
+    });
 });

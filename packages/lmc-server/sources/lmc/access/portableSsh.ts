@@ -22,6 +22,8 @@ export interface PortableLanCompanionSecurityPolicy {
     allowedRoots: string[];
     customDenyPatterns: string[];
     customAllowPatterns: string[];
+    allowedLocalPorts?: number[];
+    defaultWorkspaces?: string[];
 }
 
 export interface PortableLanCompanionMeta {
@@ -76,7 +78,7 @@ export interface PortableSshProfile {
     syncedHostVersions: Record<string, number>;
 }
 
-export const LATEST_PORTABLE_COMPANION_VERSION = '1.5.0';
+export const LATEST_PORTABLE_COMPANION_VERSION = '1.6.0';
 
 export type PortableSshTierId = 'basic' | 'plus' | 'pro';
 
@@ -264,6 +266,20 @@ function normalizePolicyStringList(raw: unknown, maxItems: number, maxLen: numbe
     return out;
 }
 
+function normalizePolicyPortList(raw: unknown, maxItems = 16): number[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const item of raw) {
+        const num = typeof item === 'number' ? item : Number(item);
+        if (!Number.isInteger(num) || num < 1024 || num > 65535 || seen.has(num)) continue;
+        seen.add(num);
+        out.push(num);
+        if (out.length >= maxItems) break;
+    }
+    return out;
+}
+
 function normalizeCompanionPolicy(raw: unknown): PortableLanCompanionSecurityPolicy | undefined {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const p = raw as Record<string, unknown>;
@@ -283,6 +299,8 @@ function normalizeCompanionPolicy(raw: unknown): PortableLanCompanionSecurityPol
         allowedRoots: normalizePolicyStringList(p.allowedRoots, 20, 300),
         customDenyPatterns: normalizePolicyStringList(p.customDenyPatterns, 40, 200),
         customAllowPatterns: normalizePolicyStringList(p.customAllowPatterns, 40, 200),
+        allowedLocalPorts: normalizePolicyPortList(p.allowedLocalPorts, 16),
+        defaultWorkspaces: normalizePolicyStringList(p.defaultWorkspaces, 8, 300),
     };
 }
 

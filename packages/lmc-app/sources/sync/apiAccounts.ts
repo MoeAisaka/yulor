@@ -334,6 +334,10 @@ export type LanCompanionSecurityPolicy = {
     allowedRoots: string[];
     customDenyPatterns: string[];
     customAllowPatterns: string[];
+    /** Localhost (127.0.0.1) ports reachable over the SSH tunnel; up to 16 integers in 1024..65535. Empty = blocked. */
+    allowedLocalPorts: number[];
+    /** Frequently used project directories remembered for new sessions; up to 8 unique paths. */
+    defaultWorkspaces: string[];
 };
 export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy = {
     preset: 'strict',
@@ -347,6 +351,8 @@ export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy =
     allowedRoots: [],
     customDenyPatterns: [],
     customAllowPatterns: [],
+    allowedLocalPorts: [],
+    defaultWorkspaces: [],
 };
 export type LanCompanionAuditEntry = {
     ts: string;

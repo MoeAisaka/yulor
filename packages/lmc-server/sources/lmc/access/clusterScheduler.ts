@@ -185,6 +185,8 @@ export interface ClusterCandidate {
     egress?: ClusterCandidateEgress | null;
     /** Non-empty model catalog for the engine, if reported. */
     modelCatalog?: readonly string[] | null;
+    /** Optional admin-configured network/capability affinity tags (e.g. `intranet-db`, `gpu`). */
+    tags?: readonly string[] | null;
 }
 
 export interface ClusterSelectionInput {
@@ -195,6 +197,10 @@ export interface ClusterSelectionInput {
     modelMode?: string | null;
     currentMachineId?: string | null;
     preferredMachineId?: string | null;
+    /** Hard affinity filter: candidates missing any tag are excluded (`missing_required_tags`). */
+    requiredTags?: readonly string[] | null;
+    /** Soft affinity preference: matching candidates receive an affinity score bonus without hard-blocking fallback. */
+    preferredTags?: readonly string[] | null;
     now?: number;
 }
 
@@ -307,10 +313,27 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
     const now = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now();
     const excluded: Record<string, string> = {};
     let eligible: ClusterCandidate[] = [];
+    const requiredTags = Array.isArray(input.requiredTags)
+        ? Array.from(new Set(input.requiredTags.map((t) => t.trim().toLowerCase()).filter(Boolean)))
+        : [];
+    const preferredTags = Array.isArray(input.preferredTags)
+        ? Array.from(new Set(input.preferredTags.map((t) => t.trim().toLowerCase()).filter(Boolean)))
+        : [];
+
     for (const c of input.candidates) {
         const reason = hardFilterReason(c, input.engine, input.activeBreakers);
-        if (reason) excluded[c.machineId] = reason;
-        else eligible.push(c);
+        if (reason) {
+            excluded[c.machineId] = reason;
+            continue;
+        }
+        if (requiredTags.length > 0) {
+            const hostTags = new Set((c.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+            if (requiredTags.some((req) => !hostTags.has(req))) {
+                excluded[c.machineId] = 'missing_required_tags';
+                continue;
+            }
+        }
+        eligible.push(c);
     }
 
     const modelMode = input.modelMode?.trim();
@@ -347,6 +370,14 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
             const pressured = quota < input.settings.lowQuotaFloorPct && bestPeerQuota >= input.settings.rebalancePeerMinQuotaPct;
             const egressWeak = c.egress?.status === 'degraded';
             if (!pressured && !egressWeak) affinity = 100;
+        }
+        if (preferredTags.length > 0) {
+            const hostTags = new Set((c.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+            const matchedCount = preferredTags.filter((tag) => hostTags.has(tag)).length;
+            if (matchedCount > 0) {
+                const tagAffinity = Math.round((matchedCount / preferredTags.length) * 100);
+                affinity = Math.max(affinity, tagAffinity);
+            }
         }
         const base = 0.32 * quota + 0.1 * resetUrgency + 0.24 * load + 0.15 * egress + 0.09 * memory;
         const raw = base + 0.1 * affinity;

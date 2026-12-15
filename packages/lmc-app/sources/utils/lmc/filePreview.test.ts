@@ -1,5 +1,18 @@
-import { describe, it, expect } from 'vitest';
-import { getFilePreviewKind, isBinaryPreviewKind, looksLikeSvg, parseJsonPreview, readFilePreview, resolveMediaMime } from './filePreview';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+// @ts-ignore - jsdom types are not installed in this workspace
+import { JSDOM } from 'jsdom';
+import {
+    detectExternalScriptRefs,
+    getFilePreviewKind,
+    INTERACTIVE_HTML_CSP,
+    interactiveHtmlPreview,
+    isBinaryPreviewKind,
+    looksLikeSvg,
+    parseJsonPreview,
+    readFilePreview,
+    resolveMediaMime,
+    staticHtmlPreview,
+} from './filePreview';
 
 describe('getFilePreviewKind', () => {
     it('classifies the v2.8.0 rich kinds', () => {
@@ -56,5 +69,130 @@ describe('readFilePreview', () => {
         const lines = await readFilePreview(new Blob(['{"a":1}\n\n{"b":2}\n']), 'json', 'a.jsonl');
         expect(lines).toMatchObject({ valid: true, lines: true, value: [{ a: 1 }, { b: 2 }] });
         expect(parseJsonPreview('{oops', false)).toEqual({ value: undefined, valid: false });
+    });
+});
+
+describe('HTML preview helpers (DOM)', () => {
+    const globals = globalThis as any;
+    const saved = { document: globals.document, DOMParser: globals.DOMParser };
+    beforeAll(() => {
+        const { window } = new JSDOM('');
+        globals.document = window.document;
+        globals.DOMParser = window.DOMParser;
+    });
+    afterAll(() => {
+        globals.document = saved.document;
+        globals.DOMParser = saved.DOMParser;
+    });
+
+    const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html');
+    const fullDoc = `<!doctype html><html lang="en"><head><title>T</title>
+        <meta http-equiv="Content-Security-Policy" content="default-src *">
+        <meta http-equiv="refresh" content="0;url=https://example.com">
+        <base href="https://example.com/">
+        <style>.a{color:red}</style></head>
+        <body><button id="b" onclick="document.title='x'">Go</button>
+        <iframe src="https://example.com"></iframe><object data="x"></object><embed src="x">
+        <svg id="s" width="10" height="10"><circle r="4"/></svg><canvas id="c"></canvas>
+        <form action="https://example.com"><input name="q"></form>
+        <script>document.getElementById('b').dataset.ready='1'</script></body></html>`;
+
+    it('preserves scripts, styles, inline handlers, SVG, canvas and forms', () => {
+        const out = parse(interactiveHtmlPreview(fullDoc));
+        expect(out.querySelectorAll('script')).toHaveLength(1);
+        expect(out.querySelector('script')!.textContent).toContain("dataset.ready");
+        expect(out.querySelector('style')!.textContent).toContain('.a{color:red}');
+        expect(out.getElementById('b')!.getAttribute('onclick')).toContain('document.title');
+        expect(out.querySelector('svg circle')).toBeTruthy();
+        expect(out.querySelector('canvas#c')).toBeTruthy();
+        expect(out.querySelector('form input[name="q"]')).toBeTruthy();
+        expect(out.querySelector('title')!.textContent).toBe('T');
+        expect(out.documentElement.getAttribute('lang')).toBe('en');
+    });
+
+    it('strips framing, base and http-equiv meta tags', () => {
+        const out = parse(interactiveHtmlPreview(fullDoc));
+        for (const selector of ['base', 'iframe', 'frame', 'object', 'embed', 'portal', 'fencedframe']) {
+            expect(out.querySelector(selector), selector).toBeNull();
+        }
+        // Only our own policy meta remains; the page's CSP and refresh metas are gone.
+        const httpEquiv = [...out.querySelectorAll('meta[http-equiv]')];
+        expect(httpEquiv).toHaveLength(1);
+        expect(httpEquiv[0].getAttribute('http-equiv')).toBe('Content-Security-Policy');
+        expect(httpEquiv[0].getAttribute('content')).toBe(INTERACTIVE_HTML_CSP);
+    });
+
+    it('injects the strict CSP first in head, ahead of any page script', () => {
+        const html = interactiveHtmlPreview('<script>window.x=1</script><p>hi</p>');
+        expect(INTERACTIVE_HTML_CSP).toBe("default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'");
+        expect(INTERACTIVE_HTML_CSP).toContain("connect-src 'none'");
+        expect(html.indexOf('Content-Security-Policy')).toBeLessThan(html.indexOf('<script>'));
+        const head = parse(html).head;
+        const metas = [...head.children].filter(n => n.tagName === 'META');
+        expect(metas.some(m => m.getAttribute('http-equiv') === 'Content-Security-Policy')).toBe(true);
+        expect(head.querySelector('meta[charset]')).toBeTruthy();
+        expect(html.startsWith('<!doctype html>')).toBe(true);
+    });
+
+    it('handles fragments and injects the dark canvas style without a </head>', () => {
+        const fragment = '<h1>Report</h1><button onclick="alert(1)">x</button>';
+        const light = parse(interactiveHtmlPreview(fragment));
+        expect(light.body.querySelector('h1')!.textContent).toBe('Report');
+        expect(light.querySelector('style')).toBeNull();
+        const dark = interactiveHtmlPreview(fragment, { dark: true });
+        const style = parse(dark).head.querySelector('style');
+        expect(style!.textContent).toContain('color-scheme:dark');
+        expect(style!.textContent).toContain('background:#111111');
+        expect(parse(dark).body.querySelector('button')!.getAttribute('onclick')).toBe('alert(1)');
+        // A page with its own <style> keeps it and gets exactly one dark override appended.
+        expect(parse(interactiveHtmlPreview('<style>p{margin:0}</style><p>a</p>', { dark: true })).querySelectorAll('style')).toHaveLength(2);
+    });
+
+    it('strips <link> tags and non-fragment anchor/area URLs while preserving #fragment navigation', () => {
+        const html = [
+            '<!doctype html><html><head>',
+            '<link rel="dns-prefetch" href="https://evil.example">',
+            '<link rel="stylesheet" href="https://cdn.example/app.css">',
+            '</head><body>',
+            '<a id="toc" href="#section-2">Jump</a>',
+            '<a id="ext" href="https://example.com/out">External</a>',
+            '<a id="js" href="javascript:alert(1)">JS</a>',
+            '<map><area id="area-ext" href="https://example.com/a"><area id="area-frag" href="#top"></map>',
+            '</body></html>',
+        ].join('');
+        const doc = parse(interactiveHtmlPreview(html));
+        expect(doc.querySelectorAll('link')).toHaveLength(0);
+        expect(doc.querySelector('#toc')!.getAttribute('href')).toBe('#section-2');
+        expect(doc.querySelector('#ext')!.hasAttribute('href')).toBe(false);
+        expect(doc.querySelector('#js')!.hasAttribute('href')).toBe(false);
+        expect(doc.querySelector('#area-ext')!.hasAttribute('href')).toBe(false);
+        expect(doc.querySelector('#area-frag')!.getAttribute('href')).toBe('#top');
+    });
+
+    it('leaves staticHtmlPreview stripping scripts and handlers-free output', () => {
+        const out = parse(staticHtmlPreview('<p>ok</p><script>alert(1)</script><iframe src="x"></iframe><a href="https://example.com">l</a>'));
+        expect(out.querySelector('script')).toBeNull();
+        expect(out.querySelector('iframe')).toBeNull();
+        expect(out.querySelector('a')!.hasAttribute('href')).toBe(false);
+        expect(out.querySelector('p')!.textContent).toBe('ok');
+        expect(staticHtmlPreview('<p>x</p>')).toContain("img-src data:; style-src 'unsafe-inline'");
+    });
+});
+
+describe('detectExternalScriptRefs', () => {
+    it('detects http(s) and protocol-relative script sources, case-insensitively', () => {
+        expect(detectExternalScriptRefs('<script src="https://cdn.example.com/a.js"></script>')).toBe(true);
+        expect(detectExternalScriptRefs("<SCRIPT SRC='http://cdn.example.com/a.js'></SCRIPT>")).toBe(true);
+        expect(detectExternalScriptRefs('<script async src=//cdn.example.com/a.js></script>')).toBe(true);
+        expect(detectExternalScriptRefs('<p>x</p><script type="module" src="HTTPS://cdn.example.com/a.js"></script>')).toBe(true);
+    });
+
+    it('ignores inline, relative, data and non-script references', () => {
+        expect(detectExternalScriptRefs('<script>fetch("https://example.com")</script>')).toBe(false);
+        expect(detectExternalScriptRefs('<script src="./local.js"></script>')).toBe(false);
+        expect(detectExternalScriptRefs('<script src="data:text/javascript,1"></script>')).toBe(false);
+        expect(detectExternalScriptRefs('<script data-src="https://example.com/a.js"></script>')).toBe(false);
+        expect(detectExternalScriptRefs('<img src="https://example.com/a.png"><a href="https://example.com">x</a>')).toBe(false);
+        expect(detectExternalScriptRefs('')).toBe(false);
     });
 });

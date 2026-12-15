@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { marketplaceStore } from './store';
 import type { MarketplaceRuntimeIdentity } from './identityToken';
+import { probeMarketplaceMcpItem } from './probe';
 import {
     buildPromptSuggestions,
     optimizePrompt,
@@ -56,10 +57,59 @@ const memberSecretParamsSchema = z.object({
     key: z.string().regex(SAFE_SECRET_KEY_RE),
 }).strict();
 
+const PROBE_RATE_WINDOW_MS = 60_000;
+const PROBE_RATE_MAX_REQUESTS = 20;
+const probeRateBuckets = new Map<string, number[]>();
+
+function assertProbeRateLimit(accountId: string, now = Date.now()): void {
+    const cutoff = now - PROBE_RATE_WINDOW_MS;
+    const prev = probeRateBuckets.get(accountId);
+    const active = prev ? prev.filter((ts) => ts > cutoff) : [];
+    if (active.length >= PROBE_RATE_MAX_REQUESTS) {
+        probeRateBuckets.set(accountId, active);
+        throw new AccessError(429, 'rate_limited', '检测过于频繁，请稍后再试');
+    }
+    active.push(now);
+    probeRateBuckets.set(accountId, active);
+    if (probeRateBuckets.size > 512) {
+        for (const [key, entries] of probeRateBuckets) {
+            if (entries.every((ts) => ts <= cutoff)) {
+                probeRateBuckets.delete(key);
+            }
+        }
+    }
+}
+
+export function formatMarketplaceValidationError(error: z.ZodError): {
+    message: string;
+    issues: Array<{ path: string; code: string; message: string }>;
+} {
+    const issues = error.issues.slice(0, 6).map((issue) => {
+        const path = issue.path.length > 0 ? issue.path.map(String).join('.') : '(root)';
+        let msg = issue.message;
+        if (issue.code === 'unrecognized_keys' && Array.isArray((issue as { keys?: unknown }).keys)) {
+            const keys = ((issue as { keys: string[] }).keys).slice(0, 5).join(', ');
+            msg = `包含未支持的字段: ${keys}`;
+        }
+        return {
+            path,
+            code: issue.code,
+            message: msg.slice(0, 160),
+        };
+    });
+    const summary = issues
+        .slice(0, 3)
+        .map((it) => (it.path === '(root)' ? it.message : `${it.path}: ${it.message}`))
+        .join('; ');
+    const message = summary ? `输入参数格式无效 (${summary})`.slice(0, 420) : '输入参数格式无效';
+    return { message, issues };
+}
+
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
     const res = schema.safeParse(value);
     if (!res.success) {
-        throw new AccessError(400, 'invalid_input', '输入参数格式无效');
+        const formatted = formatMarketplaceValidationError(res.error);
+        throw new AccessError(400, 'invalid_input', formatted.message, { issues: formatted.issues });
     }
     return res.data;
 }
@@ -76,7 +126,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const text = typeof body === 'string' ? body.trim() : '';
             if (!text) return done(null, undefined);
             try { done(null, JSON.parse(text)); }
-            catch { done(new AccessError(400, 'invalid_input', '输入参数格式无效')); }
+            catch { done(new AccessError(400, 'invalid_input', '请求体不是合法的 JSON 格式')); }
         });
 
         scope.addHook('onRequest', async (req, reply) => {
@@ -88,7 +138,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
 
         scope.setErrorHandler((error, _req, reply) => {
             if (error instanceof AccessError) {
-                return reply.code(error.status).send({ error: error.message, code: error.code });
+                return reply.code(error.status).send({
+                    error: error.message,
+                    code: error.code,
+                    ...(error.details ?? {}),
+                });
             }
             const statusCode = (error as { statusCode?: number } | null)?.statusCode;
             if (statusCode && statusCode >= 400 && statusCode < 500) {
@@ -173,6 +227,22 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const patch = parse(SubscriptionPatchSchema, req.body ?? {});
             const item = marketplaceStore.updateSubscription(actor.id, actor.role, id, patch);
             return { item };
+        });
+
+        scope.post('/v1/lmc/marketplace/items/:id/probe', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            const { id } = parse(itemParamsSchema, req.params);
+            assertProbeRateLimit(actor.id);
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            if (deps.loadAccountIdentity) {
+                try {
+                    identity = await deps.loadAccountIdentity(actor.id);
+                } catch {
+                    identity = null;
+                }
+            }
+            const target = marketplaceStore.resolveMcpItemForProbe(actor.id, actor.role, id, identity);
+            return probeMarketplaceMcpItem(target);
         });
 
         scope.post('/v1/lmc/marketplace/custom', { bodyLimit: 128 * 1024 }, async (req) => {
