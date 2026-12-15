@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('@/utils/engineAuth', () => ({ checkEngineAuth: vi.fn(async () => 'ready') }));
 vi.mock('./nativeEngineLogin', () => ({ startNativeEngineLogin: vi.fn() }));
@@ -105,4 +108,87 @@ it('falls back to device-level auth check when sessionId belongs to an inactive/
     expect(status.flow?.state).toBe('complete');
     expect(status.flow?.error).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
+});
+
+it('redirects managed shared-profile Claude login to host, pushes fresh credentials down, and recovers only required/auth-error shared sessions', async () => {
+    const tmpRoot = mkdtempSync(join(os.tmpdir(), 'yulor-reg-login-'));
+    const hostClaudeDir = join(tmpRoot, 'host-claude');
+    const lmcHomeDir = join(tmpRoot, 'lmc-home');
+    const profA = join(lmcHomeDir, 'shared-profiles', 'acct_a', 'claude-home');
+    const profB = join(lmcHomeDir, 'shared-profiles', 'acct_b', 'claude-home');
+    mkdirSync(hostClaudeDir, { recursive: true });
+    mkdirSync(profA, { recursive: true });
+    mkdirSync(profB, { recursive: true });
+
+    const now = Date.now();
+    const freshOauth = {
+        accessToken: 'tok-fresh',
+        refreshToken: 'ref-fresh',
+        expiresAt: now + 8 * 3_600_000,
+        accountUuid: 'acct-host',
+        organizationUuid: 'org-host',
+    };
+    const staleOauth = {
+        accessToken: 'tok-stale',
+        refreshToken: 'ref-stale',
+        expiresAt: now + 9 * 3_600_000,
+        accountUuid: 'acct-old',
+        organizationUuid: 'org-old',
+    };
+    writeFileSync(join(profA, '.credentials.json'), JSON.stringify({ claudeAiOauth: staleOauth }));
+    writeFileSync(join(profB, '.credentials.json'), JSON.stringify({ claudeAiOauth: staleOauth }));
+
+    let launchedCtx: any = null;
+    vi.mocked(startNativeEngineLogin).mockImplementation((ctx, events) => {
+        launchedCtx = ctx;
+        queueMicrotask(() => {
+            events.ready('https://claude.com/oauth/authorize?state=ok');
+            writeFileSync(join(ctx.configDir, '.credentials.json'), JSON.stringify({ claudeAiOauth: freshOauth }));
+            events.exit(true);
+        });
+        return { submit: () => true, cancel: () => {} };
+    });
+
+    try {
+        let handler!: (params: unknown) => Promise<any>;
+        const machine = { registerDeviceHandler: (_name: string, fn: typeof handler) => { handler = fn; } } as ApiMachineClient;
+        const records: Record<string, Metadata> = {
+            'shared-req': { flavor: 'claude', hostPid: 11, engineAuth: { status: 'required', checkedAt: 1 }, sessionCapabilities: { authenticationRecovery: true, authentication: true, refresh: true, runtimeConfiguration: false } } as Metadata,
+            'shared-unk': { flavor: 'claude', hostPid: 12, engineAuth: { status: 'unknown', checkedAt: 1 }, sessionCapabilities: { authenticationRecovery: true, authentication: true, refresh: true, runtimeConfiguration: false } } as Metadata,
+            'outside': { flavor: 'claude', hostPid: 13, engineAuth: { status: 'required', checkedAt: 1 }, sessionCapabilities: { authenticationRecovery: true, authentication: true, refresh: true, runtimeConfiguration: false } } as Metadata,
+        };
+        const call = vi.fn(async (id: string, method: string) => {
+            if (method === 'engine-login-context') {
+                if (id === 'shared-req') return { engine: 'claude', key: 'k-a', supported: true, homeDir: tmpRoot, configDir: profA, configOverride: profA, cwd: tmpRoot };
+                if (id === 'shared-unk') return { engine: 'claude', key: 'k-b', supported: true, homeDir: tmpRoot, configDir: profB, configOverride: profB, cwd: tmpRoot };
+                return { engine: 'claude', key: 'k-out', supported: true, homeDir: tmpRoot, configDir: join(tmpRoot, 'other-claude'), configOverride: join(tmpRoot, 'other-claude'), cwd: tmpRoot };
+            }
+            return { status: 'queued' };
+        });
+
+        dispose = registerEngineLogin(machine, {
+            ids: () => Object.keys(records),
+            metadata: async id => records[id],
+            call,
+            alive: async () => true,
+            lmcHomeDir,
+            hostClaudeConfigDir: hostClaudeDir,
+            platform: 'linux',
+        });
+
+        await handler({ engine: 'claude', action: 'start', sessionId: 'shared-req' });
+        for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 15));
+
+        // Login ran against canonical host dir, NOT member profile dir!
+        expect(launchedCtx?.configDir).toContain('host-claude');
+        // Fresh host credentials pushed authoritatively down to BOTH profiles.
+        expect(JSON.parse(readFileSync(join(profA, '.credentials.json'), 'utf8')).claudeAiOauth.refreshToken).toBe('ref-fresh');
+        expect(JSON.parse(readFileSync(join(profB, '.credentials.json'), 'utf8')).claudeAiOauth.refreshToken).toBe('ref-fresh');
+        // Recovery refreshed ONLY shared-req, NOT shared-unk and NOT outside!
+        expect(call.mock.calls.filter(c => c[1] === 'configure-session')).toEqual([
+            ['shared-req', 'configure-session', { refreshCli: true }],
+        ]);
+    } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+    }
 });

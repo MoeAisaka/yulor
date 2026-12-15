@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -13,6 +13,10 @@ import {
     ensureSharedSkillsDirLinks,
     prepareCodexSharedAccountHome,
 } from './sharedAccountIsolation';
+import {
+    prepareSharedProfileClaudeCredentials,
+    resolveCanonicalHostClaudeConfigDir,
+} from './claudeCredentialSync';
 import {
     buildIsolatedSshEnv,
     ensureSharedAccountSsh,
@@ -254,6 +258,7 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     engine: SharedAccountEngine;
     lmcHomeDir?: string;
     hostHomeDir?: string;
+    hostClaudeConfigDir?: string;
     codexHomeDir?: string;
 }
 
@@ -1431,7 +1436,7 @@ export async function startSharedAccountPolicyRuntime(
         // Isolate Claude Code config & transcripts via dedicated per-account `CLAUDE_CONFIG_DIR`
         // (keeps per-member `projects/`, `sessions/`, `history.jsonl`, and `CLAUDE.md` strictly separated
         // from host `~/.claude`; macOS Keychain auth works transparently and Linux/Windows `.credentials.json`
-        // is linked read-only if present).
+        // syncs `claudeAiOauth` only via lock+CAS bidirectional sync without leaking host `mcpOAuth`).
         if (opts.engine === 'claude') {
             try {
                 const claudeHomeDir = join(lmcHomeDir, 'shared-profiles', safeAccountId, 'claude-home');
@@ -1441,15 +1446,20 @@ export async function startSharedAccountPolicyRuntime(
                 if (!existsSync(settingsFile)) {
                     writeFileSync(settingsFile, '{}\n', { mode: 0o600 });
                 }
-                const hostCredsFile = join(hostHomeDir, '.claude', '.credentials.json');
-                const userCredsFile = join(claudeHomeDir, '.credentials.json');
-                if (existsSync(hostCredsFile) && !existsSync(userCredsFile)) {
-                    try {
-                        symlinkSync(hostCredsFile, userCredsFile);
-                    } catch {
-                        // On Windows without symlink privilege, fall back to copying credentials file.
-                        try { copyFileSync(hostCredsFile, userCredsFile); } catch {}
-                    }
+                const canonicalHostClaudeDir = resolveCanonicalHostClaudeConfigDir({
+                    lmcHomeDir,
+                    hostHomeDir,
+                    explicitHostClaudeConfigDir: opts.hostClaudeConfigDir,
+                });
+                try {
+                    await prepareSharedProfileClaudeCredentials({
+                        lmcHomeDir,
+                        hostHomeDir,
+                        hostClaudeConfigDir: canonicalHostClaudeDir,
+                        claudeHomeDir,
+                    });
+                } catch (credErr) {
+                    logger.debug('[sharedAccountPolicyProxy] Failed to sync Claude credentials (continuing profile prep):', credErr);
                 }
                 syncSharedUserRulesFiles({
                     userRoot: wsPaths.userRoot,

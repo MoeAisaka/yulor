@@ -458,7 +458,7 @@ export function exportMemberMigrationBundle(opts: {
                     const projDir = join(claudeProjectsRoot, projEntry.name);
                     const files = collectTree(projDir, '', {
                         maxDepth: 6,
-                        fileFilter: (_rel, name) => !name.endsWith('.lock') && name !== '.credentials.json',
+                        fileFilter: (_rel, name) => !name.endsWith('.lock') && name !== '.credentials.json' && !name.startsWith('.credentials.json.'),
                     });
                     if (files.length > 0) {
                         claudeProjects.push({

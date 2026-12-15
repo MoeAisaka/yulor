@@ -7,6 +7,11 @@ export type EngineLoginDependencies = {
     context(sessionId: string, engine: LoginEngine): Promise<EngineLoginContext>;
     check(context: EngineLoginContext): Promise<EngineAuthStatus>;
     launch(context: EngineLoginContext, events: LoginEvents): LoginChild;
+    /**
+     * Called ONLY after a genuine login completion (`onExit(true)` or `recheck` during an active `waiting` login),
+     * NEVER on check-only status probes (`autoCheck` / `checkOnly`).
+     */
+    onVerified?: (context: EngineLoginContext, meta: { freshlyLoggedIn: boolean }) => Promise<void> | void;
     recover(context: EngineLoginContext, sourceId: string): Promise<LoginRecovery[]>;
     inspect(recovery: LoginRecovery): Promise<LoginRecovery>;
 };
@@ -45,6 +50,8 @@ export class EngineLoginManager {
                     entry.flow.state = 'verifying';
                     entry.child?.cancel(); entry.child = undefined;
                     entry.flow.authorizationUrl = undefined; entry.flow.userCode = undefined; entry.flow.error = undefined;
+                    await this.deps.onVerified?.(entry.context!, { freshlyLoggedIn: true });
+                    if (!this.active(entry)) return;
                     await this.recover(entry);
                 } catch { this.end(entry, 'unknown'); }
                 finally { entry.rechecking = false; }
@@ -111,6 +118,8 @@ export class EngineLoginManager {
             const status = await this.deps.check(entry.context!);
             if (!this.active(entry)) return;
             if (status !== 'ready') return this.end(entry, status);
+            await this.deps.onVerified?.(entry.context!, { freshlyLoggedIn: true });
+            if (!this.active(entry)) return;
             await this.recover(entry);
         } catch { this.end(entry, 'unknown'); }
     }

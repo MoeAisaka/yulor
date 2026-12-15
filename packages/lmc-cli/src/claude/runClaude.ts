@@ -71,6 +71,10 @@ import {
     resolveSharedAccountOverrideForSession,
     startSharedAccountPolicyRuntime,
 } from '@/daemon/sharedAccountPolicyProxy';
+import {
+    resolveCanonicalHostClaudeConfigDir,
+    syncClaudeCredentialsOnce,
+} from '@/daemon/claudeCredentialSync';
 import { migrateClaudeSessionIfAbsent } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
@@ -537,7 +541,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         : null;
     const policyAccountId = sharedRuntime?.accountId ?? sessionOverrideAccountId;
     const effectiveIsolatedSharedAccount = Boolean(policyAccountId);
-    const hostClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(os.homedir(), '.claude');
+    const hostClaudeConfigDir = resolveCanonicalHostClaudeConfigDir({
+        lmcHomeDir: configuration.lmcHomeDir,
+        hostHomeDir: os.homedir(),
+        env: process.env,
+    });
     // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
     // is the host owner's token — NEVER fetch the owner's Marketplace bundle and apply it to a shared member!
     const marketplaceBundle = (effectiveIsolatedSharedAccount && !sharedRuntime)
@@ -553,8 +561,29 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             workspaceDir: sharedRuntime ? workingDirectory : undefined,
             engine: 'claude',
             lmcHomeDir: configuration.lmcHomeDir,
+            hostClaudeConfigDir,
         })
         : null;
+    const isolatedClaudeConfigDir = sharedPolicyRuntime?.env.CLAUDE_CONFIG_DIR;
+    let sessionCredSyncInFlight: Promise<void> | null = null;
+    const syncSessionClaudeCredentials = (): Promise<void> => {
+        if (process.platform === 'darwin' || !isolatedClaudeConfigDir) return Promise.resolve();
+        if (sessionCredSyncInFlight) return sessionCredSyncInFlight;
+        sessionCredSyncInFlight = syncClaudeCredentialsOnce({
+            lmcHomeDir: configuration.lmcHomeDir,
+            hostHomeDir: os.homedir(),
+            hostClaudeConfigDir,
+            targetProfileDirs: [isolatedClaudeConfigDir],
+            countHostMissing: false,
+            lockTimeoutMs: 600,
+        })
+            .then(() => undefined)
+            .catch(() => undefined)
+            .finally(() => {
+                sessionCredSyncInFlight = null;
+            });
+        return sessionCredSyncInFlight;
+    };
     if (!policyAccountId && marketplaceBundle) {
         materializeMarketplaceSkillsAndWorkflows(marketplaceBundle, {
             skillDirs: [join(hostClaudeConfigDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
@@ -1311,6 +1340,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             }
 
             // Stop Happy MCP server
+            await Promise.race([syncSessionClaudeCredentials(), new Promise((r) => setTimeout(r, 800))]);
             happyServer.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
@@ -1417,7 +1447,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 unreportedTurnGuard?.observeTurnPrompt(promptText);
             };
             sessionInstance.onTurnFailure = (detail) => { void failures?.onFailure(detail); };
-            sessionInstance.onTurnCompleted = (lastAssistantText) => { void unreportedTurnGuard?.onTurnCompleted(lastAssistantText); };
+            sessionInstance.onTurnCompleted = (lastAssistantText) => {
+                void unreportedTurnGuard?.onTurnCompleted(lastAssistantText);
+                void syncSessionClaudeCredentials().catch(() => {});
+            };
             sessionInstance.onTurnUsage = (usage) => meter.add(usage);
             sessionInstance.onTurnTotal = (total) => meter.reconcile(total);
         },
@@ -1501,6 +1534,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Close session
     logger.debug('Closing session...');
     await session.close();
+
+    // Flush any OAuth refresh performed during the final turn before exiting.
+    await Promise.race([syncSessionClaudeCredentials(), new Promise((r) => setTimeout(r, 800))]);
 
     // Stop Happy MCP server
     happyServer.stop();

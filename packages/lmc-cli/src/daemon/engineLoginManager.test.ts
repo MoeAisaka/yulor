@@ -143,6 +143,35 @@ describe('device-owned engine login', () => {
             expect(JSON.stringify(s.manager.status('claude'))).not.toContain('secret output');
         }
     });
+    it('invokes onVerified(freshlyLoggedIn=true) ONLY after genuine login or waiting recheck, NEVER on check-only/autoCheck probes', async () => {
+        const order: string[] = [];
+        const onVerified = vi.fn(async (_c, meta) => { order.push(`verified:${meta.freshlyLoggedIn}`); });
+        const recover = vi.fn(async () => { order.push('recover'); return [{ ...job, state: 'restored' as const }]; });
+
+        // 1. checkOnly / autoCheck must NEVER call onVerified.
+        const sCheck = setup({ onVerified, recover });
+        sCheck.manager.autoCheck('claude', 'session'); await flush();
+        expect(onVerified).not.toHaveBeenCalled();
+        expect(recover).toHaveBeenCalledOnce();
+
+        // 2. Real login exit(true) calls onVerified(true) BEFORE recover.
+        order.length = 0; onVerified.mockClear(); recover.mockClear();
+        const sLogin = setup({ onVerified, recover });
+        sLogin.manager.start('claude', 'session'); await flush();
+        sLogin.events().ready('https://claude.com/oauth/authorize?state=1');
+        sLogin.events().exit(true); await flush();
+        expect(onVerified).toHaveBeenCalledOnce();
+        expect(order).toEqual(['verified:true', 'recover']);
+
+        // 3. Manual recheck while flow is in waiting state calls onVerified(true) BEFORE recover.
+        order.length = 0; onVerified.mockClear(); recover.mockClear();
+        const sWaiting = setup({ onVerified, recover });
+        sWaiting.manager.start('claude', 'session'); await flush();
+        sWaiting.events().ready('https://claude.com/oauth/authorize?state=2');
+        sWaiting.manager.recheck('claude', 'session'); await flush();
+        expect(onVerified).toHaveBeenCalledOnce();
+        expect(order).toEqual(['verified:true', 'recover']);
+    });
 });
 
 it('parses only complete allowlisted native URLs, including ANSI and chunked output', () => {

@@ -1,6 +1,12 @@
 import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { EngineLoginManager } from './engineLoginManager';
 import { startNativeEngineLogin } from './nativeEngineLogin';
+import {
+    isManagedSharedClaudeProfileDir,
+    resolveCanonicalHostClaudeConfigDir,
+    syncClaudeCredentialsOnce,
+} from './claudeCredentialSync';
 import { checkEngineAuth } from '@/utils/engineAuth';
 import { engineAuthCheckEnvironment, engineLoginContext } from '@/utils/engineLoginContext';
 import { findAgyBin } from '@/agy/constants';
@@ -27,6 +33,12 @@ type Sessions = {
     alive(id: string): Promise<boolean>;
     defaultCwd?: () => string;
     isInstalled?: (engine: LoginEngine) => boolean;
+    /** Daemon LMC home dir used to locate managed shared Claude profiles. */
+    lmcHomeDir?: string;
+    /** Immutable canonical host Claude config dir captured at daemon startup (never mutated env). */
+    hostClaudeConfigDir?: string;
+    /** Optional platform override for deterministic unit tests. */
+    platform?: NodeJS.Platform;
 };
 
 export function recoveryProgress(job: LoginRecovery, metadata: Metadata | null, alive = true, now = Date.now()): LoginRecovery {
@@ -47,25 +59,83 @@ export function registerEngineLogin(machine: ApiMachineClient, sessions: Session
         if (engine === 'agy') return Boolean(findAgyBin());
         return true;
     };
+    const platform = sessions.platform ?? process.platform;
+    const canonicalHostClaudeDir = sessions.lmcHomeDir
+        ? resolveCanonicalHostClaudeConfigDir({
+            lmcHomeDir: sessions.lmcHomeDir,
+            hostHomeDir: homedir(),
+            explicitHostClaudeConfigDir: sessions.hostClaudeConfigDir,
+            platform,
+        })
+        : sessions.hostClaudeConfigDir;
+    const isHostClaudeScope = (ctx: EngineLoginContext): boolean => {
+        if (ctx.engine !== 'claude') return false;
+        if (!canonicalHostClaudeDir) return !ctx.configOverride;
+        const a = resolve(ctx.configDir);
+        const b = resolve(canonicalHostClaudeDir);
+        return platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+    };
     const deviceContext = (engine: LoginEngine): EngineLoginContext => {
-        const ctx = engineLoginContext(engine, resolveCwd(), process.env);
+        let envForContext: NodeJS.ProcessEnv = process.env;
+        if (engine === 'claude' && canonicalHostClaudeDir) {
+            const defaultHostDir = resolve(homedir(), '.claude');
+            const matchesDefault = platform === 'win32'
+                ? resolve(canonicalHostClaudeDir).toLowerCase() === defaultHostDir.toLowerCase()
+                : resolve(canonicalHostClaudeDir) === defaultHostDir;
+            envForContext = { ...process.env };
+            if (matchesDefault) delete envForContext.CLAUDE_CONFIG_DIR;
+            else envForContext.CLAUDE_CONFIG_DIR = canonicalHostClaudeDir;
+        }
+        const ctx = engineLoginContext(engine, resolveCwd(), envForContext);
         if (!installed(engine)) return { ...ctx, supported: false };
         return ctx;
     };
-    const context = async (id: string, engine: LoginEngine): Promise<EngineLoginContext> => {
+    const rawSessionContext = async (id: string, engine: LoginEngine): Promise<EngineLoginContext> => {
         if (!id) return deviceContext(engine);
         const metadata = await sessions.metadata(id);
         if (!metadata) throw new Error('offline');
         if (!metadata.sessionCapabilities?.authenticationRecovery) throw new Error('upgrade');
         return sessions.call(id, 'engine-login-context', {});
     };
+    const context = async (id: string, engine: LoginEngine): Promise<EngineLoginContext> => {
+        const ctx = await rawSessionContext(id, engine);
+        // Single host Claude subscription policy on Windows/Linux: logins initiated from a managed
+        // shared-profile session always run against the canonical host Claude dir, then propagate down.
+        if (
+            id
+            && engine === 'claude'
+            && platform !== 'darwin'
+            && sessions.lmcHomeDir
+            && isManagedSharedClaudeProfileDir(ctx.configDir, sessions.lmcHomeDir, platform)
+        ) {
+            return deviceContext('claude');
+        }
+        return ctx;
+    };
     const manager = new EngineLoginManager({
         context,
         check: ctx => checkEngineAuth(ctx.engine, ctx.cwd, engineAuthCheckEnvironment(ctx) as Record<string, string>, false),
         launch: startNativeEngineLogin,
+        onVerified: async (ctx, meta) => {
+            if (!meta.freshlyLoggedIn) return;
+            if (ctx.engine !== 'claude' || platform === 'darwin') return;
+            if (!sessions.lmcHomeDir || !canonicalHostClaudeDir || !isHostClaudeScope(ctx)) return;
+            await syncClaudeCredentialsOnce({
+                lmcHomeDir: sessions.lmcHomeDir,
+                hostHomeDir: ctx.homeDir,
+                hostClaudeConfigDir: canonicalHostClaudeDir,
+                authoritativeCredsPath: join(ctx.configDir, '.credentials.json'),
+                lockTimeoutMs: 3_000,
+                platform,
+            }).catch(() => {});
+        },
         recover: async (ctx, sourceId) => {
             const jobs: LoginRecovery[] = [];
             const candidates = new Set([...(sourceId ? [sourceId] : []), ...await sessions.ids()]);
+            const canRecoverManagedClaudeProfiles = ctx.engine === 'claude'
+                && platform !== 'darwin'
+                && Boolean(sessions.lmcHomeDir)
+                && isHostClaudeScope(ctx);
             for (const id of candidates) {
                 const metadata = await sessions.metadata(id);
                 if (!metadata || metadata.flavor !== ctx.engine) continue;
@@ -76,8 +146,14 @@ export function registerEngineLogin(machine: ApiMachineClient, sessions: Session
                     continue;
                 }
                 try {
-                    const candidate = await context(id, ctx.engine);
-                    if (!candidate.supported || candidate.key !== ctx.key) {
+                    const candidate = await rawSessionContext(id, ctx.engine);
+                    const exactKeyMatch = candidate.supported && candidate.key === ctx.key;
+                    const managedSharedMatch = !exactKeyMatch
+                        && canRecoverManagedClaudeProfiles
+                        && candidate.supported
+                        && isManagedSharedClaudeProfileDir(candidate.configDir, sessions.lmcHomeDir!, platform)
+                        && (id === sourceId || metadata.engineAuth?.status === 'required' || metadata.sessionConfigErrorKind === 'auth');
+                    if (!exactKeyMatch && !managedSharedMatch) {
                         if (id === sourceId) jobs.push({ ...job, state: 'failed' });
                         continue;
                     }

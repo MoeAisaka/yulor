@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.11 — 管理员成员列表新增各成员版本等级徽章、增强组件覆盖比与按等级一键筛选",
+  "latestTitle": "Yulor 2.10.12 — Agent 1.2.275 Windows / Linux 同机 Claude 凭据血缘双向同步，根治 8 小时刷新互踢与宿主机 mcpOAuth 隔离泄漏",
   "entries": [
+    {
+      "title": "Yulor 2.10.12 — Agent 1.2.275 Windows / Linux 同机 Claude 凭据血缘双向同步，根治 8 小时刷新互踢与宿主机 mcpOAuth 隔离泄漏",
+      "summary": "2026-12-15 · 在 Agent `1.2.275` 彻底根治 Windows / Linux 多账号共享宿主机上 Claude Code 每 8 小时刷新 OAuth 令牌后因软链被原子改名打断导致的隔夜互踢与掉线问题：（1）新增全异步 `claudeCredentialSync` 同机凭据协调器，采用宿主机 `~/.claude` 跨守护进程原子抢锁 + 写入前 CAS 二次校验 + 退休刷新令牌血缘追踪，支持单机双守护进程共享同一宿主凭据中心、防本地时钟回拨覆盖，并仅同步 `claudeAiOauth` 键、一次性剥离历史拷贝残留的宿主机 `mcpOAuth` 泄漏；（2）落实单机单一宿主 Claude 订阅身份与宿主机连续两轮退出确认后同步清理成员旧凭据策略；（3）在 `EngineLoginManager` 与 `registerEngineLogin` 中严格区分真实登录完成与普通状态探测，仅在真实重新登录后由宿主机权威下发全机并定向恢复受阻的共享成员会话。本次更新 Agent `1.2.275` 与网页版本日志，零服务端与数据库变更。",
+      "markdown": "- **Windows / Linux 同机 Claude `.credentials.json` 血缘双向同步（`claudeCredentialSync.ts` + `daemon/run.ts` + `sharedAccountPolicyProxy.ts` + `runClaude.ts` + Agent `1.2.275`）**：\n  - 替代原有一次性 `symlinkSync` / `copyFileSync` 方案，在 Windows 与 Linux 上由守护进程常驻监听宿主机与各成员 `claude-home` 目录（带错误捕获自恢复与 60 秒全量巡检），并在共享会话启动、回合结束与退出时同步触发局部刷新，确保任意进程在 8 小时临界点完成 OAuth 令牌轮换后毫秒级回写宿主机并同步至所有同机成员目录与兄弟守护进程，彻底消除单次刷新令牌互踢。\n  - 同步过程仅合并 `claudeAiOauth` 子对象，完整保留宿主机自身 `mcpOAuth` 并自动将历史软链迁移为独立 `0600` 常规文件，同时通过带标记的一次性迁移清理历史共享副本中泄漏的宿主机 `mcpOAuth` 键。\n  - 引入跨守护进程原子改名抢锁、写入前目标哈希 CAS 防覆盖校验、退休令牌哈希血缘表（防时钟回拨与双守护进程旧副本回滚）、单机单一宿主账号校验（拒绝异账号 / 无刷新令牌 / 超前 24 小时异常时间戳上推）以及宿主机连续两轮确认退出后自动清空成员过期凭据。\n- **重新登录权威下发与安全恢复（`engineLoginManager.ts` + `registerEngineLogin.ts`）**：\n  - 新增 `onVerified(freshlyLoggedIn)` 钩子，严格仅在真实登录进程退出成功或等待态复检通过时触发宿主机权威下发，杜绝普通 `checkOnly` / `autoCheck` 状态检查误覆写新令牌。\n  - 固定守护进程启动时捕获的规范宿主 Claude 目录，避免跨机增量同步临时修改 `process.env.CLAUDE_CONFIG_DIR` 污染宿主路径；在 Windows / Linux 上将托管共享会话发起的 Claude 登录收口至宿主机统一账号并在同步后仅恢复处于 `required` 或认证报错的共享会话。\n- **验证**：设计方案经独立跨模型架构复审并全量吸收修订，`lmc-cli` 类型检查与 `claudeCredentialSync.test.ts`、`engineLoginManager.test.ts`、`registerEngineLogin.test.ts` 等全部单测通过，经独立跨模型代码复审、Windows 实机端到端验证及四机 Agent `1.2.275` 滚动验收。"
+    },
     {
       "title": "Yulor 2.10.11 — 管理员成员列表新增各成员版本等级徽章、增强组件覆盖比与按等级一键筛选",
       "summary": "2026-12-15 · 让管理员在「设置 → 成员管理」中一眼掌握每位成员的 Yulor 能力版本升级进度：（1）服务端 `GET /v1/lmc/accounts` 新增无解密批量汇总 `portableSshStore.summarizeTiers`，复用全机增强组件专业版判定口径，零私钥解密开销即可返回每位成员的 `yulorTier`（版本等级、已绑电脑数、增强组件安装数与可升级数）；（2）前端成员卡片直接展示「基础版 / 进阶版 · X/Y / 专业版 · Y/Y」等级徽章与增强组件「可升级」提示，成员列表顶部同步提供「专业版 / 进阶版 / 基础版」汇总统计与点击筛选胶囊，方便快速定位尚未补齐增强组件的成员。本次更新服务端与网页端，零 Agent 与数据库变更。",

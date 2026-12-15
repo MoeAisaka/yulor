@@ -3,6 +3,7 @@ import { confirmExistingSessionResume } from './existingSessionResume';
 import { assertSessionOwnerAvailable } from './sessionOwnership';
 import { SessionRegistration } from './sessionRegistration';
 import { registerEngineLogin } from './registerEngineLogin';
+import { resolveCanonicalHostClaudeConfigDir, startClaudeCredentialSync } from './claudeCredentialSync';
 import { startMachineSystemDiagnostics } from './machineSystemDiagnostics';
 import { startMachineResources } from './machineResources';
 import { startAiTraffic } from './aiTraffic';
@@ -163,6 +164,13 @@ export async function startDaemon(): Promise<void> {
   // environment, but never let session lineage or reconnect state reach a
   // later, unrelated child session.
   const ambientEnvironment = sanitizeSessionEnvironment(process.env);
+  // Capture the canonical host Claude config directory ONCE at daemon startup so temporary
+  // `process.env.CLAUDE_CONFIG_DIR` swaps (e.g. cluster turn-delta sync) can never pollute it.
+  const canonicalHostClaudeConfigDir = resolveCanonicalHostClaudeConfigDir({
+    lmcHomeDir: configuration.lmcHomeDir,
+    hostHomeDir: os.homedir(),
+    env: ambientEnvironment,
+  });
 
   // We don't have cleanup function at the time of server construction
   // Control flow is:
@@ -2185,7 +2193,14 @@ export async function startDaemon(): Promise<void> {
       .filter(session => session.pid > 0 && session.happySessionMetadataFromLocalWebhook?.flavor === 'claude')
       .map(session => `${session.happySessionId ?? ''}:${session.pid}`));
 
+    const stopClaudeCredentialSync = startClaudeCredentialSync({
+      lmcHomeDir: configuration.lmcHomeDir,
+      hostHomeDir: os.homedir(),
+      hostClaudeConfigDir: canonicalHostClaudeConfigDir,
+    });
     const stopEngineLogin = registerEngineLogin(apiMachine, {
+      lmcHomeDir: configuration.lmcHomeDir,
+      hostClaudeConfigDir: canonicalHostClaudeConfigDir,
       alive: async id => {
         const tracked = findTrackedSessionById(id);
         return !!(findLiveSession(id)?.pid || (tracked && await findOrphanedSessionPid(tracked, () => listSessionProcesses())));
@@ -2368,6 +2383,7 @@ export async function startDaemon(): Promise<void> {
       stopIsolatedBrowserReaper();
       stopPreviewCdpReaper();
       stopEngineLogin();
+      stopClaudeCredentialSync();
       apiMachine.shutdown();
       await stopControlServer();
       await cleanupDaemonState();
@@ -2506,6 +2522,7 @@ export async function startDaemon(): Promise<void> {
       stopIsolatedBrowserReaper();
       stopPreviewCdpReaper();
       stopEngineLogin();
+      stopClaudeCredentialSync();
       apiMachine.shutdown();
       await stopControlServer();
       await cleanupDaemonState();
