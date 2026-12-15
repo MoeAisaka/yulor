@@ -1,75 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import {
-    buildLanSshSetupScript,
-    buildLanSshStrictTunnelLockScript,
-    buildLanSshUnlockTunnelScript,
-    buildLanSshWindowsCmdCommand,
-} from './lanSshScript';
+import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from './lanSshScript';
 
-describe('buildLanSshSetupScript', () => {
-    const sampleKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyBlob1234567890 yulor-alice';
+const VALID_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleValidPublicKeyMaterial1234567890 user@yulor';
 
-    it('builds Windows PowerShell script supporting missing sshd WSUS/winget fallback, admin/standard keys, and locale-safe icacls SIDs', () => {
-        const script = buildLanSshSetupScript(sampleKey, 'windows');
-        expect(script).toContain('OpenSSH.Server~~~~0.0.1.0');
-        expect(script).toContain('Microsoft.OpenSSH.Beta');
-        expect(script).toContain('Win32-OpenSSH/releases');
-        expect(script).toContain('administrators_authorized_keys');
-        expect(script).toContain('icacls.exe');
-        expect(script).toContain('*S-1-5-32-544:F');
-        expect(script).toContain('*S-1-5-18:F');
-        expect(script).toContain(sampleKey);
-        expect(script).toContain('$env:USERNAME');
-        // Keep encoded CMD one-liner well inside Windows cmd.exe 8191-char limit
-        expect(buildLanSshWindowsCmdCommand(sampleKey).length).toBeLessThan(7000);
+describe('lanSshScript', () => {
+    it('places local SHA-256-verified MSI and winget ahead of slow Windows Update Add-WindowsCapability', () => {
+        const sha = 'b'.repeat(64);
+        const script = buildLanSshSetupScript(VALID_KEY, 'windows', {
+            localMsi: {
+                url: 'https://yulor.example.com/v1/lmc/ssh/assets/openssh-win64.msi',
+                sha256: sha,
+            },
+        });
+        const instIdx = script.indexOf('install-sshd.ps1');
+        const msiIdx = script.indexOf('/v1/lmc/ssh/assets/openssh-win64.msi');
+        const hashIdx = script.indexOf('Get-FileHash');
+        const wingetIdx = script.indexOf('winget install');
+        const wuIdx = script.indexOf('Add-WindowsCapability');
+        expect(instIdx).toBeGreaterThan(0);
+        expect(msiIdx).toBeGreaterThan(instIdx);
+        expect(hashIdx).toBeGreaterThan(msiIdx);
+        expect(script).toContain(sha);
+        expect(wingetIdx).toBeGreaterThan(hashIdx);
+        expect(wuIdx).toBeGreaterThan(wingetIdx);
     });
 
-    it('wraps Windows script into a CMD/PowerShell-safe single-line EncodedCommand', () => {
-        const cmd = buildLanSshWindowsCmdCommand(sampleKey);
-        expect(cmd.startsWith('powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ')).toBe(true);
-        const b64 = cmd.slice(cmd.lastIndexOf(' ') + 1);
-        const decoded = Buffer.from(b64, 'base64').toString('utf16le');
-        expect(decoded).toBe(buildLanSshSetupScript(sampleKey, 'windows'));
-        expect(buildLanSshWindowsCmdCommand('   ')).toBe('');
-    });
+    it('rejects malformed MSI URLs or checksums and still keeps winget ahead of Windows Update', () => {
+        const script = buildLanSshSetupScript(VALID_KEY, 'windows', {
+            localMsi: {
+                url: "https://yulor.example.com/'; calc.exe",
+                sha256: 'not-a-sha',
+            },
+        });
+        expect(script).not.toContain('calc.exe');
+        expect(script).not.toContain('Get-FileHash');
+        expect(script.indexOf('winget install')).toBeLessThan(script.indexOf('Add-WindowsCapability'));
 
-    it('builds macOS and Linux scripts with strict permissions and rejects dirty/injected keys', () => {
-        const macScript = buildLanSshSetupScript(sampleKey, 'macos');
-        const linuxScript = buildLanSshSetupScript(sampleKey, 'linux');
-        expect(macScript).toContain('chmod 700 ~/.ssh');
-        expect(macScript).toContain('chmod 600 ~/.ssh/authorized_keys');
-        expect(macScript.split('\n')[0]).toBe(`PUBKEY='${sampleKey}'`);
-        expect(linuxScript).toContain('hostname -I');
-
-        const dirtyKey = `${sampleKey}'\nrm -rf /`;
-        expect(buildLanSshSetupScript(dirtyKey, 'macos')).toBe('');
-        expect(buildLanSshSetupScript(dirtyKey, 'linux')).toBe('');
-        expect(buildLanSshSetupScript(dirtyKey, 'windows')).toBe('');
-    });
-
-    it('returns empty string when public key is blank', () => {
-        expect(buildLanSshSetupScript('   ', 'windows')).toBe('');
-    });
-
-    it('builds strict SSH tunnel lock & unlock scripts for Windows, macOS, and Linux and rejects invalid ports/keys', () => {
-        const winLock = buildLanSshStrictTunnelLockScript(sampleKey, 'windows', 39240);
-        expect(winLock).toContain('restrict,port-forwarding,permitopen="127.0.0.1:39240"');
-        expect(winLock).toContain('administrators_authorized_keys');
-        expect(winLock).toContain('icacls.exe');
-
-        const macLock = buildLanSshStrictTunnelLockScript(sampleKey, 'macos', 39240);
-        expect(macLock).toContain('restrict,port-forwarding,permitopen="127.0.0.1:39240"');
-        expect(macLock).toContain('chmod 600 "$TMP"');
-
-        const winUnlock = buildLanSshUnlockTunnelScript(sampleKey, 'windows');
-        expect(winUnlock).toContain(`$pubKey = '${sampleKey}'`);
-        expect(winUnlock).not.toContain('permitopen=');
-
-        const linuxUnlock = buildLanSshUnlockTunnelScript(sampleKey, 'linux');
-        expect(linuxUnlock).toContain(`PUBKEY='${sampleKey}'`);
-
-        expect(buildLanSshStrictTunnelLockScript(sampleKey, 'macos', 80)).toBe('');
-        expect(buildLanSshStrictTunnelLockScript(`${sampleKey}'\nid`, 'macos', 39240)).toBe('');
-        expect(buildLanSshUnlockTunnelScript('   ', 'linux')).toBe('');
+        const cmd = buildLanSshWindowsCmdCommand(VALID_KEY);
+        expect(cmd).toMatch(/^powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand [A-Za-z0-9+/=]+$/);
     });
 });

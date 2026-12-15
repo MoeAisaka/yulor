@@ -1,0 +1,423 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { createReadStream, lstatSync, openSync, readSync, closeSync } from 'node:fs';
+import { isIP } from 'node:net';
+import { join, resolve } from 'node:path';
+
+export type SshBootstrapTargetOs = 'windows' | 'macos' | 'linux';
+
+export const STRICT_SSH_PUBLIC_KEY_RE = /^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/=]{16,16384}(?: [A-Za-z0-9._@:+-]{1,128})?$/;
+export const SETUP_TICKET_TOKEN_RE = /^[A-Za-z0-9_-]{24,64}$/;
+export const SETUP_REPORT_USERNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/;
+export const SETUP_REPORT_HOSTNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+const MIN_MSI_BYTES = 64 * 1024;
+const MAX_MSI_BYTES = 32 * 1024 * 1024;
+const OLE_MSI_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0]);
+const TICKET_TTL_MS = 15 * 60_000;
+const MAX_GLOBAL_TICKETS = 256;
+const MAX_USER_TICKETS = 8;
+const MAX_REPORTS_PER_TICKET = 5;
+
+export interface LocalWinOpenSshMsiInfo {
+    filePath: string;
+    size: number;
+    mtimeMs: number;
+    sha256: string;
+}
+
+export interface SshSetupReport {
+    username: string;
+    hostname?: string;
+    ips: string[];
+    os: SshBootstrapTargetOs;
+    reportedAt: number;
+}
+
+export interface SshSetupTicket {
+    token: string;
+    userId: string;
+    publicKey: string;
+    targetOs: SshBootstrapTargetOs;
+    origin: string;
+    createdAt: number;
+    expiresAt: number;
+    reportCount: number;
+    report?: SshSetupReport;
+}
+
+let cachedMsi: LocalWinOpenSshMsiInfo | null = null;
+
+export function resolveLocalWinOpenSshMsiPath(env: NodeJS.ProcessEnv = process.env): string {
+    const explicit = env.LMC_WIN_OPENSSH_MSI_PATH?.trim();
+    if (explicit) return resolve(explicit);
+    const dataDir = env.DATA_DIR?.trim() || '/srv/data';
+    return resolve(join(dataDir, 'assets', 'OpenSSH-Win64.msi'));
+}
+
+/**
+ * Inspects the optional server-hosted official Windows OpenSSH MSI asset and caches its SHA-256.
+ * Fails closed (returns null) if absent, symlinked, outside size bounds, or lacking OLE/MSI magic header.
+ */
+export function resolveLocalWinOpenSshMsi(env: NodeJS.ProcessEnv = process.env): LocalWinOpenSshMsiInfo | null {
+    const filePath = resolveLocalWinOpenSshMsiPath(env);
+    let st;
+    try {
+        st = lstatSync(filePath);
+    } catch {
+        cachedMsi = null;
+        return null;
+    }
+    if (st.isSymbolicLink() || !st.isFile() || st.size < MIN_MSI_BYTES || st.size > MAX_MSI_BYTES) {
+        return null;
+    }
+    if (cachedMsi && cachedMsi.filePath === filePath && cachedMsi.size === st.size && cachedMsi.mtimeMs === st.mtimeMs) {
+        return cachedMsi;
+    }
+
+    // Verify OLE compound document (MSI) magic header and compute SHA-256 in streaming chunks.
+    const fd = openSync(filePath, 'r');
+    try {
+        const magic = Buffer.alloc(4);
+        const n = readSync(fd, magic, 0, 4, 0);
+        if (n < 4 || !magic.equals(OLE_MSI_MAGIC)) return null;
+        const hash = createHash('sha256');
+        hash.update(magic);
+        const chunk = Buffer.alloc(64 * 1024);
+        let offset = 4;
+        while (offset < st.size) {
+            const read = readSync(fd, chunk, 0, chunk.length, offset);
+            if (read <= 0) break;
+            hash.update(read === chunk.length ? chunk : chunk.subarray(0, read));
+            offset += read;
+        }
+        cachedMsi = {
+            filePath,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            sha256: hash.digest('hex'),
+        };
+        return cachedMsi;
+    } catch {
+        return null;
+    } finally {
+        try { closeSync(fd); } catch {}
+    }
+}
+
+export function createLocalWinOpenSshMsiStream(info: LocalWinOpenSshMsiInfo) {
+    return createReadStream(info.filePath);
+}
+
+export function clearLocalWinOpenSshMsiCacheForTests(): void {
+    cachedMsi = null;
+}
+
+export function sanitizeBootstrapOrigin(rawOrigin: string): string | null {
+    const trimmed = rawOrigin.trim();
+    if (!trimmed || /['"`$\r\n\0\s;&|<>]/.test(trimmed)) return null;
+    try {
+        const u = new URL(trimmed);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+        const canonical = u.origin;
+        if (/['"`$\r\n\0\s;&|<>]/.test(canonical)) return null;
+        return canonical;
+    } catch {
+        return null;
+    }
+}
+
+function isPrivateLanIpv4(ip: string): boolean {
+    if (ip.startsWith('192.168.') || ip.startsWith('10.')) return true;
+    const m = ip.match(/^172\.(\d+)\./);
+    if (m) {
+        const second = Number(m[1]);
+        return second >= 16 && second <= 31;
+    }
+    return false;
+}
+
+function isUsableLanIp(raw: string): boolean {
+    const ip = raw.trim();
+    const family = isIP(ip);
+    if (family === 4) {
+        if (ip.startsWith('127.') || ip.startsWith('169.254.') || ip === '0.0.0.0') return false;
+        return true;
+    }
+    if (family === 6) {
+        const lower = ip.toLowerCase();
+        if (lower === '::1' || lower === '::' || lower.startsWith('fe80:')) return false;
+        return true;
+    }
+    return false;
+}
+
+export function sortLanIpsPreferPrivateIpv4(ips: string[]): string[] {
+    const dedup = Array.from(new Set(ips.map((s) => s.trim()).filter(isUsableLanIp)));
+    dedup.sort((a, b) => {
+        const score = (ip: string) => {
+            if (isIP(ip) === 4 && isPrivateLanIpv4(ip)) return 0;
+            if (isIP(ip) === 4) return 1;
+            return 2;
+        };
+        return score(a) - score(b);
+    });
+    return dedup.slice(0, 8);
+}
+
+export class SshSetupTicketStore {
+    private tickets = new Map<string, SshSetupTicket>();
+
+    private prune(now: number): void {
+        for (const [token, ticket] of this.tickets.entries()) {
+            if (ticket.expiresAt <= now) {
+                this.tickets.delete(token);
+            }
+        }
+    }
+
+    create(opts: {
+        userId: string;
+        publicKey: string;
+        targetOs: SshBootstrapTargetOs;
+        origin: string;
+        now?: number;
+        ttlMs?: number;
+    }): SshSetupTicket {
+        const now = opts.now ?? Date.now();
+        this.prune(now);
+
+        const safeKey = opts.publicKey.trim();
+        if (!STRICT_SSH_PUBLIC_KEY_RE.test(safeKey)) {
+            throw new Error('invalid_ssh_public_key');
+        }
+        const safeOrigin = sanitizeBootstrapOrigin(opts.origin);
+        if (!safeOrigin) {
+            throw new Error('invalid_bootstrap_origin');
+        }
+
+        // Enforce per-user and global ticket caps (evicting oldest entries first).
+        const userTokens = Array.from(this.tickets.values())
+            .filter((t) => t.userId === opts.userId)
+            .sort((a, b) => a.createdAt - b.createdAt);
+        while (userTokens.length >= MAX_USER_TICKETS) {
+            const oldest = userTokens.shift();
+            if (oldest) this.tickets.delete(oldest.token);
+        }
+        while (this.tickets.size >= MAX_GLOBAL_TICKETS) {
+            const oldestKey = this.tickets.keys().next().value;
+            if (!oldestKey) break;
+            this.tickets.delete(oldestKey);
+        }
+
+        const token = randomBytes(24).toString('base64url');
+        const ticket: SshSetupTicket = {
+            token,
+            userId: opts.userId,
+            publicKey: safeKey,
+            targetOs: opts.targetOs,
+            origin: safeOrigin,
+            createdAt: now,
+            expiresAt: now + (opts.ttlMs ?? TICKET_TTL_MS),
+            reportCount: 0,
+        };
+        this.tickets.set(token, ticket);
+        return ticket;
+    }
+
+    get(token: string, now: number = Date.now()): SshSetupTicket | null {
+        if (!SETUP_TICKET_TOKEN_RE.test(token)) return null;
+        this.prune(now);
+        const ticket = this.tickets.get(token);
+        if (!ticket || ticket.expiresAt <= now) return null;
+        return ticket;
+    }
+
+    recordReport(
+        token: string,
+        raw: { username: string; hostname?: string; ips: string[]; os: SshBootstrapTargetOs },
+        now: number = Date.now(),
+    ): SshSetupReport | null {
+        const ticket = this.get(token, now);
+        if (!ticket) return null;
+        if (ticket.reportCount >= MAX_REPORTS_PER_TICKET) return null;
+
+        const username = raw.username.trim();
+        if (!SETUP_REPORT_USERNAME_RE.test(username)) return null;
+        const ips = sortLanIpsPreferPrivateIpv4(raw.ips);
+        if (ips.length === 0) return null;
+        const hostnameRaw = typeof raw.hostname === 'string' ? raw.hostname.trim() : '';
+        const hostname = hostnameRaw && SETUP_REPORT_HOSTNAME_RE.test(hostnameRaw) ? hostnameRaw : undefined;
+
+        const report: SshSetupReport = {
+            username,
+            ...(hostname ? { hostname } : {}),
+            ips,
+            os: raw.os,
+            reportedAt: now,
+        };
+        ticket.reportCount += 1;
+        ticket.report = report;
+        return report;
+    }
+
+    clearForTests(): void {
+        this.tickets.clear();
+    }
+}
+
+export const sshSetupTicketStore = new SshSetupTicketStore();
+
+export function buildShortBootstrapCommands(ticket: SshSetupTicket): {
+    scriptUrl: string;
+    oneLiner: string;
+    cmdOneLiner: string;
+} {
+    const ext = ticket.targetOs === 'windows' ? 'ps1' : 'sh';
+    const scriptUrl = `${ticket.origin}/v1/lmc/ssh/setup/${ticket.token}.${ext}`;
+    if (ticket.targetOs === 'windows') {
+        return {
+            scriptUrl,
+            oneLiner: `irm '${scriptUrl}' | iex`,
+            cmdOneLiner: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '${scriptUrl}' | iex"`,
+        };
+    }
+    const shOneLiner = `curl -fsSL '${scriptUrl}' | sh`;
+    return {
+        scriptUrl,
+        oneLiner: shOneLiner,
+        cmdOneLiner: shOneLiner,
+    };
+}
+
+/**
+ * Renders the executable LAN SSH setup script served by `GET /v1/lmc/ssh/setup/:token.(ps1|sh)`.
+ * On Windows, prefers the local Yulor server's SHA-256-pinned `OpenSSH-Win64.msi` (~3s on LAN),
+ * then local `install-sshd.ps1` / `winget`, and falls back to slow Windows Update only as a last resort.
+ * Best-effort posts non-secret connection details (username, hostname, LAN IPs) back to auto-fill the UI.
+ */
+export function renderLanSshBootstrapScript(
+    ticket: SshSetupTicket,
+    msiInfo: LocalWinOpenSshMsiInfo | null,
+): string {
+    const safeKey = ticket.publicKey.trim();
+    const reportUrl = `${ticket.origin}/v1/lmc/ssh/setup/${ticket.token}/report`;
+
+    if (ticket.targetOs === 'windows') {
+        const msiUrl = msiInfo ? `${ticket.origin}/v1/lmc/ssh/assets/openssh-win64.msi` : null;
+        const lines: string[] = [
+            `$pubKey = '${safeKey}'`,
+            `$reportUrl = '${reportUrl}'`,
+            'try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}',
+            '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+            '$s = Get-Service sshd -EA 0',
+            "if (-not $isAdmin -and (-not $s -or $s.Status -ne 'Running')) { Write-Host '[!] Please run PowerShell or CMD as Administrator and retry.' -ForegroundColor Red; return }",
+            "if (-not $s) { $inst = 'C:\\Program Files\\OpenSSH\\install-sshd.ps1'; if (Test-Path $inst) { & $inst | Out-Null; $s = Get-Service sshd -EA 0 } }",
+        ];
+
+        if (msiUrl && msiInfo) {
+            lines.push(
+                'if (-not $s) {',
+                "  Write-Host '[1/3] Downloading OpenSSH installer from local Yulor server...' -ForegroundColor Cyan",
+                '  $msi = Join-Path $env:TEMP ("yulor-openssh-" + [guid]::NewGuid().ToString("N") + ".msi")',
+                '  try {',
+                `    Invoke-WebRequest -UseBasicParsing -Uri '${msiUrl}' -OutFile $msi -TimeoutSec 30`,
+                '    $actual = (Get-FileHash -Path $msi -Algorithm SHA256).Hash.ToLowerInvariant()',
+                `    if ($actual -ne '${msiInfo.sha256}') { throw "MSI SHA-256 mismatch" }`,
+                "    Write-Host '[2/3] Installing OpenSSH Server (silent)...' -ForegroundColor Cyan",
+                "    $p = Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -PassThru",
+                '    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Write-Host ("Local MSI exit code: " + $p.ExitCode) -ForegroundColor Yellow }',
+                '  } catch {',
+                '    Write-Host ("Local OpenSSH MSI step skipped: " + $_.Exception.Message) -ForegroundColor Yellow',
+                '  } finally {',
+                '    if (Test-Path $msi) { Remove-Item -Force -EA 0 $msi }',
+                '  }',
+                "  $s = Get-Service sshd -EA 0; if (-not $s -and (Test-Path 'C:\\Program Files\\OpenSSH\\install-sshd.ps1')) { & 'C:\\Program Files\\OpenSSH\\install-sshd.ps1' | Out-Null; $s = Get-Service sshd -EA 0 }",
+                '}',
+            );
+        }
+
+        lines.push(
+            'if (-not $s -and (Get-Command winget -EA 0)) {',
+            "  Write-Host 'Installing OpenSSH via winget...' -ForegroundColor Cyan",
+            '  winget install --id Microsoft.OpenSSH.Beta -e --accept-source-agreements --accept-package-agreements',
+            "  if (Test-Path 'C:\\Program Files\\OpenSSH\\install-sshd.ps1') { & 'C:\\Program Files\\OpenSSH\\install-sshd.ps1' | Out-Null }",
+            '  $s = Get-Service sshd -EA 0',
+            '}',
+            'if (-not $s) {',
+            "  Write-Host 'Falling back to Windows Update (Add-WindowsCapability)...' -ForegroundColor Yellow",
+            '  try { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 -EA Stop | Out-Null } catch { Write-Host ("Add-WindowsCapability failed: " + $_.Exception.Message) -ForegroundColor Yellow }',
+            '  $s = Get-Service sshd -EA 0',
+            '}',
+            'if (-not $s) {',
+            "  Write-Host '[!] sshd not installed (offline or blocked).' -ForegroundColor Red",
+            "  Write-Host 'Fix 1: Settings -> System -> Optional features -> Add OpenSSH Server, then re-run.' -ForegroundColor Yellow",
+            "  Write-Host 'Fix 2: Install OpenSSH-Win64-*.msi from https://github.com/PowerShell/Win32-OpenSSH/releases, then re-run.' -ForegroundColor Yellow",
+            '  return',
+            '}',
+            'if ($isAdmin) {',
+            "  Write-Host '[3/3] Starting sshd and configuring SSH key...' -ForegroundColor Cyan",
+            '  Start-Service sshd; Set-Service -Name sshd -StartupType Automatic',
+            "  if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -EA 0)) { New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null }",
+            '}',
+            '$f = if ($isAdmin) { "$env:ProgramData\\ssh\\administrators_authorized_keys" } else { "$env:USERPROFILE\\.ssh\\authorized_keys" }',
+            'New-Item -ItemType Directory -Force -Path (Split-Path $f) | Out-Null',
+            'if (-not (Test-Path $f) -or -not ((Get-Content $f -Raw -EA 0) -like "*$pubKey*")) { Add-Content -Path $f -Value $pubKey -Encoding ascii }',
+            'if ($isAdmin) { icacls.exe $f /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" | Out-Null }',
+            "$ipList = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.InterfaceAlias -notlike '*Loopback*' } | Select-Object -ExpandProperty IPAddress)",
+            "$ips = $ipList -join ', '",
+            'Write-Host "`nDone! Username: $env:USERNAME | LAN IP(s): $ips" -ForegroundColor Green',
+            'if ($ipList.Count -gt 0) {',
+            '  try {',
+            "    $body = @{ username = $env:USERNAME; hostname = $env:COMPUTERNAME; ips = @($ipList); os = 'windows' } | ConvertTo-Json -Compress",
+            "    Invoke-RestMethod -Method Post -Uri $reportUrl -ContentType 'application/json' -Body $body -TimeoutSec 5 | Out-Null",
+            "    Write-Host '[OK] Sent connection info back to Yulor. Return to the browser and click Test & Save.' -ForegroundColor Green",
+            '  } catch {}',
+            '}',
+        );
+        return lines.join('\n') + '\n';
+    }
+
+    if (ticket.targetOs === 'macos') {
+        return [
+            '#!/bin/sh',
+            'set -e',
+            `PUBKEY='${safeKey}'`,
+            `REPORT_URL='${reportUrl}'`,
+            'mkdir -p ~/.ssh && chmod 700 ~/.ssh',
+            'touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys',
+            'grep -qxF "$PUBKEY" ~/.ssh/authorized_keys || printf \'%s\\n\' "$PUBKEY" >> ~/.ssh/authorized_keys',
+            'USER_NAME=$(whoami)',
+            'HOST_NAME=$(scutil --get LocalHostName 2>/dev/null || hostname -s 2>/dev/null || hostname)',
+            'LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || ifconfig | awk \'/inet / && $2 !~ /^127\\./ {print $2; exit}\')',
+            'echo "Done! Username: $USER_NAME | LAN IP: ${LAN_IP:-unknown}"',
+            'if [ -n "$LAN_IP" ] && command -v curl >/dev/null 2>&1; then',
+            '  SAFE_USER=$(printf \'%s\' "$USER_NAME" | tr -cd \'A-Za-z0-9._-\')',
+            '  SAFE_HOST=$(printf \'%s\' "$HOST_NAME" | tr -cd \'A-Za-z0-9._-\')',
+            '  SAFE_IP=$(printf \'%s\' "$LAN_IP" | tr -cd \'A-Fa-f0-9.:\')',
+            '  curl -fsS --max-time 5 -X POST -H "Content-Type: application/json" -d "{\\"username\\":\\"$SAFE_USER\\",\\"hostname\\":\\"$SAFE_HOST\\",\\"ips\\":[\\"$SAFE_IP\\"],\\"os\\":\\"macos\\"}" "$REPORT_URL" >/dev/null 2>&1 && echo "[OK] Sent connection info back to Yulor." || true',
+            'fi',
+            '',
+        ].join('\n');
+    }
+
+    return [
+        '#!/bin/sh',
+        'set -e',
+        `PUBKEY='${safeKey}'`,
+        `REPORT_URL='${reportUrl}'`,
+        'mkdir -p ~/.ssh && chmod 700 ~/.ssh',
+        'touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys',
+        'grep -qxF "$PUBKEY" ~/.ssh/authorized_keys || printf \'%s\\n\' "$PUBKEY" >> ~/.ssh/authorized_keys',
+        'USER_NAME=$(whoami)',
+        'HOST_NAME=$(hostname -s 2>/dev/null || hostname)',
+        'LAN_IP=$(hostname -I 2>/dev/null | awk \'{print $1}\')',
+        'echo "Done! Username: $USER_NAME | LAN IP: ${LAN_IP:-unknown}"',
+        'if [ -n "$LAN_IP" ] && command -v curl >/dev/null 2>&1; then',
+        '  SAFE_USER=$(printf \'%s\' "$USER_NAME" | tr -cd \'A-Za-z0-9._-\')',
+        '  SAFE_HOST=$(printf \'%s\' "$HOST_NAME" | tr -cd \'A-Za-z0-9._-\')',
+        '  SAFE_IP=$(printf \'%s\' "$LAN_IP" | tr -cd \'A-Fa-f0-9.:\')',
+        '  curl -fsS --max-time 5 -X POST -H "Content-Type: application/json" -d "{\\"username\\":\\"$SAFE_USER\\",\\"hostname\\":\\"$SAFE_HOST\\",\\"ips\\":[\\"$SAFE_IP\\"],\\"os\\":\\"linux\\"}" "$REPORT_URL" >/dev/null 2>&1 && echo "[OK] Sent connection info back to Yulor." || true',
+        'fi',
+        '',
+    ].join('\n');
+}

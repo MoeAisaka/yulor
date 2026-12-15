@@ -394,6 +394,33 @@ export type PortableSshProfile = {
 export type PortableSshProfileResponse = {
     profile: PortableSshProfile | null;
     hosts: PortableSshHostSummary[];
+    localWinOpenSshMsi?: {
+        available: boolean;
+        path: string;
+        sha256: string;
+        size?: number;
+    };
+};
+export type LanSshSetupTicketResponse = {
+    token: string;
+    expiresAt: number;
+    scriptUrl: string;
+    oneLiner: string;
+    cmdOneLiner: string;
+    localMsiAvailable: boolean;
+    localMsiSha256: string | null;
+    localMsiUrl: string | null;
+};
+export type LanSshSetupReport = {
+    username: string;
+    hostname?: string;
+    ips: string[];
+    os: LanSshDeviceOs;
+    reportedAt: number;
+};
+export type LanSshSetupTicketStatusResponse = {
+    status: 'pending' | 'reported' | 'expired';
+    report?: LanSshSetupReport;
 };
 export type MachineLanSshTestResponse = {
     ok: boolean;
@@ -421,6 +448,20 @@ export const fetchPortableSshProfile = () =>
     accountRequest<PortableSshProfileResponse>('/v1/lmc/ssh/profile', {
         signal: AbortSignal.timeout(20_000),
     });
+export const createLanSshSetupTicket = (payload: {
+    targetOs: LanSshDeviceOs;
+    publicKey?: string;
+}) =>
+    accountRequest<LanSshSetupTicketResponse>('/v1/lmc/ssh/setup-ticket', {
+        method: 'POST',
+        signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify(payload),
+    });
+export const fetchLanSshSetupTicketStatus = (token: string) =>
+    accountRequest<LanSshSetupTicketStatusResponse>(
+        '/v1/lmc/ssh/setup/' + encodeURIComponent(token) + '/status',
+        { signal: AbortSignal.timeout(8_000) },
+    );
 export const fetchSharedMachineProjects = (machineId: string) =>
     accountRequest<{ workspaceRoot: string; projects: SharedProjectEntry[] }>(
         '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/projects',

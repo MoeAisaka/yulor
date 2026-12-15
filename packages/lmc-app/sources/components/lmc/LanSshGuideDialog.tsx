@@ -9,6 +9,8 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import {
     checkMachineLanCompanionStatus,
+    createLanSshSetupTicket,
+    fetchLanSshSetupTicketStatus,
     fetchMachineLanSshStatus,
     fetchPortableSshProfile,
     fetchSharedMachines,
@@ -18,6 +20,8 @@ import {
     uninstallMachineLanCompanion,
     type LanSshDeviceEntry,
     type LanSshDeviceOs,
+    type LanSshSetupReport,
+    type LanSshSetupTicketResponse,
     type MachineDeviceRole,
     type MachineLanSshStatus,
     type PortableSshHostSummary,
@@ -153,6 +157,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const [copiedKey, setCopiedKey] = React.useState(false);
     const [copiedScript, setCopiedScript] = React.useState(false);
     const [copiedCmdOneLiner, setCopiedCmdOneLiner] = React.useState(false);
+    const [copiedShortOneLiner, setCopiedShortOneLiner] = React.useState(false);
+    const [showFullOfflineScript, setShowFullOfflineScript] = React.useState(false);
+    const [setupTicket, setSetupTicket] = React.useState<LanSshSetupTicketResponse | null>(null);
+    const [loadingSetupTicket, setLoadingSetupTicket] = React.useState(false);
+    const [setupTicketExpired, setSetupTicketExpired] = React.useState(false);
+    const [setupTicketNonce, setSetupTicketNonce] = React.useState(0);
+    const [autoFilledReport, setAutoFilledReport] = React.useState<LanSshSetupReport | null>(null);
+    const [profileLocalMsi, setProfileLocalMsi] = React.useState<{ available: boolean; path: string; sha256: string } | null>(null);
 
     const [drafts, setDrafts] = React.useState<LanSshDraftRow[]>(() => [makeDraftRow('my-pc', 'windows')]);
     const scrollRef = React.useRef<ScrollView | null>(null);
@@ -200,6 +212,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             const res = await fetchPortableSshProfile();
             setPortableProfile(res.profile);
             setPortableHosts(res.hosts);
+            setProfileLocalMsi(res.localWinOpenSshMsi?.available ? res.localWinOpenSshMsi : null);
             if (res.profile) {
                 syncDraftAliases(res.profile.devices);
                 if (!autoCollapseDoneRef.current) {
@@ -420,16 +433,132 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         }
     }, [isPortableView, refreshPortableProfile]);
 
+    const effectiveLocalMsi = React.useMemo(() => {
+        if (setupTicket?.localMsiAvailable && setupTicket.localMsiUrl && setupTicket.localMsiSha256) {
+            return { url: setupTicket.localMsiUrl, sha256: setupTicket.localMsiSha256 };
+        }
+        return null;
+    }, [setupTicket]);
+
     const setupScript = React.useMemo(
-        () => buildLanSshSetupScript(activePublicKey, targetOs),
-        [activePublicKey, targetOs],
+        () => buildLanSshSetupScript(activePublicKey, targetOs, { localMsi: effectiveLocalMsi }),
+        [activePublicKey, targetOs, effectiveLocalMsi],
     );
     const windowsCmdOneLiner = React.useMemo(
-        () => (targetOs === 'windows' ? buildLanSshWindowsCmdCommand(activePublicKey) : ''),
-        [activePublicKey, targetOs],
+        () => (targetOs === 'windows' ? buildLanSshWindowsCmdCommand(activePublicKey, { localMsi: effectiveLocalMsi }) : ''),
+        [activePublicKey, targetOs, effectiveLocalMsi],
     );
 
-    const handleCopy = async (text: string, kind: 'key' | 'script' | 'cmd') => {
+    const shortBootstrapCommand = React.useMemo(() => {
+        if (!setupTicket) return '';
+        return targetOs === 'windows' ? setupTicket.cmdOneLiner : setupTicket.oneLiner;
+    }, [setupTicket, targetOs]);
+
+    const hasLocalMsiAcceleration = Boolean(
+        targetOs === 'windows' && (setupTicket?.localMsiAvailable || profileLocalMsi?.available),
+    );
+
+    // Mint a short-lived 1-line setup ticket whenever Add PC is open with a valid public key.
+    React.useEffect(() => {
+        if (!addSectionOpen || !activePublicKey) {
+            return;
+        }
+        let cancelled = false;
+        setSetupTicket(null);
+        setLoadingSetupTicket(true);
+        setSetupTicketExpired(false);
+        setAutoFilledReport(null);
+        void createLanSshSetupTicket({ targetOs, publicKey: activePublicKey })
+            .then((res) => {
+                if (cancelled) return;
+                setSetupTicket(res);
+            })
+            .catch(() => {
+                if (cancelled) return;
+                setSetupTicket(null);
+            })
+            .finally(() => {
+                if (!cancelled) setLoadingSetupTicket(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [addSectionOpen, activePublicKey, targetOs, setupTicketNonce]);
+
+    // Poll ticket status so running the 1-line command on the user's PC automatically fills LAN IP + Username.
+    React.useEffect(() => {
+        if (!addSectionOpen || !setupTicket || autoFilledReport || setupTicketExpired) return;
+        let cancelled = false;
+        let inFlight = false;
+        const pollOnce = async () => {
+            if (cancelled || inFlight) return;
+            if (Date.now() >= setupTicket.expiresAt) {
+                setSetupTicketExpired(true);
+                return;
+            }
+            inFlight = true;
+            try {
+                const statusRes = await fetchLanSshSetupTicketStatus(setupTicket.token);
+                if (cancelled) return;
+                if (statusRes.status === 'expired') {
+                    setSetupTicketExpired(true);
+                    return;
+                }
+                if (statusRes.status === 'reported' && statusRes.report && statusRes.report.ips.length > 0) {
+                    const report = statusRes.report;
+                    setAutoFilledReport(report);
+                    const primaryIp = report.ips[0];
+                    const cleanHostAlias = (report.hostname ?? '')
+                        .toLowerCase()
+                        .replace(/[^a-z0-9._-]+/g, '-')
+                        .replace(/^[^a-z0-9]+/, '')
+                        .replace(/-+$/, '')
+                        .slice(0, 32);
+                    const usedAliases = new Set(activeDevices.map((d) => d.alias.trim().toLowerCase()));
+                    setDrafts((prev) => {
+                        if (prev.length === 0) {
+                            const alias = cleanHostAlias && !usedAliases.has(cleanHostAlias)
+                                ? cleanHostAlias
+                                : suggestNextLanAlias(activeDevices);
+                            return [{ ...makeDraftRow(alias, report.os), host: primaryIp, username: report.username, osTouched: true }];
+                        }
+                        const targetIdx = prev.findIndex((r) => !r.host.trim() || !r.username.trim());
+                        const idx = targetIdx >= 0 ? targetIdx : 0;
+                        return prev.map((row, i) => {
+                            if (i !== idx) return row;
+                            const isDefaultAlias = !row.alias.trim() || /^my-pc(-\d+)?$/i.test(row.alias.trim());
+                            const nextAlias = isDefaultAlias && cleanHostAlias && !usedAliases.has(cleanHostAlias)
+                                ? cleanHostAlias
+                                : row.alias;
+                            return {
+                                ...row,
+                                alias: nextAlias,
+                                host: primaryIp,
+                                username: report.username,
+                                os: report.os,
+                                osTouched: true,
+                                status: 'idle',
+                                message: undefined,
+                            };
+                        });
+                    });
+                }
+            } catch {
+                // Ignore transient polling failures; user can still type IP/username manually.
+            } finally {
+                inFlight = false;
+            }
+        };
+        const timer = setInterval(() => {
+            void pollOnce();
+        }, 2_500);
+        return () => {
+            cancelled = true;
+            clearInterval(timer);
+        };
+    }, [addSectionOpen, targetOs, setupTicket, autoFilledReport, setupTicketExpired, activeDevices]);
+
+    const handleCopy = async (text: string, kind: 'key' | 'script' | 'cmd' | 'short') => {
         if (!text) return;
         await Clipboard.setStringAsync(text);
         if (kind === 'key') {
@@ -438,6 +567,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         } else if (kind === 'cmd') {
             setCopiedCmdOneLiner(true);
             setTimeout(() => setCopiedCmdOneLiner(false), 1800);
+        } else if (kind === 'short') {
+            setCopiedShortOneLiner(true);
+            setTimeout(() => setCopiedShortOneLiner(false), 1800);
         } else {
             setCopiedScript(true);
             setTimeout(() => setCopiedScript(false), 1800);
@@ -1484,9 +1616,19 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     {/* Sub-step A: Target OS Script */}
                                     <View style={{ gap: 10 }}>
                                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                                {zh ? '1. 在个人电脑执行免密配置脚本' : '1. Run setup command on your PC'}
-                                            </Text>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                    {zh ? '1. 在个人电脑执行一键免密配置' : '1. Run 1-line setup command on your PC'}
+                                                </Text>
+                                                {hasLocalMsiAcceleration && (
+                                                    <SettingsBadge
+                                                        testID="lan-ssh-local-msi-badge"
+                                                        tone="success"
+                                                        icon="flash-outline"
+                                                        label={zh ? '内网直连加速 · 约 3 秒安装' : 'LAN Direct · ~3s install'}
+                                                    />
+                                                )}
+                                            </View>
                                             <SettingsSegmentedControl
                                                 value={targetOs}
                                                 options={osOptions}
@@ -1498,40 +1640,120 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
 
                                         {targetOs === 'windows' && (
                                             <SettingsBanner
-                                                tone="warning"
-                                                icon="warning-outline"
+                                                tone={hasLocalMsiAcceleration ? 'accent' : 'warning'}
+                                                icon={hasLocalMsiAcceleration ? 'flash-outline' : 'warning-outline'}
                                                 message={
-                                                    zh
-                                                        ? '请使用「管理员 PowerShell」粘贴脚本（使用管理员 CMD 请点下方「复制 CMD 通用命令」）。脚本会自动安装 OpenSSH 服务器（若企业策略屏蔽 Windows 更新会自动尝试 winget 降级）；若仍提示未安装 sshd，请前往 Windows 设置 → 系统 → 可选功能安装「OpenSSH 服务器」或安装 Win32-OpenSSH MSI 后重试。'
-                                                        : 'Paste into Administrator PowerShell (or copy "CMD one-liner" for Admin CMD). Auto-installs OpenSSH Server with winget fallback when Windows Update/WSUS is blocked; if sshd is still unavailable offline, install OpenSSH Server via Optional Features or Win32-OpenSSH MSI and re-run.'
+                                                    shortBootstrapCommand
+                                                        ? (zh
+                                                            ? (hasLocalMsiAcceleration
+                                                                ? '以管理员身份打开 PowerShell 或 CMD，粘贴下方单行命令回车即可：自动从内网服务器直连下载并校验 OpenSSH 安装包（约 3 秒），装完后自动回填本机 IP 与用户名。'
+                                                                : '以管理员身份打开 PowerShell 或 CMD，粘贴下方单行命令回车即可自动安装配置 OpenSSH，并自动回填本机 IP 与用户名。')
+                                                            : (hasLocalMsiAcceleration
+                                                                ? 'Open Administrator PowerShell or CMD and paste this single line: downloads & SHA-256 verifies OpenSSH directly from your local Yulor server (~3s) and auto-fills LAN IP & username.'
+                                                                : 'Open Administrator PowerShell or CMD and paste this single line to configure OpenSSH and auto-fill LAN IP & username.'))
+                                                        : (zh
+                                                            ? '请使用「管理员 PowerShell」粘贴脚本（使用管理员 CMD 请点下方「复制 CMD 通用命令」）。脚本会优先尝试本机与 winget 快速安装 OpenSSH，再兜底 Windows 更新。'
+                                                            : 'Paste into Administrator PowerShell (or copy "CMD one-liner" for Admin CMD). Automatically configures OpenSSH Server.')
                                                 }
                                             />
                                         )}
 
-                                        <ScrollView horizontal showsHorizontalScrollIndicator>
-                                            <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
-                                                {setupScript}
-                                            </Text>
-                                        </ScrollView>
+                                        {shortBootstrapCommand ? (
+                                            <View style={{ gap: 8 }}>
+                                                <ScrollView horizontal showsHorizontalScrollIndicator>
+                                                    <Text selectable testID="lan-ssh-short-oneliner" style={[codeBlockStyle, { minWidth: '100%' }]}>
+                                                        {shortBootstrapCommand}
+                                                    </Text>
+                                                </ScrollView>
 
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                                            <SettingsButton
-                                                size="sm"
-                                                variant="primary"
-                                                icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
-                                                label={copiedScript ? t('common.copied') : t('lmc.lanSsh.copyCommand')}
-                                                onPress={() => void handleCopy(setupScript, 'script')}
-                                            />
-                                            {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
-                                                <SettingsButton
-                                                    size="sm"
-                                                    variant="secondary"
-                                                    icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
-                                                    label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD 通用命令' : 'Copy CMD one-liner')}
-                                                    onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
-                                                />
-                                            )}
-                                        </View>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                                    <SettingsButton
+                                                        testID="lan-ssh-copy-oneliner"
+                                                        size="sm"
+                                                        variant="primary"
+                                                        icon={copiedShortOneLiner ? 'checkmark-outline' : 'copy-outline'}
+                                                        label={copiedShortOneLiner ? t('common.copied') : (zh ? '复制一键命令' : 'Copy 1-line command')}
+                                                        onPress={() => void handleCopy(shortBootstrapCommand, 'short')}
+                                                    />
+                                                    {setupTicketExpired && (
+                                                        <SettingsButton
+                                                            testID="lan-ssh-refresh-ticket"
+                                                            size="sm"
+                                                            variant="secondary"
+                                                            icon="refresh-outline"
+                                                            loading={loadingSetupTicket}
+                                                            label={zh ? '命令已过期，重新生成' : 'Expired, refresh command'}
+                                                            onPress={() => setSetupTicketNonce((n) => n + 1)}
+                                                        />
+                                                    )}
+                                                    <SettingsButton
+                                                        testID="lan-ssh-toggle-full-script"
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        icon={showFullOfflineScript ? 'chevron-up-outline' : 'code-slash-outline'}
+                                                        label={showFullOfflineScript
+                                                            ? (zh ? '收起完整离线脚本' : 'Hide full offline script')
+                                                            : (zh ? '展开完整离线脚本' : 'Show full offline script')}
+                                                        onPress={() => setShowFullOfflineScript((v) => !v)}
+                                                    />
+                                                </View>
+
+                                                <SmoothCollapsible expanded={showFullOfflineScript}>
+                                                    <View style={{ gap: 8, paddingTop: 4 }}>
+                                                        <ScrollView horizontal showsHorizontalScrollIndicator>
+                                                            <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
+                                                                {setupScript}
+                                                            </Text>
+                                                        </ScrollView>
+                                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                                            <SettingsButton
+                                                                size="sm"
+                                                                variant="secondary"
+                                                                icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
+                                                                label={copiedScript ? t('common.copied') : (zh ? '复制完整离线脚本' : 'Copy full offline script')}
+                                                                onPress={() => void handleCopy(setupScript, 'script')}
+                                                            />
+                                                            {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
+                                                                <SettingsButton
+                                                                    size="sm"
+                                                                    variant="secondary"
+                                                                    icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
+                                                                    label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制离线 CMD 命令' : 'Copy offline CMD command')}
+                                                                    onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
+                                                                />
+                                                            )}
+                                                        </View>
+                                                    </View>
+                                                </SmoothCollapsible>
+                                            </View>
+                                        ) : (
+                                            <>
+                                                <ScrollView horizontal showsHorizontalScrollIndicator>
+                                                    <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
+                                                        {setupScript}
+                                                    </Text>
+                                                </ScrollView>
+
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                                    <SettingsButton
+                                                        size="sm"
+                                                        variant="primary"
+                                                        icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
+                                                        label={copiedScript ? t('common.copied') : t('lmc.lanSsh.copyCommand')}
+                                                        onPress={() => void handleCopy(setupScript, 'script')}
+                                                    />
+                                                    {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
+                                                        <SettingsButton
+                                                            size="sm"
+                                                            variant="secondary"
+                                                            icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
+                                                            label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD 通用命令' : 'Copy CMD one-liner')}
+                                                            onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
+                                                        />
+                                                    )}
+                                                </View>
+                                            </>
+                                        )}
                                     </View>
 
                                     <View style={{ height: 1, backgroundColor: tokens.divider }} />
@@ -1539,8 +1761,21 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     {/* Sub-step B: Fill LAN IP + Username */}
                                     <View style={{ gap: 10 }}>
                                         <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                            {zh ? '2. 填写局域网连接信息并验证保存' : '2. Enter LAN connection details & verify'}
+                                            {zh ? '2. 确认局域网连接信息并验证保存' : '2. Confirm LAN connection details & verify'}
                                         </Text>
+
+                                        {autoFilledReport && (
+                                            <SettingsBanner
+                                                testID="lan-ssh-autofill-banner"
+                                                tone="success"
+                                                icon="checkmark-circle-outline"
+                                                message={
+                                                    zh
+                                                        ? `已自动检测到本机信息（${autoFilledReport.username}@${autoFilledReport.ips[0]}），核对无误后点击下方「测试并保存」即可。`
+                                                        : `Detected PC details (${autoFilledReport.username}@${autoFilledReport.ips[0]}). Verify and click Test & Save below.`
+                                                }
+                                            />
+                                        )}
 
                                         <View style={{ gap: 10 }}>
                                             {drafts.map((row, idx) => {

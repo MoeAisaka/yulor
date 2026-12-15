@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.12 — Agent 1.2.275 Windows / Linux 同机 Claude 凭据血缘双向同步，根治 8 小时刷新互踢与宿主机 mcpOAuth 隔离泄漏",
+  "latestTitle": "Yulor 2.10.13 — 局域网免密 SSH 一键短命令、服务端直连 OpenSSH 安装包加速与本机信息自动回填",
   "entries": [
+    {
+      "title": "Yulor 2.10.13 — 局域网免密 SSH 一键短命令、服务端直连 OpenSSH 安装包加速与本机信息自动回填",
+      "summary": "2026-12-15 · 全面简化个人电脑接入「我的局域网设备（免密 SSH）」的配置路径并根治企业内网 Windows Update 卡死问题：（1）服务端新增通用自托管离线安装包托管接口 `GET /v1/lmc/ssh/assets/openssh-win64.msi`（校验 OLE/MSI 文件头与 SHA-256，从 `<DATA_DIR>/assets/OpenSSH-Win64.msi` 直接内网千兆分发）与 15 分钟短期引导票据接口（`POST /v1/lmc/ssh/setup-ticket`、`GET /v1/lmc/ssh/setup/:token.(ps1|sh)`、`POST /report`、`GET /status`）；（2）Windows 安装策略全面调整为「本地 Yulor 内网直连 SHA-256 校验 MSI 静默安装（约 3 秒）→ 本机已有脚本 → winget → 最后才兜底 Windows 更新」，彻底告别 `Add-WindowsCapability` 长时间卡死；（3）前端「添加新的个人电脑」默认展示一行通用命令（管理员 PowerShell 与 CMD 均可直接粘贴）与「内网直连加速」徽标，命令跑完后自动回填局域网 IP、用户名与主机别名，完整离线脚本收拢至可展开区域。本次更新服务端与网页端，零数据库变更。",
+      "markdown": "- **服务端通用本地 OpenSSH MSI 直连加速与短期一键引导接口（`sshBootstrap.ts` + `deviceRuns.ts`）**：\n  - 支持任意自托管 Yulor 服务端在 `<DATA_DIR>/assets/OpenSSH-Win64.msi`（或 `LMC_WIN_OPENSSH_MSI_PATH`）放置微软官方 `OpenSSH-Win64.msi` 后自动开启内网直连分发；严格校验非符号链接、体积上限与 OLE/MSI 魔数并缓存 SHA-256，PowerShell 下载后逐字节核验 SHA-256 再执行静默安装（`/qn /norestart`）。\n  - 新增 192 位随机令牌、15 分钟过期的 `sshSetupTicketStore` 与引导路由，服务端仅使用规范 `LMC_PUBLIC_ORIGIN` 与严格正则校验后的公钥生成 `.ps1` / `.sh` 脚本，杜绝头伪造与脚本注入，并在脚本完成后静默回传经严格清洗的用户名、主机名与局域网 IP（优先私网 IPv4）。\n- **前端一行一键命令、内网加速标识与自动回填（`LanSshGuideDialog.tsx` + `lanSshScript.ts` + `apiAccounts.ts`）**：\n  - 展开「添加新的个人电脑」时自动签发短期引导命令，Windows 统一给出管理员 PowerShell / CMD 通用的单行命令并在开启本地安装包时展示「内网直连加速 · 约 3 秒安装」徽标；完整多行离线脚本同步保留在「展开完整离线脚本」折叠区并更新为优先本地 MSI / `winget`、最后兜底 Windows 更新。\n  - 引导弹窗自动轮询回调状态，用户在本机跑完一行命令后自动回填局域网 IP、用户名与别名并弹出确认横幅，核对后点一次「测试并保存」即可完成绑定。\n- **验证**：`lmc-server`、`lmc-app`、`lmc-cli` 类型检查及 `sshBootstrap.test.ts`、`LanSshGuideDialog.test.ts` 全部通过，经独立跨模型代码复审与双中心上线验收。"
+    },
     {
       "title": "Yulor 2.10.12 — Agent 1.2.275 Windows / Linux 同机 Claude 凭据血缘双向同步，根治 8 小时刷新互踢与宿主机 mcpOAuth 隔离泄漏",
       "summary": "2026-12-15 · 在 Agent `1.2.275` 彻底根治 Windows / Linux 多账号共享宿主机上 Claude Code 每 8 小时刷新 OAuth 令牌后因软链被原子改名打断导致的隔夜互踢与掉线问题：（1）新增全异步 `claudeCredentialSync` 同机凭据协调器，采用宿主机 `~/.claude` 跨守护进程原子抢锁 + 写入前 CAS 二次校验 + 退休刷新令牌血缘追踪，支持单机双守护进程共享同一宿主凭据中心、防本地时钟回拨覆盖，并仅同步 `claudeAiOauth` 键、一次性剥离历史拷贝残留的宿主机 `mcpOAuth` 泄漏；（2）落实单机单一宿主 Claude 订阅身份与宿主机连续两轮退出确认后同步清理成员旧凭据策略；（3）在 `EngineLoginManager` 与 `registerEngineLogin` 中严格区分真实登录完成与普通状态探测，仅在真实重新登录后由宿主机权威下发全机并定向恢复受阻的共享成员会话。本次更新 Agent `1.2.275` 与网页版本日志，零服务端与数据库变更。",

@@ -19,27 +19,61 @@ function encodeUtf16LeBase64(input: string): string {
     return Buffer.from(bytes).toString('base64');
 }
 
-export function buildLanSshSetupScript(publicKey: string, targetOs: LanSshDeviceOs): string {
+export interface BuildLanSshSetupScriptOptions {
+    localMsi?: {
+        url: string;
+        sha256: string;
+    } | null;
+}
+
+const SAFE_MSI_URL_RE = /^https?:\/\/[^'"`$\r\n\0\s;&|<>]+$/;
+const SAFE_SHA256_RE = /^[a-f0-9]{64}$/i;
+
+export function buildLanSshSetupScript(
+    publicKey: string,
+    targetOs: LanSshDeviceOs,
+    opts?: BuildLanSshSetupScriptOptions,
+): string {
     const trimmed = publicKey.trim();
     if (!trimmed || !STRICT_SSH_PUBLIC_KEY_RE.test(trimmed)) return '';
     const safeKey = trimmed;
 
     if (targetOs === 'windows') {
-        return [
+        const msiUrl = opts?.localMsi?.url && SAFE_MSI_URL_RE.test(opts.localMsi.url.trim())
+            ? opts.localMsi.url.trim()
+            : null;
+        const msiSha = opts?.localMsi?.sha256 && SAFE_SHA256_RE.test(opts.localMsi.sha256.trim())
+            ? opts.localMsi.sha256.trim().toLowerCase()
+            : null;
+        const lines = [
             `$pubKey = '${safeKey}'`,
+            'try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}',
             '$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
             '$s = Get-Service sshd -EA 0',
             "if (-not $isAdmin -and (-not $s -or $s.Status -ne 'Running')) { Write-Host '[!] Run PowerShell as Administrator and retry.' -ForegroundColor Red; return }",
-            'if (-not $s) {',
-            '  try { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 -EA Stop | Out-Null } catch { Write-Host ("Add-WindowsCapability failed: " + $_.Exception.Message) -ForegroundColor Yellow }',
+            "if (-not $s) { $inst = 'C:\\Program Files\\OpenSSH\\install-sshd.ps1'; if (Test-Path $inst) { & $inst | Out-Null; $s = Get-Service sshd -EA 0 } }",
+        ];
+        if (msiUrl && msiSha) {
+            lines.push(
+                'if (-not $s) {',
+                '  $msi = Join-Path $env:TEMP ("yulor-openssh-" + [guid]::NewGuid().ToString("N") + ".msi")',
+                '  try {',
+                `    Invoke-WebRequest -UseBasicParsing -Uri '${msiUrl}' -OutFile $msi -TimeoutSec 30`,
+                `    if ((Get-FileHash -Path $msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${msiSha}') { throw 'MSI checksum mismatch' }`,
+                "    Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait | Out-Null",
+                '  } catch { Write-Host ("Local OpenSSH MSI skipped: " + $_.Exception.Message) -ForegroundColor Yellow } finally { if (Test-Path $msi) { Remove-Item -Force -EA 0 $msi } }',
+                "  $s = Get-Service sshd -EA 0; if (-not $s -and (Test-Path 'C:\\Program Files\\OpenSSH\\install-sshd.ps1')) { & 'C:\\Program Files\\OpenSSH\\install-sshd.ps1' | Out-Null; $s = Get-Service sshd -EA 0 }",
+                '}',
+            );
+        }
+        lines.push(
+            'if (-not $s -and (Get-Command winget -EA 0)) {',
+            '  winget install --id Microsoft.OpenSSH.Beta -e --accept-source-agreements --accept-package-agreements',
+            "  if (Test-Path 'C:\\Program Files\\OpenSSH\\install-sshd.ps1') { & 'C:\\Program Files\\OpenSSH\\install-sshd.ps1' | Out-Null }",
             '  $s = Get-Service sshd -EA 0',
             '}',
             'if (-not $s) {',
-            "  $inst = 'C:\\Program Files\\OpenSSH\\install-sshd.ps1'",
-            '  if (Test-Path $inst) { & $inst } elseif (Get-Command winget -EA 0) {',
-            '    winget install --id Microsoft.OpenSSH.Beta -e --accept-source-agreements --accept-package-agreements',
-            '    if (Test-Path $inst) { & $inst }',
-            '  }',
+            '  try { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 -EA Stop | Out-Null } catch { Write-Host ("Add-WindowsCapability failed: " + $_.Exception.Message) -ForegroundColor Yellow }',
             '  $s = Get-Service sshd -EA 0',
             '}',
             'if (-not $s) {',
@@ -58,7 +92,8 @@ export function buildLanSshSetupScript(publicKey: string, targetOs: LanSshDevice
             'if ($isAdmin) { icacls.exe $f /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" | Out-Null }',
             "$ips = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.InterfaceAlias -notlike '*Loopback*' } | Select-Object -ExpandProperty IPAddress) -join ', '",
             'Write-Host "`nDone! Username: $env:USERNAME | LAN IP(s): $ips" -ForegroundColor Green',
-        ].join('\n');
+        );
+        return lines.join('\n');
     }
 
     if (targetOs === 'macos') {
@@ -86,8 +121,11 @@ export function buildLanSshSetupScript(publicKey: string, targetOs: LanSshDevice
  * `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ...` command
  * that executes cleanly whether pasted into CMD (`cmd.exe`) or PowerShell.
  */
-export function buildLanSshWindowsCmdCommand(publicKey: string): string {
-    const script = buildLanSshSetupScript(publicKey, 'windows');
+export function buildLanSshWindowsCmdCommand(
+    publicKey: string,
+    opts?: BuildLanSshSetupScriptOptions,
+): string {
+    const script = buildLanSshSetupScript(publicKey, 'windows', opts);
     if (!script) return '';
     return `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodeUtf16LeBase64(script)}`;
 }

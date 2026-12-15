@@ -37,6 +37,15 @@ import type { AccountRole } from './policy';
 import { transferProvenanceStore } from './transferProvenance';
 import { parseRuntimeScope } from './runtimeScope';
 import {
+    buildShortBootstrapCommands,
+    createLocalWinOpenSshMsiStream,
+    renderLanSshBootstrapScript,
+    resolveLocalWinOpenSshMsi,
+    SETUP_TICKET_TOKEN_RE,
+    sshSetupTicketStore,
+    STRICT_SSH_PUBLIC_KEY_RE,
+} from './sshBootstrap';
+import {
     getRevokedResumeDrainHandler,
     hasPendingDrainMatch,
     isActiveGraceDrain,
@@ -1601,6 +1610,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 }
             }
             const safe = portableSshStore.getSanitizedProfile(actor.userId);
+            const localMsi = resolveLocalWinOpenSshMsi();
             return {
                 profile: safe,
                 hosts: hosts.map((h) => ({
@@ -1613,7 +1623,114 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     portable: h.portable,
                     synced: Boolean(safe && safe.syncedHostIds.includes(h.id)),
                 })),
+                ...(localMsi ? {
+                    localWinOpenSshMsi: {
+                        available: true,
+                        path: '/v1/lmc/ssh/assets/openssh-win64.msi',
+                        sha256: localMsi.sha256,
+                        size: localMsi.size,
+                    },
+                } : {}),
             };
+        });
+
+        scope.get('/v1/lmc/ssh/assets/openssh-win64.msi', async (_req, reply) => {
+            const msi = resolveLocalWinOpenSshMsi();
+            if (!msi) {
+                throw new AccessError(404, 'local_openssh_msi_unavailable', '服务端尚未配置本地离线 OpenSSH 安装包');
+            }
+            reply.header('Cache-Control', 'public, max-age=86400');
+            reply.header('Content-Type', 'application/octet-stream');
+            reply.header('Content-Disposition', 'attachment; filename="OpenSSH-Win64.msi"');
+            reply.header('Content-Length', String(msi.size));
+            reply.header('ETag', `"${msi.sha256}"`);
+            reply.header('X-Content-Type-Options', 'nosniff');
+            return reply.send(createLocalWinOpenSshMsiStream(msi));
+        });
+
+        scope.post('/v1/lmc/ssh/setup-ticket', { bodyLimit: 4096 }, async (req) => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            const input = z.object({
+                targetOs: z.enum(['windows', 'macos', 'linux']).default('windows'),
+                publicKey: z.string().trim().regex(STRICT_SSH_PUBLIC_KEY_RE).optional(),
+            }).strict().parse(req.body ?? {});
+            const portableKey = portableSshStore.getSanitizedProfile(actor.userId)?.publicKey?.trim();
+            const resolvedPublicKey = input.publicKey ?? portableKey;
+            if (!resolvedPublicKey || !STRICT_SSH_PUBLIC_KEY_RE.test(resolvedPublicKey)) {
+                throw new AccessError(400, 'ssh_public_key_required', '当前账号尚未初始化免密公钥，请刷新页面后重试');
+            }
+            const ticket = sshSetupTicketStore.create({
+                userId: actor.userId,
+                publicKey: resolvedPublicKey,
+                targetOs: input.targetOs,
+                origin: deps.origin,
+            });
+            const msi = input.targetOs === 'windows' ? resolveLocalWinOpenSshMsi() : null;
+            const cmds = buildShortBootstrapCommands(ticket);
+            return {
+                token: ticket.token,
+                expiresAt: ticket.expiresAt,
+                scriptUrl: cmds.scriptUrl,
+                oneLiner: cmds.oneLiner,
+                cmdOneLiner: cmds.cmdOneLiner,
+                localMsiAvailable: Boolean(msi),
+                localMsiSha256: msi?.sha256 ?? null,
+                localMsiUrl: msi ? `${ticket.origin}/v1/lmc/ssh/assets/openssh-win64.msi` : null,
+            };
+        });
+
+        scope.get('/v1/lmc/ssh/setup/:scriptFile', async (req, reply) => {
+            const { scriptFile } = z.object({
+                scriptFile: z.string().regex(/^[A-Za-z0-9_-]{24,64}\.(?:ps1|sh)$/),
+            }).parse(req.params);
+            const dotIdx = scriptFile.lastIndexOf('.');
+            const token = scriptFile.slice(0, dotIdx);
+            const ext = scriptFile.slice(dotIdx + 1);
+            const ticket = sshSetupTicketStore.get(token);
+            if (!ticket) {
+                throw new AccessError(404, 'setup_ticket_expired', '一键配置链接已失效或过期，请在页面重新生成');
+            }
+            const expectedExt = ticket.targetOs === 'windows' ? 'ps1' : 'sh';
+            if (ext !== expectedExt) {
+                throw new AccessError(404, 'setup_ticket_mismatch', '配置脚本类型不匹配');
+            }
+            const msi = ticket.targetOs === 'windows' ? resolveLocalWinOpenSshMsi() : null;
+            const script = renderLanSshBootstrapScript(ticket, msi);
+            reply.header('Cache-Control', 'no-store');
+            reply.header('Content-Type', 'text/plain; charset=utf-8');
+            reply.header('X-Content-Type-Options', 'nosniff');
+            return reply.send(script);
+        });
+
+        scope.post('/v1/lmc/ssh/setup/:token/report', { bodyLimit: 2048 }, async (req) => {
+            const { token } = z.object({ token: z.string().regex(SETUP_TICKET_TOKEN_RE) }).parse(req.params);
+            const body = z.object({
+                username: z.string().trim().min(1).max(64),
+                hostname: z.string().trim().max(64).optional(),
+                ips: z.union([
+                    z.array(z.string().trim().min(1).max(64)).min(1).max(16),
+                    z.string().trim().min(1).max(64).transform((s) => [s]),
+                ]),
+                os: z.enum(['windows', 'macos', 'linux']).default('windows'),
+            }).strict().parse(req.body);
+            const saved = sshSetupTicketStore.recordReport(token, body);
+            if (!saved) {
+                throw new AccessError(404, 'setup_ticket_invalid', '配置会话已失效或提交数据无效');
+            }
+            return { ok: true };
+        });
+
+        scope.get('/v1/lmc/ssh/setup/:token/status', async (req) => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            const { token } = z.object({ token: z.string().regex(SETUP_TICKET_TOKEN_RE) }).parse(req.params);
+            const ticket = sshSetupTicketStore.get(token);
+            if (!ticket || ticket.userId !== actor.userId) {
+                return { status: 'expired' as const };
+            }
+            if (ticket.report) {
+                return { status: 'reported' as const, report: ticket.report };
+            }
+            return { status: 'pending' as const };
         });
 
         async function resolvePortableDeviceRelayHost(

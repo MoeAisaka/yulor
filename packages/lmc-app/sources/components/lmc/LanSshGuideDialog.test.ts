@@ -5,6 +5,8 @@ import { act, create } from 'react-test-renderer';
 
 const mocks = vi.hoisted(() => ({
     fetchPortableSshProfile: vi.fn(),
+    createLanSshSetupTicket: vi.fn(),
+    fetchLanSshSetupTicketStatus: vi.fn(),
     fetchSharedMachines: vi.fn(),
     fetchMachineLanSshStatus: vi.fn(),
     testAndSaveMachineLanSsh: vi.fn(),
@@ -106,6 +108,8 @@ vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({
 }));
 vi.mock('@/sync/apiAccounts', () => ({
     fetchPortableSshProfile: mocks.fetchPortableSshProfile,
+    createLanSshSetupTicket: mocks.createLanSshSetupTicket,
+    fetchLanSshSetupTicketStatus: mocks.fetchLanSshSetupTicketStatus,
     fetchSharedMachines: mocks.fetchSharedMachines,
     fetchMachineLanSshStatus: mocks.fetchMachineLanSshStatus,
     testAndSaveMachineLanSsh: mocks.testAndSaveMachineLanSsh,
@@ -208,6 +212,17 @@ const samplePortableHosts = [
 describe('LanSshGuideDialog member vs admin host presentation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.createLanSshSetupTicket.mockResolvedValue({
+            token: 'test-token-123456789012345678901234',
+            expiresAt: Date.now() + 15 * 60_000,
+            scriptUrl: 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1',
+            oneLiner: "irm 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1' | iex",
+            cmdOneLiner: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1' | iex"`,
+            localMsiAvailable: true,
+            localMsiSha256: 'a'.repeat(64),
+            localMsiUrl: 'https://yulor.example.com/v1/lmc/ssh/assets/openssh-win64.msi',
+        });
+        mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({ status: 'pending' });
         mocks.zh = true;
         mocks.ownedMachines = [];
         mocks.account = {
@@ -370,5 +385,68 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
         expect(collectText(tree.toJSON())).toContain('My-Personal-Mac');
 
         await act(async () => tree.unmount());
+    });
+
+    it('renders 1-line LAN-accelerated setup command, collapsible full offline script, and auto-fills IP & username on callback', async () => {
+        vi.useFakeTimers();
+        try {
+            mocks.fetchPortableSshProfile.mockResolvedValue({
+                profile: { ...sampleProfile, devices: [] },
+                hosts: samplePortableHosts,
+                localWinOpenSshMsi: {
+                    available: true,
+                    path: '/v1/lmc/ssh/assets/openssh-win64.msi',
+                    sha256: 'a'.repeat(64),
+                },
+            });
+            mocks.fetchMachineLanSshStatus.mockResolvedValue({
+                publicKey: sampleProfile.publicKey,
+                fingerprint: sampleProfile.fingerprint,
+                devices: [],
+            });
+            mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({
+                status: 'reported',
+                report: {
+                    username: 'xixi',
+                    hostname: 'XIXI-WIN',
+                    ips: ['192.168.0.66'],
+                    os: 'windows',
+                    reportedAt: Date.now(),
+                },
+            });
+
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn(), initialFocus: 'ssh' }));
+                await Promise.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+
+            expect(findHostNodesByTestId(tree.root, 'lan-ssh-local-msi-badge')).toHaveLength(1);
+            expect(findHostNodesByTestId(tree.root, 'lan-ssh-short-oneliner')).toHaveLength(1);
+            expect(collectText(tree.toJSON())).toContain('内网直连加速 · 约 3 秒安装');
+            expect(collectText(tree.toJSON())).toContain('irm \'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1\' | iex');
+
+            // Advance 2.5s polling tick -> report auto-fills draft row and shows confirmation banner.
+            await act(async () => {
+                vi.advanceTimersByTime(2_600);
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+
+            expect(findHostNodesByTestId(tree.root, 'lan-ssh-autofill-banner')).toHaveLength(1);
+            expect(collectText(tree.toJSON())).toContain('xixi@192.168.0.66');
+
+            // Expand collapsible full offline script toggle.
+            const toggleBtn = tree.root.find((n: any) => n.props?.testID === 'lan-ssh-toggle-full-script' && typeof n.props?.onPress === 'function');
+            await act(async () => { toggleBtn.props.onPress(); });
+            expect(collectText(tree.toJSON())).toContain('setup-script');
+            expect(collectText(tree.toJSON())).toContain('复制完整离线脚本');
+
+            await act(async () => tree.unmount());
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
