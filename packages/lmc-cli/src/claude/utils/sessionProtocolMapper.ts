@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 import { createId } from '@paralleldrive/cuid2';
 import type { RawJSONLines } from '@/claude/types';
 import {
+    HAPPY_SYSTEM_BLOCK_OPEN,
+    stripLmcSystemBlocks,
+    YULOR_SYSTEM_BLOCK_OPEN,
+} from '@/codex/codexPrompt';
+import {
     createEnvelope,
     type SessionEnvelope,
     type SessionUsage,
@@ -631,7 +636,14 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 envelopes.push(createEnvelope('agent', { t: 'text', text: message.message.content }, { turn: turnId, subagent, claudeUuid }));
             } else {
                 closeTurn(state, 'completed', envelopes);
-                envelopes.push(createEnvelope('user', { t: 'text', text: message.message.content }, { claudeUuid }));
+                const rawUserText = message.message.content;
+                const cleanUserText = (
+                    rawUserText.includes(YULOR_SYSTEM_BLOCK_OPEN)
+                    || rawUserText.includes(HAPPY_SYSTEM_BLOCK_OPEN)
+                ) ? stripLmcSystemBlocks(rawUserText) : rawUserText;
+                if (cleanUserText.length > 0 || rawUserText.length === 0) {
+                    envelopes.push(createEnvelope('user', { t: 'text', text: cleanUserText }, { claudeUuid }));
+                }
             }
 
             return {
@@ -655,7 +667,13 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
             closeTurn(state, 'completed', envelopes);
             for (const block of blocks) {
                 if (block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
-                    envelopes.push(createEnvelope('user', { t: 'text', text: block.text }, { claudeUuid }));
+                    const cleanText = (
+                        block.text.includes(YULOR_SYSTEM_BLOCK_OPEN)
+                        || block.text.includes(HAPPY_SYSTEM_BLOCK_OPEN)
+                    ) ? stripLmcSystemBlocks(block.text) : block.text;
+                    if (cleanText.trim().length > 0) {
+                        envelopes.push(createEnvelope('user', { t: 'text', text: cleanText }, { claudeUuid }));
+                    }
                 }
             }
 

@@ -21,7 +21,7 @@
  * and closes the leak. Backgrounded tasks are exactly the ones the boundary
  * exists for and are kept until they report.
  */
-const finished = new Set(['completed', 'failed', 'killed', 'stopped']);
+const finished = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled']);
 
 /** taskId → whether the engine said this task outlives its turn. */
 export type BackgroundTasks = Map<string, boolean>;
@@ -32,13 +32,28 @@ export function isFinishedTaskStatus(status: unknown): boolean {
 
 /** Returns true when the message ended a task, i.e. a refresh may now proceed. */
 export function trackBackgroundTask(tasks: BackgroundTasks, message: unknown): boolean {
-    const value = message as { type?: string; subtype?: string; task_id?: unknown; is_backgrounded?: unknown; patch?: { status?: unknown } };
+    const value = message as {
+        type?: string;
+        subtype?: string;
+        task_id?: unknown;
+        is_backgrounded?: unknown;
+        ambient?: unknown;
+        patch?: { status?: unknown; is_backgrounded?: unknown };
+    };
     if (value?.type !== 'system' || typeof value.task_id !== 'string') return false;
-    if (value.subtype === 'task_started') { tasks.set(value.task_id, value.is_backgrounded === true); return false; }
+    if (value.subtype === 'task_started') {
+        if (value.ambient === true) return false;
+        tasks.set(value.task_id, value.is_backgrounded === true);
+        return false;
+    }
     if (value.subtype === 'task_notification'
         || (value.subtype === 'task_updated' && isFinishedTaskStatus(value.patch?.status))) {
         tasks.delete(value.task_id);
         return true;
+    }
+    if (value.subtype === 'task_updated' && typeof value.patch?.is_backgrounded === 'boolean' && tasks.has(value.task_id)) {
+        tasks.set(value.task_id, value.patch.is_backgrounded);
+        return false;
     }
     return false;
 }

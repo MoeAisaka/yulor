@@ -541,6 +541,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     hookSettingsPath: session.hookSettingsPath,
                     jsRuntime: session.jsRuntime,
                     marketplaceCatalogPrompt: session.marketplaceCatalogPrompt,
+                    checkMarketplaceDelta: session.checkMarketplaceDelta,
                     canCallTool: permissionHandler.handleToolCall,
                     isAborted: (toolCallId: string) => {
                         return permissionHandler.isAborted(toolCallId);

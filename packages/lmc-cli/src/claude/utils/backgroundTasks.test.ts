@@ -57,11 +57,44 @@ describe('background task tracking', () => {
     });
 
     it('reports failed and killed tasks as finished so a refresh is not stranded', () => {
-        for (const status of ['failed', 'killed', 'stopped']) {
+        for (const status of ['failed', 'killed', 'stopped', 'cancelled']) {
             const tasks: BackgroundTasks = new Map();
             trackBackgroundTask(tasks, started('b1v1u9bwt'));
             expect(trackBackgroundTask(tasks, { type: 'system', subtype: 'task_updated', task_id: 'b1v1u9bwt', patch: { status } })).toBe(true);
             expect(tasks.size).toBe(0);
         }
+    });
+
+    it('preserves a task promoted to background via task_updated patch.is_backgrounded across turn end', () => {
+        const tasks: BackgroundTasks = new Map();
+        trackBackgroundTask(tasks, started('bmcp001', 'mcp_task', false));
+        expect(trackBackgroundTask(tasks, {
+            type: 'system',
+            subtype: 'task_updated',
+            task_id: 'bmcp001',
+            patch: { is_backgrounded: true, status: 'running' },
+        })).toBe(false);
+        expect(releaseForegroundTasks(tasks)).toBe(false);
+        expect([...tasks.keys()]).toEqual(['bmcp001']);
+        expect(trackBackgroundTask(tasks, {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 'bmcp001',
+            status: 'completed',
+        })).toBe(true);
+        expect(tasks.size).toBe(0);
+    });
+
+    it('ignores ambient housekeeping tasks so background watchers never block session refresh', () => {
+        const tasks: BackgroundTasks = new Map();
+        expect(trackBackgroundTask(tasks, {
+            type: 'system',
+            subtype: 'task_started',
+            task_id: 'bambient1',
+            task_type: 'monitor',
+            is_backgrounded: true,
+            ambient: true,
+        })).toBe(false);
+        expect(tasks.size).toBe(0);
     });
 });

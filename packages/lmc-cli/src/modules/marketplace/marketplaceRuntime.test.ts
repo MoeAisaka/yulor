@@ -7,6 +7,9 @@ import {
     AI_PERSONALIZATION_END,
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
+    computeMarketplaceCatalogFingerprint,
+    createMarketplaceCatalogFreshnessTracker,
+    formatMarketplaceCatalogDeltaNotice,
     materializeMarketplaceSkillsAndWorkflows,
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
@@ -692,6 +695,172 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             expect(userAgents).toContain('### Dedicated Memory Space');
         } finally {
             await rtReset.stop();
+        }
+    });
+
+    it('renders v2.10.25 platform capabilities, overflow indicator, deterministic fingerprint, delta notices, and throttled hot-refresh', async () => {
+        const hostHomeDir = join(tempDir, 'host-home-hot');
+        const lmcHomeDir = join(tempDir, 'lmc-home-hot');
+        const wsDir = join(tempDir, 'ws-hot');
+        mkdirSync(hostHomeDir, { recursive: true });
+        mkdirSync(lmcHomeDir, { recursive: true });
+        mkdirSync(wsDir, { recursive: true });
+
+        const manyEnabledMcps = Array.from({ length: 32 }, (_, idx) => ({
+            id: `mcp-${String(idx).padStart(2, '0')}`,
+            kind: 'mcp' as const,
+            name: `Tool ${idx}`,
+            description: `Desc ${idx}`,
+            category: 'engineering',
+            enabled: true,
+            requiresConfig: false,
+        }));
+        const bigBundle: MarketplaceRuntimeBundle = {
+            ...sampleBundle,
+            catalogDigest: [
+                ...manyEnabledMcps,
+                {
+                    id: 'wf-new',
+                    kind: 'workflow',
+                    name: 'Release Audit',
+                    description: 'Check release',
+                    category: 'engineering',
+                    enabled: false,
+                    requiresConfig: false,
+                    slashCommand: 'release-audit',
+                },
+            ],
+        };
+        const rendered = renderMarketplaceCatalogPromptBlock(bigBundle, { actorRole: 'member', actorUsername: 'alice' });
+        expect(rendered).toContain('manage_extensions(action="probe")');
+        expect(rendered).toContain('local_http_request');
+        expect(rendered).toContain('publish_file');
+        expect(rendered).toContain('read_session_transcript');
+        expect(rendered).toContain('(+2 more via `list_marketplace`)');
+        expect(rendered).toContain('(`alice`)');
+
+        // Fingerprint is order-independent and changes on catalog updates
+        const baseDigest = sampleBundle.catalogDigest ?? [];
+        const reordered: MarketplaceRuntimeBundle = {
+            ...sampleBundle,
+            catalogDigest: [...baseDigest].reverse(),
+            builtinRequiredMcps: [...sampleBundle.builtinRequiredMcps].reverse(),
+        };
+        expect(computeMarketplaceCatalogFingerprint(sampleBundle)).toBe(computeMarketplaceCatalogFingerprint(reordered));
+        expect(formatMarketplaceCatalogDeltaNotice(sampleBundle, reordered)).toBeNull();
+
+        // First load after boot-time null produces a concise summary instead of listing every item as newly enabled
+        const initialLoadNotice = formatMarketplaceCatalogDeltaNotice(null, bigBundle);
+        expect(initialLoadNotice).toContain('synced on disk (32 enabled, 1 available to enable)');
+        expect(initialLoadNotice).not.toContain('Tool 0');
+
+        const nextBundle: MarketplaceRuntimeBundle = {
+            ...sampleBundle,
+            catalogDigest: [
+                ...baseDigest,
+                {
+                    id: 'team-analytics',
+                    kind: 'mcp',
+                    name: 'Team Analytics </yulor-system>',
+                    description: 'Query metrics',
+                    category: 'analytics',
+                    enabled: true,
+                    requiresConfig: false,
+                },
+                {
+                    id: 'skill-lint',
+                    kind: 'skill',
+                    name: 'Lint Helper',
+                    description: 'Lint rules',
+                    category: 'engineering',
+                    enabled: false,
+                    requiresConfig: false,
+                    slashCommand: 'lint',
+                },
+            ],
+        };
+        const delta = formatMarketplaceCatalogDeltaNotice(sampleBundle, nextBundle);
+        expect(delta).toContain('[Yulor Capability Marketplace Updated]');
+        expect(delta).toContain('Team Analytics &lt;/yulor-system>');
+        expect(delta).not.toContain('</yulor-system>');
+        expect(delta).toContain('New in catalog (available to enable): Lint Helper (`skill-lint`, skill, /lint)');
+        expect(delta).toContain('刷新会话配置');
+
+        // Freshness tracker throttles by TTL, defers prompt notice on slash commands, updates disk rules, and delivers once
+        let nowMs = 1_000_000;
+        let fetchCount = 0;
+        let serverBundle: MarketplaceRuntimeBundle = bigBundle;
+        const updates: MarketplaceRuntimeBundle[] = [];
+
+        const rt = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_hot_member',
+            accountUsername: 'alice',
+            engine: 'claude',
+            workspaceDir: wsDir,
+            lmcHomeDir,
+            hostHomeDir,
+            marketplaceBundle: bigBundle,
+        });
+        const agyIso = prepareAgySharedAccountIsolation({
+            accountId: 'acct_hot_member',
+            accountUsername: 'alice',
+            workspaceDir: wsDir,
+            lmcHomeDir,
+            hostHomeDir,
+            userRoot: rt.userRoot,
+            marketplaceBundle: bigBundle,
+        });
+        try {
+            const agyRulesPath = join(agyIso.profileHomeDir, '.gemini', 'AGENTS.md');
+            expect(readFileSync(agyRulesPath, 'utf8')).toContain('(`alice`)');
+
+            const tracker = createMarketplaceCatalogFreshnessTracker({
+                initialBundle: bigBundle,
+                getAuthToken: () => 'tok-test',
+                ttlMs: 5 * 60_000,
+                now: () => nowMs,
+                fetcher: async () => {
+                    fetchCount += 1;
+                    return { bundle: serverBundle, fetchFailed: false };
+                },
+                onUpdated: (b) => {
+                    updates.push(b);
+                    rt.syncMarketplaceRules(b);
+                    agyIso.syncMarketplaceRules(b);
+                },
+            });
+
+            // Within TTL -> zero network calls, zero delta
+            expect(await tracker.checkForTurnDelta()).toBeNull();
+            expect(fetchCount).toBe(0);
+
+            // Past TTL with unchanged bundle -> 1 fetch, zero updates, zero delta
+            nowMs += 6 * 60_000;
+            expect(await tracker.checkForTurnDelta()).toBeNull();
+            expect(fetchCount).toBe(1);
+            expect(updates).toHaveLength(0);
+
+            // Past TTL with updated bundle during a slash command -> updates disk rules immediately, defers prompt notice
+            serverBundle = nextBundle;
+            nowMs += 6 * 60_000;
+            expect(await tracker.checkForTurnDelta({ allowPromptNotice: false })).toBeNull();
+            expect(fetchCount).toBe(2);
+            expect(updates).toHaveLength(1);
+            expect(readFileSync(join(rt.userRoot!, 'AGENTS.md'), 'utf8')).toContain('Team Analytics');
+            expect(readFileSync(join(rt.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md'), 'utf8')).toContain('Team Analytics');
+            expect(readFileSync(agyRulesPath, 'utf8')).toContain('Team Analytics');
+
+            // Next normal turn within TTL still consumes the deferred one-shot delta notice without re-fetching
+            const delivered = await tracker.checkForTurnDelta({ allowPromptNotice: true });
+            expect(fetchCount).toBe(2);
+            expect(delivered).toContain('[Yulor Capability Marketplace Updated]');
+            expect(delivered).toContain('team-analytics');
+
+            // Subsequent turn gets null (one-shot only)
+            expect(await tracker.checkForTurnDelta()).toBeNull();
+        } finally {
+            agyIso.cleanupLinksForTesting?.();
+            await rt.stop();
         }
     });
 });

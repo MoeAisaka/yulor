@@ -1498,6 +1498,8 @@ export interface PrepareAgySharedAccountIsolationOptions {
     portRange?: SharedAccountPortRange;
     /** Optional Marketplace runtime bundle for syncing per-account skills & workflows. */
     marketplaceBundle?: MarketplaceRuntimeBundle | null;
+    /** Optional human-readable username for the member role banner in global rules. */
+    accountUsername?: string;
     /** When true, the runtime Marketplace fetch failed transiently (e.g. server restart); preserve last-known managed MCP entries rather than wiping them. */
     preserveManagedMcpsOnMissingBundle?: boolean;
 }
@@ -1509,6 +1511,7 @@ export interface AgySharedAccountIsolation {
     installationIdLinked: boolean;
     env: Record<string, string>;
     syncWorkspaceMcpConfig: () => void;
+    syncMarketplaceRules: (bundle: MarketplaceRuntimeBundle | null | undefined) => void;
     updateManagedMcpServers: (servers: Record<string, Record<string, unknown>> | undefined, opts?: { preserveOnEmpty?: boolean }) => void;
     applyRecoveredMarketplaceBundle: (
         bundle: MarketplaceRuntimeBundle,
@@ -1665,7 +1668,10 @@ export function prepareAgySharedAccountIsolation(
                 ? renderPinnedContextsPromptBlock(bundle)
                 : undefined,
             marketplaceCatalogBlock: bundle
-                ? renderMarketplaceCatalogPromptBlock(bundle, { actorRole: 'member' })
+                ? renderMarketplaceCatalogPromptBlock(bundle, {
+                    actorRole: 'member',
+                    actorUsername: opts.accountUsername,
+                })
                 : undefined,
             extraManagedTargets: [rulesTargetPath],
         });
@@ -1802,6 +1808,7 @@ export function prepareAgySharedAccountIsolation(
         installationIdLinked,
         env,
         syncWorkspaceMcpConfig,
+        syncMarketplaceRules: syncRulesForBundle,
         updateManagedMcpServers,
         applyRecoveredMarketplaceBundle,
         cleanupLinksForTesting: () => {

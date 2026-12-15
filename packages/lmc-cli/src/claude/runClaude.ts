@@ -80,6 +80,7 @@ import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
+    createMarketplaceCatalogFreshnessTracker,
     extractDirectSqlMcpServers,
     fetchMarketplaceRuntimeBundle,
     materializeMarketplaceSkillsAndWorkflows,
@@ -88,6 +89,23 @@ import {
 } from '@/modules/marketplace/marketplaceRuntime';
 import { startDirectSqlMcpBridge, type DirectSqlMcpBridge } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import { discoverHostDesktopMcpServer } from '@/daemon/sharedDesktopManager';
+import {
+    HAPPY_SYSTEM_BLOCK_OPEN,
+    stripLmcSystemBlocks,
+    YULOR_SYSTEM_BLOCK_OPEN,
+} from '@/codex/codexPrompt';
+
+/**
+ * Normalizes a Claude JSONL user string before matching against `consumeAppPrompt`
+ * so prompts prefixed with `<yulor-system>` / `<happy-system>` delta blocks still
+ * deduplicate cleanly and never produce duplicate user bubbles.
+ */
+export function normalizeClaudeAppPromptForDedupe(content: string): string {
+    return (
+        content.includes(YULOR_SYSTEM_BLOCK_OPEN)
+        || content.includes(HAPPY_SYSTEM_BLOCK_OPEN)
+    ) ? stripLmcSystemBlocks(content) : content;
+}
 
 /** JavaScript runtime to use for spawning Claude Code */
 export type JsRuntime = 'node' | 'bun'
@@ -612,11 +630,30 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             ownerMarketplaceMcpServers['yulor-desktop'] = { ...ownerDesktop };
         }
     }
-    const ownerMarketplaceCatalogPrompt = !effectiveIsolatedSharedAccount && marketplaceBundle
+    let ownerMarketplaceCatalogPrompt = !effectiveIsolatedSharedAccount && marketplaceBundle
         ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
             actorRole: 'admin',
         }) || undefined
         : undefined;
+    const marketplaceFreshness = (effectiveIsolatedSharedAccount && !sharedRuntime)
+        ? null
+        : createMarketplaceCatalogFreshnessTracker({
+            initialBundle: marketplaceBundle,
+            getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+            onUpdated: (nextBundle) => {
+                if (!effectiveIsolatedSharedAccount) {
+                    ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
+                        actorRole: 'admin',
+                    }) || undefined;
+                    if (currentSession) {
+                        currentSession.marketplaceCatalogPrompt = ownerMarketplaceCatalogPrompt;
+                    }
+                } else {
+                    sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
+                }
+                void publishMarketplaceSummaryToSession(session, nextBundle);
+            },
+        });
     const ownerMarketplaceEnv: Record<string, string> = {};
     if (!effectiveIsolatedSharedAccount && marketplaceBundle?.managedEnv) {
         applyManagedMarketplaceEnv(ownerMarketplaceEnv, marketplaceBundle.managedEnv);
@@ -698,8 +735,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             // Drop empty / whitespace-only lines.
             if (content.trim().length === 0) return;
             // App-sent prompts will show up here because the SDK
-            // writes them to the JSONL — dedupe by content.
-            if (consumeAppPrompt(content)) return;
+            // writes them to the JSONL — dedupe by normalized content.
+            if (consumeAppPrompt(normalizeClaudeAppPromptForDedupe(content))) return;
             session.sendClaudeSessionMessage(raw);
         },
         onTranscriptEvent: updateClaudeGoalState,
@@ -1476,6 +1513,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         hookSettingsPath,
         jsRuntime: options.jsRuntime,
         marketplaceCatalogPrompt: ownerMarketplaceCatalogPrompt,
+        checkMarketplaceDelta: marketplaceFreshness
+            ? (deltaOpts) => marketplaceFreshness.checkForTurnDelta(deltaOpts)
+            : undefined,
         isSharedAccount: effectiveIsolatedSharedAccount,
         onRefreshHandoff: () => { refreshHandoff = true; },
     });

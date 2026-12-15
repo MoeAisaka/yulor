@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { claudeRemote } from './claudeRemote';
+import { applyMarketplaceDeltaToClaudeMessage, claudeRemote } from './claudeRemote';
+import { normalizeClaudeAppPromptForDedupe } from './runClaude';
 import { query } from '@/claude/sdk';
 import type { EnhancedMode } from './loop';
 import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
@@ -239,6 +240,77 @@ describe('claudeRemote', () => {
             type: 'assistant',
             isCompactSummary: true,
         }));
+    });
+
+    it('applies Marketplace delta notices after automatic-goal conversion, defers on /goal, and normalizes for app-prompt dedupe', async () => {
+        const delivered: any[] = [];
+        let calls = 0;
+        let pendingDelta: string | null = '[Yulor Capability Marketplace Updated]\n- Enabled: Team Tool (`team-tool`, mcp)';
+        const checkMarketplaceDelta = vi.fn(async (opts?: { allowPromptNotice?: boolean }) => {
+            if (opts?.allowPromptNotice === false || !pendingDelta) return null;
+            const out = pendingDelta;
+            pendingDelta = null;
+            return out;
+        });
+        const prepareGoalMessage = vi.fn(async (input: ClaudeGoalMessage) => {
+            if (input.message === 'migrate billing service') {
+                // Must receive the raw user prompt without any <yulor-system> prefix
+                expect(input.message).not.toContain('<yulor-system>');
+                return { ...input, message: `/goal ${input.message}` };
+            }
+            return input;
+        });
+        vi.mocked(query).mockImplementation(({ prompt }: any) => ({
+            initializationResult: async () => ({ commands: [{ name: 'goal' }] }),
+            async *[Symbol.asyncIterator]() {
+                const inputs = prompt[Symbol.asyncIterator]();
+                for (let i = 0; i < 2; i++) {
+                    delivered.push((await inputs.next()).value.message.content);
+                    yield { type: 'result', subtype: 'success' };
+                }
+            },
+        }) as any);
+
+        await claudeRemote({
+            sessionId: null,
+            path: process.cwd(),
+            allowedTools: [],
+            hookSettingsPath: '/tmp/happy-test-settings.json',
+            nextMessage: async () => {
+                calls += 1;
+                if (calls === 1) return { message: 'migrate billing service', goalText: 'migrate billing service', mode };
+                if (calls === 2) return { message: 'check status', goalText: 'check status', mode };
+                return null;
+            },
+            prepareGoalMessage,
+            checkMarketplaceDelta,
+            onReady: vi.fn(),
+            canCallTool: async () => ({ behavior: 'deny', message: 'test' }),
+            isAborted: () => false,
+            onSessionFound: vi.fn(),
+            onMessage: vi.fn(),
+        });
+
+        // Turn 1 converted into /goal -> raw /goal untouched, delta deferred
+        expect(delivered[0]).toBe('/goal migrate billing service');
+        // Turn 2 plain prompt -> receives the deferred one-shot delta notice
+        expect(delivered[1]).toContain('<yulor-system>\n[Yulor Capability Marketplace Updated]');
+        expect(delivered[1]).toContain('\n\ncheck status');
+        // Remote scanner dedupe strips <yulor-system> so app prompt matches raw text without duplicate bubble
+        expect(normalizeClaudeAppPromptForDedupe(delivered[1])).toBe('check status');
+        expect(normalizeClaudeAppPromptForDedupe('plain prompt')).toBe('plain prompt');
+
+        // Attachment block array prefixes text block without mutating image block
+        const withBlocks = await applyMarketplaceDeltaToClaudeMessage(
+            [
+                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+                { type: 'text', text: 'inspect screenshot' },
+            ],
+            async () => '[Yulor Capability Marketplace Updated]\n- Enabled: Tool Y',
+        );
+        expect(Array.isArray(withBlocks)).toBe(true);
+        expect((withBlocks as any[])[0]).toMatchObject({ type: 'image' });
+        expect((withBlocks as any[])[1].text).toBe('<yulor-system>\n[Yulor Capability Marketplace Updated]\n- Enabled: Tool Y\n</yulor-system>\n\ninspect screenshot');
     });
 });
 

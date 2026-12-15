@@ -55,6 +55,7 @@ import {
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
   applyManagedMarketplaceEnv,
+  createMarketplaceCatalogFreshnessTracker,
   extractDirectSqlMcpServers,
   fetchMarketplaceRuntimeBundleWithStatus,
   materializeMarketplaceSkillsAndWorkflows,
@@ -569,6 +570,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const agyIsolation = policyAccountId
     ? prepareAgySharedAccountIsolation({
         accountId: policyAccountId,
+        accountUsername: sharedRuntime?.accountUsername,
         workspaceDir: process.cwd(),
         lmcHomeDir: configuration.lmcHomeDir,
         managedMcpServers: sharedPolicyRuntime?.mcpServers,
@@ -590,6 +592,23 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         preserveManagedMcpsOnMissingBundle: initialMarketplaceFetch.fetchFailed,
       })
     : null;
+  const marketplaceFreshness = (policyAccountId && !sharedRuntime)
+    ? null
+    : createMarketplaceCatalogFreshnessTracker({
+        initialBundle: marketplaceBundle,
+        getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+        onUpdated: (nextBundle) => {
+          if (!policyAccountId) {
+            ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
+              actorRole: 'admin',
+            });
+          } else {
+            sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
+            agyIsolation?.syncMarketplaceRules(nextBundle);
+          }
+          void publishMarketplaceSummaryToSession(session, nextBundle);
+        },
+      });
   if (!policyAccountId && transferProvenance && !transferProvenance.sourceIsHostOwner && transferProvenance.agyConversationId) {
     const migrated = migrateAgyConversationIfAbsent({
       conversationId: transferProvenance.agyConversationId,
@@ -770,6 +789,23 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         usageTurn.model ?? displayedModel,
       );
       if (reconciled) sendEnvelopes([reconciled]);
+      return;
+    }
+    if (msg.type === 'event' && msg.name === 'acp-available-commands') {
+      const payload =
+        msg.payload && typeof msg.payload === 'object'
+          ? (msg.payload as Record<string, unknown>)
+          : null;
+      const incoming = Array.isArray(payload?.commands)
+        ? payload!.commands.filter((c): c is string => typeof c === 'string' && c.length > 0)
+        : [];
+      if (incoming.length > 0) {
+        const existing = session.getMetadata()?.slashCommands ?? [];
+        const same = existing.length === incoming.length && existing.every((v, i) => v === incoming[i]);
+        if (!same) {
+          void session.updateMetadata((m) => ({ ...m, slashCommands: incoming }));
+        }
+      }
       return;
     }
     if (msg.type === 'event' && (msg.name === 'agy-auto-review' || msg.name === 'agy-media-fallback')) {
@@ -1173,6 +1209,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                 });
                 marketplaceCatalogInjected = false;
                 marketplaceNeedsRecovery = false;
+                marketplaceFreshness?.syncKnownBundle(recovered.bundle);
                 void publishMarketplaceSummaryToSession(session, recovered.bundle);
               } else if (sharedRuntime) {
                 const prevRuntime = sharedPolicyRuntime;
@@ -1192,6 +1229,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                   Object.assign(nativeEnvironment, nextRuntime.env);
                   agyIsolation?.applyRecoveredMarketplaceBundle(recovered.bundle, nextRuntime.mcpServers);
                   marketplaceNeedsRecovery = false;
+                  marketplaceFreshness?.syncKnownBundle(recovered.bundle);
                   void prevRuntime?.stop().catch(() => {});
                   void publishMarketplaceSummaryToSession(session, recovered.bundle);
                 } catch (recoverErr) {
@@ -1202,13 +1240,22 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           }
           agyIsolation?.syncWorkspaceMcpConfig();
         }
+        const isSlashCommand = batch.message.trimStart().startsWith('/');
         const systemBlocks: string[] = [];
-        const shouldPrependMarketplace = Boolean(!marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
+        const shouldPrependMarketplace = Boolean(!isSlashCommand && !marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
         if (shouldPrependMarketplace) {
           systemBlocks.push(ownerMarketplaceCatalogPrompt);
+        } else {
+          const catalogDeltaNotice = await marketplaceFreshness?.checkForTurnDelta({
+            allowPromptNotice: !isSlashCommand,
+          });
+          if (catalogDeltaNotice) {
+            systemBlocks.push(catalogDeltaNotice);
+          }
         }
         const shouldPrependAutoTitle = Boolean(
-          !autoTitleAttempted
+          !isSlashCommand
+          && !autoTitleAttempted
           && shouldAutoTitleSession(session.getMetadata(), {
             resumed: Boolean(activeConversationId),
             inheritedHandoff: Boolean(inherited),

@@ -25,7 +25,9 @@ export class Session {
     /** JavaScript runtime to use for spawning Claude Code (default: 'node') */
     readonly jsRuntime: JsRuntime;
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
-    readonly marketplaceCatalogPrompt?: string;
+    marketplaceCatalogPrompt?: string;
+    /** Optional throttled turn-start Marketplace delta check (returns one-shot notice only when changed). */
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>;
     /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
     readonly isSharedAccount: boolean;
 
@@ -85,6 +87,8 @@ export class Session {
         jsRuntime?: JsRuntime,
         /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
         marketplaceCatalogPrompt?: string,
+        /** Optional throttled turn-start Marketplace delta check (returns one-shot notice only when changed). */
+        checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>,
         /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
         isSharedAccount?: boolean,
     }) {
@@ -104,6 +108,7 @@ export class Session {
         this.hookSettingsPath = opts.hookSettingsPath;
         this.jsRuntime = opts.jsRuntime ?? 'node';
         this.marketplaceCatalogPrompt = opts.marketplaceCatalogPrompt;
+        this.checkMarketplaceDelta = opts.checkMarketplaceDelta;
         this.isSharedAccount = Boolean(opts.isSharedAccount);
 
         // Start keep alive

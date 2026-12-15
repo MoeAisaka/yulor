@@ -23,6 +23,41 @@ import { getSharedRuntime } from "@/daemon/sharedRuntime";
 import { resolveClaudeSharedAccountIsolation } from "@/daemon/sharedAccountIsolation";
 import { resolveSharedAccountOverrideForSession } from "@/daemon/sharedAccountPolicyProxy";
 
+/**
+ * Applies a throttled one-shot Marketplace catalog delta notice AFTER automatic-goal
+ * conversion (`prepareGoalMessage`) and attachment preparation, immediately before pushing
+ * the message to Claude. Slash commands (including `/goal ...` produced by automatic goals)
+ * refresh disk rules without prefixing the command text, deferring the notice cleanly.
+ */
+export async function applyMarketplaceDeltaToClaudeMessage(
+    message: MessageParam['content'],
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>,
+): Promise<MessageParam['content']> {
+    if (!checkMarketplaceDelta) return message;
+    const leadingText = typeof message === 'string'
+        ? message
+        : (message.find((b) => b.type === 'text') as { type: 'text'; text: string } | undefined)?.text ?? '';
+    const isSlashOrGoal = leadingText.trimStart().startsWith('/');
+    const delta = await checkMarketplaceDelta({ allowPromptNotice: !isSlashOrGoal });
+    if (!delta) return message;
+    const prefix = `<yulor-system>\n${delta}\n</yulor-system>\n\n`;
+    if (typeof message === 'string') {
+        return prefix + message;
+    }
+    let prefixed = false;
+    const nextBlocks = message.map((block) => {
+        if (!prefixed && block.type === 'text') {
+            prefixed = true;
+            return { ...block, text: prefix + block.text };
+        }
+        return block;
+    });
+    if (!prefixed) {
+        return [{ type: 'text' as const, text: prefix.trimEnd() }, ...nextBlocks];
+    }
+    return nextBlocks;
+}
+
 export async function claudeRemote(opts: {
 
     // Fixed parameters
@@ -50,6 +85,8 @@ export async function claudeRemote(opts: {
     jsRuntime?: JsRuntime,
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     marketplaceCatalogPrompt?: string,
+    /** Optional throttled turn-start Marketplace delta check applied after automatic-goal preparation. */
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>,
 
     // Dynamic parameters
     nextMessage: () => Promise<{ message: MessageParam['content'], mode: EnhancedMode, goalText?: string } | null>,
@@ -244,7 +281,8 @@ export async function claudeRemote(opts: {
         await applyFastMode(initial.mode.fastMode);
     }
     const preparedInitial = await prepare(initial);
-    messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: preparedInitial.message } });
+    const initialContent = await applyMarketplaceDeltaToClaudeMessage(preparedInitial.message, opts.checkMarketplaceDelta);
+    messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: initialContent } });
 
     // Expose query control methods to permission handler
     if (opts.onQueryReady) {
@@ -459,7 +497,8 @@ export async function claudeRemote(opts: {
                         await applyFastMode(next.mode.fastMode);
                         updateThinking(true);
                         const prepared = await prepare(next);
-                        messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: prepared.message } });
+                        const nextContent = await applyMarketplaceDeltaToClaudeMessage(prepared.message, opts.checkMarketplaceDelta);
+                        messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: nextContent } });
                     }
                 }).catch(() => {
                     messages.end();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CODEX_MODEL, DEFAULT_CODEX_EFFORT } from './runCodex';
+import { DEFAULT_CODEX_MODEL, DEFAULT_CODEX_EFFORT, resolveDefaultCodexModel } from './runCodex';
 import { assertCodexModelEffort } from './modelEffort';
 
 /**
@@ -12,8 +12,8 @@ import { assertCodexModelEffort } from './modelEffort';
  * path, and the pairing is checked against the same catalog the send path uses.
  */
 describe('the Codex launch default', () => {
-    it('is GPT-6 Astra', () => {
-        expect(DEFAULT_CODEX_MODEL).toBe('gpt-6-astra');
+    it('falls back to GPT-6.3 Astra when uncached', () => {
+        expect(DEFAULT_CODEX_MODEL).toBe('gpt-6.3-astra');
     });
 
     it('pairs with an effort that model publishes', () => {
@@ -23,5 +23,6 @@ describe('the Codex launch default', () => {
     it('is not a model belonging to the other engine', () => {
         expect(() => assertCodexModelEffort(DEFAULT_CODEX_MODEL, null)).not.toThrow();
         expect(DEFAULT_CODEX_MODEL.startsWith('claude-')).toBe(false);
+        expect(resolveDefaultCodexModel().startsWith('claude-')).toBe(false);
     });
 });

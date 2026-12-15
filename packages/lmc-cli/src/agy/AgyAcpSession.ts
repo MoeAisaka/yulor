@@ -873,6 +873,13 @@ export class AgyAcpSession {
   private needsHistorySkipBeforeNextPrompt = false;
 
   private readonly usageLedgers = new Map<string, ConversationUsageLedger>();
+  private readonly acpContextWindowByConversation = new Map<string, number>();
+  private readonly lastEmittedAcpUsageByConversation = new Map<string, string>();
+  private readonly pendingPreAttachUpdatesBySession = new Map<
+    string,
+    { commands?: Record<string, any>; usage?: Record<string, any> }
+  >();
+  private lastEmittedAvailableCommandsKey: string | null = null;
   private readonly emittedInCurrentProcess = new Set<string>();
   private lastClosePersistFailed = false;
 
@@ -1896,6 +1903,8 @@ export class AgyAcpSession {
     this.initialDefaultModelId = null;
     this.appliedModelId = null;
     this.appliedModeId = null;
+    this.lastEmittedAvailableCommandsKey = null;
+    this.pendingPreAttachUpdatesBySession.clear();
 
     if (wasAutonomousActive && this.activeTurn === null) {
       this.emit({ type: 'status', status: 'idle' });
@@ -1967,6 +1976,7 @@ export class AgyAcpSession {
         if (this.proc === proc) {
           this.activeSessionId = returnedId;
           this.captureSessionCatalog(resumed);
+          this.flushPendingPreAttachUpdates(returnedId);
         }
         this.assertTurnNotCancelled(turn);
       } else {
@@ -1992,6 +2002,7 @@ export class AgyAcpSession {
           this.ensureNewConversationLedger(sessionId);
           this.setConversationId(sessionId);
           this.captureSessionCatalog(created);
+          this.flushPendingPreAttachUpdates(sessionId);
         }
         this.assertTurnNotCancelled(turn);
       }
@@ -2390,7 +2401,13 @@ export class AgyAcpSession {
     if (method === 'session/update') {
       const update = asPlainObject(params.update);
       const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : '';
-      if (kind === 'current_mode_update') return;
+      if (
+        kind === 'current_mode_update' ||
+        kind === 'available_commands_update' ||
+        kind === 'usage_update'
+      ) {
+        return;
+      }
       turn.sawAnyTurnStreamEvent = true;
       if (kind === 'tool_call' || kind === 'tool_call_update') {
         turn.sawToolActivity = true;
@@ -2665,31 +2682,146 @@ export class AgyAcpSession {
     }
     const update = asPlainObject(params.update);
     const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : '';
-    if (kind === 'current_mode_update') return;
+    if (
+      kind === 'current_mode_update' ||
+      kind === 'available_commands_update' ||
+      kind === 'usage_update'
+    ) {
+      return;
+    }
     ownerTurn.sawAnyTurnStreamEvent = true;
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       ownerTurn.sawToolActivity = true;
     }
   }
 
+  private applyAvailableCommandsUpdate(update: Record<string, any>): void {
+    if (!Array.isArray(update.availableCommands)) return;
+    const seen = new Set<string>();
+    const commands: string[] = [];
+    for (const entry of update.availableCommands) {
+      if (!isPlainObject(entry) || typeof entry.name !== 'string') continue;
+      const trimmed = entry.name.trim().replace(/^\/+/, '');
+      if (!trimmed || trimmed.length > 64 || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(trimmed)) continue;
+      if (seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      commands.push(trimmed);
+      if (commands.length >= 200) break;
+    }
+    if (commands.length === 0) return;
+    const key = commands.join('\0');
+    if (key === this.lastEmittedAvailableCommandsKey) return;
+    this.lastEmittedAvailableCommandsKey = key;
+    this.emit({
+      type: 'event',
+      name: 'acp-available-commands',
+      payload: { commands },
+    });
+  }
+
+  private applyUsageUpdate(sessionId: string, update: Record<string, any>): void {
+    const used = typeof update.used === 'number' && Number.isSafeInteger(update.used) && update.used >= 0
+      ? update.used
+      : null;
+    const size = typeof update.size === 'number' && Number.isSafeInteger(update.size) && update.size > 0
+      ? update.size
+      : null;
+    if (size !== null) {
+      this.acpContextWindowByConversation.set(sessionId, size);
+      if (this.acpContextWindowByConversation.size > 64) {
+        const oldest = this.acpContextWindowByConversation.keys().next().value;
+        if (oldest !== undefined) this.acpContextWindowByConversation.delete(oldest);
+      }
+    }
+    if (used === null || used <= 0 || size === null) return;
+    const usageKey = `${used}:${size}`;
+    if (this.lastEmittedAcpUsageByConversation.get(sessionId) === usageKey) return;
+    this.lastEmittedAcpUsageByConversation.set(sessionId, usageKey);
+    if (this.lastEmittedAcpUsageByConversation.size > 64) {
+      const oldest = this.lastEmittedAcpUsageByConversation.keys().next().value;
+      if (oldest !== undefined) this.lastEmittedAcpUsageByConversation.delete(oldest);
+    }
+    const activeTurnForSession = Boolean(
+      this.activeTurn &&
+      this.activeTurn.inPromptPhase &&
+      this.activeTurn.sessionId === sessionId,
+    );
+    this.emit({
+      type: 'token-count',
+      engine: 'agy',
+      scope: 'context',
+      conversationId: sessionId,
+      contextWindowTokens: size,
+      belongsToCurrentTurn: activeTurnForSession,
+      usage: {
+        input_tokens: used,
+        output_tokens: 0,
+        total_tokens: used,
+      },
+      usageModel: this.appliedModelId ?? this.initialDefaultModelId ?? null,
+    });
+  }
+
+  private flushPendingPreAttachUpdates(sessionId: string): void {
+    const buffered = this.pendingPreAttachUpdatesBySession.get(sessionId);
+    if (!buffered) return;
+    this.pendingPreAttachUpdatesBySession.delete(sessionId);
+    if (buffered.commands) {
+      this.applyAvailableCommandsUpdate(buffered.commands);
+    }
+    if (buffered.usage) {
+      this.applyUsageUpdate(sessionId, buffered.usage);
+    }
+  }
+
   private handleSessionUpdate(proc: AcpProcessHandle, params: Record<string, any>): void {
     this.recordTurnSafetyFromUpdate(proc, params);
 
-    if (
-      typeof params.sessionId !== 'string' ||
-      !this.activeSessionId ||
-      params.sessionId !== this.activeSessionId
-    ) {
+    if (typeof params.sessionId !== 'string' || !params.sessionId) {
       return;
     }
 
     const update = asPlainObject(params.update);
     const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : '';
 
+    if (!this.activeSessionId) {
+      // agy 1.5.31 flushes available_commands_update and usage_update right behind
+      // session/new or session/load in the same stdout chunk before the microtask
+      // sets activeSessionId. Buffer them strictly by sessionId until attach completes.
+      if (kind === 'available_commands_update' || kind === 'usage_update') {
+        const entry = this.pendingPreAttachUpdatesBySession.get(params.sessionId) ?? {};
+        if (kind === 'available_commands_update') {
+          entry.commands = update;
+        } else {
+          entry.usage = update;
+        }
+        this.pendingPreAttachUpdatesBySession.set(params.sessionId, entry);
+        if (this.pendingPreAttachUpdatesBySession.size > 8) {
+          const oldest = this.pendingPreAttachUpdatesBySession.keys().next().value;
+          if (oldest !== undefined) this.pendingPreAttachUpdatesBySession.delete(oldest);
+        }
+      }
+      return;
+    }
+
+    if (params.sessionId !== this.activeSessionId) {
+      return;
+    }
+
     if (kind === 'current_mode_update') {
       if (typeof update.currentModeId === 'string' && update.currentModeId) {
         this.appliedModeId = update.currentModeId;
       }
+      return;
+    }
+
+    if (kind === 'available_commands_update') {
+      this.applyAvailableCommandsUpdate(update);
+      return;
+    }
+
+    if (kind === 'usage_update') {
+      this.applyUsageUpdate(params.sessionId, update);
       return;
     }
 
@@ -5204,6 +5336,9 @@ export class AgyAcpSession {
         total_tokens: rawTotal,
       };
 
+      const fallbackAcpContextWindow = this.acpContextWindowByConversation.get(conversationId);
+      const effectiveContextWindow = row.summary.maxContextTokens ?? fallbackAcpContextWindow;
+
       const netTotal = safeAddNonNegInt(netIn, netOut);
       const netWork = netTotal !== null ? safeAddNonNegInt(netTotal, netCache) : null;
       if (netTotal === null || netWork === null || netWork <= 0) {
@@ -5215,7 +5350,7 @@ export class AgyAcpSession {
           scope: 'context',
           conversationId,
           genIdx: row.idx,
-          contextWindowTokens: row.summary.maxContextTokens,
+          contextWindowTokens: effectiveContextWindow,
           belongsToCurrentTurn: belongsToLiveTurn,
           usage: rawStepUsage,
           usageModel: stepUsageModel,
@@ -5232,7 +5367,7 @@ export class AgyAcpSession {
         scope: 'step',
         usageKey: `${conversationId}:sql:${row.idx}`,
         genIdx: row.idx,
-        contextWindowTokens: row.summary.maxContextTokens,
+        contextWindowTokens: effectiveContextWindow,
         belongsToCurrentTurn: belongsToLiveTurn,
         usage: {
           input_tokens: netIn,

@@ -23,6 +23,18 @@ export function cachedModel(engine: 'claude' | 'codex', model: string | null | u
     return findCatalogModel(catalog, model);
 }
 
+/** Resolve the live discovered default model when the cached catalog matches the active runtime release. */
+export function cachedDefaultModel(engine: 'claude' | 'codex', fallback: string): string {
+    const catalog = readModelCatalogs()[engine];
+    const release = runtimeRelease(engine);
+    if (!catalog || (release && catalog.runtimeVersion !== release.version)) return fallback;
+    const preferred = catalog.models.find((m) => m.isDefault);
+    const id = preferred?.id?.trim();
+    if (!id) return fallback;
+    if (engine === 'codex' && id.startsWith('claude-')) return fallback;
+    return id;
+}
+
 /** Adapt an implicit default only. Explicit user choices are validated separately. */
 export function cachedDefaultEffort(engine: 'claude' | 'codex', model: string | undefined, preferred: string): string | undefined {
     const entry = cachedModel(engine, model);

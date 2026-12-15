@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ read: vi.fn(), release: vi.fn(), poe: vi.fn() 
 vi.mock('node:fs', () => ({ readFileSync: mocks.read }));
 vi.mock('./managedRuntime', () => ({ runtimeRelease: mocks.release }));
 vi.mock('@/configuration', () => ({ configuration: { lmcHomeDir: '/tmp/discovery-test' } }));
-import { cachedModel, cachedDefaultEffort, readModelCatalogs } from './modelCatalogCache';
+import { cachedModel, cachedDefaultEffort, cachedDefaultModel, readModelCatalogs } from './modelCatalogCache';
 import { CodexRemoteModeState } from '@/codex/remoteModeState';
 beforeEach(() => {
     mocks.poe.mockReset().mockReturnValue(null);
@@ -39,5 +39,43 @@ describe('runtime catalog consumption', () => {
     it('falls back if the cache is missing or malformed', () => {
         mocks.read.mockReturnValue('{broken'); expect(readModelCatalogs()).toEqual({});
         mocks.read.mockImplementation(() => {throw new Error('missing')}); expect(cachedModel('claude','x')).toBeUndefined();
+    });
+    it('resolves the live default model from matching runtime catalog and guards mismatched/foreign entries', () => {
+        mocks.read.mockReturnValue(JSON.stringify({
+            codex: {
+                runtimeVersion: '9.0.0',
+                capturedAt: 1,
+                models: [
+                    { id: 'gpt-6-luna', name: 'Luna', efforts: ['low', 'medium', 'high'], isDefault: true },
+                    { id: 'gpt-5.6-luna', name: 'Old Luna', efforts: ['low', 'medium'] },
+                ],
+            },
+        }));
+        expect(cachedDefaultModel('codex', 'gpt-6.3-astra')).toBe('gpt-6-luna');
+
+        // Stale runtime version falls back
+        mocks.release.mockReturnValue({ version: '10.0.0' });
+        expect(cachedDefaultModel('codex', 'gpt-6.3-astra')).toBe('gpt-6.3-astra');
+
+        // Foreign Claude model inside Codex cache falls back
+        mocks.release.mockReturnValue({ version: '9.0.0' });
+        mocks.read.mockReturnValue(JSON.stringify({
+            codex: {
+                runtimeVersion: '9.0.0',
+                capturedAt: 1,
+                models: [{ id: 'claude-sonnet-5-5', name: 'Foreign', isDefault: true }],
+            },
+        }));
+        expect(cachedDefaultModel('codex', 'gpt-6.3-astra')).toBe('gpt-6.3-astra');
+
+        // Catalog with no explicit isDefault falls back instead of arbitrarily picking models[0]
+        mocks.read.mockReturnValue(JSON.stringify({
+            codex: {
+                runtimeVersion: '9.0.0',
+                capturedAt: 1,
+                models: [{ id: 'gpt-5.6-luna', name: 'Old Luna' }],
+            },
+        }));
+        expect(cachedDefaultModel('codex', 'gpt-6.3-astra')).toBe('gpt-6.3-astra');
     });
 });

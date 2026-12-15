@@ -550,6 +550,33 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         expect(result.currentTurnId).toBe('turn-1');
         expect(result.envelopes).toHaveLength(0);
     });
+
+    it('strips injected <yulor-system> delta blocks from non-sidechain user messages without altering plain prompts', () => {
+        const state = { currentTurnId: null };
+        const strResult = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'user',
+            uuid: 'u-delta-str',
+            isSidechain: false,
+            message: {
+                role: 'user',
+                content: '<yulor-system>\n[Yulor Capability Marketplace Updated]\n- Enabled: Tool X\n</yulor-system>\n\n帮我看一下这个报错',
+            },
+        } as any, state);
+        expect(strResult.envelopes).toHaveLength(1);
+        expect(strResult.envelopes[0].ev).toEqual({ t: 'text', text: '帮我看一下这个报错' });
+
+        const blockResult = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'user',
+            uuid: 'u-delta-blk',
+            isSidechain: false,
+            message: {
+                role: 'user',
+                content: [{ type: 'text', text: '<yulor-system>\nHidden delta\n</yulor-system>\n\n检查截图' }],
+            },
+        } as any, state);
+        expect(blockResult.envelopes).toHaveLength(1);
+        expect(blockResult.envelopes[0].ev).toEqual({ t: 'text', text: '检查截图' });
+    });
 });
 
 describe('closeClaudeTurnWithStatus', () => {

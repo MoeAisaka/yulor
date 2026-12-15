@@ -5328,4 +5328,108 @@ describe('AgyBackend persistent ACP mode', () => {
       rmSync(workDir, { recursive: true, force: true });
     }
   });
+
+  it('publishes ACP available_commands_update (/usage) and live usage_update context fill without duplicating identical snapshots', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'agy-acp-usage-update-'));
+    const commandPayloads: string[][] = [];
+    const contextTokenEvents: Array<{ used?: number; window?: number; belongsToCurrentTurn?: boolean }> = [];
+
+    const spawnFn = ((() =>
+      createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { protocolVersion: 1, agentCapabilities: {} },
+          });
+        } else if (msg.method === 'session/new') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-usage-conv') });
+          // agy 1.5.31 emits available_commands_update and initial 0-token usage_update right after session/new
+          self.send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'acp-usage-conv',
+              update: {
+                sessionUpdate: 'available_commands_update',
+                availableCommands: [
+                  { name: 'usage', description: 'Show session token usage and account quota' },
+                  { name: '/compact', description: 'Compact conversation' },
+                  { name: 'usage', description: 'Duplicate ignored' },
+                  { name: 'bad cmd with spaces', description: 'Invalid ignored' },
+                ],
+              },
+            },
+          });
+          self.send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'acp-usage-conv',
+              update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 },
+            },
+          });
+        } else if (msg.method === 'session/set_mode' || msg.method === 'session/set_model') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/prompt') {
+          self.send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } },
+            },
+          });
+          // Same usage_update sent twice should emit only one live context envelope
+          const usageUpdate = {
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: 'usage_update', used: 21719, size: 1048576 },
+            },
+          };
+          self.send(usageUpdate);
+          self.send(usageUpdate);
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 21689, outputTokens: 30, totalTokens: 21719 } },
+          });
+        }
+      })) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: workDir,
+      permissionMode: 'default',
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+    backend.onMessage((m) => {
+      if (m.type === 'event' && m.name === 'acp-available-commands') {
+        const payload = m.payload as { commands?: string[] } | undefined;
+        if (payload?.commands) commandPayloads.push(payload.commands);
+      } else if (m.type === 'token-count' && m.scope === 'context') {
+        const usageObj = m.usage as { input_tokens?: number } | undefined;
+        contextTokenEvents.push({
+          used: usageObj?.input_tokens,
+          window: typeof m.contextWindowTokens === 'number' ? m.contextWindowTokens : undefined,
+          belongsToCurrentTurn: typeof m.belongsToCurrentTurn === 'boolean' ? m.belongsToCurrentTurn : undefined,
+        });
+      }
+    });
+
+    try {
+      await backend.startSession();
+      await backend.sendPrompt(workDir, 'Reply with OK');
+
+      expect(commandPayloads).toEqual([['usage', 'compact']]);
+      expect(contextTokenEvents).toEqual([
+        { used: 21719, window: 1048576, belongsToCurrentTurn: true },
+      ]);
+    } finally {
+      await backend.dispose();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });

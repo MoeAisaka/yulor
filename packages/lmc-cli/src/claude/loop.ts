@@ -53,6 +53,8 @@ interface LoopOptions {
     jsRuntime?: JsRuntime
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     marketplaceCatalogPrompt?: string
+    /** Optional throttled turn-start Marketplace delta check (returns one-shot notice only when changed). */
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>
     /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
     isSharedAccount?: boolean
     /** Invoked when exiting specifically for a refresh or engine-switch handoff. */
@@ -80,6 +82,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
         hookSettingsPath: opts.hookSettingsPath,
         jsRuntime: opts.jsRuntime,
         marketplaceCatalogPrompt: opts.marketplaceCatalogPrompt,
+        checkMarketplaceDelta: opts.checkMarketplaceDelta,
         isSharedAccount: opts.isSharedAccount,
     });
 

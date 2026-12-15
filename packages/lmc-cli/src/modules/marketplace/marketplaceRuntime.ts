@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { createHash } from 'node:crypto';
 import {
     existsSync,
     mkdirSync,
@@ -411,10 +412,10 @@ export function renderMarketplaceCatalogPromptBlock(
         '## Yulor Platform Features & Capability Marketplace (Agent-Assisted Setup)',
         'Automatically make full use of Yulor\'s native platform features whenever they improve the user\'s workflow, and briefly explain what each Yulor feature does when introducing it so users naturally discover Yulor:',
         ...roleBanner,
-        '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). When a task matches an item under **Available to Enable**, or when the user wants a new tool/rule pinned into future sessions, **proactively ask first: "要不要我直接帮你开启/配置「XXX」？"** (mentioning estimated token cost for Pinned Contexts) rather than telling them to click through settings manually. Once confirmed, call `manage_extensions` directly and guide the user with the official action path: **会话右上角 ··· → 刷新会话配置** ("··· → Refresh session configuration") to apply immediately while keeping conversation history.',
+        '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). Call `list_marketplace` anytime you need the real-time live catalog. When a task matches an item under **Available to Enable**, or when the user wants a new tool/rule pinned into future sessions, **proactively ask first: "要不要我直接帮你开启/配置「XXX」？"** (mentioning estimated token cost for Pinned Contexts) rather than telling them to click through settings manually. Once confirmed, call `manage_extensions` directly (and use `manage_extensions(action="probe")` to diagnose HTTP/SSE MCP connectivity, auth, or config issues in place) and guide the user with the official action path: **会话右上角 ··· → 刷新会话配置** ("··· → Refresh session configuration") to apply immediately while keeping conversation history.',
         '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: For complex multi-module tasks, parallel investigation/implementation, or changes warranting independent cross-model code review, **proactively recommend setting up a Hub Session + Worker Units** (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar) and briefly explain how parallel workers and cross-model reviews improve speed and quality.',
-        '- **Personal Multi-PC Passwordless SSH & Optional Companion (`manage_lan_ssh` + `lan_companion`)**: Whenever the user needs to install/uninstall software, run Docker, or customize environments without polluting the shared host, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> user runs one command on Windows/macOS/Linux -> `test_and_save`) to bind one or **multiple** personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.). After SSH is verified, offer the optional one-click `manage_lan_ssh(action="install_companion", alias=...)` upgrade to deploy the zero-credential Yulor Companion into the user\'s interactive desktop session (sessions remain 100% on the host, zero AI credentials on client PC, zero reverse-proxy), unlocking fast native file/edit/search/git/exec, localhost preview, and desktop/browser collaboration via `lan_companion`.',
-        `- **Native Yulor Tools**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths), use \`lmc-ui\` interactive HTML blocks for charts/dashboards/checklists, use \`yulor-browser\` + \`request_browser_handoff\` for live split-pane website logins/QR/2FA, use \`manage_routines\` + \`send_notification\` for scheduled recurring tasks${memoryEnabled ? ', use `memory_search` / `memory_add` for cross-session memory' : ''}, keep titles clear with \`change_title\`, and check quotas/machines via \`get_quota_status\` / \`list_machines\`.`,
+        '- **Personal Multi-PC Passwordless SSH & Optional Companion (`manage_lan_ssh` + `lan_companion`)**: Whenever the user needs to install/uninstall software, run Docker, or customize environments without polluting the shared host, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> user runs one command on Windows/macOS/Linux -> `test_and_save`) to bind one or **multiple** personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.). After SSH is verified, offer the optional one-click `manage_lan_ssh(action="install_companion", alias=...)` upgrade to deploy the zero-credential Yulor Companion into the user\'s interactive desktop session (sessions remain 100% on the host, zero AI credentials on client PC, zero reverse-proxy), unlocking fast native file/edit/search/git/exec, whitelisted localhost HTTP calls (`local_http_request`), saved default workspaces, localhost preview, and desktop/browser collaboration via `lan_companion`.',
+        `- **Native Yulor Tools**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths; supports direct \`device_alias\` delivery from a bound personal PC), inspect cross-host session context via \`read_session_transcript\`, use \`lmc-ui\` interactive HTML blocks for charts/dashboards/checklists, use \`yulor-browser\` + \`request_browser_handoff\` for live split-pane website logins/QR/2FA, use \`manage_routines\` + \`send_notification\` for scheduled recurring tasks${memoryEnabled ? ', use `memory_search` / `memory_add` for cross-session memory' : ''}, keep titles clear with \`change_title\`, and check quotas/machines via \`get_quota_status\` / \`list_machines\`.`,
         ...(memoryEnabled
             ? []
             : ['- **Personal Memory Disabled**: The user has turned off Nowledge Mem (`nmem`) in Settings → Personalization; do not attempt to read or write persistent memory unless they re-enable it.']),
@@ -422,24 +423,26 @@ export function renderMarketplaceCatalogPromptBlock(
     ];
 
     if (enabledItems.length > 0) {
-        const enabledByKind = (kind: 'mcp' | 'workflow' | 'context' | 'skill') =>
-            enabledItems
-                .filter((i) => i.kind === kind)
-                .map((i) => {
-                    const safeName = sanitizePromptText(i.name, { singleLine: true, stripBackticks: true });
-                    const safeCmd = i.slashCommand ? sanitizePromptText(i.slashCommand, { singleLine: true, stripBackticks: true }) : '';
-                    return safeCmd ? `${safeName} (/${safeCmd})` : safeName;
-                })
-                .slice(0, 30);
-        const mcps = enabledByKind('mcp');
-        const wfs = enabledByKind('workflow');
-        const ctxs = enabledByKind('context');
-        const skills = enabledByKind('skill');
+        const formatEnabledByKind = (kind: 'mcp' | 'workflow' | 'context' | 'skill'): string => {
+            const matching = enabledItems.filter((i) => i.kind === kind);
+            if (matching.length === 0) return '';
+            const shown = matching.slice(0, 30).map((i) => {
+                const safeName = sanitizePromptText(i.name, { singleLine: true, stripBackticks: true });
+                const safeCmd = i.slashCommand ? sanitizePromptText(i.slashCommand, { singleLine: true, stripBackticks: true }) : '';
+                return safeCmd ? `${safeName} (/${safeCmd})` : safeName;
+            });
+            const extra = matching.length > shown.length ? ` (+${matching.length - shown.length} more via \`list_marketplace\`)` : '';
+            return `${shown.join(', ')}${extra}`;
+        };
+        const mcps = formatEnabledByKind('mcp');
+        const wfs = formatEnabledByKind('workflow');
+        const ctxs = formatEnabledByKind('context');
+        const skills = formatEnabledByKind('skill');
         lines.push('', '### Currently Enabled');
-        if (mcps.length > 0) lines.push(`- **MCP**: ${mcps.join(', ')}`);
-        if (wfs.length > 0) lines.push(`- **Workflows**: ${wfs.join(', ')}`);
-        if (ctxs.length > 0) lines.push(`- **Pinned Contexts**: ${ctxs.join(', ')}`);
-        if (skills.length > 0) lines.push(`- **Skills**: ${skills.join(', ')}`);
+        if (mcps) lines.push(`- **MCP**: ${mcps}`);
+        if (wfs) lines.push(`- **Workflows**: ${wfs}`);
+        if (ctxs) lines.push(`- **Pinned Contexts**: ${ctxs}`);
+        if (skills) lines.push(`- **Skills**: ${skills}`);
     }
 
     if (availableItems.length > 0) {
@@ -494,6 +497,295 @@ export function renderMarketplaceSessionPromptBlocks(
         renderPinnedContextsPromptBlock(bundle),
         renderMarketplaceCatalogPromptBlock(bundle, opts),
     ].filter(Boolean).join('\n\n');
+}
+
+export type MarketplaceCatalogFingerprintInput = Partial<Pick<
+    MarketplaceRuntimeBundle,
+    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization'
+>> | null | undefined;
+
+/**
+ * Deterministic, order-independent fingerprint over the secret-free Marketplace
+ * prompt surface (catalog items, builtin flags, pinned contexts, AI personalization).
+ * Used to detect mid-session catalog changes with zero extra prompt tokens when unchanged.
+ */
+export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogFingerprintInput): string {
+    if (!bundle) return '';
+    const digest = Array.isArray(bundle.catalogDigest)
+        ? [...bundle.catalogDigest]
+            .map((item) => ({
+                id: item.id,
+                kind: item.kind,
+                name: item.name,
+                enabled: Boolean(item.enabled),
+                description: item.description ?? '',
+                slashCommand: item.slashCommand ?? null,
+                requiresConfig: Boolean(item.requiresConfig),
+                requiresAdminGrant: Boolean(item.requiresAdminGrant),
+                estimatedTokens: typeof item.estimatedTokens === 'number' ? item.estimatedTokens : null,
+            }))
+            .sort((a, b) => a.id.localeCompare(b.id))
+        : [];
+    const builtins = Array.isArray(bundle.builtinRequiredMcps)
+        ? [...bundle.builtinRequiredMcps].sort()
+        : [];
+    const contexts = Array.isArray(bundle.contexts)
+        ? [...bundle.contexts]
+            .map((ctx) => ({ itemId: ctx.itemId, name: ctx.name, content: ctx.content }))
+            .sort((a, b) => a.itemId.localeCompare(b.itemId))
+        : [];
+    const ai = bundle.aiPersonalization
+        ? {
+            baseStyle: bundle.aiPersonalization.baseStyle ?? 'default',
+            warmth: bundle.aiPersonalization.warmth ?? 'default',
+            enthusiasm: bundle.aiPersonalization.enthusiasm ?? 'default',
+            headersAndLists: bundle.aiPersonalization.headersAndLists ?? 'default',
+            emoji: bundle.aiPersonalization.emoji ?? 'default',
+            nickname: bundle.aiPersonalization.nickname ?? '',
+            occupation: bundle.aiPersonalization.occupation ?? '',
+            customInstructions: bundle.aiPersonalization.customInstructions ?? '',
+        }
+        : null;
+    if (digest.length === 0 && builtins.length === 0 && contexts.length === 0 && !ai) {
+        return '';
+    }
+    return createHash('sha256')
+        .update(JSON.stringify({ digest, builtins, contexts, ai }))
+        .digest('hex');
+}
+
+function formatDeltaItemLabel(item: MarketplaceCatalogDigestItem): string {
+    const safeName = sanitizePromptText(item.name, { singleLine: true, stripBackticks: true });
+    const safeId = sanitizePromptText(item.id, { singleLine: true, stripBackticks: true });
+    const safeCmd = item.slashCommand ? sanitizePromptText(item.slashCommand, { singleLine: true, stripBackticks: true }) : '';
+    const suffix = safeCmd ? `, /${safeCmd}` : '';
+    return `${safeName} (\`${safeId}\`, ${item.kind}${suffix})`;
+}
+
+function formatBoundedDeltaList(labels: string[], maxItems = 12): string {
+    const shown = labels.slice(0, maxItems);
+    const extra = labels.length > shown.length ? ` (+${labels.length - shown.length} more)` : '';
+    return `${shown.join(', ')}${extra}`;
+}
+
+/**
+ * Formats a concise, secret-free one-shot diff notice when a user's Capability Marketplace
+ * catalog or pinned rules changed mid-session. Returns `null` when nothing changed.
+ */
+export function formatMarketplaceCatalogDeltaNotice(
+    prevBundle: MarketplaceCatalogFingerprintInput,
+    nextBundle: MarketplaceCatalogFingerprintInput,
+): string | null {
+    if (!nextBundle) return null;
+    const prevFp = computeMarketplaceCatalogFingerprint(prevBundle);
+    const nextFp = computeMarketplaceCatalogFingerprint(nextBundle);
+    if (!nextFp || prevFp === nextFp) return null;
+
+    // First successful load after a boot-time fetch miss: emit a concise summary
+    // instead of listing the entire pre-existing catalog as newly enabled.
+    if (!prevBundle) {
+        const digest = nextBundle.catalogDigest ?? [];
+        const enabledCount = digest.filter((i) => i.enabled).length;
+        const availableCount = digest.length - enabledCount;
+        return [
+            '[Yulor Capability Marketplace Updated]',
+            `- Capability Marketplace catalog synced on disk (${enabledCount} enabled, ${availableCount} available to enable).`,
+            '- Note: Call `list_marketplace` for full details or `manage_extensions` to enable/probe items.',
+        ].join('\n');
+    }
+
+    const prevMap = new Map<string, MarketplaceCatalogDigestItem>();
+    for (const item of prevBundle?.catalogDigest ?? []) {
+        prevMap.set(item.id, item);
+    }
+    const nextMap = new Map<string, MarketplaceCatalogDigestItem>();
+    for (const item of nextBundle.catalogDigest ?? []) {
+        nextMap.set(item.id, item);
+    }
+
+    const newlyEnabled: string[] = [];
+    const newlyDisabled: string[] = [];
+    const newlyAddedAvailable: string[] = [];
+    const removedItems: string[] = [];
+    const metadataChanged: string[] = [];
+    let runtimeReloadRelevant = false;
+
+    for (const nextItem of nextMap.values()) {
+        const prevItem = prevMap.get(nextItem.id);
+        if (!prevItem) {
+            if (nextItem.enabled) {
+                newlyEnabled.push(formatDeltaItemLabel(nextItem));
+                if (nextItem.kind === 'mcp' || nextItem.kind === 'skill') runtimeReloadRelevant = true;
+            } else {
+                newlyAddedAvailable.push(formatDeltaItemLabel(nextItem));
+            }
+            continue;
+        }
+        if (!prevItem.enabled && nextItem.enabled) {
+            newlyEnabled.push(formatDeltaItemLabel(nextItem));
+            if (nextItem.kind === 'mcp' || nextItem.kind === 'skill') runtimeReloadRelevant = true;
+        } else if (prevItem.enabled && !nextItem.enabled) {
+            newlyDisabled.push(formatDeltaItemLabel(nextItem));
+            if (nextItem.kind === 'mcp' || nextItem.kind === 'skill') runtimeReloadRelevant = true;
+        } else if (
+            prevItem.name !== nextItem.name
+            || (prevItem.description ?? '') !== (nextItem.description ?? '')
+            || (prevItem.slashCommand ?? null) !== (nextItem.slashCommand ?? null)
+            || Boolean(prevItem.requiresConfig) !== Boolean(nextItem.requiresConfig)
+            || Boolean(prevItem.requiresAdminGrant) !== Boolean(nextItem.requiresAdminGrant)
+        ) {
+            metadataChanged.push(formatDeltaItemLabel(nextItem));
+        }
+    }
+
+    for (const prevItem of prevMap.values()) {
+        if (!nextMap.has(prevItem.id)) {
+            removedItems.push(formatDeltaItemLabel(prevItem));
+            if (prevItem.enabled && (prevItem.kind === 'mcp' || prevItem.kind === 'skill')) {
+                runtimeReloadRelevant = true;
+            }
+        }
+    }
+
+    const prevCtxSig = JSON.stringify(
+        (prevBundle?.contexts ?? [])
+            .map((c) => [c.itemId, c.name, c.content])
+            .sort((a, b) => a[0].localeCompare(b[0])),
+    );
+    const nextCtxSig = JSON.stringify(
+        (nextBundle.contexts ?? [])
+            .map((c) => [c.itemId, c.name, c.content])
+            .sort((a, b) => a[0].localeCompare(b[0])),
+    );
+    const contextsChanged = prevCtxSig !== nextCtxSig;
+
+    const normalizeAi = (ai: RuntimeAiPersonalization | undefined) => ai
+        ? {
+            baseStyle: ai.baseStyle ?? 'default',
+            warmth: ai.warmth ?? 'default',
+            enthusiasm: ai.enthusiasm ?? 'default',
+            headersAndLists: ai.headersAndLists ?? 'default',
+            emoji: ai.emoji ?? 'default',
+            nickname: ai.nickname ?? '',
+            occupation: ai.occupation ?? '',
+            customInstructions: ai.customInstructions ?? '',
+        }
+        : null;
+    const aiChanged = JSON.stringify(normalizeAi(prevBundle?.aiPersonalization))
+        !== JSON.stringify(normalizeAi(nextBundle.aiPersonalization));
+
+    const prevBuiltins = new Set(prevBundle?.builtinRequiredMcps ?? []);
+    const nextBuiltins = new Set(nextBundle.builtinRequiredMcps ?? []);
+    const builtinsChanged = prevBuiltins.size !== nextBuiltins.size
+        || [...prevBuiltins].some((b) => !nextBuiltins.has(b));
+    if (builtinsChanged) runtimeReloadRelevant = true;
+
+    const lines: string[] = ['[Yulor Capability Marketplace Updated]'];
+    if (newlyEnabled.length > 0) lines.push(`- Enabled: ${formatBoundedDeltaList(newlyEnabled)}`);
+    if (newlyDisabled.length > 0) lines.push(`- Disabled: ${formatBoundedDeltaList(newlyDisabled)}`);
+    if (newlyAddedAvailable.length > 0) lines.push(`- New in catalog (available to enable): ${formatBoundedDeltaList(newlyAddedAvailable)}`);
+    if (removedItems.length > 0) lines.push(`- Removed from catalog: ${formatBoundedDeltaList(removedItems)}`);
+    if (metadataChanged.length > 0) lines.push(`- Updated metadata: ${formatBoundedDeltaList(metadataChanged)}`);
+    if (contextsChanged) lines.push('- Pinned Contexts updated (global rules synced on disk).');
+    if (aiChanged) lines.push('- AI Personalization preferences updated (global rules synced on disk).');
+    if (builtinsChanged) lines.push('- Built-in platform tool permissions updated.');
+    if (lines.length === 1) {
+        lines.push('- Capability Marketplace catalog refreshed.');
+    }
+    lines.push(
+        runtimeReloadRelevant
+            ? '- Note: Call `list_marketplace` for full details or `manage_extensions(action="probe")` to test HTTP/SSE MCPs. To load newly enabled/disabled MCP tools or built-ins into this running session, guide the user to click **··· → 刷新会话配置** ("··· → Refresh session configuration").'
+            : '- Note: Call `list_marketplace` for full details or `manage_extensions` to enable/configure new items.',
+    );
+    return lines.join('\n');
+}
+
+export const DEFAULT_MARKETPLACE_FRESHNESS_TTL_MS = 5 * 60_000;
+export const DEFAULT_MARKETPLACE_FRESHNESS_TIMEOUT_MS = 2500;
+
+export interface MarketplaceCatalogFreshnessTracker {
+    /**
+     * Checks server Marketplace bundle at most once per `ttlMs` (fail-open, bounded timeout).
+     * Updates disk rules/metadata via `onUpdated` whenever the fingerprint changes, and returns
+     * a one-shot delta notice when `allowPromptNotice !== false`.
+     */
+    checkForTurnDelta: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>;
+    /** Advances the tracker baseline after an external recovery fetch so no duplicate notice fires. */
+    syncKnownBundle: (bundle: MarketplaceRuntimeBundle | null) => void;
+}
+
+export function createMarketplaceCatalogFreshnessTracker(opts: {
+    initialBundle: MarketplaceRuntimeBundle | null;
+    getAuthToken: () => string | null;
+    ttlMs?: number;
+    timeoutMs?: number;
+    now?: () => number;
+    fetcher?: (authToken: string | null, fetchOpts?: { timeoutMs?: number; maxAttempts?: number }) => Promise<MarketplaceRuntimeFetchResult>;
+    onUpdated?: (nextBundle: MarketplaceRuntimeBundle) => void;
+}): MarketplaceCatalogFreshnessTracker {
+    const ttlMs = Math.max(1_000, opts.ttlMs ?? DEFAULT_MARKETPLACE_FRESHNESS_TTL_MS);
+    const timeoutMs = Math.max(250, opts.timeoutMs ?? DEFAULT_MARKETPLACE_FRESHNESS_TIMEOUT_MS);
+    const now = opts.now ?? (() => Date.now());
+    const fetcher = opts.fetcher ?? fetchMarketplaceRuntimeBundleWithStatus;
+
+    let syncedBundle: MarketplaceRuntimeBundle | null = opts.initialBundle;
+    let syncedFp = computeMarketplaceCatalogFingerprint(opts.initialBundle);
+    let deliveredBundle: MarketplaceRuntimeBundle | null = opts.initialBundle;
+    let deliveredFp = syncedFp;
+    let lastCheckedAt = now();
+    let inFlight: Promise<void> | null = null;
+
+    const refreshIfStale = async (): Promise<void> => {
+        const token = opts.getAuthToken();
+        if (!token) return;
+        if (inFlight) {
+            await inFlight;
+            return;
+        }
+        const currentNow = now();
+        if (currentNow - lastCheckedAt < ttlMs) return;
+        lastCheckedAt = currentNow;
+        inFlight = (async () => {
+            try {
+                const res = await fetcher(token, { timeoutMs, maxAttempts: 1 });
+                if (!res.bundle) return;
+                const nextFp = computeMarketplaceCatalogFingerprint(res.bundle);
+                if (!nextFp || nextFp === syncedFp) return;
+                syncedBundle = res.bundle;
+                syncedFp = nextFp;
+                try {
+                    opts.onUpdated?.(res.bundle);
+                } catch (err) {
+                    logger.debug('[marketplaceRuntime] Failed applying hot-refreshed marketplace bundle:', err);
+                }
+            } catch (err) {
+                logger.debug('[marketplaceRuntime] Throttled marketplace freshness check failed (fail-open):', err);
+            } finally {
+                inFlight = null;
+            }
+        })();
+        await inFlight;
+    };
+
+    return {
+        async checkForTurnDelta(checkOpts?: { allowPromptNotice?: boolean }): Promise<string | null> {
+            await refreshIfStale();
+            if (checkOpts?.allowPromptNotice === false) return null;
+            if (!syncedBundle || !syncedFp || syncedFp === deliveredFp) return null;
+            const notice = formatMarketplaceCatalogDeltaNotice(deliveredBundle, syncedBundle);
+            deliveredBundle = syncedBundle;
+            deliveredFp = syncedFp;
+            return notice;
+        },
+        syncKnownBundle(bundle: MarketplaceRuntimeBundle | null): void {
+            const nextFp = computeMarketplaceCatalogFingerprint(bundle);
+            syncedBundle = bundle;
+            syncedFp = nextFp;
+            deliveredBundle = bundle;
+            deliveredFp = nextFp;
+            lastCheckedAt = now();
+        },
+    };
 }
 
 function classifyMarketplaceFetchError(error: unknown): { retryable: boolean; preserveLastKnown: boolean } {

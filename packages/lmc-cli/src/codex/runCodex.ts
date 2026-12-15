@@ -3,7 +3,7 @@ import { resolveNodeExecutable } from '@/utils/nodeExecutable';
 import { SessionOwnershipConflict } from '@/daemon/sessionOwnership';
 import { isLargeFileEvent, receiveLargeFileEvent } from '@/modules/common/largeFileEvent';
 import { normalizePermissionModeForEngine } from 'lmc-wire';
-import { cachedDefaultEffort } from '@/runtime/modelCatalogCache';
+import { cachedDefaultEffort, cachedDefaultModel } from '@/runtime/modelCatalogCache';
 import { startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { readComputerUseSetup } from '@/runtime/computerUse';
 import { codexUsageLimits } from './usageLimits';
@@ -93,6 +93,7 @@ import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
+    createMarketplaceCatalogFreshnessTracker,
     extractDirectSqlMcpServers,
     fetchMarketplaceRuntimeBundle,
     materializeMarketplaceSkillsAndWorkflows,
@@ -145,11 +146,15 @@ function hasCodexSubagentReference(message: Record<string, unknown>): boolean {
     return false;
 }
 
-// What a Codex session launches on when neither the CLI flags nor the app sent
-// a model. Exported so the pairing with the effort below stays testable without
-// starting a session.
-export const DEFAULT_CODEX_MODEL = 'gpt-6-astra';
+// What a Codex session launches on when neither the CLI flags, the app, nor
+// the live discovered model catalog named a model. Exported so the pairing with
+// the effort below stays testable without starting a session.
+export const DEFAULT_CODEX_MODEL = 'gpt-6.3-astra';
 export const DEFAULT_CODEX_EFFORT: ReasoningEffort = 'medium';
+
+export function resolveDefaultCodexModel(): string {
+    return cachedDefaultModel('codex', DEFAULT_CODEX_MODEL);
+}
 // Codex's app-server protocol requires a concrete approval policy and sandbox
 // on every turn, so unlike Claude there is no "send nothing" here. This is the
 // closest honest equivalent: `auto` is Codex's own shipped default preset
@@ -173,8 +178,9 @@ export async function runCodex(opts: {
 }): Promise<'stopped' | 'refresh-handoff'> {
     let serviceTier = validateCodexServiceTier(opts.codexServiceTier);
     let contextLimits = validateCodexContextLimits(opts.codexContextLimits);
-    const initialEffort = opts.effort ?? cachedDefaultEffort('codex', opts.model ?? DEFAULT_CODEX_MODEL, DEFAULT_CODEX_EFFORT) as ReasoningEffort | undefined;
-    assertCodexModelEffort(opts.model ?? DEFAULT_CODEX_MODEL, initialEffort);
+    const initialModel = opts.model ?? resolveDefaultCodexModel();
+    const initialEffort = opts.effort ?? cachedDefaultEffort('codex', initialModel, DEFAULT_CODEX_EFFORT) as ReasoningEffort | undefined;
+    assertCodexModelEffort(initialModel, initialEffort);
 
     // Early check: ensure Codex CLI is installed before proceeding
     try {
@@ -246,7 +252,7 @@ export async function runCodex(opts: {
     });
 
     metadata.sessionConfiguration = true;
-    metadata.modelMode = opts.model ?? DEFAULT_CODEX_MODEL;
+    metadata.modelMode = initialModel;
     metadata.effortLevel = initialEffort;
     metadata.permissionMode = initialPermissionMode;
     metadata.permissionModeSource = opts.permissionMode ? 'explicit' : 'ambient';
@@ -397,7 +403,7 @@ export async function runCodex(opts: {
     // Use shared PermissionMode type from api/types for cross-agent compatibility
     const remoteModeState = new CodexRemoteModeState({
         permissionMode: initialPermissionMode,
-        model: opts.model ?? DEFAULT_CODEX_MODEL,
+        model: initialModel,
         effort: initialEffort,
         fastMode: serviceTier === 'fast' ? true : serviceTier === 'default' ? false : undefined,
     });
@@ -997,11 +1003,27 @@ export async function runCodex(opts: {
             { codexFormat: true },
         )
         : {};
-    const ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
+    let ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
         ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
             actorRole: 'admin',
         })
         : '';
+    const marketplaceFreshness = (policyAccountId && !sharedRuntime)
+        ? null
+        : createMarketplaceCatalogFreshnessTracker({
+            initialBundle: marketplaceBundle,
+            getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+            onUpdated: (nextBundle) => {
+                if (!policyAccountId) {
+                    ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
+                        actorRole: 'admin',
+                    });
+                } else {
+                    sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
+                }
+                void publishMarketplaceSummaryToSession(session, nextBundle);
+            },
+        });
     if (!policyAccountId && marketplaceBundle?.builtinRequiredMcps.includes('yulor-desktop') && !ownerMarketplaceCodexMcps['yulor-desktop']) {
         const ownerDesktop = discoverHostDesktopMcpServer({ lmcHomeDir: configuration.lmcHomeDir });
         if (ownerDesktop) {
@@ -1880,18 +1902,25 @@ export async function runCodex(opts: {
                     });
                     continue;
                 }
+                const isSlashCommand = message.message.trimStart().startsWith('/');
+                const shouldInjectInitialCatalog = Boolean(!isSlashCommand && !marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
+                const catalogDeltaNotice = shouldInjectInitialCatalog
+                    ? null
+                    : await marketplaceFreshness?.checkForTurnDelta({
+                        allowPromptNotice: !isSlashCommand,
+                    });
                 const turnPrompt = buildCodexTurnPrompt({
                     message: message.message,
                     mode: message.mode,
                     includeAppendSystemPrompt,
-                    includeTitleInstruction: first && shouldAutoTitleSession(session.getMetadata(), {
+                    includeTitleInstruction: !isSlashCommand && first && shouldAutoTitleSession(session.getMetadata(), {
                         resumed: Boolean(effectiveResumeThreadId),
                         inheritedHandoff: Boolean(inherited),
                     }),
                     includeFileDeliveryInstructions: !fileDeliveryInstructionsInjected,
-                    marketplaceCatalogPrompt: (!marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt)
+                    marketplaceCatalogPrompt: shouldInjectInitialCatalog
                         ? ownerMarketplaceCatalogPrompt
-                        : undefined,
+                        : (catalogDeltaNotice ?? undefined),
                 });
 
                 activeTurnModeHash = hashCodexEnhancedMode(message.mode, 'steer');
@@ -1918,7 +1947,7 @@ export async function runCodex(opts: {
                 });
                 first = false;
                 fileDeliveryInstructionsInjected = true;
-                if (ownerMarketplaceCatalogPrompt) {
+                if (shouldInjectInitialCatalog) {
                     marketplaceCatalogInjected = true;
                 }
                 if (includeAppendSystemPrompt) {

@@ -243,6 +243,8 @@ export interface SharedAccountPolicyRuntime {
     lanDevices?: SharedLanDeviceEntry[];
     /** Dedicated non-overlapping dev-server port range assigned to this account. */
     portRange?: SharedAccountPortRange;
+    /** Hot-refreshes managed global rules files on disk when the account's Marketplace bundle changes mid-session. */
+    syncMarketplaceRules: (bundle: MarketplaceRuntimeBundle | null | undefined) => void;
     /** Gracefully closes the per-session localhost proxy. */
     stop: () => Promise<void>;
 }
@@ -1293,9 +1295,11 @@ export async function startSharedAccountPolicyRuntime(
     let userSshConfigPath: string | undefined;
     let lanDevices: SharedLanDeviceEntry[] | undefined;
     let portRange: SharedAccountPortRange | undefined;
+    let syncMarketplaceRules: (bundle: MarketplaceRuntimeBundle | null | undefined) => void = () => {};
+    const rawSpaceId = policy?.env?.NMEM_SPACE || policy?.agyCapture?.spaceId || undefined;
     const resolvedSpaceId = nmemDisabledByMarketplace
         ? undefined
-        : (policy?.env?.NMEM_SPACE || policy?.agyCapture?.spaceId || undefined);
+        : rawSpaceId;
 
     if (policy || opts.workspaceDir) {
         env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
@@ -1379,14 +1383,16 @@ export async function startSharedAccountPolicyRuntime(
             : undefined;
 
         // Sync clean all-member global rules + AI personalization + LAN devices + Pinned Contexts + Marketplace catalog digest to `<userRoot>/AGENTS.md` and `CLAUDE.md`.
+        const extraWorkspaceAgents =
+            opts.workspaceDir
+            && resolve(opts.workspaceDir) !== hostHomeDir
+            && !isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
+            && defaultPolicy?.nmemAutoProvision?.initializeWorkspaceAgentsMd !== false
+                ? join(resolve(opts.workspaceDir), 'AGENTS.md')
+                : undefined;
+        let isolatedCodexAgentsPath: string | undefined;
+        let isolatedClaudeMdPath: string | undefined;
         try {
-            const extraWorkspaceAgents =
-                opts.workspaceDir
-                && resolve(opts.workspaceDir) !== hostHomeDir
-                && !isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
-                && defaultPolicy?.nmemAutoProvision?.initializeWorkspaceAgentsMd !== false
-                    ? join(resolve(opts.workspaceDir), 'AGENTS.md')
-                    : undefined;
             syncSharedUserRulesFiles({
                 userRoot: wsPaths.userRoot,
                 spaceId: resolvedSpaceId,
@@ -1423,6 +1429,7 @@ export async function startSharedAccountPolicyRuntime(
                     marketplaceCatalogBlock,
                 });
                 env.CODEX_HOME = codexHome.codexHomeDir;
+                isolatedCodexAgentsPath = join(codexHome.codexHomeDir, 'AGENTS.md');
                 if (opts.marketplaceBundle) {
                     materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
                         skillDirs: [join(codexHome.codexHomeDir, 'skills'), join(wsPaths.userRoot, '.agents', 'skills')],
@@ -1461,6 +1468,7 @@ export async function startSharedAccountPolicyRuntime(
                 } catch (credErr) {
                     logger.debug('[sharedAccountPolicyProxy] Failed to sync Claude credentials (continuing profile prep):', credErr);
                 }
+                isolatedClaudeMdPath = join(claudeHomeDir, 'CLAUDE.md');
                 syncSharedUserRulesFiles({
                     userRoot: wsPaths.userRoot,
                     spaceId: resolvedSpaceId,
@@ -1471,7 +1479,7 @@ export async function startSharedAccountPolicyRuntime(
                     aiPersonalizationBlock,
                     pinnedContextsBlock,
                     marketplaceCatalogBlock,
-                    extraManagedTargets: [join(claudeHomeDir, 'CLAUDE.md')],
+                    extraManagedTargets: [isolatedClaudeMdPath],
                 });
                 ensureSharedSkillsDirLinks(
                     [join(hostHomeDir, '.claude', 'skills'), join(hostHomeDir, '.agents', 'skills')],
@@ -1499,6 +1507,34 @@ export async function startSharedAccountPolicyRuntime(
                 logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated CLAUDE_CONFIG_DIR:', claudeErr);
             }
         }
+        syncMarketplaceRules = (nextBundle) => {
+            try {
+                const nextMemoryEnabled = !(nextBundle && !nextBundle.builtinRequiredMcps.includes('nowledge-mem'));
+                const extraTargets = [isolatedCodexAgentsPath, isolatedClaudeMdPath].filter(
+                    (p): p is string => Boolean(p),
+                );
+                syncSharedUserRulesFiles({
+                    userRoot: wsPaths.userRoot,
+                    spaceId: nextMemoryEnabled ? rawSpaceId : undefined,
+                    memoryEnabled: nextMemoryEnabled,
+                    devices: lanDevices,
+                    sshConfigPath: userSshConfigPath,
+                    portRange,
+                    aiPersonalizationBlock: nextBundle ? renderAiPersonalizationPromptBlock(nextBundle) : undefined,
+                    pinnedContextsBlock: nextBundle ? renderPinnedContextsPromptBlock(nextBundle) : undefined,
+                    marketplaceCatalogBlock: nextBundle
+                        ? renderMarketplaceCatalogPromptBlock(nextBundle, {
+                            actorRole: 'member',
+                            actorUsername: opts.accountUsername,
+                        })
+                        : undefined,
+                    workspaceAgentsPath: extraWorkspaceAgents,
+                    ...(extraTargets.length > 0 ? { extraManagedTargets: extraTargets } : {}),
+                });
+            } catch (syncErr) {
+                logger.debug('[sharedAccountPolicyProxy] Failed hot-refreshing shared user rules:', syncErr);
+            }
+        };
     }
     const stdioMcpServers: Record<string, ManagedSharedMcpServer> = {};
     const isolatedBrowserCfg = policy?.isolatedBrowser ?? defaultPolicy?.isolatedBrowser;
@@ -1710,6 +1746,7 @@ export async function startSharedAccountPolicyRuntime(
             spaceId: resolvedSpaceId,
             lanDevices,
             portRange,
+            syncMarketplaceRules,
             stop: async () => {},
         };
     }
@@ -1843,6 +1880,7 @@ export async function startSharedAccountPolicyRuntime(
         spaceId: resolvedSpaceId,
         lanDevices,
         portRange,
+        syncMarketplaceRules,
         stop,
     };
 }
