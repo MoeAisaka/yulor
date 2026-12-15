@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { resolveStageTab, useWorkspaceBus, type StageTabKey } from './workspaceBusStore';
+import { makeInteractivePanelKey, resolveStageTab, useWorkspaceBus, type StageTabKey } from './workspaceBusStore';
 
 const bus = () => useWorkspaceBus.getState();
 const only = (...open: StageTabKey[]) => Object.fromEntries(
@@ -11,6 +11,11 @@ beforeEach(() => {
     bus().closeFilesStage();
     bus().closeDiffStage();
     bus().closeWorkersStage();
+    useWorkspaceBus.setState({
+        pinnedArtifact: null,
+        seenInteractivePanelKeys: {},
+        dismissedInteractivePanelKeys: {},
+    });
 });
 
 describe('workspace stage state', () => {
@@ -49,5 +54,50 @@ describe('workspace stage state', () => {
         expect(resolveStageTab('diff', only('files', 'terminal', 'browser'))).toBe('browser');
         expect(resolveStageTab('plan', only('workers', 'files'))).toBe('files');
         expect(resolveStageTab('session', only())).toBeNull();
+    });
+});
+
+describe('interactive panel seen/dismiss persistence', () => {
+    it('marks a session-bound interactive panel as seen when unpinned so returning does not re-open it', () => {
+        const key = makeInteractivePanelKey('sess-1', 'panel-main', 1);
+        bus().pinArtifact({
+            id: 'panel-main',
+            title: 'Preview',
+            html: '<p>ok</p>',
+            sessionId: 'sess-1',
+            revision: 1,
+        });
+        bus().unpinArtifact();
+        expect(bus().pinnedArtifact).toBeNull();
+        expect(bus().seenInteractivePanelKeys[key]).toBe(true);
+        expect(bus().dismissedInteractivePanelKeys[key]).toBeUndefined();
+    });
+
+    it('dismissing a panel hides that revision and unpins it when active, while a newer revision stays fresh', () => {
+        const rev1 = makeInteractivePanelKey('sess-1', 'panel-main', 1);
+        const rev2 = makeInteractivePanelKey('sess-1', 'panel-main', 2);
+        bus().pinArtifact({
+            id: 'panel-main',
+            title: 'Preview',
+            html: '<p>v1</p>',
+            sessionId: 'sess-1',
+            revision: 1,
+        });
+        bus().dismissInteractivePanel(rev1);
+        expect(bus().pinnedArtifact).toBeNull();
+        expect(bus().seenInteractivePanelKeys[rev1]).toBe(true);
+        expect(bus().dismissedInteractivePanelKeys[rev1]).toBe(true);
+        expect(bus().seenInteractivePanelKeys[rev2]).toBeUndefined();
+        expect(bus().dismissedInteractivePanelKeys[rev2]).toBeUndefined();
+    });
+
+    it('bounds tracked panel keys to prevent unbounded growth', () => {
+        for (let i = 0; i < 140; i++) {
+            bus().dismissInteractivePanel(makeInteractivePanelKey('sess-1', `p-${i}`, 1));
+        }
+        expect(Object.keys(bus().seenInteractivePanelKeys).length).toBeLessThanOrEqual(120);
+        expect(Object.keys(bus().dismissedInteractivePanelKeys).length).toBeLessThanOrEqual(120);
+        expect(bus().dismissedInteractivePanelKeys[makeInteractivePanelKey('sess-1', 'p-139', 1)]).toBe(true);
+        expect(bus().dismissedInteractivePanelKeys[makeInteractivePanelKey('sess-1', 'p-0', 1)]).toBeUndefined();
     });
 });

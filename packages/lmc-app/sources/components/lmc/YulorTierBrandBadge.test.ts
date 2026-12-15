@@ -18,9 +18,10 @@ const mockTierState = vi.hoisted(() => ({
 }));
 
 const openTierDialogSpy = vi.hoisted(() => vi.fn());
+const env = vi.hoisted(() => ({ platform: { OS: 'web' as string, select: (map: Record<string, any>) => map.web ?? map.default }, dark: false }));
 
 vi.mock('react-native', () => ({
-    Platform: { OS: 'web', select: (map: Record<string, any>) => map.web ?? map.default },
+    Platform: env.platform,
     View: 'View',
     Text: 'Text',
     Pressable: 'Pressable',
@@ -29,7 +30,7 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({
         theme: {
-            dark: false,
+            dark: env.dark,
             colors: {
                 surface: '#ffffff',
                 surfaceHigh: '#f1f5f9',
@@ -75,6 +76,8 @@ import { YulorTierBrandBadge } from './YulorTierCard';
 
 describe('YulorTierBrandBadge', () => {
     afterEach(() => {
+        env.platform.OS = 'web';
+        env.dark = false;
         openTierDialogSpy.mockReset();
         vi.unstubAllGlobals();
     });
@@ -136,6 +139,66 @@ describe('YulorTierBrandBadge', () => {
         proBadge.props.onPress();
         expect(customOnPress).toHaveBeenCalledTimes(1);
 
+        await act(async () => tree.unmount());
+    });
+
+    const style = (node: any) => (typeof node.props.style === 'function' ? node.props.style({ pressed: false }) : node.props.style);
+    const loadedState = (tier: 'basic' | 'plus' | 'pro', outdated = 0) => ({
+        loaded: true,
+        summary: {
+            tier,
+            boundDeviceCount: 1,
+            companionDeviceCount: tier === 'pro' ? 1 : 0,
+            outdatedCompanionCount: outdated,
+            nextTier: null,
+            primaryAction: 'manage' as const,
+        },
+    });
+
+    it.each([false, true])('wears the prism pill on plus/pro, keeps basic calm and the 20px footprint (dark=%s)', async (dark) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        env.dark = dark;
+        const seen: Record<string, any> = {};
+        for (const tier of ['basic', 'plus', 'pro'] as const) {
+            mockTierState.current = loadedState(tier) as any;
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(YulorTierBrandBadge)); });
+            const badge = tree.root.findByProps({ testID: 'sidebar-yulor-tier-badge' });
+            seen[tier] = style(badge);
+            expect(seen[tier].height).toBe(20);
+            await act(async () => tree.unmount());
+        }
+        expect(seen.basic.backgroundImage).toBeUndefined();
+        expect(seen.plus.backgroundImage).toContain('rgba(99,102,241');
+        expect(seen.pro.backgroundImage).toContain('rgba(244,63,94');
+        expect(seen.plus.backgroundColor).toBeTruthy();
+    });
+
+    it('falls back to solid colors on native and never emits CSS-only properties', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        env.platform.OS = 'ios';
+        for (const tier of ['plus', 'pro'] as const) {
+            mockTierState.current = loadedState(tier) as any;
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(YulorTierBrandBadge)); });
+            const badge = tree.root.findByProps({ testID: 'sidebar-yulor-tier-badge' });
+            const s = style(badge);
+            for (const key of ['backgroundImage', 'boxShadow', 'transition', 'cursor']) expect(s).not.toHaveProperty(key);
+            expect(s.backgroundColor).toBeTruthy();
+            expect(s.borderColor).toBeTruthy();
+            expect(style(badge.findByType('View')).boxShadow).toBeUndefined();
+            await act(async () => tree.unmount());
+        }
+    });
+
+    it('keeps the amber warning dot (without prism glow) while a Companion update is pending', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockTierState.current = loadedState('pro', 1) as any;
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(YulorTierBrandBadge)); });
+        const dot = tree.root.findByProps({ testID: 'sidebar-yulor-tier-badge' }).findByType('View');
+        expect(dot.props.style.backgroundColor).toBe('#B45309');
+        expect(dot.props.style.boxShadow).toBeUndefined();
         await act(async () => tree.unmount());
     });
 });

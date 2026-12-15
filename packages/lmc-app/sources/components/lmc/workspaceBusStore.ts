@@ -52,12 +52,80 @@ export interface PendingStageFocus {
     seq: number;
 }
 
+const INTERACTIVE_PANEL_PREFS_STORAGE_KEY = 'yulor.interactivePanelPrefs.v1';
+const MAX_TRACKED_INTERACTIVE_PANELS = 120;
+
+export function makeInteractivePanelKey(sessionId: string, panelId: string, revision: number): string {
+    return `${sessionId}:${panelId}:${revision}`;
+}
+
+interface PersistedInteractivePanelPrefs {
+    seen: string[];
+    dismissed: string[];
+}
+
+function listToKeyMap(list: readonly string[]): Record<string, true> {
+    const out: Record<string, true> = {};
+    for (const key of list) {
+        if (typeof key === 'string' && key.length > 0) {
+            out[key] = true;
+        }
+    }
+    return out;
+}
+
+function appendBoundedKeyMap(current: Record<string, true>, key: string): Record<string, true> {
+    if (!key) return current;
+    const keys = Object.keys(current).filter((k) => k !== key);
+    keys.push(key);
+    const trimmed = keys.length > MAX_TRACKED_INTERACTIVE_PANELS
+        ? keys.slice(keys.length - MAX_TRACKED_INTERACTIVE_PANELS)
+        : keys;
+    return listToKeyMap(trimmed);
+}
+
+function loadInteractivePanelPrefs(): { seen: Record<string, true>; dismissed: Record<string, true> } {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) {
+            return { seen: {}, dismissed: {} };
+        }
+        const raw = window.localStorage.getItem(INTERACTIVE_PANEL_PREFS_STORAGE_KEY);
+        if (!raw) return { seen: {}, dismissed: {} };
+        const parsed = JSON.parse(raw) as Partial<PersistedInteractivePanelPrefs>;
+        const seenList = Array.isArray(parsed.seen) ? parsed.seen.slice(-MAX_TRACKED_INTERACTIVE_PANELS) : [];
+        const dismissedList = Array.isArray(parsed.dismissed) ? parsed.dismissed.slice(-MAX_TRACKED_INTERACTIVE_PANELS) : [];
+        return {
+            seen: listToKeyMap(seenList),
+            dismissed: listToKeyMap(dismissedList),
+        };
+    } catch {
+        return { seen: {}, dismissed: {} };
+    }
+}
+
+function saveInteractivePanelPrefs(seen: Record<string, true>, dismissed: Record<string, true>): void {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) return;
+        const payload: PersistedInteractivePanelPrefs = {
+            seen: Object.keys(seen).slice(-MAX_TRACKED_INTERACTIVE_PANELS),
+            dismissed: Object.keys(dismissed).slice(-MAX_TRACKED_INTERACTIVE_PANELS),
+        };
+        window.localStorage.setItem(INTERACTIVE_PANEL_PREFS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+        // Ignore storage quota or restricted-mode failures; in-memory state still guards the session.
+    }
+}
+
+const initialInteractivePanelPrefs = loadInteractivePanelPrefs();
+
 interface WorkspaceBusState {
     pendingInsert: PendingComposerInsert | null;
     pendingSideAsk: PendingComposerInsert | null;
     pendingComposerFocus: PendingComposerFocus | null;
     quotesBySessionId: Record<string, ComposerQuoteAnnotation[]>;
     pinnedArtifact: PinnedArtifact | null;
+    seenInteractivePanelKeys: Record<string, true>;
+    dismissedInteractivePanelKeys: Record<string, true>;
     openPlanSessionId: string | null;
     openPreviewSessionId: string | null;
     openTerminalSessionId: string | null;
@@ -83,6 +151,8 @@ interface WorkspaceBusState {
     consumeSideAsk: (sessionId: string, seq: number) => void;
     pinArtifact: (artifact: PinnedArtifact) => void;
     unpinArtifact: () => void;
+    markInteractivePanelSeen: (panelKey: string) => void;
+    dismissInteractivePanel: (panelKey: string) => void;
     openPlanPane: (sessionId: string) => void;
     closePlanPane: () => void;
     openPreviewPane: (sessionId: string) => void;
@@ -120,6 +190,8 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
     pendingComposerFocus: null,
     quotesBySessionId: {},
     pinnedArtifact: null,
+    seenInteractivePanelKeys: initialInteractivePanelPrefs.seen,
+    dismissedInteractivePanelKeys: initialInteractivePanelPrefs.dismissed,
     openPlanSessionId: null,
     openPreviewSessionId: null,
     openTerminalSessionId: null,
@@ -198,7 +270,40 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
             : state
     )),
     pinArtifact: (artifact) => set({ pinnedArtifact: artifact }),
-    unpinArtifact: () => set({ pinnedArtifact: null }),
+    unpinArtifact: () => set((state) => {
+        const cur = state.pinnedArtifact;
+        if (cur?.sessionId && cur.id && typeof cur.revision === 'number') {
+            const key = makeInteractivePanelKey(cur.sessionId, cur.id, cur.revision);
+            const nextSeen = appendBoundedKeyMap(state.seenInteractivePanelKeys, key);
+            saveInteractivePanelPrefs(nextSeen, state.dismissedInteractivePanelKeys);
+            return { pinnedArtifact: null, seenInteractivePanelKeys: nextSeen };
+        }
+        return { pinnedArtifact: null };
+    }),
+    markInteractivePanelSeen: (panelKey) => set((state) => {
+        if (!panelKey || state.seenInteractivePanelKeys[panelKey]) return state;
+        const nextSeen = appendBoundedKeyMap(state.seenInteractivePanelKeys, panelKey);
+        saveInteractivePanelPrefs(nextSeen, state.dismissedInteractivePanelKeys);
+        return { seenInteractivePanelKeys: nextSeen };
+    }),
+    dismissInteractivePanel: (panelKey) => set((state) => {
+        if (!panelKey) return state;
+        const nextSeen = appendBoundedKeyMap(state.seenInteractivePanelKeys, panelKey);
+        const nextDismissed = appendBoundedKeyMap(state.dismissedInteractivePanelKeys, panelKey);
+        saveInteractivePanelPrefs(nextSeen, nextDismissed);
+        const cur = state.pinnedArtifact;
+        const matchesPinned = Boolean(
+            cur?.sessionId
+            && cur.id
+            && typeof cur.revision === 'number'
+            && makeInteractivePanelKey(cur.sessionId, cur.id, cur.revision) === panelKey,
+        );
+        return {
+            pinnedArtifact: matchesPinned ? null : state.pinnedArtifact,
+            seenInteractivePanelKeys: nextSeen,
+            dismissedInteractivePanelKeys: nextDismissed,
+        };
+    }),
     openPlanPane: (sessionId) => set({ openPlanSessionId: sessionId }),
     closePlanPane: () => set({ openPlanSessionId: null }),
     openPreviewPane: (sessionId) => set({ openPreviewSessionId: sessionId }),

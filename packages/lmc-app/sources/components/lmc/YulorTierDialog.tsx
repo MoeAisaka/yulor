@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -16,7 +16,19 @@ import {
     useSettingsTokens,
 } from './settings/settingsPrimitives';
 import { UtilityDialog } from './UtilityDialog';
-import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
+import { YULOR_TIER_ICON } from './yulorTierMeta';
+import {
+    ctaSurfaceStyle,
+    foilSurfaceStyle,
+    inkSurfaceStyle,
+    isTierSpotlight,
+    prismProps,
+    tierCtaVisual,
+    tierFoil,
+    tierStateInk,
+    useTierPrismStyles,
+    type TierStateKind,
+} from './yulorTierVisuals';
 
 const FOCUS_FOR_ACTION: Record<YulorTierUpgradeAction, 'ssh' | 'companion' | 'devices'> = {
     ssh: 'ssh',
@@ -47,6 +59,10 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
         void import('./LanSshGuideDialog').then((m) => m.openLanSshGuide({ initialFocus: FOCUS_FOR_ACTION[action] }));
     };
 
+    const scheme = tokens.dark ? 'dark' : 'light';
+    const cta = tierCtaVisual(action);
+    useTierPrismStyles();
+
     return (
         <UtilityDialog title={copy.dialogTitle} onClose={onClose} maxWidth={520} fitContent testID="yulor-tier-dialog">
             <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ padding: 16, gap: 8 }}>
@@ -55,54 +71,101 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
                     const isCurrent = index === currentIndex;
                     const isNext = loaded && id === summary.nextTier;
                     const isUnlocked = index < currentIndex;
-                    const tone = YULOR_TIER_TONE[id];
-                    const stateLabel = !loaded
-                        ? null
-                        : isCurrent
-                            ? copy.state.current
-                            : isUnlocked
-                                ? copy.state.unlocked
-                                : isNext ? copy.state.next : copy.state.locked;
+                    const state: TierStateKind = isCurrent ? 'current' : isUnlocked ? 'unlocked' : isNext ? 'next' : 'locked';
+                    const stateLabel = !loaded ? null : copy.state[state];
+                    const foil = tierFoil(id, scheme, id !== 'basic' && isTierSpotlight(state) && loaded);
+                    const luminous = id !== 'basic';
+                    const reached = isCurrent || isUnlocked;
+                    const titleColor = foil.title ?? theme.colors.text;
+                    const summaryColor = foil.summary ?? theme.colors.textSecondary;
+                    const bulletColor = foil.bullet ?? theme.colors.text;
+                    const stateInk = luminous ? tierStateInk(id as 'plus' | 'pro', state, scheme) : null;
+                    // Basic stays calm: only its border strengthens when it is the current tier.
+                    const surface = id === 'basic' && !isCurrent
+                        ? { backgroundColor: tokens.cardBg, borderColor: tokens.border }
+                        : foilSurfaceStyle(foil);
                     return (
                         <View
                             key={id}
                             testID={`yulor-tier-step-${id}`}
+                            {...(luminous && isTierSpotlight(state) ? prismProps(['drift']) : {})}
                             style={{
                                 flexDirection: 'row',
                                 gap: 11,
                                 padding: 12,
                                 borderRadius: tokens.radius.card,
                                 borderWidth: 1,
-                                borderColor: isCurrent ? tokens.tones.accent.border : tokens.border,
-                                backgroundColor: isCurrent ? tokens.tones.accent.bg : tokens.cardBg,
+                                ...(surface as ViewStyle),
+                                ...(Platform.OS === 'web' && luminous
+                                    ? ({ transition: 'box-shadow 200ms ease, border-color 200ms ease' } as ViewStyle)
+                                    : null),
                             }}
                         >
-                            <SettingsRowIcon name={YULOR_TIER_ICON[id]} tone={isCurrent || isUnlocked ? tone : 'neutral'} />
+                            {luminous ? (
+                                <View
+                                    testID={`yulor-tier-icon-${id}`}
+                                    style={{
+                                        width: 28,
+                                        height: 28,
+                                        borderRadius: 8,
+                                        borderWidth: 1,
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                        backgroundColor: foil.iconBg,
+                                        borderColor: foil.iconBorder,
+                                    }}
+                                >
+                                    <Ionicons name={YULOR_TIER_ICON[id]} size={16} color={foil.iconFg} />
+                                </View>
+                            ) : (
+                                <SettingsRowIcon name={YULOR_TIER_ICON[id]} tone="neutral" />
+                            )}
                             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                    <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 14, color: titleColor, ...Typography.default('semiBold') }}>
                                         {tier.title}
                                     </Text>
-                                    {stateLabel && (
+                                    {stateLabel && (stateInk ? (
+                                        <View
+                                            testID={`yulor-tier-state-${id}`}
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 4,
+                                                paddingHorizontal: 7,
+                                                paddingVertical: 2,
+                                                borderRadius: tokens.radius.pill,
+                                                borderWidth: 1,
+                                                flexShrink: 0,
+                                                ...(inkSurfaceStyle(stateInk) as ViewStyle),
+                                            }}
+                                        >
+                                            {isUnlocked && <Ionicons name="checkmark-outline" size={11} color={stateInk.fg} />}
+                                            <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 15, color: stateInk.fg, ...Typography.default('semiBold') }}>
+                                                {stateLabel}
+                                            </Text>
+                                        </View>
+                                    ) : (
                                         <SettingsBadge
                                             label={stateLabel}
-                                            tone={isCurrent ? tone : isUnlocked ? 'success' : isNext ? 'accent' : 'neutral'}
+                                            tone={isCurrent ? 'neutral' : isUnlocked ? 'success' : isNext ? 'accent' : 'neutral'}
                                             icon={isUnlocked ? 'checkmark-outline' : undefined}
                                         />
-                                    )}
+                                    ))}
                                 </View>
-                                <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                <Text style={{ fontSize: 12, lineHeight: 17, color: summaryColor }}>
                                     {tier.summary}
                                 </Text>
                                 {tier.bullets.map((bullet) => (
                                     <View key={bullet} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
                                         <Ionicons
-                                            name={isCurrent || isUnlocked ? 'checkmark-circle' : 'ellipse-outline'}
+                                            name={reached ? 'checkmark-circle' : 'ellipse-outline'}
                                             size={12}
-                                            color={isCurrent || isUnlocked ? tokens.tones.success.fg : theme.colors.textSecondary}
+                                            color={reached ? foil.ok : foil.pending}
                                             style={{ marginTop: 3 }}
                                         />
-                                        <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: theme.colors.text }}>
+                                        <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: bulletColor }}>
                                             {bullet}
                                         </Text>
                                     </View>
@@ -120,6 +183,7 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
                     accessibilityRole="button"
                     accessibilityLabel={copy.cta[action]}
                     onPress={openGuide}
+                    {...(cta ? prismProps(cta.drift ? ['drift', 'sheen'] : ['sheen']) : {})}
                     style={({ pressed }) => ({
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -129,12 +193,19 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
                         paddingHorizontal: 14,
                         paddingVertical: 10,
                         borderRadius: tokens.radius.control,
-                        backgroundColor: tokens.accent,
+                        borderWidth: 1,
+                        ...((cta
+                            ? ctaSurfaceStyle(cta)
+                            : { backgroundColor: tokens.cardElevatedBg, borderColor: tokens.borderStrong }) as ViewStyle),
                         opacity: pressed ? 0.8 : 1,
                     })}
                 >
-                    <Ionicons name={action === 'manage' ? 'options-outline' : 'arrow-up-circle-outline'} size={16} color="#FFFFFF" />
-                    <Text style={{ flexShrink: 1, textAlign: 'center', fontSize: 13.5, lineHeight: 18, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                    <Ionicons
+                        name={action === 'manage' ? 'options-outline' : 'arrow-up-circle-outline'}
+                        size={16}
+                        color={cta ? cta.ink : theme.colors.text}
+                    />
+                    <Text style={{ flexShrink: 1, textAlign: 'center', fontSize: 13.5, lineHeight: 18, color: cta ? cta.ink : theme.colors.text, ...Typography.default('semiBold') }}>
                         {copy.cta[action]}
                     </Text>
                 </Pressable>

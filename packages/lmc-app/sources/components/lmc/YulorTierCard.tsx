@@ -12,6 +12,18 @@ import { formatYulorTierStatus, getYulorTierCopy } from '@/utils/lmc/yulorTierCo
 import { SettingsBadge, SettingsRowIcon, useSettingsTokens, type SettingsTone } from './settings/settingsPrimitives';
 import { openYulorTierDialog } from './YulorTierDialog';
 import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
+import {
+    ctaSurfaceStyle,
+    inkSurfaceStyle,
+    prismProps,
+    tierBadgeVisual,
+    tierCardFoil,
+    tierCtaVisual,
+    tierTint,
+    tierTrackVisual,
+    trackSurfaceStyle,
+    useTierPrismStyles,
+} from './yulorTierVisuals';
 export { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
 
 const ACTION_TONE: Record<YulorTierUpgradeAction, SettingsTone> = {
@@ -53,7 +65,9 @@ export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
 
     const copy = getYulorTierCopy(getCurrentLanguage());
     const tone = YULOR_TIER_TONE[resolved];
-    const palette = tokens.tones[tone];
+    const scheme = tokens.dark ? 'dark' : 'light';
+    const prism = tierBadgeVisual(resolved, scheme);
+    const palette = prism ?? tokens.tones[tone];
     const hasCompanionUpdate = tier === undefined && store.loaded && store.summary.outdatedCompanionCount > 0;
     const tierText = copy.tiers[resolved];
     const actionHint = tier === undefined && store.loaded ? copy.cta[store.summary.primaryAction] : copy.dialogTitle;
@@ -78,6 +92,7 @@ export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
                 borderWidth: 1,
                 borderColor: palette.border,
                 backgroundColor: palette.bg,
+                ...((prism ? inkSurfaceStyle(prism) : null) as ViewStyle | null),
                 flexShrink: 1,
                 minWidth: 0,
                 opacity: pressed ? 0.72 : 1,
@@ -95,8 +110,11 @@ export const YulorTierBrandBadge = React.memo(function YulorTierBrandBadge({
                         width: 4.5,
                         height: 4.5,
                         borderRadius: 3,
-                        backgroundColor: hasCompanionUpdate ? tokens.tones.warning.fg : palette.fg,
+                        backgroundColor: hasCompanionUpdate ? tokens.tones.warning.fg : (prism?.dot ?? palette.fg),
                         flexShrink: 0,
+                        ...(Platform.OS === 'web' && prism?.dotGlow && !hasCompanionUpdate
+                            ? ({ boxShadow: prism.dotGlow } as ViewStyle)
+                            : null),
                     }}
                 />
             )}
@@ -139,6 +157,11 @@ export const YulorTierCard = React.memo(function YulorTierCard({
     const status = loaded ? formatYulorTierStatus(copy, summary) : copy.unknownStatus;
     const pillLabel = loaded ? copy.pill[summary.primaryAction] : copy.unknownPill;
     const pill = tokens.tones[loaded ? ACTION_TONE[summary.primaryAction] : 'neutral'];
+    const scheme = tokens.dark ? 'dark' : 'light';
+    const tint = loaded ? tierTint(summary.tier, scheme) : null;
+    const foil = loaded ? tierCardFoil(summary.tier, scheme) : null;
+    const cta = loaded ? tierCtaVisual(summary.primaryAction) : null;
+    useTierPrismStyles();
 
     return (
         <Pressable
@@ -154,18 +177,37 @@ export const YulorTierCard = React.memo(function YulorTierCard({
                 paddingVertical: 8,
                 borderRadius: 12,
                 borderWidth: 1,
-                borderColor: tokens.border,
-                backgroundColor: tokens.cardBg,
+                borderColor: foil?.border ?? tokens.border,
+                backgroundColor: foil?.bg ?? tokens.cardBg,
+                ...(Platform.OS === 'web' && foil?.gradient ? ({ backgroundImage: foil.gradient } as ViewStyle) : null),
             }, style]}
         >
-            <SettingsRowIcon name={loaded ? YULOR_TIER_ICON[summary.tier] : 'layers-outline'} tone={tone} />
+            {tint && loaded ? (
+                <View
+                    style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        backgroundColor: tint.bg,
+                        borderColor: tint.border,
+                    }}
+                >
+                    <Ionicons name={YULOR_TIER_ICON[summary.tier]} size={16} color={tint.fg} />
+                </View>
+            ) : (
+                <SettingsRowIcon name={loaded ? YULOR_TIER_ICON[summary.tier] : 'layers-outline'} tone={tone} />
+            )}
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                 <Text
                     numberOfLines={1}
                     style={{
                         fontSize: 13,
                         lineHeight: 18,
-                        color: tone === 'neutral' ? theme.colors.text : tokens.tones[tone].fg,
+                        color: tint ? tint.fg : tone === 'neutral' ? theme.colors.text : tokens.tones[tone].fg,
                         ...Typography.default('semiBold'),
                     }}
                 >
@@ -176,6 +218,8 @@ export const YulorTierCard = React.memo(function YulorTierCard({
                 </Text>
             </View>
             <View
+                testID="yulor-tier-card-pill"
+                {...(cta ? prismProps(cta.drift ? ['drift', 'sheen'] : ['sheen']) : {})}
                 style={{
                     flexShrink: 0,
                     paddingHorizontal: 9,
@@ -184,9 +228,10 @@ export const YulorTierCard = React.memo(function YulorTierCard({
                     borderWidth: 1,
                     borderColor: pill.border,
                     backgroundColor: pill.bg,
+                    ...((cta ? ctaSurfaceStyle(cta) : null) as ViewStyle | null),
                 }}
             >
-                <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15, color: pill.fg, ...Typography.default('semiBold') }}>
+                <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15, color: cta ? cta.ink : pill.fg, ...Typography.default('semiBold') }}>
                     {pillLabel}
                 </Text>
             </View>
@@ -204,6 +249,7 @@ export const YulorTierSteps = React.memo(function YulorTierSteps({ summary }: { 
     const copy = getYulorTierCopy(getCurrentLanguage());
     const currentIndex = summary ? YULOR_TIER_ORDER.indexOf(summary.tier) : -1;
     const status = summary ? formatYulorTierStatus(copy, summary) : copy.unknownStatus;
+    const scheme = tokens.dark ? 'dark' : 'light';
 
     return (
         <View
@@ -216,11 +262,19 @@ export const YulorTierSteps = React.memo(function YulorTierSteps({ summary }: { 
                 {YULOR_TIER_ORDER.map((id, index) => {
                     const reached = index <= currentIndex;
                     const current = index === currentIndex;
-                    const palette = tokens.tones[current ? YULOR_TIER_TONE[id] : 'neutral'];
+                    const tint = current ? tierTint(id, scheme) : null;
+                    const palette = tint ?? tokens.tones[current ? YULOR_TIER_TONE[id] : 'neutral'];
                     return (
                         // Equal thirds: the steps keep their size as the current one moves.
                         <View key={id} style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                            <View style={{ height: 3, borderRadius: 2, backgroundColor: reached ? tokens.accent : tokens.borderStrong }} />
+                            <View
+                                testID={`yulor-tier-track-${id}`}
+                                style={{
+                                    height: 4,
+                                    borderRadius: 2,
+                                    ...((reached ? trackSurfaceStyle(tierTrackVisual(id)) : { backgroundColor: tokens.borderStrong }) as ViewStyle),
+                                }}
+                            />
                             <View
                                 style={{
                                     flexDirection: 'row',

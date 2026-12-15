@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.13 — 局域网免密 SSH 一键短命令、服务端直连 OpenSSH 安装包加速与本机信息自动回填",
+  "latestTitle": "Yulor 2.10.14 — 能力版本液态全息渐变卡片视觉升级与交互面板防重复弹回 / 一键关闭修复",
   "entries": [
+    {
+      "title": "Yulor 2.10.14 — 能力版本液态全息渐变卡片视觉升级与交互面板防重复弹回 / 一键关闭修复",
+      "summary": "2026-12-15 · 全面升级 Yulor 能力版本升档引导的视觉仪式感，并修复会话交互面板反复弹出与缺少关闭按钮的问题：（1）为「Yulor 能力版本」升档弹窗、局域网设备页顶部三段能量光轨、侧边栏档位徽章与设置页摘要卡统一引入「液态全息卡面」渐进式梯度视觉，视觉焦点主动引导至「下一步」目标档位与旗舰专业版，同时完整校准深浅双主题文字对比度与原生端纯色兜底；（2）为会话底部收起的交互面板胶囊补充独立关闭按钮，并将已查看与已关闭面板修订号持久化至 `workspaceBusStore`，关闭分屏后切换会话或刷新页面不再反复自动弹回半屏预览，同时将分屏交互面板严格限定在所属会话内显示。本次仅更新网页端，零服务端、Agent 与数据库变更。",
+      "markdown": "- **能力版本「液态全息卡面」全套视觉升级（`yulorTierVisuals.ts` + `YulorTierDialog.tsx` + `YulorTierCard.tsx`）**：\n  - 新增共享视觉配色与网页端幂等样式注入模块 `yulorTierVisuals.ts`：基础版保持冷静雾灰霜感，进阶版升级为钴蓝至电光青对角渐变卡面，专业版升级为深紫、玫红与青色旗舰全息卡面；视觉高光与微幅流动光效（严格遵循 `prefers-reduced-motion`）自动聚焦到「下一步」待升档位与当前进阶 / 专业版，底部操作按钮同步匹配对应色系流光渐变并在专业版管理态收敛为克制中性按钮。\n  - 同步升级局域网设备页顶部 4px 三段梯度能量光轨（`YulorTierSteps`）、侧边栏 20px 档位徽章（`YulorTierBrandBadge`，保留增强组件待更新琥珀提醒点）与设置页摘要卡（`YulorTierCard`）；全量校验深浅双主题文本 WCAG 4.5:1 对比度（深色全息卡叠加轻暗遮罩保证高可读性），非 Web 端仅使用原生安全纯色兜底。\n- **交互面板一键关闭与切会话防重复弹回修复（`workspaceBusStore.ts` + `SessionView.tsx`）**：\n  - 将原组件局部 `useRef` 替换为持久化的有界已读 / 已关闭修订号记录（上限 120 条，按 `sessionId:panelId:revision` 精准区分新旧修订），用户在右侧分屏点关闭后，切换会话或刷新页面不再反复自动弹出旧修订的半屏预览；若 Agent 推送新修订仍可正常自动呈现。\n  - 为会话底部收起的「交互面板」胶囊补充带分隔线的独立关闭（×）按钮，点击即彻底收起当前修订胶囊；同时将带 `sessionId` 的分屏交互面板严格限定在所属会话展示，不再串屏到其他会话。\n- **验证**：`lmc-app` 类型检查及 `YulorTierDialog.test.ts`、`YulorTierBrandBadge.test.ts`、`AccountMenu.test.ts`、`yulorTier.test.ts`、`workspaceBusStore.test.ts`、`SplitSessionPane.test.ts` 等全部测试通过，经独立跨模型代码复审与双中心实机浏览器验收。"
+    },
     {
       "title": "Yulor 2.10.13 — 局域网免密 SSH 一键短命令、服务端直连 OpenSSH 安装包加速与本机信息自动回填",
       "summary": "2026-12-15 · 全面简化个人电脑接入「我的局域网设备（免密 SSH）」的配置路径并根治企业内网 Windows Update 卡死问题：（1）服务端新增通用自托管离线安装包托管接口 `GET /v1/lmc/ssh/assets/openssh-win64.msi`（校验 OLE/MSI 文件头与 SHA-256，从 `<DATA_DIR>/assets/OpenSSH-Win64.msi` 直接内网千兆分发）与 15 分钟短期引导票据接口（`POST /v1/lmc/ssh/setup-ticket`、`GET /v1/lmc/ssh/setup/:token.(ps1|sh)`、`POST /report`、`GET /status`）；（2）Windows 安装策略全面调整为「本地 Yulor 内网直连 SHA-256 校验 MSI 静默安装（约 3 秒）→ 本机已有脚本 → winget → 最后才兜底 Windows 更新」，彻底告别 `Add-WindowsCapability` 长时间卡死；（3）前端「添加新的个人电脑」默认展示一行通用命令（管理员 PowerShell 与 CMD 均可直接粘贴）与「内网直连加速」徽标，命令跑完后自动回填局域网 IP、用户名与主机别名，完整离线脚本收拢至可展开区域。本次更新服务端与网页端，零数据库变更。",
