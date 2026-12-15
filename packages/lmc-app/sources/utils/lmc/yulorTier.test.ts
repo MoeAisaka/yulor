@@ -14,7 +14,13 @@ vi.mock('@/sync/sync', () => ({
 import { __resetYulorTierForTest, invalidateYulorTier, refreshYulorTier } from '@/sync/useYulorTier';
 import { SUPPORTED_LANGUAGE_CODES } from '@/text/_all';
 import { LATEST_COMPANION_VERSION, isCompanionOutdated, resolveYulorTier } from './yulorTier';
-import { YULOR_TIER_COPY, formatYulorTierStatus, getYulorTierCopy, type YulorTierCopy } from './yulorTierCopy';
+import {
+    YULOR_TIER_COPY,
+    formatYulorMemberTierBadgeLabel,
+    formatYulorTierStatus,
+    getYulorTierCopy,
+    type YulorTierCopy,
+} from './yulorTierCopy';
 
 function device(alias: string, companionVersion?: string, installed = true): LanSshDeviceEntry {
     return {
@@ -154,6 +160,18 @@ describe('yulorTierCopy', () => {
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.4.1'), device('b')]))).toBe('Companion on 1/2 PCs');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.4.1'), device('b', '1.4.1')]))).toBe('Companion on 2/2 PCs');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.0.0')]))).toBe('Companion updates: 1');
+    });
+
+    it('formats concise admin member tier badge labels with Companion coverage ratios', () => {
+        const zh = YULOR_TIER_COPY['zh-Hans'];
+        const en = YULOR_TIER_COPY.en;
+        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([]))).toBe('基础版');
+        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a')]))).toBe('进阶版 · 0/1');
+        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a', '1.4.1'), device('b')]))).toBe('进阶版 · 1/2');
+        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a', '1.4.1'), device('b', '1.4.1')]))).toBe('专业版 · 2/2');
+        expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([]))).toBe('Basic');
+        expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([device('a', '1.4.1'), device('b')]))).toBe('Plus · 1/2');
+        expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([device('a', '1.4.1')]))).toBe('Pro · 1/1');
     });
 });
 

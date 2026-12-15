@@ -671,4 +671,89 @@ describe('accountRequest & MembersDialog', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('displays each member Yulor tier badge, outdated indicator, and interactive tier summary filters for admins', async () => {
+        const fetchMock = vi.fn(async (url: string) => {
+            const path = new URL(url).pathname.replace(/^\/+/, '/');
+            if (path === '/v1/lmc/accounts/me') {
+                return { ok: true, json: async () => ({ account: { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 }, capabilities: { version: 3 } }) };
+            }
+            if (path === '/v1/lmc/accounts') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        accounts: [
+                            {
+                                id: 'u-admin',
+                                username: 'Alice',
+                                role: 'admin',
+                                enabled: true,
+                                accessVersion: 1,
+                                yulorTier: { tier: 'basic', boundDeviceCount: 0, companionDeviceCount: 0, outdatedCompanionCount: 0 },
+                            },
+                            {
+                                id: 'u-plus',
+                                username: 'bob',
+                                adminNote: '张三',
+                                role: 'member',
+                                enabled: true,
+                                accessVersion: 1,
+                                yulorTier: { tier: 'plus', boundDeviceCount: 9, companionDeviceCount: 2, outdatedCompanionCount: 0 },
+                            },
+                            {
+                                id: 'u-pro',
+                                username: 'carol',
+                                adminNote: '李四',
+                                role: 'member',
+                                enabled: true,
+                                accessVersion: 1,
+                                yulorTier: { tier: 'pro', boundDeviceCount: 2, companionDeviceCount: 2, outdatedCompanionCount: 1 },
+                            },
+                        ],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/onboarding/defaults') return { ok: true, json: async () => ({ preset: { machines: [], extensions: [] }, availableExtensions: [] }) };
+            if (path === '/v1/lmc/machines/roles') return { ok: true, json: async () => ({ roles: {} }) };
+            if (path === '/v1/lmc/invitations') return { ok: true, json: async () => ({ invitations: [] }) };
+            throw new Error(`Unexpected request: ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        let tree: any;
+        const collectText = (node: any): string => {
+            if (node == null) return '';
+            if (typeof node === 'string' || typeof node === 'number') return String(node);
+            if (Array.isArray(node)) return node.map(collectText).join(' ');
+            if (node.children) return node.children.map(collectText).join(' ');
+            return '';
+        };
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+
+            const fullText = collectText(tree.toJSON());
+            expect(fullText).toContain('专业版 1');
+            expect(fullText).toContain('进阶版 1');
+            expect(fullText).toContain('基础版 1');
+            expect(fullText).toContain('进阶版 · 2/9');
+            expect(fullText).toContain('专业版 · 2/2');
+            expect(fullText).toContain('可升级');
+            expect(tree.root.findAll((n: any) => typeof n.type === 'string' && n.props?.testID === 'member-tier-badge-u-plus')).toHaveLength(1);
+            expect(tree.root.findAll((n: any) => typeof n.type === 'string' && n.props?.testID === 'member-tier-outdated-u-pro')).toHaveLength(1);
+
+            // Clicking the Plus filter narrows the list to Plus members only; clicking again resets to all.
+            const plusFilter = tree.root.find((n: any) => n.props?.testID === 'members-tier-filter-plus' && typeof n.props?.onPress === 'function');
+            await act(async () => { plusFilter.props.onPress(); });
+            const filteredText = collectText(tree.toJSON());
+            expect(filteredText).toContain('张三');
+            expect(filteredText).not.toContain('李四');
+
+            await act(async () => { plusFilter.props.onPress(); });
+            expect(collectText(tree.toJSON())).toContain('李四');
+        } finally {
+            await act(async () => tree?.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
 });

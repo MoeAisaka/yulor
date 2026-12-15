@@ -30,6 +30,7 @@ import {
     resolveEffectiveMemberPolicy,
     type MemberGovernancePolicyPatch,
 } from './memberPolicies';
+import { portableSshStore } from './portableSsh';
 
 const publicAccount = { id: true, username: true, role: true, enabled: true, accessVersion: true, createdAt: true } as const;
 const invitationView = { id: true, createdById: true, createdAt: true, expiresAt: true, consumedAt: true, revokedAt: true } as const;
@@ -98,12 +99,15 @@ export const accountsService = {
     async list(id: string) {
         requireAdmin(await loadActor(id));
         const rows = await db.account.findMany({ select: publicAccount, orderBy: { createdAt: 'asc' }, take: 1000 });
-        const stored = memberPolicyStore.list(rows.map((r) => r.id));
+        const ids = rows.map((r) => r.id);
+        const stored = memberPolicyStore.list(ids);
+        const tiers = portableSshStore.summarizeTiers(ids);
         return rows.map((row) => ({
             ...row,
             adminNote: stored[row.id]?.adminNote ?? null,
             effectivePolicy: resolveEffectiveMemberPolicy(row.id, row.role, stored[row.id] ?? null),
             ...approvalView(row.id, row.role),
+            yulorTier: tiers[row.id],
         }));
     },
     async setMemberNote(actorId: string, targetId: string, rawNote: string | null) {

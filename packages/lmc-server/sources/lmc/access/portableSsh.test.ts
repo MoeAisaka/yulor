@@ -7,7 +7,7 @@ import {
     machineRoleStore,
     resolveEffectiveMachineRole,
 } from './machineRoles';
-import { portableSshStore } from './portableSsh';
+import { LATEST_PORTABLE_COMPANION_VERSION, portableSshStore, resolvePortableSshTier } from './portableSsh';
 
 const SAMPLE_PRIVATE_KEY = [
     '-----BEGIN OPENSSH PRIVATE KEY-----',
@@ -170,5 +170,99 @@ describe('machineRoles & portableSsh stores', () => {
         );
         expect(updated.version).toBe(2);
         expect(portableSshStore.getSanitizedProfile('acct-member-1')?.syncedHostIds).toEqual(['host-shared-2']);
+    });
+
+    it('summarizes member Yulor tiers without decrypting secrets and requires all bound PCs to have Companion for pro', () => {
+        const token = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+        // Partial Companion coverage (1 of 2 PCs) -> stays plus
+        portableSshStore.saveProfileSnapshot(
+            'acct-partial',
+            {
+                privateKeyPem: SAMPLE_PRIVATE_KEY,
+                publicKey: SAMPLE_PUBLIC_KEY,
+                fingerprint: 'SHA256:fp-partial',
+                devices: [
+                    { alias: 'pc-1', host: '192.168.1.10', port: 22, username: 'alice', os: 'windows' },
+                    {
+                        alias: 'pc-2',
+                        host: '192.168.1.11',
+                        port: 22,
+                        username: 'alice',
+                        os: 'macos',
+                        companion: {
+                            installed: true,
+                            version: LATEST_PORTABLE_COMPANION_VERSION,
+                            port: 49210,
+                            authToken: token,
+                            installedAt: '2026-12-15T00:00:00.000Z',
+                        },
+                    },
+                ],
+            },
+            'host-1',
+        );
+        // Full Companion coverage (2 of 2 PCs, 1 outdated) -> pro with outdated count
+        portableSshStore.saveProfileSnapshot(
+            'acct-pro',
+            {
+                privateKeyPem: SAMPLE_PRIVATE_KEY,
+                publicKey: SAMPLE_PUBLIC_KEY,
+                fingerprint: 'SHA256:fp-pro',
+                devices: [
+                    {
+                        alias: 'pc-a',
+                        host: '192.168.1.12',
+                        port: 22,
+                        username: 'bob',
+                        os: 'windows',
+                        companion: {
+                            installed: true,
+                            version: LATEST_PORTABLE_COMPANION_VERSION,
+                            port: 49211,
+                            authToken: token,
+                            installedAt: '2026-12-15T00:00:00.000Z',
+                        },
+                    },
+                    {
+                        alias: 'pc-b',
+                        host: '192.168.1.13',
+                        port: 22,
+                        username: 'bob',
+                        os: 'linux',
+                        companion: {
+                            installed: true,
+                            version: '1.3.9',
+                            port: 49212,
+                            authToken: token,
+                            installedAt: '2026-12-15T00:00:00.000Z',
+                        },
+                    },
+                ],
+            },
+            'host-1',
+        );
+
+        // Even without LMC_MASTER_KEY, summarizeTiers must succeed (zero secret decryption)
+        delete process.env.LMC_MASTER_KEY;
+        const tiers = portableSshStore.summarizeTiers(['acct-basic', 'acct-partial', 'acct-pro', '__proto__']);
+        expect(tiers['acct-basic']).toEqual({
+            tier: 'basic',
+            boundDeviceCount: 0,
+            companionDeviceCount: 0,
+            outdatedCompanionCount: 0,
+        });
+        expect(tiers['acct-partial']).toEqual({
+            tier: 'plus',
+            boundDeviceCount: 2,
+            companionDeviceCount: 1,
+            outdatedCompanionCount: 0,
+        });
+        expect(tiers['acct-pro']).toEqual({
+            tier: 'pro',
+            boundDeviceCount: 2,
+            companionDeviceCount: 2,
+            outdatedCompanionCount: 1,
+        });
+        expect(tiers['__proto__']).toEqual(resolvePortableSshTier(null));
     });
 });

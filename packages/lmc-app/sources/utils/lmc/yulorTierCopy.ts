@@ -373,3 +373,13 @@ export function formatYulorTierStatus(copy: YulorTierCopy, summary: YulorTierSum
         ? copy.statusOutdated(summary.outdatedCompanionCount)
         : copy.statusPro(summary.companionDeviceCount, summary.boundDeviceCount);
 }
+
+/** Compact badge label for admin member lists: Basic, or Plus/Pro with Companion coverage ratio. */
+export function formatYulorMemberTierBadgeLabel(
+    copy: YulorTierCopy,
+    tier: Pick<YulorTierSummary, 'tier' | 'boundDeviceCount' | 'companionDeviceCount'>,
+): string {
+    const base = copy.tiers[tier.tier].badge;
+    if (tier.tier === 'basic' || tier.boundDeviceCount <= 0) return base;
+    return `${base} · ${tier.companionDeviceCount}/${tier.boundDeviceCount}`;
+}

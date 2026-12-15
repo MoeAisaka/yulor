@@ -61,6 +61,9 @@ import { MemberGovernanceEditor } from './MemberGovernanceEditor';
 import { ClusterAccessSection } from './cluster/ClusterAccessSection';
 import { DISABLED_CLUSTER_ACCESS, normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
+import type { YulorTierId } from '@/utils/lmc/yulorTier';
+import { formatYulorMemberTierBadgeLabel, getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
+import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
 import {
     MemberPolicyFields,
     buildMemberGovernancePolicyPatch,
@@ -272,6 +275,23 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const sortedMembers = React.useMemo(
         () => [...members].sort((a, b) => Number(b.approvalPending === true) - Number(a.approvalPending === true)),
         [members],
+    );
+    const [tierFilter, setTierFilter] = React.useState<YulorTierId | 'all'>('all');
+    const tierCopy = getYulorTierCopy(language);
+    const tierCounts = React.useMemo(() => {
+        const counts: Record<YulorTierId, number> = { pro: 0, plus: 0, basic: 0 };
+        let withTier = 0;
+        for (const m of members) {
+            if (m.yulorTier?.tier) {
+                counts[m.yulorTier.tier] += 1;
+                withTier += 1;
+            }
+        }
+        return { counts, hasTierData: withTier > 0 };
+    }, [members]);
+    const displayedMembers = React.useMemo(
+        () => (tierFilter === 'all' ? sortedMembers : sortedMembers.filter((m) => m.yulorTier?.tier === tierFilter)),
+        [sortedMembers, tierFilter],
     );
     const pendingCount = React.useMemo(
         () => members.filter((m) => m.approvalPending === true && m.enabled).length,
@@ -723,15 +743,89 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
                 {/* Members List */}
                 <View style={{ gap: 10 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {t('lmc.sharing.membersSection')}
-                        </Text>
-                        <SettingsBadge label={String(members.length)} tone="neutral" />
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {t('lmc.sharing.membersSection')}
+                            </Text>
+                            <SettingsBadge
+                                label={tierFilter === 'all' ? String(members.length) : `${displayedMembers.length}/${members.length}`}
+                                tone="neutral"
+                            />
+                        </View>
+                        {tierCounts.hasTierData ? (
+                            <View testID="members-tier-summary" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                {(['pro', 'plus', 'basic'] as const).map((tierId) => {
+                                    const active = tierFilter === tierId;
+                                    const count = tierCounts.counts[tierId];
+                                    const palette = tokens.tones[YULOR_TIER_TONE[tierId]];
+                                    const label = `${tierCopy.tiers[tierId].badge} ${count}`;
+                                    return (
+                                        <Pressable
+                                            key={tierId}
+                                            testID={`members-tier-filter-${tierId}`}
+                                            accessibilityRole="button"
+                                            accessibilityState={{ selected: active }}
+                                            accessibilityLabel={label}
+                                            onPress={() => setTierFilter((cur) => (cur === tierId ? 'all' : tierId))}
+                                            style={({ pressed }) => ({
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 4,
+                                                paddingHorizontal: 8,
+                                                paddingVertical: 3,
+                                                borderRadius: tokens.radius.pill,
+                                                borderWidth: 1,
+                                                borderColor: active ? palette.border : tokens.border,
+                                                backgroundColor: active ? palette.bg : tokens.cardBg,
+                                                opacity: pressed ? 0.72 : count === 0 && !active ? 0.6 : 1,
+                                            })}
+                                        >
+                                            <Ionicons
+                                                name={YULOR_TIER_ICON[tierId]}
+                                                size={11}
+                                                color={active ? palette.fg : theme.colors.textSecondary}
+                                            />
+                                            <Text
+                                                numberOfLines={1}
+                                                style={{
+                                                    fontSize: 11.5,
+                                                    lineHeight: 15,
+                                                    color: active ? palette.fg : theme.colors.textSecondary,
+                                                    ...Typography.default(active ? 'semiBold' : 'regular'),
+                                                }}
+                                            >
+                                                {label}
+                                            </Text>
+                                        </Pressable>
+                                    );
+                                })}
+                            </View>
+                        ) : null}
                     </View>
 
                     <View style={{ gap: 10 }}>
-                        {sortedMembers.map((member) => {
+                        {displayedMembers.length === 0 && tierFilter !== 'all' ? (
+                            <SettingsBanner
+                                testID="members-tier-filter-empty"
+                                tone="neutral"
+                                icon={YULOR_TIER_ICON[tierFilter]}
+                                message={
+                                    zh
+                                        ? `当前没有处于「${tierCopy.tiers[tierFilter].badge}」的成员`
+                                        : `No members in ${tierCopy.tiers[tierFilter].title}`
+                                }
+                                action={
+                                    <SettingsButton
+                                        size="sm"
+                                        variant="secondary"
+                                        label={zh ? '查看全部' : 'Show all'}
+                                        onPress={() => setTierFilter('all')}
+                                    />
+                                }
+                            />
+                        ) : null}
+                        {displayedMembers.map((member) => {
                             const rawUsername = member.username ?? member.id;
                             const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
                             const initial = [...rawUsername.trim()].slice(0, 1).join('').toUpperCase() || '?';
@@ -792,6 +886,22 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                 />
                                                 {isPending ? <SettingsBadge label={t('dingtalk.approval.badge')} tone="warning" icon="hourglass-outline" /> : null}
                                                 {!member.enabled ? <SettingsBadge label={t('lmc.sharing.disabledBadge')} tone="danger" /> : null}
+                                                {member.yulorTier ? (
+                                                    <SettingsBadge
+                                                        testID={`member-tier-badge-${member.id}`}
+                                                        label={formatYulorMemberTierBadgeLabel(tierCopy, member.yulorTier)}
+                                                        tone={YULOR_TIER_TONE[member.yulorTier.tier]}
+                                                        icon={YULOR_TIER_ICON[member.yulorTier.tier]}
+                                                    />
+                                                ) : null}
+                                                {member.yulorTier && member.yulorTier.outdatedCompanionCount > 0 ? (
+                                                    <SettingsBadge
+                                                        testID={`member-tier-outdated-${member.id}`}
+                                                        label={tierCopy.pill.upgrade_companion}
+                                                        tone="warning"
+                                                        icon="arrow-up-circle-outline"
+                                                    />
+                                                ) : null}
                                                 {member.effectivePolicy ? (
                                                     <SettingsBadge
                                                         label={

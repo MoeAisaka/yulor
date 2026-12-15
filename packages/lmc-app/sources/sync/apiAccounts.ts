@@ -55,6 +55,12 @@ export type MemberMachineGrantsResponse = {
     grants: OnboardingMachineGrantPreset[];
     drainSummary?: MachineRevocationDrainSummary;
 };
+export type AccountYulorTier = {
+    tier: 'basic' | 'plus' | 'pro';
+    boundDeviceCount: number;
+    companionDeviceCount: number;
+    outdatedCompanionCount: number;
+};
 export type LmcAccount = {
     id: string;
     username: string | null;
@@ -63,6 +69,7 @@ export type LmcAccount = {
     enabled: boolean;
     accessVersion: number;
     effectivePolicy?: EffectiveMemberPolicy;
+    yulorTier?: AccountYulorTier;
     /** Self-onboarded (DingTalk scan) and still waiting for an administrator. Never true for admins. */
     approvalPending?: boolean;
     approvalRequestedAt?: number | null;

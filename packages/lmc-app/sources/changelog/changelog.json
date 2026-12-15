@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.10 — 精简成员视角「我的局域网设备」去宿主机化展示，并收紧多机专业版需全员安装增强组件",
+  "latestTitle": "Yulor 2.10.11 — 管理员成员列表新增各成员版本等级徽章、增强组件覆盖比与按等级一键筛选",
   "entries": [
+    {
+      "title": "Yulor 2.10.11 — 管理员成员列表新增各成员版本等级徽章、增强组件覆盖比与按等级一键筛选",
+      "summary": "2026-12-15 · 让管理员在「设置 → 成员管理」中一眼掌握每位成员的 Yulor 能力版本升级进度：（1）服务端 `GET /v1/lmc/accounts` 新增无解密批量汇总 `portableSshStore.summarizeTiers`，复用全机增强组件专业版判定口径，零私钥解密开销即可返回每位成员的 `yulorTier`（版本等级、已绑电脑数、增强组件安装数与可升级数）；（2）前端成员卡片直接展示「基础版 / 进阶版 · X/Y / 专业版 · Y/Y」等级徽章与增强组件「可升级」提示，成员列表顶部同步提供「专业版 / 进阶版 / 基础版」汇总统计与点击筛选胶囊，方便快速定位尚未补齐增强组件的成员。本次更新服务端与网页端，零 Agent 与数据库变更。",
+      "markdown": "- **服务端成员列表无解密汇总版本等级（`portableSsh.ts` + `accounts.ts`）**：\n  - 新增 `resolvePortableSshTier` 与 `portableSshStore.summarizeTiers`，在管理员查询 `GET /v1/lmc/accounts` 时单次读取 `lmc-portable-ssh.json` 元数据计算每位成员的 `yulorTier`（`basic` / `plus` / `pro`、`boundDeviceCount`、`companionDeviceCount`、`outdatedCompanionCount`），全程不解密 SSH 私钥与 Companion Token，并与客户端保持严格一致的全机专业版门槛。\n- **成员管理弹窗等级徽章与筛选胶囊（`MembersDialog.tsx` + `yulorTierCopy.ts` + `apiAccounts.ts`）**：\n  - 每位成员卡片新增对应色系的版本等级徽章（基础版 / 进阶版 · X/Y / 专业版 · Y/Y），存在旧版增强组件时附带「可升级」提示。\n  - 成员列表顶栏新增「专业版 / 进阶版 / 基础版」人数统计胶囊，支持一键点击筛选对应等级成员，再次点击恢复全部。\n- **验证**：`lmc-server` 与 `lmc-app` 类型检查及 `portableSsh.test.ts`、`accounts.approval.test.ts`、`routes.test.ts`、`yulorTier.test.ts`、`MembersDialog.test.ts` 全部通过，经独立跨模型复审与双中心上线验收。"
+    },
     {
       "title": "Yulor 2.10.10 — 精简成员视角「我的局域网设备」去宿主机化展示，并收紧多机专业版需全员安装增强组件",
       "summary": "2026-12-15 · 优化成员视角下的「我的局域网设备（免密 SSH）」与能力版本等级判定：（1）动态调度 / 共享算力节点下的普通成员不再看到「验证与同步宿主机（点选切换测试出口）」及底层宿主机名芯片，改为「全会话自动通用」状态徽章与面向会话的简洁文案，管理员与自有宿主机拥有者完整保留原有宿主机切换；（2）新增 `lanSshHostView` 择优与静默兜底逻辑，自动优先选用在线已同步节点并在节点离线或拉取失败时无感切换，同时修复已绑定电脑点「重测」时结果横幅被折叠表单隐藏的问题；（3）收紧 Yulor 能力版本专业版判定：成员绑定多台个人电脑时，必须全部安装 Yulor 增强组件才进入专业版，部分安装时保持进阶版并展示「增强组件 X/Y 台」进度与补装引导（同步更新全部 11 语种文案）。本次仅更新网页端，零服务端、Agent 与数据库变更。",

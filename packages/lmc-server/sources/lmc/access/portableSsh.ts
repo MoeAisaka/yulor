@@ -76,6 +76,51 @@ export interface PortableSshProfile {
     syncedHostVersions: Record<string, number>;
 }
 
+export const LATEST_PORTABLE_COMPANION_VERSION = '1.4.1';
+
+export type PortableSshTierId = 'basic' | 'plus' | 'pro';
+
+export interface PortableSshTierSummary {
+    tier: PortableSshTierId;
+    boundDeviceCount: number;
+    companionDeviceCount: number;
+    outdatedCompanionCount: number;
+}
+
+function compareSemver(a: string, b: string): number {
+    const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+        const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+        if (diff !== 0) return diff;
+    }
+    return 0;
+}
+
+export function isPortableCompanionOutdated(version?: string | null): boolean {
+    if (!version || !version.trim()) return true;
+    return compareSemver(version.trim(), LATEST_PORTABLE_COMPANION_VERSION) < 0;
+}
+
+export function resolvePortableSshTier(
+    devices: ReadonlyArray<{ companion?: { installed?: boolean; version?: string | null } | null }> | null | undefined,
+): PortableSshTierSummary {
+    const bound = Array.isArray(devices) ? devices : [];
+    const companions = bound.filter((d) => d?.companion?.installed === true);
+    const outdatedCompanionCount = companions.filter((d) => isPortableCompanionOutdated(d?.companion?.version)).length;
+    const tier: PortableSshTierId = bound.length === 0
+        ? 'basic'
+        : companions.length < bound.length
+            ? 'plus'
+            : 'pro';
+    return {
+        tier,
+        boundDeviceCount: bound.length,
+        companionDeviceCount: companions.length,
+        outdatedCompanionCount,
+    };
+}
+
 export interface SanitizedPortableSshProfile {
     accountId: string;
     version: number;
@@ -495,6 +540,20 @@ export const portableSshStore = {
         state.accounts[accountId] = sealAccountRecord(accountId, nextProfile);
         writeState(state);
         return nextProfile;
+    },
+
+    summarizeTiers(accountIds: readonly string[]): Record<string, PortableSshTierSummary> {
+        const state = readState();
+        const result: Record<string, PortableSshTierSummary> = {};
+        for (const id of accountIds) {
+            if (!SAFE_ACCOUNT_ID_RE.test(id) || !Object.hasOwn(state.accounts, id)) {
+                result[id] = resolvePortableSshTier(null);
+                continue;
+            }
+            const stored = state.accounts[id];
+            result[id] = resolvePortableSshTier(stored?.devices);
+        }
+        return result;
     },
 
     markHostSynced(accountId: string, machineId: string, version: number): void {
