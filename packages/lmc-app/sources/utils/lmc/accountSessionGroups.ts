@@ -49,6 +49,8 @@ export interface PartitionSessionsByAccountInput {
     isArchived?: (session: Session) => boolean;
     /** When false, all sessions stay in their Device/Engine groups and bound workers are hidden instead of splitting out a separate Hub section. */
     splitHubs?: boolean;
+    /** Optional comparator for ordering active sessions within each bucket (defaults to oldest-first creation order). */
+    compareSessions?: (a: Session, b: Session) => number;
 }
 
 export interface PartitionSessionsByAccountResult {
@@ -165,6 +167,7 @@ export function partitionSessionsByAccount(
     input: PartitionSessionsByAccountInput,
 ): PartitionSessionsByAccountResult {
     const isArchived = input.isArchived ?? isArchivedForList;
+    const compareSessions = input.compareSessions ?? compareSessionCreation;
     const shareLabelBySessionId: Record<string, SessionShareLabel> = {};
     const targetBySessionId = new Map<string, BucketTarget>();
 
@@ -183,7 +186,7 @@ export function partitionSessionsByAccount(
     if (!input.groupByAccount) {
         return {
             ownHubs: hubs,
-            ownRest: rest,
+            ownRest: input.compareSessions ? [...rest].sort(input.compareSessions) : rest,
             ownArchived: collectArchivedSessions(input.sessions, isArchived),
             multiShared: null,
             accountGroups: [],
@@ -246,10 +249,10 @@ export function partitionSessionsByAccount(
         }
     }
 
-    ownRest.sort(compareSessionCreation);
+    ownRest.sort(compareSessions);
     const ownArchived = collectArchivedSessions(ownArchivedRaw, isArchived);
     const multiArchived = collectArchivedSessions(multiArchivedRaw, isArchived);
-    multiSessions.sort(compareSessionCreation);
+    multiSessions.sort(compareSessions);
     const multiCounts = countGroupSessions(multiHubs, multiSessions);
     const multiShared: LmcMultiSharedGroup | null =
         (multiCounts.totalCount > 0 || multiArchived.length > 0)
@@ -258,7 +261,7 @@ export function partitionSessionsByAccount(
 
     const accountGroups: LmcAccountSessionGroup[] = [];
     for (const [accountId, bucket] of accountBuckets) {
-        bucket.sessions.sort(compareSessionCreation);
+        bucket.sessions.sort(compareSessions);
         const archived = collectArchivedSessions(bucket.archived, isArchived);
         const counts = countGroupSessions(bucket.hubs, bucket.sessions);
         if (counts.totalCount === 0 && archived.length === 0) continue;

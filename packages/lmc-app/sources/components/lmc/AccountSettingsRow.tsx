@@ -1,9 +1,8 @@
 import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
 import * as React from 'react';
-import { View, Image, Platform } from 'react-native';
+import { View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import { openAccountMenu } from './AccountMenu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -13,23 +12,32 @@ import { filterVisibleQuotaProviders } from '@/sync/quotaDisplay';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
 import { machineAgentVersion } from '@/utils/lmc/deviceEngineGroups';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { useYulorTier } from '@/sync/useYulorTier';
+import { getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
 import { QuotaRings } from './QuotaRings';
-import { YulorTierPill } from './YulorTierCard';
+import { TierAvatar } from './YulorTierCard';
 import { measureUntransformedElementRect } from './PopoverPresence';
 
-/** What the row spends before the name and the rings: its padding, the avatar, the chevron and three gaps. */
-const ROW_CHROME = 20 + 30 + 16 + 3 * 10;
+/** What the row spends before the name and the rings: its padding, the ringed avatar, the chevron and three gaps. */
+const ROW_CHROME = 20 + 36 + 16 + 3 * 10;
 /** Room the name and its subtitle keep however many subscriptions there are. */
 const NAME_ROOM = 120;
 
 const styles = StyleSheet.create((theme) => ({
-    row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12 },
+    row: {
+        width: '100%',
+        alignSelf: 'stretch',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 12,
+    },
     rowPressed: { backgroundColor: theme.colors.surfacePressed },
-    avatar: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-    avatarText: { fontSize: 13, color: '#fff', ...Typography.default('semiBold') },
     name: { fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') },
     sub: { fontSize: 11, lineHeight: 14, color: theme.colors.textSecondary, ...Typography.default() },
 }));
@@ -46,7 +54,6 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
 }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const router = useRouter();
     const rowRef = React.useRef<View>(null);
     const profile = useProfile();
     const machines = useAllMachines({ includeOffline: true });
@@ -54,7 +61,10 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     const isDataReady = useIsDataReady();
     const currentAccount = useCurrentLmcAccount();
     const showQuota = currentAccount.showQuota;
+    const isAdminView = currentAccount.isAdmin === true || currentAccount.role === 'co_admin' || showQuota;
     const quota = useAccountQuota({ enabled: showQuota });
+    const tierState = useYulorTier();
+    const tierCopy = getYulorTierCopy(getCurrentLanguage());
     const hiddenQuotaProviders = useSetting('hiddenQuotaProviders');
     const [rowWidth, setRowWidth] = React.useState(0);
     const ownIds = new Set(machines.map((m) => m.id));
@@ -71,24 +81,39 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     // read elsewhere: the device count, and a version mismatch if there is one.
     const withRings = showQuota && filterVisibleQuotaProviders(quota.snapshot?.providers, hiddenQuotaProviders).length > 0;
     const onlineLabel = t('lmc.menu.devicesOnline', { count: onlineCount });
+    const memberDeviceLabel = tierState.loaded
+        ? (tierState.summary.boundDeviceCount > 0
+            ? tierCopy.statusPlus(tierState.summary.boundDeviceCount)
+            : tierCopy.statusBasic)
+        : null;
     const handleLabel = currentAccount.username && displayName !== currentAccount.username
         ? `@${currentAccount.username}`
         : (!showQuota && currentAccount.role === 'member'
             ? t('lmc.sharing.roleMember')
             : (!showQuota && currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : null));
-    const subtitle = isDataReady
-        ? (withRings
-            ? [versions.size > 1 ? versionText : null, onlineLabel]
-            : showQuota
-                ? [t('lmc.menu.settings'), versionText, onlineLabel]
-                : [handleLabel, onlineLabel]).filter(Boolean).join(' · ')
-        : (handleLabel || t('lmc.menu.settings'));
+    const subtitle = isAdminView
+        ? (isDataReady
+            ? (withRings
+                ? [versions.size > 1 ? versionText : null, onlineLabel]
+                : showQuota
+                    ? [t('lmc.menu.settings'), versionText, onlineLabel]
+                    : [handleLabel, onlineLabel]).filter(Boolean).join(' · ')
+            : (handleLabel || t('lmc.menu.settings')))
+        : (memberDeviceLabel
+            ? [handleLabel, memberDeviceLabel].filter(Boolean).join(' · ')
+            : (handleLabel || t('lmc.menu.settings')));
+    const resolvedTier = tierState.loaded ? tierState.summary.tier : null;
+    const hasCompanionUpdate = tierState.loaded && tierState.summary.outdatedCompanionCount > 0;
+    const rowA11yLabel = resolvedTier
+        ? `${t('lmc.list.accountAndSettings')} · ${tierCopy.tiers[resolvedTier].title}`
+        : t('lmc.list.accountAndSettings');
 
     return (
         <Pressable
+            testID="account-settings-row-trigger"
             interaction="control"
             accessibilityRole="button"
-            accessibilityLabel={t('lmc.list.accountAndSettings')}
+            accessibilityLabel={rowA11yLabel}
             ref={rowRef}
             onPress={() => {
                 // The same quota menu is available from the phone drawer and desktop sidebar.
@@ -141,14 +166,24 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
                 onNavigate?.(); openLmcSettings();
             }}
             onLayout={(e) => setRowWidth(e.nativeEvent.layout.width)}
-            style={({ pressed }) => [styles.row, Platform.OS !== 'web' && pressed && styles.rowPressed]}
+            style={({ pressed }) => [
+                styles.row,
+                Platform.OS === 'web' && ({ cursor: 'pointer', userSelect: 'none' } as any),
+                Platform.OS !== 'web' && pressed && styles.rowPressed,
+            ]}
         >
-            <View style={[styles.avatar, { backgroundColor: colors.brand }]}>
-                {avatarUrl
-                    ? <Image source={{ uri: avatarUrl }} style={{ width: 30, height: 30 }} />
-                    : <Text style={styles.avatarText}>{displayName.trim().charAt(0).toUpperCase()}</Text>}
+            <View pointerEvents="none" style={{ flexShrink: 0 }}>
+                <TierAvatar
+                    size={30}
+                    avatarUrl={avatarUrl}
+                    fallbackInitial={displayName.trim().charAt(0).toUpperCase()}
+                    fallbackBg={colors.brand}
+                    tier={resolvedTier}
+                    hasCompanionUpdate={hasCompanionUpdate}
+                    testID="account-row-avatar"
+                />
             </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
+            <View pointerEvents="none" style={{ flex: 1, minWidth: 0 }}>
                 <Text numberOfLines={1} style={styles.name}>{displayName}</Text>
                 <Text numberOfLines={1} style={styles.sub}>{subtitle}</Text>
             </View>
@@ -157,9 +192,9 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
             {showQuota && (
                 <QuotaRings snapshot={quota.snapshot} now={quota.now} availableWidth={Math.max(0, rowWidth - ROW_CHROME - NAME_ROOM)} hiddenProviders={hiddenQuotaProviders} />
             )}
-            {/* Quota rows keep their whole width for the rings (D23); the menu still shows the tier. */}
-            {currentAccount.loaded !== false && !showQuota && <YulorTierPill />}
-            <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
+            <View pointerEvents="none" style={{ flexShrink: 0 }}>
+                <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
+            </View>
         </Pressable>
     );
 });

@@ -10,7 +10,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useProfile, useSessionUnread, useSetting, useUnreadSessionIds } from '@/sync/storage';
+import { useAllMachines, useAllSessions, useIsDataReady, useLocalSetting, useProfile, useSessionUnread, useSetting, useSettingMutable, useUnreadSessionIds } from '@/sync/storage';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { partitionSessionsByAccount, shouldUseMemberSessionsFolder, summarizeAccountSessionGroups, type LmcAccountSessionGroup, type SessionShareLabel } from '@/utils/lmc/accountSessionGroups';
@@ -97,6 +97,12 @@ import {
     matchesSessionStatusFilter,
     type SessionStatusFilter,
 } from '@/utils/lmc/sessionStatusFilter';
+import {
+    DEFAULT_SESSION_LIST_SORT_MODE,
+    compareSessionsBySortMode,
+    isSessionListSortMode,
+    type SessionListSortMode,
+} from '@/utils/lmc/sessionListSort';
 
 let lastSessionStatusFilter: SessionStatusFilter = 'all';
 
@@ -673,6 +679,7 @@ const AccountSessionsSection = React.memo(({
     onNavigate,
     shareLabelBySessionId,
     workingHubIds,
+    sortMode = DEFAULT_SESSION_LIST_SORT_MODE,
     forceExpanded = false,
     nested = false,
 }: {
@@ -691,6 +698,7 @@ const AccountSessionsSection = React.memo(({
     onNavigate?: () => void;
     shareLabelBySessionId: Record<string, SessionShareLabel>;
     workingHubIds: ReadonlySet<string>;
+    sortMode?: SessionListSortMode;
     forceExpanded?: boolean;
     nested?: boolean;
 }) => {
@@ -731,9 +739,12 @@ const AccountSessionsSection = React.memo(({
     const chevronStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${-90 + progress.value * 90}deg` }] }));
 
     const machineById = React.useMemo(() => new Map(machines.map((m) => [m.id, m])), [machines]);
+    const manualSortEnabled = sortMode === 'manual';
     const engineGroups = React.useMemo(
-        () => (groupByEngine ? groupSessionsByEngine(sessions) : []),
-        [groupByEngine, sessions],
+        () => (groupByEngine
+            ? groupSessionsByEngine(sessions, (a, b) => compareSessionsBySortMode(a, b, sortMode))
+            : []),
+        [groupByEngine, sessions, sortMode],
     );
 
     const buildRowMeta = (session: Session, includeEngine: boolean): RowMeta => {
@@ -785,6 +796,8 @@ const AccountSessionsSection = React.memo(({
                                     <SortableSessionRows
                                         groupId={`lmc:member:${sectionId}:${engine.key}`}
                                         sessions={engine.sessions}
+                                        disabled={!manualSortEnabled}
+                                        applySavedOrder={manualSortEnabled}
                                         highlightInset={24}
                                         ownDropTarget="ungroup"
                                         renderRow={(session) => (
@@ -823,6 +836,8 @@ const AccountSessionsSection = React.memo(({
                                 <SortableSessionRows
                                     groupId={`lmc:member:${sectionId}`}
                                     sessions={sessions}
+                                    disabled={!manualSortEnabled}
+                                    applySavedOrder={manualSortEnabled}
                                     highlightInset={24}
                                     ownDropTarget="ungroup"
                                     renderRow={(session) => (
@@ -882,6 +897,7 @@ const MemberSessionsFolderSection = React.memo(({
     onNavigate,
     shareLabelBySessionId,
     workingHubIds,
+    sortMode = DEFAULT_SESSION_LIST_SORT_MODE,
     forceExpanded = false,
 }: {
     accountGroups: LmcAccountSessionGroup[];
@@ -892,6 +908,7 @@ const MemberSessionsFolderSection = React.memo(({
     onNavigate?: () => void;
     shareLabelBySessionId: Record<string, SessionShareLabel>;
     workingHubIds: ReadonlySet<string>;
+    sortMode?: SessionListSortMode;
     forceExpanded?: boolean;
 }) => {
     const { theme } = useUnistyles();
@@ -955,6 +972,7 @@ const MemberSessionsFolderSection = React.memo(({
                             onNavigate={onNavigate}
                             shareLabelBySessionId={shareLabelBySessionId}
                             workingHubIds={workingHubIds}
+                            sortMode={sortMode}
                             forceExpanded={forceExpanded}
                             nested
                         />
@@ -1006,11 +1024,16 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const lockedSessionIds = useSetting('lockedSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const lockedUnlocked = useLockedChatsStore((state) => state.unlocked);
+    const [rawSortMode, setSortMode] = useSettingMutable('sessionListSortMode');
+    const sortMode: SessionListSortMode = isSessionListSortMode(rawSortMode)
+        ? rawSortMode
+        : DEFAULT_SESSION_LIST_SORT_MODE;
     const { ownSessions, ownArchived, ownAttentionCount, multiShared, accountGroups, shareLabelBySessionId, lockedSessions, statusCounts } = React.useMemo(() => {
         const isArchived = listArchiveRule(machines);
+        const compareSessions = (a: Session, b: Session) => compareSessionsBySortMode(a, b, sortMode);
         const lockedSet = new Set(lockedSessionIds);
         const visibleSessions = sessions.filter((s) => !isHiddenWorkerSession(s) && !(s.metadata?.isSideChat && !s.shared));
-        const lockedList = visibleSessions.filter((s) => lockedSet.has(s.id));
+        const lockedList = visibleSessions.filter((s) => lockedSet.has(s.id)).sort(compareSessions);
         const unlockedList = visibleSessions.filter((s) => !lockedSet.has(s.id));
         const q = query.trim().toLowerCase();
         const searchMatched = q ? unlockedList.filter((s) => getSessionName(s).toLowerCase().includes(q) || (s.metadata?.path ?? '').toLowerCase().includes(q)) : unlockedList;
@@ -1029,6 +1052,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             unknownAccountLabel: t('lmc.sharing.unknownAccountLabel'),
             isArchived,
             splitHubs: false,
+            compareSessions,
         });
         return {
             ownSessions: partitioned.ownRest,
@@ -1040,7 +1064,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             lockedSessions: lockedList,
             statusCounts: counts,
         };
-    }, [sessions, machines, query, statusFilter, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview]);
+    }, [sessions, machines, query, statusFilter, sortMode, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview]);
 
     const selfSectionId = sharingOverview.accountId || 'self';
     const selfTitle = getDisplayName(profile) || sharingOverview.accountUsername || 'Yulor';
@@ -1068,6 +1092,8 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                 value={statusFilter}
                 counts={statusCounts}
                 onChange={setStatusFilter}
+                sortMode={sortMode}
+                onSortChange={setSortMode}
             />
             {/* The bar moves to the left edge, clear of the row's ⋮ button:
                 the scroller runs RTL and the content is flipped back. */}
@@ -1162,6 +1188,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         onNavigate={onNavigate}
                         shareLabelBySessionId={shareLabelBySessionId}
                         workingHubIds={workingHubIds}
+                        sortMode={sortMode}
                         forceExpanded={forceExpanded}
                     />
                 )}
@@ -1180,6 +1207,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         onNavigate={onNavigate}
                         shareLabelBySessionId={shareLabelBySessionId}
                         workingHubIds={workingHubIds}
+                        sortMode={sortMode}
                         forceExpanded={forceExpanded}
                     />
                 )}
@@ -1194,6 +1222,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                             onNavigate={onNavigate}
                             shareLabelBySessionId={shareLabelBySessionId}
                             workingHubIds={workingHubIds}
+                            sortMode={sortMode}
                             forceExpanded={forceExpanded}
                         />
                     ) : (
@@ -1214,6 +1243,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                                 onNavigate={onNavigate}
                                 shareLabelBySessionId={shareLabelBySessionId}
                                 workingHubIds={workingHubIds}
+                                sortMode={sortMode}
                                 forceExpanded={forceExpanded}
                             />
                         ))

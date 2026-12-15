@@ -1,6 +1,6 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
 import * as React from 'react';
-import { Image, Platform, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -20,7 +20,8 @@ import { useProfile } from '@/sync/storage';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
 import { MemberResourceCard } from './MemberResourceCard';
-import { YulorTierCard } from './YulorTierCard';
+import { TierAvatar, YulorTierCard } from './YulorTierCard';
+import { useYulorTier } from '@/sync/useYulorTier';
 import { openYulorTierDialog } from './YulorTierDialog';
 import { popoverMotionDataSet, usePopoverPresence, type PopoverPhase } from './PopoverPresence';
 import { attachOverlayTouchLock } from '@/utils/webOverlayTouchLock';
@@ -52,7 +53,7 @@ export const useAccountMenu = create<{ anchor: AccountMenuAnchor | null; open: (
 const styles = StyleSheet.create((theme) => ({
     menu: { position: 'absolute', paddingHorizontal: 2, paddingVertical: 6, borderRadius: 24, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 3) },
     divider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginVertical: 6 },
-    item: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 7, minHeight: 34, borderRadius: 12 },
+    item: { width: '100%', alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 7, minHeight: 34, borderRadius: 12 },
     itemText: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
 }));
 
@@ -109,6 +110,7 @@ export function AccountMenu({
     const auth = useAuth();
     const profile = useProfile();
     const currentAccount = useCurrentLmcAccount();
+    const tierState = useYulorTier({ enabled: !currentAccount.showQuota });
     const showQuota = currentAccount.showQuota;
     const canOpenDashboard = currentAccount.role !== 'member';
     const displayName = getDisplayName(profile) || currentAccount.username || 'Yulor';
@@ -161,11 +163,15 @@ export function AccountMenu({
                 ) : (
                     <>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 8 }}>
-                            <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                                {avatarUrl
-                                    ? <Image source={{ uri: avatarUrl }} style={{ width: 34, height: 34 }} />
-                                    : <Text style={{ fontSize: 14, color: '#fff', ...Typography.default('semiBold') }}>{displayName.trim().charAt(0).toUpperCase()}</Text>}
-                            </View>
+                            <TierAvatar
+                                size={34}
+                                avatarUrl={avatarUrl}
+                                fallbackInitial={displayName.trim().charAt(0).toUpperCase()}
+                                fallbackBg={colors.brand}
+                                tier={tierState.loaded ? tierState.summary.tier : null}
+                                hasCompanionUpdate={tierState.loaded && tierState.summary.outdatedCompanionCount > 0}
+                                testID="account-menu-avatar"
+                            />
                             <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                     {displayName}

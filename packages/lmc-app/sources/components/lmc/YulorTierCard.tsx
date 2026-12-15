@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Image, Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -13,10 +13,12 @@ import { SettingsBadge, SettingsRowIcon, useSettingsTokens, type SettingsTone } 
 import { openYulorTierDialog } from './YulorTierDialog';
 import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
 import {
+    avatarRingSurfaceStyle,
     ctaSurfaceStyle,
     inkSurfaceStyle,
     prismProps,
     TIER_UPDATE_DOT,
+    tierAvatarRingVisual,
     tierBadgeVisual,
     tierCardFoil,
     tierCtaVisual,
@@ -34,13 +36,178 @@ const ACTION_TONE: Record<YulorTierUpgradeAction, SettingsTone> = {
     manage: 'neutral',
 };
 
-/** Ultra-compact tier badge. Renders nothing until the tier is known. */
+/** Ultra-compact hairline tier pill (kept for non-avatar surfaces such as welcome badges). */
 export const YulorTierPill = React.memo(function YulorTierPill({ tier }: { tier?: YulorTierId }) {
+    const tokens = useSettingsTokens();
     const store = useYulorTier({ enabled: tier === undefined });
     const resolved = tier ?? (store.loaded ? store.summary.tier : null);
     if (!resolved) return null;
     const copy = getYulorTierCopy(getCurrentLanguage());
-    return <SettingsBadge label={copy.tiers[resolved].badge} tone={YULOR_TIER_TONE[resolved]} />;
+    const palette = tierBadgeVisual(resolved, tokens.dark ? 'dark' : 'light');
+    return (
+        <View
+            testID="yulor-tier-pill"
+            style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                height: 20,
+                paddingHorizontal: 7,
+                borderRadius: tokens.radius.pill,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.bg,
+                ...(inkSurfaceStyle(palette) as ViewStyle),
+                flexShrink: 0,
+            }}
+        >
+            <Text
+                numberOfLines={1}
+                style={{
+                    fontSize: 10.5,
+                    lineHeight: 14,
+                    letterSpacing: 0.4,
+                    color: palette.fg,
+                    ...Typography.default('semiBold'),
+                }}
+            >
+                {copy.tiers[resolved].badge}
+            </Text>
+        </View>
+    );
+});
+
+/**
+ * Circular account avatar framed by a Gemini-inspired luminous ring for Plus/Pro tiers.
+ * Basic/unloaded accounts render a clean unringed avatar with zero visual noise.
+ */
+export const TierAvatar = React.memo(function TierAvatar({
+    size = 30,
+    avatarUrl,
+    fallbackInitial,
+    fallbackBg,
+    tier,
+    hasCompanionUpdate = false,
+    testID = 'tier-avatar',
+}: {
+    size?: number;
+    avatarUrl?: string | null;
+    fallbackInitial: string;
+    fallbackBg: string;
+    tier?: YulorTierId | null;
+    hasCompanionUpdate?: boolean;
+    testID?: string;
+}) {
+    const { theme } = useUnistyles();
+    const ring = tierAvatarRingVisual(tier, theme.dark ? 'dark' : 'light');
+    const initialFontSize = Math.max(11, Math.round(size * 0.43));
+    const innerAvatar = (
+        <View
+            style={{
+                width: '100%',
+                height: '100%',
+                borderRadius: 999,
+                overflow: 'hidden',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: fallbackBg,
+            }}
+        >
+            {avatarUrl
+                ? <Image source={{ uri: avatarUrl }} style={{ width: '100%', height: '100%' }} />
+                : (
+                    <Text style={{ fontSize: initialFontSize, color: '#fff', ...Typography.default('semiBold') }}>
+                        {fallbackInitial}
+                    </Text>
+                )}
+        </View>
+    );
+
+    const outerSize = size + 6;
+    if (!ring) {
+        return (
+            <View
+                testID={testID}
+                style={{
+                    width: outerSize,
+                    height: outerSize,
+                    borderRadius: outerSize / 2,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                    position: 'relative',
+                }}
+            >
+                <View
+                    style={{
+                        width: size,
+                        height: size,
+                        borderRadius: size / 2,
+                        overflow: 'hidden',
+                    }}
+                >
+                    {innerAvatar}
+                </View>
+            </View>
+        );
+    }
+
+    return (
+        <View
+            testID={testID}
+            style={{
+                width: outerSize,
+                height: outerSize,
+                borderRadius: outerSize / 2,
+                flexShrink: 0,
+                position: 'relative',
+            }}
+        >
+            <View
+                testID={`${testID}-ring`}
+                style={[
+                    {
+                        width: outerSize,
+                        height: outerSize,
+                        borderRadius: outerSize / 2,
+                        padding: 2,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                    },
+                    avatarRingSurfaceStyle(ring) as ViewStyle,
+                ]}
+            >
+                <View
+                    style={{
+                        width: '100%',
+                        height: '100%',
+                        borderRadius: 999,
+                        padding: 1.5,
+                        backgroundColor: theme.colors.surface,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                    }}
+                >
+                    {innerAvatar}
+                </View>
+            </View>
+            {hasCompanionUpdate && (
+                <View
+                    testID={`${testID}-update-dot`}
+                    style={{
+                        position: 'absolute',
+                        right: -1,
+                        bottom: -1,
+                        width: 8,
+                        height: 8,
+                        borderRadius: 4,
+                        backgroundColor: TIER_UPDATE_DOT,
+                        borderWidth: 1.5,
+                        borderColor: theme.colors.surface,
+                    }}
+                />
+            )}
+        </View>
+    );
 });
 
 /**

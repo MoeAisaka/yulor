@@ -4,6 +4,8 @@ import { orderSessions } from '@/sync/sessionOrder';
 export type SortableSessionRowsProps<T extends { id: string } = { id: string }> = {
     groupId: string;
     disabled?: boolean;
+    /** Whether saved manual drag order overrides the incoming `sessions` order (defaults to true). */
+    applySavedOrder?: boolean;
     sessions: T[];
     /** Left inset of the row's own box, so the lifted-row highlight matches it. */
     highlightInset?: number;
@@ -17,8 +19,8 @@ export type SortableSessionRowsProps<T extends { id: string } = { id: string }> 
     /** A row was released over another group's target: bind, unbind, whatever the target means. */
     onDropOn?: (sessionId: string, target: string) => void;
 };
-export function SortableSessionRows<T extends { id: string }>({ groupId, sessions, renderRow }: SortableSessionRowsProps<T>) {
+export function SortableSessionRows<T extends { id: string }>({ groupId, applySavedOrder = true, sessions, renderRow }: SortableSessionRowsProps<T>) {
     const orders = useSetting('sessionProjectOrder');
-    const rows = orderSessions(sessions, orders[groupId]);
+    const rows = applySavedOrder ? orderSessions(sessions, orders[groupId]) : sessions;
     return <>{rows.map((session, index) => <React.Fragment key={session.id}>{renderRow(session, index)}</React.Fragment>)}</>;
 }

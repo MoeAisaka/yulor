@@ -96,6 +96,7 @@ export const SettingsSchema = z.object({
     groupToolCalls: z.boolean().describe('Collapse consecutive tool calls into grouped containers in chat'),
     sessionListGroupByEngine: z.boolean().describe('Sidebar list: nest sessions under their engine within each device, or list them directly under the device with the engine as a badge'),
     sessionListGroupByAccount: z.boolean().describe('Admin sidebar list: summarize other accounts and shared sessions into collapsible per-account sections below personal sessions'),
+    sessionListSortMode: z.enum(['manual', 'recent', 'newest', 'oldest']).describe('Sidebar session list sort order: manual drag order, recently active first, newest created first, or oldest created first'),
     compactToolCalls: z.boolean().describe('Render non-interactive tool calls as compact one-line rows'),
     toolCallDisplayDefaultMigrated: z.boolean().optional().describe('Marks accounts whose tool-call collapse preference was explicitly chosen after collapsed defaults rolled out'),
     reviewPromptAnswered: z.boolean().describe('Whether the review prompt has been answered'),
@@ -207,6 +208,7 @@ export const settingsDefaults: Settings = {
     groupToolCalls: true,
     sessionListGroupByEngine: true,
     sessionListGroupByAccount: true,
+    sessionListSortMode: 'manual',
     // Collapse non-interactive tool calls into compact rows by default so all accounts match the clean owner timeline view.
     compactToolCalls: true,
     reviewPromptAnswered: false,

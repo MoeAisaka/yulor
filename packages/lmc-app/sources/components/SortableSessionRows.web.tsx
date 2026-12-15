@@ -31,10 +31,10 @@ function computeTargetSlot(boxes: Box[], from: number, top: number): number {
     return from;
 }
 
-export function SortableSessionRows<T extends {id:string}>({groupId,sessions,renderRow,disabled=false,highlightInset=0,ownDropTarget,onDropOn}:SortableSessionRowsProps<T>) {
+export function SortableSessionRows<T extends {id:string}>({groupId,sessions,renderRow,disabled=false,applySavedOrder=true,highlightInset=0,ownDropTarget,onDropOn}:SortableSessionRowsProps<T>) {
     const {theme}=useUnistyles();
     const orders=useSetting('sessionProjectOrder');
-    const rows=orderSessions(sessions,orders[groupId]);
+    const rows=applySavedOrder?orderSessions(sessions,orders[groupId]):sessions;
     const root=React.useRef<HTMLDivElement>(null);
     const elements=React.useRef(new Map<string,HTMLDivElement>());
     const [drag,setDrag]=React.useState<Drag|null>(null);

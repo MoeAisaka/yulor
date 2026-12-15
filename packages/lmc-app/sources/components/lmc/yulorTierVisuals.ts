@@ -327,6 +327,51 @@ export function tierBadgeVisual(tier: YulorTierId, scheme: TierScheme): TierInk 
 /** The one dot a badge may carry: a Companion update is genuinely pending. */
 export const TIER_UPDATE_DOT = '#F59E0B';
 
+export interface TierAvatarRingVisual {
+    fallbackBg: string;
+    gradient: string;
+    shadow?: string;
+}
+
+/**
+ * Gemini-inspired circular avatar ring for subscribed/upgraded capability tiers:
+ * basic stays clean without a ring, plus wears a crisp cobalt ring, and pro wears
+ * a luminous blue-to-periwinkle conic gradient ring.
+ */
+export function tierAvatarRingVisual(
+    tier: YulorTierId | null | undefined,
+    scheme: TierScheme,
+): TierAvatarRingVisual | null {
+    if (!tier || tier === 'basic') return null;
+    const dark = scheme === 'dark';
+    if (tier === 'plus') {
+        return {
+            fallbackBg: '#3B82F6',
+            gradient: 'linear-gradient(135deg, #60A5FA 0%, #3B82F6 55%, #2563EB 100%)',
+            shadow: dark
+                ? '0 0 0 0.5px rgba(147, 197, 253, 0.24)'
+                : '0 0 0 0.5px rgba(37, 99, 235, 0.16)',
+        };
+    }
+    return {
+        fallbackBg: '#3B82F6',
+        gradient: 'conic-gradient(from 215deg, #2563EB 0deg, #3B82F6 105deg, #93C5FD 170deg, #A5B4FC 220deg, #6366F1 285deg, #2563EB 360deg)',
+        shadow: dark
+            ? '0 0 0 0.5px rgba(147, 197, 253, 0.28), 0 0 10px rgba(59, 130, 246, 0.26)'
+            : '0 0 0 0.5px rgba(37, 99, 235, 0.18), 0 0 6px rgba(59, 130, 246, 0.14)',
+    };
+}
+
+export function avatarRingSurfaceStyle(ring: TierAvatarRingVisual): Record<string, unknown> {
+    const base: Record<string, unknown> = { backgroundColor: ring.fallbackBg };
+    if (Platform.OS !== 'web') return base;
+    return {
+        ...base,
+        backgroundImage: ring.gradient,
+        ...(ring.shadow ? { boxShadow: ring.shadow } : null),
+    };
+}
+
 /** Tier-tinted obsidian/ceramic background of the summary card: calm on basic. */
 export function tierCardFoil(tier: YulorTierId, scheme: TierScheme): { bg: string; gradient?: string; border: string } | null {
     const dark = scheme === 'dark';

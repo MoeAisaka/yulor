@@ -11,7 +11,8 @@ import { sync } from '@/sync/sync';
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { colors: { surfaceHighest: '#eee', surface: '#fff' } } }),
 }));
-vi.mock('@/sync/storage', () => ({ useSetting: () => ({}) }));
+let mockSavedOrders: Record<string, string[] | null> = {};
+vi.mock('@/sync/storage', () => ({ useSetting: () => mockSavedOrders }));
 vi.mock('@/sync/sync', () => ({ sync: { applySettings: vi.fn() } }));
 
 describe('SortableSessionRows.web', () => {
@@ -19,6 +20,7 @@ describe('SortableSessionRows.web', () => {
     let root: Root;
 
     beforeEach(() => {
+        mockSavedOrders = {};
         vi.useFakeTimers();
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.stubGlobal('matchMedia', () => ({ matches: true }));
@@ -190,5 +192,30 @@ describe('SortableSessionRows.web', () => {
         expect(sync.applySettings).toHaveBeenCalledExactlyOnceWith({
             sessionProjectOrder: { 'lmc:hub:H1': ['W2', 'W1', 'W3'] },
         });
+    });
+
+    it('preserves caller order without applying saved manual order when applySavedOrder is false', () => {
+        mockSavedOrders = { 'lmc:member:u1:claude': ['S1', 'S2', 'S3'] };
+        act(() => root.render(React.createElement(SortableSessionRows<{ id: string }>, {
+            groupId: 'lmc:member:u1:claude',
+            sessions: [{ id: 'S3' }, { id: 'S2' }, { id: 'S1' }],
+            disabled: true,
+            applySavedOrder: false,
+            renderRow: (s) => React.createElement('span', { 'data-label': s.id }, s.id),
+        })));
+
+        const labels = Array.from(container.querySelectorAll<HTMLElement>('[data-label]')).map((n) => n.dataset.label);
+        expect(labels).toEqual(['S3', 'S2', 'S1']);
+
+        // Re-enabling manual order restores saved drag order immediately
+        act(() => root.render(React.createElement(SortableSessionRows<{ id: string }>, {
+            groupId: 'lmc:member:u1:claude',
+            sessions: [{ id: 'S3' }, { id: 'S2' }, { id: 'S1' }],
+            disabled: false,
+            applySavedOrder: true,
+            renderRow: (s) => React.createElement('span', { 'data-label': s.id }, s.id),
+        })));
+        const manualLabels = Array.from(container.querySelectorAll<HTMLElement>('[data-label]')).map((n) => n.dataset.label);
+        expect(manualLabels).toEqual(['S1', 'S2', 'S3']);
     });
 });

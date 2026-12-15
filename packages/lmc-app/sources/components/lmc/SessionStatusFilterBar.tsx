@@ -15,10 +15,17 @@ import {
     type SessionStatusFilter,
     type SessionStatusFilterCounts,
 } from '@/utils/lmc/sessionStatusFilter';
+import {
+    DEFAULT_SESSION_LIST_SORT_MODE,
+    SESSION_LIST_SORT_MODES,
+    getSessionListSortCopy,
+    getSessionListSortLabel,
+    type SessionListSortMode,
+} from '@/utils/lmc/sessionListSort';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 
-const MENU_WIDTH = 204;
+const MENU_WIDTH = 224;
 const ESTIMATED_MENU_HEIGHT = 186;
 const MENU_Z_INDEX = 12000;
 
@@ -167,68 +174,109 @@ const StatusFilterIcon = React.memo(({ filter, size = 15, activeSpin = false }: 
     );
 });
 
+const SortModeIcon = React.memo(({ mode, size = 15 }: {
+    mode: SessionListSortMode;
+    size?: number;
+}) => {
+    const { theme } = useUnistyles();
+    const iconName = mode === 'recent'
+        ? 'time-outline'
+        : mode === 'newest'
+            ? 'arrow-down-outline'
+            : mode === 'oldest'
+                ? 'arrow-up-outline'
+                : 'reorder-three-outline';
+    return <Ionicons name={iconName} size={size} color={theme.colors.text} />;
+});
+
 export interface SessionStatusFilterBarProps {
     value: SessionStatusFilter;
     counts: SessionStatusFilterCounts;
     onChange: (next: SessionStatusFilter) => void;
+    sortMode?: SessionListSortMode;
+    onSortChange?: (next: SessionListSortMode) => void;
 }
 
-export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: SessionStatusFilterBarProps) => {
+export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sortMode, onSortChange }: SessionStatusFilterBarProps) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const windowSize = useWindowDimensions();
-    const copy = getSessionStatusFilterCopy(getCurrentLanguage());
-    const [open, setOpen] = React.useState(false);
+    const lang = getCurrentLanguage();
+    const copy = getSessionStatusFilterCopy(lang);
+    const sortCopy = getSessionListSortCopy(lang);
+    const effectiveSortMode = sortMode ?? DEFAULT_SESSION_LIST_SORT_MODE;
+    const [openMenuKind, setOpenMenuKind] = React.useState<'filter' | 'sort' | null>(null);
     const [focusedIdx, setFocusedIdx] = React.useState(0);
     const [anchor, setAnchor] = React.useState<PopoverAnchorRect | null>(null);
     const [menuHeight, setMenuHeight] = React.useState(ESTIMATED_MENU_HEIGHT);
     const triggerRef = React.useRef<View>(null);
+    const sortTriggerRef = React.useRef<View>(null);
     const labelBtnRef = React.useRef<View>(null);
     const menuRef = React.useRef<View>(null);
+    const mountedRef = React.useRef(true);
 
-    const close = React.useCallback(() => setOpen(false), []);
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
-    const openMenu = React.useCallback(() => {
-        if (open) {
-            setOpen(false);
+    const filterOpen = openMenuKind === 'filter';
+    const sortOpen = openMenuKind === 'sort';
+    const open = openMenuKind !== null;
+
+    const close = React.useCallback(() => setOpenMenuKind(null), []);
+
+    const toggleMenu = React.useCallback((kind: 'filter' | 'sort') => {
+        if (openMenuKind === kind) {
+            setOpenMenuKind(null);
             return;
         }
-        const node = triggerRef.current as any;
+        const ref = kind === 'sort' ? sortTriggerRef : triggerRef;
+        const node = ref.current as any;
         if (Platform.OS === 'web' && node && typeof node.getBoundingClientRect === 'function') {
             const rect = node.getBoundingClientRect();
             setAnchor({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
-            setOpen(true);
+            setOpenMenuKind(kind);
             return;
         }
         if (node && typeof node.measureInWindow === 'function') {
             node.measureInWindow((x: number, y: number, width: number, height: number) => {
+                if (!mountedRef.current) return;
                 setAnchor({ left: x, top: y, right: x + width, bottom: y + height });
-                setOpen(true);
+                setOpenMenuKind(kind);
             });
             return;
         }
         setAnchor({ left: 16, top: 80, right: 44, bottom: 108 });
-        setOpen(true);
-    }, [open]);
+        setOpenMenuKind(kind);
+    }, [openMenuKind]);
+
+    const openFilterMenu = React.useCallback(() => toggleMenu('filter'), [toggleMenu]);
+    const openSortMenu = React.useCallback(() => toggleMenu('sort'), [toggleMenu]);
 
     React.useEffect(() => {
-        if (open) {
+        if (openMenuKind === 'filter') {
             setFocusedIdx(Math.max(0, SESSION_STATUS_FILTERS.indexOf(value)));
+        } else if (openMenuKind === 'sort') {
+            setFocusedIdx(Math.max(0, SESSION_LIST_SORT_MODES.indexOf(effectiveSortMode)));
         }
-    }, [open, value]);
+    }, [openMenuKind, value, effectiveSortMode]);
 
     React.useEffect(() => {
-        if (!open || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        if (!openMenuKind || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const listLen = openMenuKind === 'sort' ? SESSION_LIST_SORT_MODES.length : SESSION_STATUS_FILTERS.length;
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
                 e.preventDefault();
-                setOpen(false);
+                setOpenMenuKind(null);
                 return;
             }
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault();
                 const delta = e.key === 'ArrowDown' ? 1 : -1;
-                setFocusedIdx((idx) => (idx + delta + SESSION_STATUS_FILTERS.length) % SESSION_STATUS_FILTERS.length);
+                setFocusedIdx((idx) => (idx + delta + listLen) % listLen);
                 return;
             }
             if (e.key === 'Enter' || e.key === ' ') {
@@ -238,10 +286,19 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
                     return;
                 }
                 e.preventDefault();
-                const picked = SESSION_STATUS_FILTERS[focusedIdx];
-                if (picked) {
-                    onChange(picked);
-                    setOpen(false);
+                e.stopPropagation();
+                if (openMenuKind === 'sort') {
+                    const picked = SESSION_LIST_SORT_MODES[focusedIdx];
+                    if (picked && onSortChange) {
+                        onSortChange(picked);
+                        setOpenMenuKind(null);
+                    }
+                } else {
+                    const picked = SESSION_STATUS_FILTERS[focusedIdx];
+                    if (picked) {
+                        onChange(picked);
+                        setOpenMenuKind(null);
+                    }
                 }
             }
         };
@@ -249,13 +306,15 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
             const target = e.target as Node | null;
             const menuEl = menuRef.current as unknown as HTMLElement | null;
             const triggerEl = triggerRef.current as unknown as HTMLElement | null;
+            const sortTriggerEl = sortTriggerRef.current as unknown as HTMLElement | null;
             const labelEl = labelBtnRef.current as unknown as HTMLElement | null;
             if (menuEl && target && menuEl.contains(target)) return;
             if (triggerEl && target && triggerEl.contains(target)) return;
+            if (sortTriggerEl && target && sortTriggerEl.contains(target)) return;
             if (labelEl && target && labelEl.contains(target)) return;
-            setOpen(false);
+            setOpenMenuKind(null);
         };
-        const onResize = () => setOpen(false);
+        const onResize = () => setOpenMenuKind(null);
         window.addEventListener('keydown', onKeyDown, true);
         window.addEventListener('pointerdown', onPointerDown, true);
         window.addEventListener('resize', onResize);
@@ -264,7 +323,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
             window.removeEventListener('pointerdown', onPointerDown, true);
             window.removeEventListener('resize', onResize);
         };
-    }, [open, focusedIdx, onChange]);
+    }, [openMenuKind, focusedIdx, onChange, onSortChange]);
 
     const position = React.useMemo(() => {
         if (!anchor) return { left: 12, top: 80 };
@@ -277,15 +336,86 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
         );
     }, [anchor, menuHeight, windowSize.width, windowSize.height]);
 
-    const handleSelect = React.useCallback((next: SessionStatusFilter) => {
+    const handleSelectFilter = React.useCallback((next: SessionStatusFilter) => {
         onChange(next);
-        setOpen(false);
+        setOpenMenuKind(null);
     }, [onChange]);
 
-    const isFiltered = value !== 'all';
-    const currentLabel = getSessionStatusFilterLabel(value, copy);
+    const handleSelectSort = React.useCallback((next: SessionListSortMode) => {
+        onSortChange?.(next);
+        setOpenMenuKind(null);
+    }, [onSortChange]);
 
-    const menuContent = (
+    const isFiltered = value !== 'all';
+    const isCustomSort = effectiveSortMode !== DEFAULT_SESSION_LIST_SORT_MODE;
+    const currentLabel = getSessionStatusFilterLabel(value, copy);
+    const currentSortLabel = getSessionListSortLabel(effectiveSortMode, sortCopy);
+    const sortTooltipText = isCustomSort
+        ? sortCopy.sortActiveTooltip(currentSortLabel)
+        : sortCopy.sortTooltip;
+
+    const menuContent = openMenuKind === 'sort' ? (
+        <View
+            ref={menuRef}
+            testID="session-list-sort-menu"
+            accessibilityRole="menu"
+            onLayout={(e) => {
+                const h = Math.round(e.nativeEvent.layout.height);
+                if (h > 40 && Math.abs(h - menuHeight) >= 2) setMenuHeight(h);
+            }}
+            style={[
+                styles.menuCard,
+                lmcSurfaceBorder(theme),
+                lmcElevation(theme, 3),
+                {
+                    position: Platform.OS === 'web' ? ('fixed' as any) : 'absolute',
+                    left: position.left,
+                    top: position.top,
+                    zIndex: MENU_Z_INDEX,
+                },
+            ]}
+        >
+            {SESSION_LIST_SORT_MODES.map((option, idx) => {
+                const selected = option === effectiveSortMode;
+                const focused = Platform.OS === 'web' && idx === focusedIdx;
+                const label = getSessionListSortLabel(option, sortCopy);
+                return (
+                    <Pressable
+                        key={option}
+                        testID={`session-list-sort-option-${option}`}
+                        accessibilityRole="menuitem"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={label}
+                        onPress={() => handleSelectSort(option)}
+                        onFocus={Platform.OS === 'web' ? () => setFocusedIdx(idx) : undefined}
+                        style={({ pressed }) => [
+                            styles.menuRow,
+                            (selected || focused) && { backgroundColor: colors.subtle },
+                            Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed },
+                        ]}
+                    >
+                        <View style={styles.iconSlot}>
+                            <SortModeIcon mode={option} size={15} />
+                        </View>
+                        <Text
+                            numberOfLines={1}
+                            style={[styles.rowLabel, selected && styles.rowLabelSelected]}
+                        >
+                            {label}
+                        </Text>
+                        {option === 'manual' && (
+                            <Text style={styles.rowCount}>{sortCopy.manualTag}</Text>
+                        )}
+                        <View style={styles.checkSlot}>
+                            {selected && (
+                                <Ionicons name="checkmark" size={16} color={theme.colors.text} />
+                            )}
+                        </View>
+                    </Pressable>
+                );
+            })}
+        </View>
+    ) : (
         <View
             ref={menuRef}
             testID="session-status-filter-menu"
@@ -318,7 +448,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
                         accessibilityRole="menuitem"
                         accessibilityState={{ selected }}
                         accessibilityLabel={label}
-                        onPress={() => handleSelect(option)}
+                        onPress={() => handleSelectFilter(option)}
                         onFocus={Platform.OS === 'web' ? () => setFocusedIdx(idx) : undefined}
                         style={({ pressed }) => [
                             styles.menuRow,
@@ -366,9 +496,9 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
                 <Pressable
                     testID="session-status-filter-label"
                     accessibilityRole="button"
-                    accessibilityState={{ expanded: open }}
+                    accessibilityState={{ expanded: filterOpen }}
                     accessibilityLabel={copy.filterTooltip}
-                    onPress={openMenu}
+                    onPress={openFilterMenu}
                     style={({ pressed }) => [
                         styles.currentBtn,
                         Platform.OS !== 'web' && pressed && { opacity: 0.7 },
@@ -413,23 +543,46 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
                     <Pressable
                         testID="session-status-filter-trigger"
                         accessibilityRole="button"
-                        accessibilityState={{ expanded: open }}
+                        accessibilityState={{ expanded: filterOpen }}
                         accessibilityLabel={copy.filterTooltip}
                         tooltip={copy.filterTooltip}
-                        onPress={openMenu}
+                        onPress={openFilterMenu}
                         style={({ pressed }) => [
                             styles.iconBtn,
-                            (open || isFiltered) && { backgroundColor: colors.brandSoft },
+                            (filterOpen || isFiltered) && { backgroundColor: colors.brandSoft },
                             pressed && { opacity: 0.7 },
                         ]}
                     >
                         <Ionicons
                             name={isFiltered ? 'funnel' : 'funnel-outline'}
                             size={15}
-                            color={isFiltered || open ? colors.brandInk : theme.colors.textSecondary}
+                            color={isFiltered || filterOpen ? colors.brandInk : theme.colors.textSecondary}
                         />
                     </Pressable>
                 </View>
+                {onSortChange && (
+                    <View ref={sortTriggerRef} collapsable={false}>
+                        <Pressable
+                            testID="session-list-sort-trigger"
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: sortOpen }}
+                            accessibilityLabel={sortTooltipText}
+                            tooltip={sortTooltipText}
+                            onPress={openSortMenu}
+                            style={({ pressed }) => [
+                                styles.iconBtn,
+                                (sortOpen || isCustomSort) && { backgroundColor: colors.brandSoft },
+                                pressed && { opacity: 0.7 },
+                            ]}
+                        >
+                            <Ionicons
+                                name={isCustomSort ? 'swap-vertical' : 'swap-vertical-outline'}
+                                size={15}
+                                color={isCustomSort || sortOpen ? colors.brandInk : theme.colors.textSecondary}
+                            />
+                        </Pressable>
+                    </View>
+                )}
             </View>
 
             {Platform.OS === 'web' ? webPortal : (
@@ -442,7 +595,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange }: S
                     <View style={{ flex: 1 }}>
                         <Pressable
                             accessibilityRole="button"
-                            accessibilityLabel={copy.closeMenu}
+                            accessibilityLabel={sortOpen ? sortCopy.closeMenu : copy.closeMenu}
                             onPress={close}
                             style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
                         />

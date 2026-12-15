@@ -165,10 +165,13 @@ export function flattenDeviceSessions(group: LmcDeviceGroup): Session[] {
 
 /**
  * Group a member's (or shared bucket's) sessions by engine in canonical order
- * (`claude`, `codex`, `agy`, `other`), preserving oldest-first creation order
- * within each engine group.
+ * (`claude`, `codex`, `agy`, `other`), sorting within each engine group via
+ * `compare` (defaults to oldest-first creation order).
  */
-export function groupSessionsByEngine(sessions: Session[]): LmcEngineGroup[] {
+export function groupSessionsByEngine(
+    sessions: Session[],
+    compare: (a: Session, b: Session) => number = compareSessionCreation,
+): LmcEngineGroup[] {
     const engines = new Map<LmcEngineKey, Session[]>();
     for (const session of sessions) {
         const key = engineKeyForSession(session);
@@ -181,6 +184,6 @@ export function groupSessionsByEngine(sessions: Session[]): LmcEngineGroup[] {
         .map((key) => ({
             key,
             label: ENGINE_LABEL[key],
-            sessions: [...engines.get(key)!].sort(compareSessionCreation),
+            sessions: [...engines.get(key)!].sort(compare),
         }));
 }

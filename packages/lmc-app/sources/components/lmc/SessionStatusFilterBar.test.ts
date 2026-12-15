@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', () => {
+    const View = React.forwardRef<HTMLDivElement, any>(({ testID, children, style, collapsable: _c, accessibilityRole, onLayout: _ol, ...rest }, ref) =>
+        React.createElement('div', { ref, 'data-testid': testID, role: accessibilityRole, ...rest }, children),
+    );
+    return {
+        Platform: { OS: 'web' },
+        View,
+        Modal: ({ visible, children }: any) => (visible ? React.createElement('div', null, children) : null),
+        useWindowDimensions: () => ({ width: 1280, height: 800 }),
+    };
+});
+
+vi.mock('@expo/vector-icons', () => ({
+    Ionicons: ({ name }: any) => React.createElement('span', { 'data-icon': name }),
+}));
+
+vi.mock('react-native-unistyles', () => ({
+    StyleSheet: { create: (fn: any) => fn({ colors: { text: '#111', textSecondary: '#666', surface: '#fff', surfacePressed: '#eee', divider: '#ddd' } }) },
+    useUnistyles: () => ({ theme: { dark: false, colors: { text: '#111', textSecondary: '#666', surface: '#fff', surfacePressed: '#eee', divider: '#ddd' } } }),
+}));
+
+vi.mock('@/components/InteractionPressable', () => ({
+    InteractionPressable: ({ testID, onPress, children, accessibilityLabel, accessibilityRole, accessibilityState, tooltip }: any) =>
+        React.createElement(
+            'button',
+            {
+                type: 'button',
+                'data-testid': testID,
+                'aria-label': accessibilityLabel,
+                'aria-expanded': accessibilityState?.expanded,
+                'aria-selected': accessibilityState?.selected,
+                role: accessibilityRole,
+                title: tooltip,
+                onClick: onPress,
+            },
+            children,
+        ),
+}));
+
+vi.mock('@/components/StyledText', () => ({
+    Text: ({ children }: any) => React.createElement('span', null, children),
+}));
+
+vi.mock('@/constants/Typography', () => ({
+    Typography: { default: () => ({}) },
+}));
+
+vi.mock('@/text', () => ({
+    getCurrentLanguage: () => 'zh-Hans',
+}));
+
+vi.mock('./lmcColors', () => ({
+    lmcColors: () => ({
+        brand: '#0060F0',
+        brandSoft: 'rgba(0,96,240,0.1)',
+        brandInk: '#0050CC',
+        attention: '#F59E0B',
+        subtle: '#F3F4F6',
+        tertiary: '#9CA3AF',
+    }),
+}));
+
+vi.mock('./elevation', () => ({
+    lmcElevation: () => ({}),
+    lmcSurfaceBorder: () => ({}),
+}));
+
+import { SessionStatusFilterBar } from './SessionStatusFilterBar';
+
+describe('SessionStatusFilterBar sort integration', () => {
+    let container: HTMLDivElement;
+    let root: Root;
+
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+    });
+
+    afterEach(() => {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('renders sort button next to status filter and selects sort modes via portal popover', () => {
+        const onChange = vi.fn();
+        const onSortChange = vi.fn();
+
+        act(() => {
+            root.render(React.createElement(SessionStatusFilterBar, {
+                value: 'all',
+                counts: { all: 5, ready: 3, attention: 1, working: 1 },
+                onChange,
+                sortMode: 'manual',
+                onSortChange,
+            }));
+        });
+
+        const sortTrigger = container.querySelector<HTMLButtonElement>('[data-testid="session-list-sort-trigger"]');
+        const filterTrigger = container.querySelector<HTMLButtonElement>('[data-testid="session-status-filter-trigger"]');
+        expect(sortTrigger).not.toBeNull();
+        expect(filterTrigger).not.toBeNull();
+
+        act(() => {
+            sortTrigger!.click();
+        });
+
+        const sortMenu = document.body.querySelector('[data-testid="session-list-sort-menu"]');
+        expect(sortMenu).not.toBeNull();
+        expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')).toBeNull();
+
+        const recentOpt = document.body.querySelector<HTMLButtonElement>('[data-testid="session-list-sort-option-recent"]');
+        expect(recentOpt).not.toBeNull();
+        act(() => {
+            recentOpt!.click();
+        });
+
+        expect(onSortChange).toHaveBeenCalledExactlyOnceWith('recent');
+        expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).toBeNull();
+    });
+
+    it('keeps filter and sort popovers mutually exclusive and supports keyboard Escape/Enter', () => {
+        const onChange = vi.fn();
+        const onSortChange = vi.fn();
+
+        act(() => {
+            root.render(React.createElement(SessionStatusFilterBar, {
+                value: 'all',
+                counts: { all: 2, ready: 2, attention: 0, working: 0 },
+                onChange,
+                sortMode: 'recent',
+                onSortChange,
+            }));
+        });
+
+        const filterTrigger = container.querySelector<HTMLButtonElement>('[data-testid="session-status-filter-trigger"]')!;
+        const sortTrigger = container.querySelector<HTMLButtonElement>('[data-testid="session-list-sort-trigger"]')!;
+        expect(sortTrigger.getAttribute('aria-label')).toContain('最近活跃');
+
+        act(() => { filterTrigger.click(); });
+        expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')).not.toBeNull();
+
+        // Clicking sort trigger while filter menu is open switches directly to sort menu
+        act(() => { sortTrigger.click(); });
+        expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')).toBeNull();
+        expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).not.toBeNull();
+
+        // ArrowDown from index 0 ('recent') -> index 1 ('newest'), then Enter
+        act(() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        });
+        act(() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        });
+        expect(onSortChange).toHaveBeenCalledExactlyOnceWith('newest');
+        expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).toBeNull();
+
+        // Re-open and close with Escape
+        act(() => { sortTrigger.click(); });
+        expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).not.toBeNull();
+        act(() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        });
+        expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).toBeNull();
+    });
+
+    it('omits sort trigger when onSortChange is not provided', () => {
+        act(() => {
+            root.render(React.createElement(SessionStatusFilterBar, {
+                value: 'all',
+                counts: { all: 1, ready: 1, attention: 0, working: 0 },
+                onChange: vi.fn(),
+            }));
+        });
+        expect(container.querySelector('[data-testid="session-list-sort-trigger"]')).toBeNull();
+    });
+});

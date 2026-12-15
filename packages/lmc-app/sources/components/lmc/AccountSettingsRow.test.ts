@@ -1,0 +1,300 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { YulorTierState } from '@/sync/useYulorTier';
+
+const state = vi.hoisted(() => ({
+    account: {
+        loaded: true,
+        accountId: 'u-member',
+        username: 'member-a',
+        role: 'member' as 'admin' | 'co_admin' | 'member',
+        isAdmin: false,
+        showQuota: false,
+    },
+    tier: {
+        loaded: true,
+        summary: {
+            tier: 'pro' as 'basic' | 'plus' | 'pro',
+            boundDeviceCount: 2,
+            companionDeviceCount: 2,
+            outdatedCompanionCount: 0,
+            nextTier: null,
+            primaryAction: 'manage' as const,
+        },
+    } as YulorTierState,
+    openAccountMenu: vi.fn(),
+}));
+
+vi.mock('react-native', () => {
+    const View = React.forwardRef<HTMLDivElement, any>(({ testID, children, style, pointerEvents, ...rest }, ref) =>
+        React.createElement('div', {
+            ref,
+            'data-testid': testID,
+            'data-pointer-events': pointerEvents,
+            style: Array.isArray(style) ? Object.assign({}, ...style.filter(Boolean)) : style,
+            ...rest,
+        }, children),
+    );
+    const Image = ({ source, style }: any) => React.createElement('img', { src: source?.uri, style });
+    return { Platform: { OS: 'web' }, View, Image };
+});
+
+vi.mock('@expo/vector-icons', () => ({
+    Ionicons: ({ name }: any) => React.createElement('span', { 'data-icon': name }),
+}));
+
+vi.mock('react-native-unistyles', () => ({
+    StyleSheet: {
+        create: (fn: any) => fn({
+            colors: {
+                surface: '#ffffff',
+                surfacePressed: '#f3f4f6',
+                text: '#111827',
+                textSecondary: '#6b7280',
+                divider: '#e5e7eb',
+            },
+        }),
+    },
+    useUnistyles: () => ({
+        theme: {
+            dark: false,
+            colors: {
+                surface: '#ffffff',
+                surfacePressed: '#f3f4f6',
+                text: '#111827',
+                textSecondary: '#6b7280',
+                divider: '#e5e7eb',
+            },
+        },
+    }),
+}));
+
+vi.mock('@/components/InteractionPressable', () => ({
+    InteractionPressable: React.forwardRef<HTMLButtonElement, any>(({ testID, onPress, children, style, accessibilityLabel }, ref) => {
+        const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
+        const flat = Array.isArray(resolvedStyle) ? Object.assign({}, ...resolvedStyle.filter(Boolean)) : resolvedStyle;
+        return React.createElement(
+            'button',
+            {
+                ref: (node: HTMLButtonElement | null) => {
+                    if (node) {
+                        (node as any).measureInWindow = (cb: any) => cb(12, 760, 260, 50);
+                    }
+                    if (typeof ref === 'function') ref(node);
+                    else if (ref) (ref as any).current = node;
+                },
+                type: 'button',
+                'data-testid': testID,
+                'aria-label': accessibilityLabel,
+                style: flat,
+                onClick: onPress,
+            },
+            children,
+        );
+    }),
+}));
+
+vi.mock('@/components/StyledText', () => ({
+    Text: ({ children }: any) => React.createElement('span', null, children),
+}));
+
+vi.mock('@/constants/Typography', () => ({
+    Typography: { default: () => ({}) },
+}));
+
+vi.mock('@/sync/storage', () => ({
+    useAllMachines: () => [
+        { id: 'host-1', active: true, metadata: { host: 'host-a' } },
+        { id: 'host-2', active: true, metadata: { host: 'host-b' } },
+    ],
+    useSharedMachines: () => [
+        { id: 'host-3', active: true, metadata: { host: 'host-c' } },
+    ],
+    useIsDataReady: () => true,
+    useProfile: () => ({ id: 'u-member', firstName: 'Demo Member', avatar: null }),
+    useSetting: () => [],
+}));
+
+vi.mock('@/sync/profile', () => ({
+    getAvatarUrl: () => null,
+    getDisplayName: (p: any) => p?.firstName ?? '',
+}));
+
+vi.mock('@/sync/quotaDisplay', () => ({
+    filterVisibleQuotaProviders: () => [],
+}));
+
+vi.mock('@/sync/useAccountQuota', () => ({
+    useAccountQuota: () => ({ snapshot: null, now: Date.now() }),
+}));
+
+vi.mock('@/sync/adminSharingOverview', () => ({
+    useCurrentLmcAccount: () => state.account,
+}));
+
+vi.mock('@/sync/useYulorTier', () => ({
+    useYulorTier: () => state.tier,
+}));
+
+vi.mock('@/utils/lmc/deviceEngineGroups', () => ({
+    machineAgentVersion: () => '1.2.276',
+}));
+
+vi.mock('@/text', () => ({
+    getCurrentLanguage: () => 'zh-Hans',
+    t: (key: string, params?: Record<string, any>) => {
+        if (key === 'lmc.menu.devicesOnline') return `${params?.count} 台设备在线`;
+        if (key === 'lmc.menu.settings') return '设置';
+        if (key === 'lmc.list.accountAndSettings') return '账号与设置';
+        if (key === 'lmc.sharing.roleMember') return '成员';
+        if (key === 'lmc.sharing.roleCoAdmin') return '协管员';
+        return key;
+    },
+}));
+
+vi.mock('./AccountMenu', () => ({
+    openAccountMenu: (...args: any[]) => state.openAccountMenu(...args),
+}));
+
+vi.mock('./YulorTierDialog', () => ({
+    openYulorTierDialog: vi.fn(),
+}));
+
+vi.mock('./QuotaRings', () => ({
+    QuotaRings: () => React.createElement('div', { 'data-testid': 'quota-rings' }),
+}));
+
+vi.mock('./lmcColors', () => ({
+    lmcColors: () => ({ brand: '#0060F0' }),
+}));
+
+vi.mock('@/components/lmc/settings/LmcSettingsDialog', () => ({
+    openLmcSettings: vi.fn(),
+}));
+
+import { AccountSettingsRow } from './AccountSettingsRow';
+
+describe('AccountSettingsRow', () => {
+    let container: HTMLDivElement;
+    let root: Root;
+
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        state.openAccountMenu.mockReset();
+    });
+
+    afterEach(() => {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+    });
+
+    it('shows bound personal PCs instead of cluster hosts for members, renders Gemini avatar ring without tier pill, and keeps full-row hit area', () => {
+        state.account = {
+            loaded: true,
+            accountId: 'u-member',
+            username: 'member-a',
+            role: 'member',
+            isAdmin: false,
+            showQuota: false,
+        };
+        state.tier = {
+            loaded: true,
+            summary: {
+                tier: 'pro',
+                boundDeviceCount: 2,
+                companionDeviceCount: 2,
+                outdatedCompanionCount: 1,
+                nextTier: null,
+                primaryAction: 'upgrade_companion',
+            },
+        };
+
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow));
+        });
+
+        const text = container.textContent ?? '';
+        expect(text).toContain('已绑定 2 台电脑');
+        expect(text).not.toContain('3 台设备在线');
+        expect(container.querySelector('[data-testid="yulor-tier-pill"]')).toBeNull();
+        expect(container.querySelector('[data-testid="account-row-avatar-ring"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="account-row-avatar-update-dot"]')).not.toBeNull();
+
+        const btn = container.querySelector<HTMLButtonElement>('[data-testid="account-settings-row-trigger"]')!;
+        expect(btn.style.width).toBe('100%');
+        const directDivs = Array.from(btn.children).filter((el) => el.tagName === 'DIV');
+        expect(directDivs.every((el) => el.getAttribute('data-pointer-events') === 'none')).toBe(true);
+
+        act(() => {
+            btn.click();
+        });
+        expect(state.openAccountMenu).toHaveBeenCalledTimes(1);
+    });
+
+    it('omits avatar ring for basic tier and shows unbound PC copy for members with 0 bound devices', () => {
+        state.account = {
+            loaded: true,
+            accountId: 'u-basic',
+            username: 'newbie',
+            role: 'member',
+            isAdmin: false,
+            showQuota: false,
+        };
+        state.tier = {
+            loaded: true,
+            summary: {
+                tier: 'basic',
+                boundDeviceCount: 0,
+                companionDeviceCount: 0,
+                outdatedCompanionCount: 0,
+                nextTier: 'plus',
+                primaryAction: 'ssh',
+            },
+        };
+
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow));
+        });
+
+        expect(container.textContent).toContain('尚未绑定个人电脑');
+        expect(container.textContent).not.toContain('台设备在线');
+        expect(container.querySelector('[data-testid="account-row-avatar-ring"]')).toBeNull();
+    });
+
+    it('keeps cluster host online count and quota rings for admins', () => {
+        state.account = {
+            loaded: true,
+            accountId: 'u-admin',
+            username: 'admin-a',
+            role: 'admin',
+            isAdmin: true,
+            showQuota: true,
+        };
+        state.tier = {
+            loaded: true,
+            summary: {
+                tier: 'pro',
+                boundDeviceCount: 1,
+                companionDeviceCount: 1,
+                outdatedCompanionCount: 0,
+                nextTier: null,
+                primaryAction: 'manage',
+            },
+        };
+
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow));
+        });
+
+        expect(container.textContent).toContain('3 台设备在线');
+        expect(container.querySelector('[data-testid="quota-rings"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="account-row-avatar-ring"]')).not.toBeNull();
+    });
+});
