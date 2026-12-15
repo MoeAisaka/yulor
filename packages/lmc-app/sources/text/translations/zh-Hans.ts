@@ -1448,11 +1448,11 @@ export const zhHans: TranslationStructure = {
         profile: {
             section: '个人资料',
             footer: '名称和头像会同步到你登录的所有浏览器。',
-            name: '账户名称',
+            name: '显示昵称',
             nameHint: '显示在侧栏、账户菜单和设置里。',
             namePlaceholder: '例如 Aisaka Moe',
             noName: '未设置名称',
-            editNameHint: '点击修改账户名称',
+            editNameHint: '点击修改显示昵称',
             changeAvatar: '更换头像',
             avatarHint: '从图片中裁剪一张方形头像',
             removeAvatar: '移除头像',

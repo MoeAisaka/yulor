@@ -1694,11 +1694,11 @@ export const ja: TranslationStructure = {
         profile: {
             section: "プロフィール",
             footer: "名前と画像は、サインインしているすべてのブラウザーに同期されます。",
-            name: "アカウント名",
+            name: "表示名",
             nameHint: "サイドバー、アカウントメニュー、設定に表示されます。",
             namePlaceholder: "例: Aisaka Moe",
             noName: "名前未設定",
-            editNameHint: "タップしてアカウント名を変更",
+            editNameHint: "タップして表示名を変更",
             changeAvatar: "画像を変更",
             avatarHint: "画像から正方形のアバターを切り抜きます。",
             removeAvatar: "画像を削除",

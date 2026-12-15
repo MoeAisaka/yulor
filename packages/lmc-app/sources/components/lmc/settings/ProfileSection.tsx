@@ -106,7 +106,8 @@ export function ProfileSection({
         await save({ avatar: null });
     }, [save]);
 
-    const resolvedName = displayName || username || t('lmc.profile.noName');
+    const trimmedUsername = username?.trim() || '';
+    const resolvedName = displayName || trimmedUsername || t('lmc.profile.noName');
     const roleLabel = role === 'admin'
         ? t('lmc.sharing.roleAdmin')
         : role === 'co_admin'
@@ -194,6 +195,15 @@ export function ProfileSection({
                             </View>
                         )}
                     </View>
+                    {!!trimmedUsername && trimmedUsername !== resolvedName && (
+                        <Text
+                            testID="profile-section-username"
+                            numberOfLines={1}
+                            style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.default() }}
+                        >
+                            @{trimmedUsername}
+                        </Text>
+                    )}
                     {!!serverUrl && (
                         <Text numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.default() }}>
                             {serverUrl}
@@ -201,6 +211,7 @@ export function ProfileSection({
                     )}
                     <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                         <Pressable
+                            testID="profile-section-rename"
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.profile.name')}
                             disabled={busy}

@@ -341,6 +341,9 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(adminTitles).toContain('我的共享');
         expect(adminTitles).toContain('成员与权限');
         expect(adminTitles).not.toContain('连接 Claude Code 账号');
+        expect(adminTree.root.findAllByProps({ testID: 'account-username-edit' })).toHaveLength(0);
+        const adminProfile = adminTree.root.findByType('ProfileSection');
+        expect(adminProfile.props).toMatchObject({ username: 'alice', role: 'admin', serverUrl: 'https://lmc.example' });
 
         await act(async () => adminTree.root.findAllByType('Item').find((n: any) => n.props.title === '我的共享').props.onPress());
         expect(openResourceSharingList).toHaveBeenCalledTimes(1);
@@ -356,6 +359,9 @@ describe('AccountMenu and Settings consolidation', () => {
         const memberTitles = memberTree.root.findAllByType('Item').map((node: any) => node.props.title);
         expect(memberTitles).toContain('我的共享');
         expect(memberTitles).not.toContain('成员与权限');
+        expect(memberTree.root.findAllByProps({ testID: 'account-username-edit' })).toHaveLength(0);
+        const memberProfile = memberTree.root.findByType('ProfileSection');
+        expect(memberProfile.props).toMatchObject({ username: 'Member', role: 'member', serverUrl: 'https://lmc.example' });
         await act(async () => memberTree.unmount());
         vi.unstubAllGlobals();
     });

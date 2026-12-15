@@ -1694,11 +1694,11 @@ export const es: TranslationStructure = {
         profile: {
             section: "Perfil",
             footer: "Tu nombre y tu foto se sincronizan en todos los navegadores en los que inicies sesión.",
-            name: "Nombre de la cuenta",
+            name: "Nombre para mostrar",
             nameHint: "Se muestra en la barra lateral, en el menú de cuenta y en configuración.",
             namePlaceholder: "p. ej., Aisaka Moe",
             noName: "Sin nombre establecido",
-            editNameHint: "Toca para cambiar el nombre de tu cuenta",
+            editNameHint: "Toca para cambiar tu nombre para mostrar",
             changeAvatar: "Cambiar foto",
             avatarHint: "Recorta una foto cuadrada a partir de una imagen.",
             removeAvatar: "Eliminar foto",

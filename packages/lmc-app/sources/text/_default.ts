@@ -1461,11 +1461,11 @@ export const en = {
         profile: {
             section: 'Profile',
             footer: 'Your name and picture sync to every browser you sign in from.',
-            name: 'Account name',
+            name: 'Display name',
             nameHint: 'Shown in the sidebar, the account menu and settings.',
             namePlaceholder: 'e.g. Aisaka Moe',
             noName: 'No name set',
-            editNameHint: 'Tap to change your account name',
+            editNameHint: 'Tap to change your display name',
             changeAvatar: 'Change picture',
             avatarHint: 'Crop a square picture from an image.',
             removeAvatar: 'Remove picture',

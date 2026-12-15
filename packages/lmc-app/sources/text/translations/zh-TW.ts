@@ -1694,11 +1694,11 @@ export const zhTW: TranslationStructure = {
         profile: {
             section: "個人資料",
             footer: "名稱和頭像會同步到你登入的所有瀏覽器。",
-            name: "帳號名稱",
+            name: "顯示暱稱",
             nameHint: "顯示在側邊欄、帳號選單和設定裡。",
             namePlaceholder: "例如 Aisaka Moe",
             noName: "未設定名稱",
-            editNameHint: "點按修改帳號名稱",
+            editNameHint: "點按修改顯示暱稱",
             changeAvatar: "更換頭像",
             avatarHint: "從圖片中裁剪一張方形頭像",
             removeAvatar: "移除頭像",
