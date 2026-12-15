@@ -182,3 +182,20 @@ Login rate limits use the client IP. By default only loopback proxies
 set `LMC_TRUSTED_PROXIES` to the actual proxy address/CIDR (comma-separated).
 An empty value disables proxy trust. Do not use a catch-all CIDR; configure the
 proxy to overwrite forwarded headers from untrusted clients.
+
+### Optional LAN asset acceleration (Windows OpenSSH & Node.js)
+
+Completely optional: if you do nothing, Windows PC onboarding falls back to
+`winget` / Windows Update automatically. On corporate LANs or restricted
+networks where external downloads are slow, populate `$DATA_DIR/assets` once:
+
+```sh
+DATA_DIR=/srv/data ./deploy/lmc/fetch-lan-assets.sh
+```
+
+This downloads and verifies official `OpenSSH-Win64.msi` and `node-win-x64.zip`
+and exposes them directly from your Yulor server at
+`/v1/lmc/ssh/assets/manifest`, `/v1/lmc/ssh/assets/openssh-win64.msi`, and
+`/v1/lmc/ssh/assets/node-win-x64.zip` with SHA-256 pinning (zero extra ports or
+services). Set `LMC_LAN_ASSET_ORIGIN` only if LAN PCs should download assets via
+a dedicated internal origin different from the public origin.

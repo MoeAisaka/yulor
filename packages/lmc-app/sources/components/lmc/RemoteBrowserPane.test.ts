@@ -1,0 +1,109 @@
+import * as React from 'react';
+// @ts-ignore - react-test-renderer types are not installed in this workspace
+import { act, create } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => ({
+    width: 390,
+    session: { shared: false } as any,
+    sendInput: vi.fn(async () => ({ ok: true })),
+}));
+
+vi.mock('react-native', () => ({
+    Platform: { OS: 'ios', select: (o: any) => o.ios ?? o.default },
+    useWindowDimensions: () => ({ width: mocks.width, height: 800 }),
+    View: 'View',
+    Image: 'Image',
+    ScrollView: 'ScrollView',
+    TextInput: 'TextInput',
+    ActivityIndicator: 'ActivityIndicator',
+}));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('react-native-unistyles', () => ({
+    useUnistyles: () => ({
+        theme: {
+            dark: false,
+            colors: new Proxy({}, { get: () => '#000' }),
+        },
+    }),
+}));
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
+vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/sync/storage', () => ({ useSession: () => mocks.session }));
+vi.mock('@/sync/workspaceFeatures', () => ({
+    closeBrowserHandoff: vi.fn(async () => ({ ok: true })),
+    completeBrowserHandoff: vi.fn(async () => ({ ok: true })),
+    fetchBrowserHandoffFrame: vi.fn(async () => ({ ok: false, error: 'no-frame' })),
+    inspectBrowserHandoffElement: vi.fn(async () => ({ ok: false })),
+    sendBrowserHandoffInput: mocks.sendInput,
+    startBrowserHandoff: vi.fn(async () => ({ ok: false, error: 'no-start' })),
+}));
+vi.mock('@/sync/sync', () => ({ sync: {} }));
+vi.mock('./workspaceBusStore', () => ({ useWorkspaceBus: Object.assign(() => undefined, { getState: () => ({}) }) }));
+vi.mock('./browserDesignMode', () => ({
+    computeOverlayRectPercent: () => null,
+    extractStyleSummaryChips: () => [],
+    formatDesignModePrompt: () => '',
+}));
+vi.mock('./lmcColors', () => ({ lmcColors: () => new Proxy({}, { get: () => '#000' }) }));
+vi.mock('./Toast', () => ({ showToast: vi.fn() }));
+vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), alert: vi.fn() } }));
+vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
+
+import { RemoteBrowserPane } from './RemoteBrowserPane';
+
+function findByTestId(root: any, testID: string) {
+    return root.findAll((n: any) => n.props?.testID === testID && typeof n.type === 'string');
+}
+
+async function mount() {
+    let tree: any;
+    await act(async () => {
+        tree = create(React.createElement(RemoteBrowserPane, { sessionId: 's1' }));
+        await Promise.resolve();
+    });
+    return tree;
+}
+
+describe('RemoteBrowserPane compact page scroll buttons', () => {
+    beforeEach(() => {
+        mocks.width = 390;
+        mocks.session = { shared: false };
+        mocks.sendInput.mockClear();
+    });
+    afterEach(() => vi.clearAllMocks());
+
+    it('renders ▲/▼ page scroll buttons in the compact toolbar and sends wheel input', async () => {
+        const tree = await mount();
+        const up = findByTestId(tree.root, 'remote-browser-scroll-up');
+        const down = findByTestId(tree.root, 'remote-browser-scroll-down');
+        expect(up).toHaveLength(1);
+        expect(down).toHaveLength(1);
+
+        await act(async () => { up[0].props.onPress(); await Promise.resolve(); });
+        await act(async () => { down[0].props.onPress(); await Promise.resolve(); });
+        expect(mocks.sendInput).toHaveBeenNthCalledWith(1, 's1', { type: 'wheel', x: 640, y: 450, deltaX: 0, deltaY: -360 });
+        expect(mocks.sendInput).toHaveBeenNthCalledWith(2, 's1', { type: 'wheel', x: 640, y: 450, deltaX: 0, deltaY: 360 });
+        await act(async () => tree.unmount());
+    });
+
+    it('omits the scroll buttons on a wide toolbar', async () => {
+        mocks.width = 900;
+        const tree = await mount();
+        expect(findByTestId(tree.root, 'remote-browser-scroll-up')).toHaveLength(0);
+        expect(findByTestId(tree.root, 'remote-browser-scroll-down')).toHaveLength(0);
+        await act(async () => tree.unmount());
+    });
+
+    it('disables the scroll buttons for read-only shared viewers', async () => {
+        mocks.session = { shared: true, accessActions: ['read'] };
+        const tree = await mount();
+        const up = findByTestId(tree.root, 'remote-browser-scroll-up')[0];
+        expect(up.props.disabled).toBe(true);
+        await act(async () => tree.unmount());
+    });
+});

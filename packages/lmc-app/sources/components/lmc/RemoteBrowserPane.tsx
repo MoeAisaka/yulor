@@ -25,6 +25,7 @@ import {
     formatDesignModePrompt,
 } from './browserDesignMode';
 import { lmcColors } from './lmcColors';
+import { resolveRemoteViewportPoint } from './remoteBrowserPoint';
 import { showToast } from './Toast';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
@@ -257,15 +258,16 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     }, [urlDraft, sendInput]);
 
     const resolveViewportPoint = React.useCallback((nativeEvent: any): { x: number; y: number } | null => {
-        if (canvasSize.width <= 0 || canvasSize.height <= 0) return null;
-        const locX = nativeEvent?.locationX ?? nativeEvent?.offsetX;
-        const locY = nativeEvent?.locationY ?? nativeEvent?.offsetY;
-        if (typeof locX !== 'number' || typeof locY !== 'number') return null;
-        return {
-            x: Math.max(0, Math.min(viewport.width, Math.round((locX / canvasSize.width) * viewport.width))),
-            y: Math.max(0, Math.min(viewport.height, Math.round((locY / canvasSize.height) * viewport.height))),
-        };
-    }, [canvasSize.height, canvasSize.width, viewport.height, viewport.width]);
+        const el = Platform.OS === 'web' ? canvasRef.current : null;
+        return resolveRemoteViewportPoint({
+            nativeEvent,
+            canvasSize,
+            viewport,
+            getBoundingClientRect: el && typeof el.getBoundingClientRect === 'function'
+                ? () => el.getBoundingClientRect()
+                : null,
+        });
+    }, [canvasSize, viewport]);
 
     // Web direct mouse wheel + keyboard event forwarding when the browser canvas is focused.
     React.useEffect(() => {
@@ -473,6 +475,34 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
         </View>
     );
 
+    const scrollButton = (direction: 'up' | 'down') => (
+        <Pressable
+            testID={`remote-browser-scroll-${direction}`}
+            accessibilityRole="button"
+            accessibilityLabel={direction === 'up' ? 'Scroll up' : 'Scroll down'}
+            disabled={isReadOnlyShared}
+            onPress={() => {
+                void sendInput({
+                    type: 'wheel',
+                    x: Math.round(viewport.width / 2),
+                    y: Math.round(viewport.height / 2),
+                    deltaX: 0,
+                    deltaY: direction === 'up' ? -360 : 360,
+                });
+            }}
+            style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
+        >
+            <Ionicons name={direction === 'up' ? 'caret-up' : 'caret-down'} size={14} color={theme.colors.textSecondary} />
+        </Pressable>
+    );
+    // Touch devices have no mouse wheel: give the compact toolbar explicit page scroll.
+    const scrollButtons = isCompactToolbar ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            {scrollButton('up')}
+            {scrollButton('down')}
+        </View>
+    ) : null;
+
     const urlInputEl = (
         <TextInput
             value={urlDraft}
@@ -613,7 +643,10 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             {closeButtonEl}
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                            {navButtons}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                                {navButtons}
+                                {scrollButtons}
+                            </View>
                             {designModeButtonEl}
                         </View>
                     </View>

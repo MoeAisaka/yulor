@@ -449,4 +449,49 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
             vi.useRealTimers();
         }
     });
+    it('surfaces LAN-accelerated portable Node.js only when the server reports localWinNodeZip', async () => {
+        const mount = async (extra: Record<string, unknown>) => {
+            mocks.fetchPortableSshProfile.mockResolvedValue({
+                profile: { ...sampleProfile, devices: [] },
+                hosts: samplePortableHosts,
+                localWinOpenSshMsi: {
+                    available: true,
+                    path: '/v1/lmc/ssh/assets/openssh-win64.msi',
+                    sha256: 'a'.repeat(64),
+                },
+                ...extra,
+            });
+            mocks.fetchMachineLanSshStatus.mockResolvedValue({
+                publicKey: sampleProfile.publicKey,
+                fingerprint: sampleProfile.fingerprint,
+                devices: [],
+            });
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn(), initialFocus: 'ssh' }));
+                await Promise.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            return tree;
+        };
+
+        const withNode = await mount({
+            localWinNodeZip: { available: true, path: '/v1/lmc/ssh/assets/node-win-x64.zip', sha256: 'b'.repeat(64), size: 1234 },
+        });
+        expect(findHostNodesByTestId(withNode.root, 'lan-ssh-local-node-badge')).toHaveLength(1);
+        expect(collectText(withNode.toJSON())).toContain('Node.js 运行时内网加速');
+        await act(async () => withNode.unmount());
+
+        const unavailable = await mount({
+            localWinNodeZip: { available: false, path: '', sha256: '', size: 0 },
+        });
+        expect(findHostNodesByTestId(unavailable.root, 'lan-ssh-local-node-badge')).toHaveLength(0);
+        await act(async () => unavailable.unmount());
+
+        const absent = await mount({});
+        expect(findHostNodesByTestId(absent.root, 'lan-ssh-local-node-badge')).toHaveLength(0);
+        expect(findHostNodesByTestId(absent.root, 'lan-ssh-local-msi-badge')).toHaveLength(1);
+        await act(async () => absent.unmount());
+    });
 });

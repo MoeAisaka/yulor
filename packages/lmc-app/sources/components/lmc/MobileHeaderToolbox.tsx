@@ -31,6 +31,8 @@ export interface MobileToolboxStateInput {
     zenMode?: boolean;
     filesActive: boolean;
     isConciseView?: boolean;
+    /** Show the isolated-browser entry proactively (desktop-class windows); otherwise it only appears while active or awaiting handoff. */
+    includeDesktopBrowser?: boolean;
 }
 
 export interface MobileHeaderToolboxProps extends MobileToolboxStateInput {
@@ -55,14 +57,20 @@ export interface MobileToolboxToolItem {
 
 export const HANDOFF_AMBER = '#D97706';
 
+/** Isolated browser is a desktop-first tool: on phones list it only while it is live or needs the user. */
+function isBrowserToolVisible(state: Pick<MobileToolboxStateInput, 'browserActive' | 'browserAwaitingHandoff' | 'includeDesktopBrowser'>): boolean {
+    return state.browserAwaitingHandoff || state.browserActive || state.includeDesktopBrowser === true;
+}
+
 export function resolveMobileToolboxDotTone(state: MobileToolboxStateInput): MobileToolboxDotTone {
     const allowWorkbench = !state.isSharedRestricted;
-    if (allowWorkbench && (state.terminalAwaitingHandoff || state.browserAwaitingHandoff)) {
+    const browserVisible = isBrowserToolVisible(state);
+    if (allowWorkbench && (state.terminalAwaitingHandoff || (browserVisible && state.browserAwaitingHandoff))) {
         return 'handoff';
     }
     if (
         state.inChatSearchOpen
-        || (allowWorkbench && (state.previewActive || state.terminalActive || state.browserActive))
+        || (allowWorkbench && (state.previewActive || state.terminalActive || (browserVisible && state.browserActive)))
         || (state.canShowSidebar && state.filesActive)
     ) {
         return 'active';
@@ -104,7 +112,9 @@ export function buildMobileToolboxItems(props: MobileHeaderToolboxProps): Mobile
                 testID: 'mobile-toolbox-item-terminal',
                 onPress: props.onOpenTerminal,
             },
-            {
+        );
+        if (isBrowserToolVisible(props)) {
+            items.push({
                 id: 'browser',
                 icon: 'browsers-outline',
                 label: t('lmc.workspace.browserPaneTitle'),
@@ -115,8 +125,8 @@ export function buildMobileToolboxItems(props: MobileHeaderToolboxProps): Mobile
                         : 'idle',
                 testID: 'mobile-toolbox-item-browser',
                 onPress: props.onOpenBrowser,
-            },
-        );
+            });
+        }
     }
 
     if (props.onToggleViewMode && props.viewModeLabel) {

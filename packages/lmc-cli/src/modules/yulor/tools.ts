@@ -80,6 +80,7 @@ export interface YulorToolPort {
     dispatchRoutinePrompt(routine: ScheduledRoutine): Promise<{ delivered: boolean; channel?: string; error?: string }>;
     marketplaceRequest(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<unknown>;
     lanSshRequest?(method: 'GET' | 'POST' | 'DELETE', machineId: string, suffix?: string, body?: unknown): Promise<unknown>;
+    createSshSetupTicket?(targetOs: 'windows' | 'macos' | 'linux'): Promise<Record<string, any>>;
 }
 
 const poeReader = createPoeBalanceReader();
@@ -276,6 +277,19 @@ export function createHttpYulorPort(opts: {
                 },
                 data: body,
                 timeout,
+            });
+            return res.data;
+        },
+        async createSshSetupTicket(targetOs) {
+            const res = await axios.request({
+                method: 'POST',
+                url: `${base}/v1/lmc/ssh/setup-ticket`,
+                headers: {
+                    Authorization: `Bearer ${opts.token}`,
+                    'Content-Type': 'application/json',
+                },
+                data: { targetOs },
+                timeout: 15_000,
             });
             return res.data;
         },
@@ -1563,13 +1577,33 @@ export async function runManageLanSsh(
                 const targetOs = args.os ?? 'windows';
                 const status = await port.lanSshRequest('GET', machineId) as Record<string, any>;
                 const publicKey = typeof status?.publicKey === 'string' ? status.publicKey : '';
-                const command = buildLanSshSetupScript(publicKey, targetOs);
-                if (!command) {
+                const offlineScript = buildLanSshSetupScript(publicKey, targetOs);
+                if (!offlineScript) {
                     return { isError: true, text: 'Host did not return a valid SSH public key.' };
                 }
+                let ticket: Record<string, any> | null = null;
+                if (port.createSshSetupTicket) {
+                    try {
+                        const res = await port.createSshSetupTicket(targetOs);
+                        if (res && typeof res.oneLiner === 'string' && res.oneLiner.trim()) {
+                            ticket = res;
+                        }
+                    } catch {
+                        // Legacy server without session setup-ticket support; fall back cleanly to offlineScript.
+                    }
+                }
                 const devices = Array.isArray(status?.devices) ? status.devices : [];
+                const command = ticket
+                    ? (targetOs === 'windows' && typeof ticket.cmdOneLiner === 'string' && ticket.cmdOneLiner.trim()
+                        ? ticket.cmdOneLiner
+                        : String(ticket.oneLiner))
+                    : offlineScript;
+                const localMsiAvailable = ticket?.localMsiAvailable === true;
+                const localNodeZipAvailable = ticket?.localNodeZipAvailable === true;
                 const instructions = targetOs === 'windows'
-                    ? 'Ask the user to open PowerShell as Administrator on their Windows computer, paste and run this command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). The script automatically checks admin privileges, installs OpenSSH Server via Add-WindowsCapability with winget (Microsoft.OpenSSH.Beta) fallback if WSUS/Windows Update blocks optional features, and prints exact GUI Optional Features / Win32-OpenSSH MSI steps if sshd cannot be installed offline. After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion") for native file/preview/desktop control.'
+                    ? (ticket
+                        ? `Ask the user to open PowerShell or CMD as Administrator on their Windows computer, paste and run this single-line command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). ${localMsiAvailable ? 'It downloads & SHA-256 verifies OpenSSH directly from the local Yulor LAN server (~3s, no Windows Update wait).' : 'It configures OpenSSH automatically.'} After SSH is verified, offer one-click manage_lan_ssh(action="install_companion")${localNodeZipAvailable ? ' (Node.js portable runtime is also LAN-accelerated on the server).' : '.'}`
+                        : 'Ask the user to open PowerShell as Administrator on their Windows computer, paste and run this command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). The script automatically checks admin privileges, installs OpenSSH Server via Add-WindowsCapability with winget (Microsoft.OpenSSH.Beta) fallback if WSUS/Windows Update blocks optional features, and prints exact GUI Optional Features / Win32-OpenSSH MSI steps if sshd cannot be installed offline. After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion") for native file/preview/desktop control.')
                     : targetOs === 'macos'
                         ? 'Ask the user to enable System Settings -> General -> Sharing -> Remote Login on their Mac, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").'
                         : 'Ask the user to ensure openssh-server is running on their Linux computer, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").';
@@ -1581,8 +1615,13 @@ export async function runManageLanSsh(
                         fingerprint: status?.fingerprint ?? '',
                         existingDevicesCount: devices.length,
                         suggestedNextAlias: suggestNextLanSshAlias(devices),
+                        localMsiAvailable,
+                        localNodeZipAvailable,
+                        ...(ticket?.oneLiner ? { powershellOneLiner: ticket.oneLiner } : {}),
+                        ...(ticket?.expiresAt ? { expiresAt: ticket.expiresAt } : {}),
                         instructions,
                         command,
+                        ...(ticket ? { fallbackOfflineScript: offlineScript } : {}),
                     }),
                 };
             }

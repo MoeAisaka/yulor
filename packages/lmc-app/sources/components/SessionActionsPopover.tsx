@@ -26,6 +26,8 @@ import {
 } from './lmc/PopoverPresence';
 import { isSecondaryPressEvent } from '@/utils/pointerEvents';
 import { t } from '@/text';
+import { HANDOFF_AMBER, type MobileToolboxToolItem } from './lmc/MobileHeaderToolbox';
+import { lmcColors } from './lmc/lmcColors';
 
 export type SessionActionsAnchor =
     | {
@@ -48,12 +50,15 @@ interface SessionActionsPopoverProps {
     onClose: () => void;
     sessionId: string;
     visible: boolean;
+    /** Workbench tools shown above the session actions (phone header: one unified menu). */
+    toolboxItems?: MobileToolboxToolItem[];
 }
 
 
 const WEB_MENU_WIDTH = 288;
 const WEB_MENU_ITEM_HEIGHT = 48;
 const WEB_MENU_MARGIN = 12;
+const TOOLBOX_DIVIDER_HEIGHT = 13;
 
 const stylesheet = StyleSheet.create((theme) => ({
     backdrop: {
@@ -129,6 +134,31 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderTopRightRadius: 20,
         overflow: 'hidden',
     },
+    toolboxDivider: {
+        height: 1,
+        marginVertical: 6,
+        marginHorizontal: 6,
+        backgroundColor: theme.colors.divider,
+    },
+    statusPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
+        flexShrink: 0,
+    },
+    statusPillDot: {
+        width: 5,
+        height: 5,
+        borderRadius: 2.5,
+    },
+    statusPillText: {
+        fontSize: 11,
+        lineHeight: 15,
+        ...Typography.default('semiBold'),
+    },
     webContainer: {
         flex: 1,
     },
@@ -145,10 +175,14 @@ export function SessionActionsPopover({
     onClose,
     sessionId,
     visible,
+    toolboxItems,
 }: SessionActionsPopoverProps) {
     const styles = stylesheet;
     // Read colors while hidden so opening the menu never uses a stale theme.
-    const { theme: { colors } } = useUnistyles();
+    const { theme } = useUnistyles();
+    const colors = theme.colors;
+    const dark = theme.dark;
+    const brandSoft = lmcColors(theme).brandSoft;
     const safeArea = useSafeAreaInsets();
     const { height: windowHeight, width: windowWidth } = useWindowDimensions();
     const session = useSession(sessionId);
@@ -182,7 +216,9 @@ export function SessionActionsPopover({
             return null;
         }
 
-        const estimatedHeight = (actions.length + (session?.shared ? 0 : 1) + (sharingAvailable ? 1 : 0)) * WEB_MENU_ITEM_HEIGHT;
+        const toolboxCount = toolboxItems?.length ?? 0;
+        const estimatedHeight = (actions.length + (session?.shared ? 0 : 1) + (sharingAvailable ? 1 : 0) + toolboxCount) * WEB_MENU_ITEM_HEIGHT
+            + (toolboxCount > 0 ? TOOLBOX_DIVIDER_HEIGHT : 0);
         const leftBase = effectiveAnchor.type === 'point'
             ? effectiveAnchor.x
             : effectiveAnchor.x + effectiveAnchor.width - WEB_MENU_WIDTH;
@@ -203,7 +239,7 @@ export function SessionActionsPopover({
             openedUp,
             alignRight: effectiveAnchor.type === 'rect',
         };
-    }, [actions.length, sharingAvailable, session?.shared, effectiveAnchor, windowHeight, windowWidth]);
+    }, [actions.length, sharingAvailable, session?.shared, toolboxItems?.length, effectiveAnchor, windowHeight, windowWidth]);
 
     const handleActionPress = React.useCallback((action: SessionActionItem) => {
         if (action.disabled) return;
@@ -331,6 +367,60 @@ export function SessionActionsPopover({
         </Pressable>
     );
 
+    const hasToolbox = Boolean(toolboxItems && toolboxItems.length > 0);
+    const toolboxRows = hasToolbox
+        ? [
+            ...toolboxItems!.map((item) => {
+                const itemColor = item.status === 'handoff'
+                    ? HANDOFF_AMBER
+                    : item.status === 'active'
+                        ? colors.radio.active
+                        : colors.text;
+                const statusLabel = item.status === 'handoff'
+                    ? t('lmc.workspace.toolboxStatusHandoff')
+                    : item.status === 'active'
+                        ? t('lmc.workspace.toolboxStatusActive')
+                        : null;
+                const pillBg = item.status === 'handoff'
+                    ? (dark ? 'rgba(217, 119, 6, 0.22)' : 'rgba(217, 119, 6, 0.12)')
+                    : brandSoft;
+                const pillFg = item.status === 'handoff'
+                    ? (dark ? '#FBBF24' : HANDOFF_AMBER)
+                    : colors.radio.active;
+                return (
+                    <Pressable
+                        key={`toolbox-${item.id}`}
+                        testID={item.testID}
+                        accessibilityRole="button"
+                        accessibilityLabel={statusLabel ? `${item.label} (${statusLabel})` : item.label}
+                        accessibilityState={{ selected: item.status !== 'idle' }}
+                        onPress={() => runWhenArmed(() => {
+                            onClose();
+                            item.onPress();
+                        })}
+                        style={({ pressed }) => [
+                            styles.menuItem,
+                            Platform.OS !== 'web' && pressed && styles.menuItemPressed,
+                        ]}
+                    >
+                        <Ionicons color={itemColor} name={item.icon} size={18} />
+                        <Text numberOfLines={1} style={[styles.menuItemLabel, { color: colors.text }]}>
+                            {item.label}
+                        </Text>
+                        {statusLabel && (
+                            <View style={[styles.statusPill, { backgroundColor: pillBg }]}>
+                                <View style={[styles.statusPillDot, { backgroundColor: pillFg }]} />
+                                <Text style={[styles.statusPillText, { color: pillFg }]}>{statusLabel}</Text>
+                            </View>
+                        )}
+                    </Pressable>
+                );
+            }),
+            <View key="toolbox-divider" testID="session-actions-toolbox-divider" style={styles.toolboxDivider} />,
+        ]
+        : [];
+    const menuRows = [...toolboxRows, ...actionItems];
+
     const nativeContent = (
         <>
             <LocalBlurHalo borderRadius={18} expansion={14} />
@@ -345,7 +435,12 @@ export function SessionActionsPopover({
                 {Platform.OS !== 'web' && (
                     <View style={[styles.handle, { backgroundColor: colors.textSecondary }]} />
                 )}
-                {actionItems}
+                <ScrollView
+                    style={{ maxHeight: Math.max(240, windowHeight * 0.72) }}
+                    keyboardShouldPersistTaps="handled"
+                >
+                    {menuRows}
+                </ScrollView>
             </MobileGlassSurface>
         </>
     );
@@ -401,7 +496,7 @@ export function SessionActionsPopover({
                             style={[styles.card, { backgroundColor: colors.header.background, borderRadius: 18, maxHeight: Math.max(48, windowHeight - 2 * WEB_MENU_MARGIN) }]}
                             keyboardShouldPersistTaps="handled"
                         >
-                            {actionItems}
+                            {menuRows}
                         </ScrollView>
                     </View>
                 </View>

@@ -38,8 +38,11 @@ import { transferProvenanceStore } from './transferProvenance';
 import { parseRuntimeScope } from './runtimeScope';
 import {
     buildShortBootstrapCommands,
+    createLocalWinNodeZipStream,
     createLocalWinOpenSshMsiStream,
     renderLanSshBootstrapScript,
+    resolveLanAssetOrigin,
+    resolveLocalWinNodeZip,
     resolveLocalWinOpenSshMsi,
     SETUP_TICKET_TOKEN_RE,
     sshSetupTicketStore,
@@ -1614,6 +1617,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             }
             const safe = portableSshStore.getSanitizedProfile(actor.userId);
             const localMsi = resolveLocalWinOpenSshMsi();
+            const localNodeZip = resolveLocalWinNodeZip();
             return {
                 profile: safe,
                 hosts: hosts.map((h) => ({
@@ -1634,6 +1638,38 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         size: localMsi.size,
                     },
                 } : {}),
+                ...(localNodeZip ? {
+                    localWinNodeZip: {
+                        available: true,
+                        path: '/v1/lmc/ssh/assets/node-win-x64.zip',
+                        sha256: localNodeZip.sha256,
+                        size: localNodeZip.size,
+                    },
+                } : {}),
+            };
+        });
+
+        scope.get('/v1/lmc/ssh/assets/manifest', async (req) => {
+            await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const assetOrigin = resolveLanAssetOrigin(deps.origin);
+            const msi = resolveLocalWinOpenSshMsi();
+            const nodeZip = resolveLocalWinNodeZip();
+            return {
+                assetOrigin,
+                openSshWin64Msi: msi ? {
+                    available: true,
+                    path: '/v1/lmc/ssh/assets/openssh-win64.msi',
+                    url: `${assetOrigin}/v1/lmc/ssh/assets/openssh-win64.msi`,
+                    sha256: msi.sha256,
+                    size: msi.size,
+                } : null,
+                nodeWinX64Zip: nodeZip ? {
+                    available: true,
+                    path: '/v1/lmc/ssh/assets/node-win-x64.zip',
+                    url: `${assetOrigin}/v1/lmc/ssh/assets/node-win-x64.zip`,
+                    sha256: nodeZip.sha256,
+                    size: nodeZip.size,
+                } : null,
             };
         });
 
@@ -1651,17 +1687,35 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return reply.send(createLocalWinOpenSshMsiStream(msi));
         });
 
+        scope.get('/v1/lmc/ssh/assets/node-win-x64.zip', async (_req, reply) => {
+            const nodeZip = resolveLocalWinNodeZip();
+            if (!nodeZip) {
+                throw new AccessError(404, 'local_node_zip_unavailable', '服务端尚未配置本地离线 Node.js 安装包');
+            }
+            reply.header('Cache-Control', 'public, max-age=86400');
+            reply.header('Content-Type', 'application/zip');
+            reply.header('Content-Disposition', 'attachment; filename="node-win-x64.zip"');
+            reply.header('Content-Length', String(nodeZip.size));
+            reply.header('ETag', `"${nodeZip.sha256}"`);
+            reply.header('X-Content-Type-Options', 'nosniff');
+            return reply.send(createLocalWinNodeZipStream(nodeZip));
+        });
+
         scope.post('/v1/lmc/ssh/setup-ticket', { bodyLimit: 4096 }, async (req) => {
-            const actor = await identity(req.headers.authorization, ['web']);
+            const actor = await identity(req.headers.authorization, ['web', 'session']);
             const input = z.object({
                 targetOs: z.enum(['windows', 'macos', 'linux']).default('windows'),
                 publicKey: z.string().trim().regex(STRICT_SSH_PUBLIC_KEY_RE).optional(),
             }).strict().parse(req.body ?? {});
             const portableKey = portableSshStore.getSanitizedProfile(actor.userId)?.publicKey?.trim();
-            const resolvedPublicKey = input.publicKey ?? portableKey;
+            // Session tokens are strictly bound to the server-recorded account public key (never arbitrary caller input).
+            const resolvedPublicKey = actor.kind === 'session'
+                ? portableKey
+                : (input.publicKey ?? portableKey);
             if (!resolvedPublicKey || !STRICT_SSH_PUBLIC_KEY_RE.test(resolvedPublicKey)) {
                 throw new AccessError(400, 'ssh_public_key_required', '当前账号尚未初始化免密公钥，请刷新页面后重试');
             }
+            const assetOrigin = resolveLanAssetOrigin(deps.origin);
             const ticket = sshSetupTicketStore.create({
                 userId: actor.userId,
                 publicKey: resolvedPublicKey,
@@ -1669,6 +1723,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 origin: deps.origin,
             });
             const msi = input.targetOs === 'windows' ? resolveLocalWinOpenSshMsi() : null;
+            const nodeZip = input.targetOs === 'windows' ? resolveLocalWinNodeZip() : null;
             const cmds = buildShortBootstrapCommands(ticket);
             return {
                 token: ticket.token,
@@ -1678,7 +1733,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 cmdOneLiner: cmds.cmdOneLiner,
                 localMsiAvailable: Boolean(msi),
                 localMsiSha256: msi?.sha256 ?? null,
-                localMsiUrl: msi ? `${ticket.origin}/v1/lmc/ssh/assets/openssh-win64.msi` : null,
+                localMsiUrl: msi ? `${assetOrigin}/v1/lmc/ssh/assets/openssh-win64.msi` : null,
+                localNodeZipAvailable: Boolean(nodeZip),
+                localNodeZipSha256: nodeZip?.sha256 ?? null,
+                localNodeZipUrl: nodeZip ? `${assetOrigin}/v1/lmc/ssh/assets/node-win-x64.zip` : null,
             };
         });
 
@@ -1698,7 +1756,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 throw new AccessError(404, 'setup_ticket_mismatch', '配置脚本类型不匹配');
             }
             const msi = ticket.targetOs === 'windows' ? resolveLocalWinOpenSshMsi() : null;
-            const script = renderLanSshBootstrapScript(ticket, msi);
+            const assetOrigin = resolveLanAssetOrigin(deps.origin);
+            const script = renderLanSshBootstrapScript(ticket, msi, assetOrigin);
             reply.header('Cache-Control', 'no-store');
             reply.header('Content-Type', 'text/plain; charset=utf-8');
             reply.header('X-Content-Type-Options', 'nosniff');
@@ -2071,11 +2130,23 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 throw new AccessError(403, 'session_policy_forbidden', '仅成员本人在控制台可修改个人电脑安全策略');
             }
             await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
+            const localNodeZip = resolveLocalWinNodeZip();
+            const assetOrigin = resolveLanAssetOrigin(deps.origin);
             const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
-                { action: 'install-companion', alias, ...(input ?? {}) },
-                120_000,
+                {
+                    action: 'install-companion',
+                    alias,
+                    ...(input ?? {}),
+                    ...(localNodeZip ? {
+                        localNodeWinX64: {
+                            url: `${assetOrigin}/v1/lmc/ssh/assets/node-win-x64.zip`,
+                            sha256: localNodeZip.sha256,
+                        },
+                    } : {}),
+                },
+                150_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
             await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device' | 'session');

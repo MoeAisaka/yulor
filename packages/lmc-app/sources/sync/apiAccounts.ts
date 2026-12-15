@@ -423,6 +423,13 @@ export type PortableSshProfileResponse = {
         sha256: string;
         size?: number;
     };
+    /** Portable Node.js runtime for Windows served from the LAN host (no external download or admin prompt). */
+    localWinNodeZip?: {
+        available: boolean;
+        path: string;
+        sha256: string;
+        size: number;
+    };
 };
 export type LanSshSetupTicketResponse = {
     token: string;

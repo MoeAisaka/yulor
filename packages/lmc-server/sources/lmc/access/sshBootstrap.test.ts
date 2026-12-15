@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     buildShortBootstrapCommands,
+    clearLocalWinNodeZipCacheForTests,
     clearLocalWinOpenSshMsiCacheForTests,
     renderLanSshBootstrapScript,
+    resolveLanAssetOrigin,
+    resolveLocalWinNodeZip,
     resolveLocalWinOpenSshMsi,
     SshSetupTicketStore,
 } from './sshBootstrap';
@@ -15,6 +18,7 @@ const TEST_PUBKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleValidPublicKeyM
 
 afterEach(() => {
     clearLocalWinOpenSshMsiCacheForTests();
+    clearLocalWinNodeZipCacheForTests();
     while (tempDirs.length > 0) {
         const d = tempDirs.pop()!;
         try { rmSync(d, { recursive: true, force: true }); } catch {}
@@ -125,5 +129,42 @@ describe('sshBootstrap', () => {
         expect(wingetIdx).toBeGreaterThan(shaIdx);
         expect(wuIdx).toBeGreaterThan(wingetIdx);
         expect(script).toContain(`/v1/lmc/ssh/setup/${ticket.token}/report`);
+    });
+
+    it('validates PK ZIP magic header, size bounds, non-symlink rule, and LAN asset origin override for local Node.js ZIP', () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-nodezip-test-'));
+        tempDirs.push(root);
+        const zipPath = join(root, 'node-win-x64.zip');
+
+        // Missing -> null
+        expect(resolveLocalWinNodeZip({ LMC_WIN_NODE_ZIP_PATH: zipPath })).toBeNull();
+
+        // Wrong magic -> null
+        writeFileSync(zipPath, Buffer.concat([Buffer.from('NOPE'), Buffer.alloc(1024 * 1024 + 16, 0x41)]));
+        expect(resolveLocalWinNodeZip({ LMC_WIN_NODE_ZIP_PATH: zipPath })).toBeNull();
+
+        // Too small (< 1 MB) -> null
+        writeFileSync(zipPath, Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(1024, 0x42)]));
+        expect(resolveLocalWinNodeZip({ LMC_WIN_NODE_ZIP_PATH: zipPath })).toBeNull();
+
+        // Valid PK ZIP magic + valid size -> returns SHA-256
+        const validBuf = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(1024 * 1024 + 64, 0x43)]);
+        writeFileSync(zipPath, validBuf);
+        const info = resolveLocalWinNodeZip({ LMC_WIN_NODE_ZIP_PATH: zipPath });
+        expect(info).not.toBeNull();
+        expect(info!.sha256).toMatch(/^[a-f0-9]{64}$/);
+        expect(info!.size).toBe(validBuf.length);
+
+        // Symlink -> rejected fail-closed
+        const linkPath = join(root, 'linked.zip');
+        symlinkSync(zipPath, linkPath);
+        clearLocalWinNodeZipCacheForTests();
+        expect(resolveLocalWinNodeZip({ LMC_WIN_NODE_ZIP_PATH: linkPath })).toBeNull();
+
+        // LAN asset origin override honors valid origin and ignores injected origin
+        expect(resolveLanAssetOrigin('https://yulor.example.com', { LMC_LAN_ASSET_ORIGIN: 'http://lan-cache.example.local:4193/' }))
+            .toBe('http://lan-cache.example.local:4193');
+        expect(resolveLanAssetOrigin('https://yulor.example.com', { LMC_LAN_ASSET_ORIGIN: "https://bad/'inject" }))
+            .toBe('https://yulor.example.com');
     });
 });

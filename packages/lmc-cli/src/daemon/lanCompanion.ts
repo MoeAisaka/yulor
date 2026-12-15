@@ -5,6 +5,7 @@ import { createConnection as createNetConnection, createServer as createNetServe
 import os from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { inflateRawSync } from 'node:zlib';
 import { killProcessTreeSync } from '@/utils/killProcessTree';
 import {
     DEFAULT_LAN_COMPANION_SECURITY_POLICY,
@@ -151,6 +152,7 @@ import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { inflateRawSync } from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
 const VERSION = ${JSON.stringify(YULOR_COMPANION_VERSION)};
@@ -5970,6 +5972,142 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 }
 
 const SAFE_STAGE_FILENAME_RE = /^[a-zA-Z0-9._-]{1,120}$/;
+const SAFE_LAN_ASSET_URL_RE = /^https?:\/\/[^'"`$\r\n\0\s;&|<>]+$/;
+const SAFE_LAN_ASSET_SHA256_RE = /^[a-f0-9]{64}$/i;
+
+export interface LocalWinNodeAsset {
+    url: string;
+    sha256: string;
+}
+
+export function sanitizeLocalWinNodeAsset(raw: unknown): LocalWinNodeAsset | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const url = typeof obj.url === 'string' ? obj.url.trim() : '';
+    const sha256 = typeof obj.sha256 === 'string' ? obj.sha256.trim().toLowerCase() : '';
+    if (!url || !SAFE_LAN_ASSET_URL_RE.test(url) || !SAFE_LAN_ASSET_SHA256_RE.test(sha256)) {
+        return null;
+    }
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        return { url: parsed.toString(), sha256 };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Pure-Node ZIP extractor for locating and extracting a single `node.exe` entry from a
+ * SHA-256-verified official Windows Node.js portable ZIP archive (zero external `unzip`/`tar` deps).
+ */
+export function extractNodeExeFromZipBuffer(zipBuf: Buffer, minBytes = 1024 * 1024): Buffer | null {
+    if (zipBuf.length < 22) return null;
+    const minEocdOffset = Math.max(0, zipBuf.length - 65557);
+    let eocdOffset = -1;
+    for (let i = zipBuf.length - 22; i >= minEocdOffset; i--) {
+        if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+            eocdOffset = i;
+            break;
+        }
+    }
+    if (eocdOffset < 0) return null;
+    const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+    const cdSize = zipBuf.readUInt32LE(eocdOffset + 12);
+    const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+    if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) return null;
+    if (cdOffset + cdSize > zipBuf.length) return null;
+
+    let pos = cdOffset;
+    for (let i = 0; i < totalEntries && pos + 46 <= cdOffset + cdSize; i++) {
+        if (zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+        const method = zipBuf.readUInt16LE(pos + 10);
+        const compressedSize = zipBuf.readUInt32LE(pos + 20);
+        const uncompressedSize = zipBuf.readUInt32LE(pos + 24);
+        const nameLen = zipBuf.readUInt16LE(pos + 28);
+        const extraLen = zipBuf.readUInt16LE(pos + 30);
+        const commentLen = zipBuf.readUInt16LE(pos + 32);
+        const localHeaderOffset = zipBuf.readUInt32LE(pos + 42);
+        const entryName = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+        pos += 46 + nameLen + extraLen + commentLen;
+
+        if (!/(?:^|[/\\])node\.exe$/i.test(entryName)) continue;
+        if (uncompressedSize < minBytes || uncompressedSize > 160 * 1024 * 1024) continue;
+        if (localHeaderOffset + 30 > zipBuf.length) return null;
+        if (zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50) return null;
+        const localNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+        const localExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
+        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+        const dataEnd = dataStart + compressedSize;
+        if (dataEnd > zipBuf.length) return null;
+        const compressed = zipBuf.subarray(dataStart, dataEnd);
+        if (method === 0) {
+            if (compressed.length !== uncompressedSize) return null;
+            return Buffer.from(compressed);
+        }
+        if (method === 8) {
+            const inflated = inflateRawSync(compressed);
+            if (inflated.length !== uncompressedSize) return null;
+            return inflated;
+        }
+        return null;
+    }
+    return null;
+}
+
+const hostNodeAssetInflight = new Map<string, Promise<string | null>>();
+
+/**
+ * Downloads and SHA-256-verifies the server-hosted Windows portable Node.js ZIP once per host,
+ * caching the extracted standalone `node.exe` under `<lmcHomeDir>/cache/lan-assets/` for fast SSH push fallback.
+ */
+async function ensureHostCachedWinNodeExe(lmcHomeDir: string, asset: LocalWinNodeAsset): Promise<string | null> {
+    const cacheDir = join(lmcHomeDir, 'cache', 'lan-assets');
+    const cachedExe = join(cacheDir, `node-win-x64-${asset.sha256.slice(0, 12)}.exe`);
+    try {
+        const st = lstatSync(cachedExe);
+        if (!st.isSymbolicLink() && st.isFile() && st.size > 1024 * 1024) {
+            return cachedExe;
+        }
+    } catch {
+        // Not cached yet.
+    }
+    const existing = hostNodeAssetInflight.get(asset.sha256);
+    if (existing) return existing;
+
+    const task = (async (): Promise<string | null> => {
+        let tmpExe = '';
+        try {
+            mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+            const resp = await fetch(asset.url, { signal: AbortSignal.timeout(60_000) });
+            if (!resp.ok) return null;
+            const zipBuf = Buffer.from(await resp.arrayBuffer());
+            if (zipBuf.length > 128 * 1024 * 1024) return null;
+            const actualSha = createHash('sha256').update(zipBuf).digest('hex');
+            if (actualSha !== asset.sha256) return null;
+            const exeBuf = extractNodeExeFromZipBuffer(zipBuf);
+            if (!exeBuf) return null;
+            tmpExe = join(cacheDir, `node-win-x64-${asset.sha256.slice(0, 12)}-${randomBytes(4).toString('hex')}.tmp`);
+            writeFileSync(tmpExe, exeBuf, { mode: 0o600 });
+            renameSync(tmpExe, cachedExe);
+            tmpExe = '';
+            return cachedExe;
+        } catch {
+            return null;
+        } finally {
+            if (tmpExe) {
+                try { rmSync(tmpExe, { force: true }); } catch {}
+            }
+        }
+    })();
+    hostNodeAssetInflight.set(asset.sha256, task);
+    void task.finally(() => {
+        if (hostNodeAssetInflight.get(asset.sha256) === task) {
+            hostNodeAssetInflight.delete(asset.sha256);
+        }
+    });
+    return task;
+}
 
 function assertSafeStageFileName(name: string): string {
     if (!SAFE_STAGE_FILENAME_RE.test(name) || name.includes('..')) {
@@ -5982,10 +6120,57 @@ export function buildWindowsInstallPs1(opts?: {
     stagedScriptName?: string;
     upsertFileName?: string;
     forceRestart?: boolean;
+    localNodeWinX64?: LocalWinNodeAsset | null;
 }): string {
     const stagedScriptName = opts?.stagedScriptName ? assertSafeStageFileName(opts.stagedScriptName) : '';
     const upsertFileName = opts?.upsertFileName ? assertSafeStageFileName(opts.upsertFileName) : '';
     const forceRestart = opts?.forceRestart === true;
+    const localNode = sanitizeLocalWinNodeAsset(opts?.localNodeWinX64);
+    const localNodeBootstrapLines = localNode
+        ? [
+            'if (-not $node) {',
+            '  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}',
+            '  $nodeZip = Join-Path $env:TEMP ("yulor-node-" + [guid]::NewGuid().ToString("N") + ".zip")',
+            '  $runtimeDir = Join-Path $base "runtime"',
+            '  $targetNode = Join-Path $runtimeDir "node.exe"',
+            '  $tmpNode = Join-Path $runtimeDir ("node-" + [guid]::NewGuid().ToString("N") + ".exe.tmp")',
+            '  try {',
+            '    New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null',
+            `    Invoke-WebRequest -UseBasicParsing -Uri '${localNode.url}' -OutFile $nodeZip -TimeoutSec 45`,
+            '    $actualSha = (Get-FileHash -Path $nodeZip -Algorithm SHA256).Hash.ToLowerInvariant()',
+            `    if ($actualSha -ne '${localNode.sha256}') { throw "NODE_ZIP_SHA256_MISMATCH" }`,
+            '    Add-Type -AssemblyName System.IO.Compression.FileSystem',
+            '    $archive = [System.IO.Compression.ZipFile]::OpenRead($nodeZip)',
+            '    try {',
+            '      $entry = $archive.Entries | Where-Object { $_.FullName -match \'(^|[\\\\/])node\\.exe$\' -and $_.Length -gt 1048576 } | Select-Object -First 1',
+            '      if (-not $entry) { throw "NODE_EXE_NOT_IN_ZIP" }',
+            '      $inStream = $entry.Open()',
+            '      try {',
+            '        $outStream = [System.IO.File]::Create($tmpNode)',
+            '        try { $inStream.CopyTo($outStream) } finally { $outStream.Dispose() }',
+            '      } finally { $inStream.Dispose() }',
+            '    } finally { $archive.Dispose() }',
+            '    Move-Item -Force -Path $tmpNode -Destination $targetNode',
+            '    if (Test-Path $targetNode) { $node = $targetNode }',
+            '  } catch {',
+            '    Write-Output ("LOCAL_NODE_FETCH_FAILED: " + $_.Exception.Message)',
+            '  } finally {',
+            '    if (Test-Path $tmpNode) { Remove-Item -Force -ErrorAction SilentlyContinue $tmpNode }',
+            '    if (Test-Path $nodeZip) { Remove-Item -Force -ErrorAction SilentlyContinue $nodeZip }',
+            '  }',
+            '}',
+        ]
+        : [
+            'if (-not $node) {',
+            '  $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)',
+            '  if ($winget) {',
+            '    & $winget install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements | Out-Null',
+            '    foreach ($c in @("C:\\Program Files\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\nodejs\\node.exe")) {',
+            '      if (Test-Path $c) { $node = $c; break }',
+            '    }',
+            '  }',
+            '}',
+        ];
     const upsertLines = upsertFileName
         ? [
             `$stagedPath = Join-Path $base ${JSON.stringify(stagedScriptName || 'yulor-companion.mjs')}`,
@@ -6024,19 +6209,12 @@ export function buildWindowsInstallPs1(opts?: {
         '}',
         '$node = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)',
         'if (-not $node) {',
-        '  foreach ($c in @("C:\\Program Files\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\nodejs\\node.exe", "$env:ProgramFiles\\nodejs\\node.exe")) {',
+        '  $privateNode = Join-Path $base "runtime\\node.exe"',
+        '  foreach ($c in @("C:\\Program Files\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\nodejs\\node.exe", "$env:ProgramFiles\\nodejs\\node.exe", $privateNode)) {',
         '    if (Test-Path $c) { $node = $c; break }',
         '  }',
         '}',
-        'if (-not $node) {',
-        '  $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)',
-        '  if ($winget) {',
-        '    & $winget install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements | Out-Null',
-        '    foreach ($c in @("C:\\Program Files\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\nodejs\\node.exe")) {',
-        '      if (Test-Path $c) { $node = $c; break }',
-        '    }',
-        '  }',
-        '}',
+        ...localNodeBootstrapLines,
         'if (-not $node) {',
         '  Write-Output "NODE_NOT_FOUND: Please install Node.js 18+ on this Windows PC and retry."',
         '  Write-Error "NODE_NOT_FOUND: Please install Node.js 18+ on this Windows PC and retry."',
@@ -6147,7 +6325,8 @@ export function buildWindowsUninstallPs1(opts?: { removeFileName?: string }): st
             '$supportsMulti = (Test-Path $scriptPath) -and (Select-String -LiteralPath $scriptPath -SimpleMatch -Quiet "--remove-member")',
             '$node = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)',
             'if (-not $node) {',
-            '  foreach ($c in @("C:\\Program Files\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\nodejs\\node.exe", "$env:ProgramFiles\\nodejs\\node.exe")) {',
+            '  $privateNode = Join-Path $base "runtime\\node.exe"',
+            '  foreach ($c in @("C:\\Program Files\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\nodejs\\node.exe", "$env:ProgramFiles\\nodejs\\node.exe", $privateNode)) {',
             '    if (Test-Path $c) { $node = $c; break }',
             '  }',
             '}',
@@ -6658,6 +6837,7 @@ export async function installLanCompanionViaSsh(opts: {
     allowBrowser?: boolean;
     policy?: Partial<LanCompanionSecurityPolicy>;
     platform?: NodeJS.Platform;
+    localNodeWinX64?: LocalWinNodeAsset | null;
 }): Promise<LanCompanionInstallResult> {
     const startedAt = Date.now();
     const sshInfo = ensureSharedAccountSsh({
@@ -6700,7 +6880,12 @@ export async function installLanCompanionViaSsh(opts: {
     const env = cleanSshExecEnv();
     const targetOs: SharedLanDeviceOs = device.os;
 
-    const pushAndRunInstaller = async (forceRestart: boolean): Promise<{ ok: true; actualPort: number; hotJoined: boolean } | { ok: false; error: string; detail: string }> => {
+    const safeLocalNodeAsset = sanitizeLocalWinNodeAsset(opts.localNodeWinX64);
+
+    const pushAndRunInstaller = async (
+        forceRestart: boolean,
+        nodeAssetOverride: LocalWinNodeAsset | null = safeLocalNodeAsset,
+    ): Promise<{ ok: true; actualPort: number; hotJoined: boolean } | { ok: false; error: string; detail: string; localNodeFetchFailed?: boolean }> => {
         const stagingDir = mkdtempSync(join(os.tmpdir(), 'yulor-companion-stage-'));
         const nonce = randomBytes(6).toString('hex');
         const stagedScriptName = `yulor-companion.new-${nonce}.mjs`;
@@ -6718,7 +6903,12 @@ export async function installLanCompanionViaSsh(opts: {
                 const installPs1 = join(stagingDir, installName);
                 writeFileSync(
                     installPs1,
-                    buildWindowsInstallPs1({ stagedScriptName, upsertFileName, forceRestart }),
+                    buildWindowsInstallPs1({
+                        stagedScriptName,
+                        upsertFileName,
+                        forceRestart,
+                        localNodeWinX64: nodeAssetOverride,
+                    }),
                     { mode: 0o600 },
                 );
                 await execFileAsync(
@@ -6753,8 +6943,10 @@ export async function installLanCompanionViaSsh(opts: {
                 if (!stdout.includes('YULOR_COMPANION_INSTALLED')) {
                     const combined = [stdout, stderr].filter(Boolean).join('\n');
                     const missingNode = combined.includes('NODE_NOT_FOUND');
+                    const localNodeFetchFailed = combined.includes('LOCAL_NODE_FETCH_FAILED');
                     return {
                         ok: false,
+                        localNodeFetchFailed,
                         error: missingNode
                             ? '目标电脑尚未安装 Node.js 18+，请先安装 Node.js LTS 后再点击一键安装。'
                             : 'Windows 客户机增强组件安装脚本未完成，请检查客户机是否已安装 Node.js 18+。',
@@ -6807,9 +6999,11 @@ export async function installLanCompanionViaSsh(opts: {
             const decodedStderr = decodeWindowsSshOutput(execErr.stderr);
             const combined = [decodedStderr, decodedStdout, String(execErr.message || '')].filter(Boolean).join('\n');
             const missingNode = combined.includes('NODE_NOT_FOUND');
+            const localNodeFetchFailed = combined.includes('LOCAL_NODE_FETCH_FAILED');
             const detail = (decodedStderr || decodedStdout || String(execErr.message || '')).trim().slice(0, 500);
             return {
                 ok: false,
+                localNodeFetchFailed,
                 error: missingNode
                     ? '目标电脑尚未安装 Node.js 18+，请先安装 Node.js LTS 后再点击一键安装。'
                     : '通过 SSH 推送并启动客户机增强组件失败，请检查 SSH 连通性与权限。',
@@ -6820,7 +7014,72 @@ export async function installLanCompanionViaSsh(opts: {
         }
     };
 
-    const installRun = await pushAndRunInstaller(false);
+    let installRun = await pushAndRunInstaller(false, safeLocalNodeAsset);
+    // Fast Path 2: If the Windows PC cannot reach the Yulor LAN asset URL over HTTPS directly,
+    // cache and verify node-win-x64.zip on the host once, extract node.exe, push atomically (.tmp -> SHA-256 verify -> Move-Item) over SSH, and retry.
+    if (!installRun.ok && targetOs === 'windows' && safeLocalNodeAsset && installRun.localNodeFetchFailed) {
+        const hostCachedExe = await ensureHostCachedWinNodeExe(opts.lmcHomeDir, safeLocalNodeAsset);
+        if (hostCachedExe) {
+            const tmpRemoteName = `node-${randomBytes(6).toString('hex')}.exe.tmp`;
+            try {
+                const expectedExeSha = createHash('sha256').update(readFileSync(hostCachedExe)).digest('hex');
+                await execFileAsync(
+                    sshBin,
+                    [
+                        ...baseArgs,
+                        '-p',
+                        String(device.port),
+                        remoteTarget,
+                        buildWindowsEncodedPsCommand('$ProgressPreference = "SilentlyContinue"; New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ".yulor-companion\\runtime") | Out-Null'),
+                    ],
+                    { timeout: 20_000, env, windowsHide: true, encoding: 'buffer' },
+                );
+                await execFileAsync(
+                    scpBin,
+                    [...baseArgs, '-P', String(device.port), hostCachedExe, `${remoteTarget}:.yulor-companion/runtime/${tmpRemoteName}`],
+                    { timeout: 90_000, env, windowsHide: true, encoding: 'buffer' },
+                );
+                await execFileAsync(
+                    sshBin,
+                    [
+                        ...baseArgs,
+                        '-p',
+                        String(device.port),
+                        remoteTarget,
+                        buildWindowsEncodedPsCommand([
+                            '$ErrorActionPreference = "Stop"',
+                            '$ProgressPreference = "SilentlyContinue"',
+                            '$rt = Join-Path $env:USERPROFILE ".yulor-companion\\runtime"',
+                            `$tmp = Join-Path $rt '${tmpRemoteName}'`,
+                            '$dst = Join-Path $rt "node.exe"',
+                            'try {',
+                            '  $actual = (Get-FileHash -Path $tmp -Algorithm SHA256).Hash.ToLowerInvariant()',
+                            `  if ($actual -ne '${expectedExeSha}') { throw "SSH_NODE_EXE_SHA256_MISMATCH" }`,
+                            '  Move-Item -Force -Path $tmp -Destination $dst',
+                            '} finally {',
+                            '  if (Test-Path $tmp) { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }',
+                            '}',
+                        ].join('\r\n')),
+                    ],
+                    { timeout: 20_000, env, windowsHide: true, encoding: 'buffer' },
+                );
+                installRun = await pushAndRunInstaller(false, null);
+            } catch {
+                // Best-effort clean up any partial remote temp file; keep original failure if push failed.
+                await execFileAsync(
+                    sshBin,
+                    [
+                        ...baseArgs,
+                        '-p',
+                        String(device.port),
+                        remoteTarget,
+                        buildWindowsEncodedPsCommand(`$ProgressPreference = "SilentlyContinue"; Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:USERPROFILE ".yulor-companion\\runtime\\${tmpRemoteName}")`),
+                    ],
+                    { timeout: 10_000, env, windowsHide: true, encoding: 'buffer' },
+                ).catch(() => {});
+            }
+        }
+    }
     if (!installRun.ok) {
         return {
             ok: false,

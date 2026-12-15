@@ -12,9 +12,10 @@ import { refreshProgress } from '@/sync/sessionRefreshProgress';
 import { promptSessionRename, resetSessionCustomName } from '@/sync/sessionRename';
 import { UnsupportedCodexEffortError } from '@/components/modelModeOptions';
 import * as React from 'react';
+import * as ReactNative from 'react-native';
 import { Platform } from 'react-native';
 import { useLmcAction } from '@/hooks/useLmcAction';
-import { closeSplitView, openSessionInSplitView } from '@/utils/lmc/splitPane';
+import { closeSplitView, openSessionInSplitView, SPLIT_PANE_MIN_WIDTH } from '@/utils/lmc/splitPane';
 import { isSessionLocked, toggleLockedSessionId, useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
@@ -144,10 +145,28 @@ function getResumeAvailability(session: Session, machine: Machine | null | undef
     };
 }
 
+/**
+ * Window width for responsive menu gating. Falls back to a desktop-sized width
+ * when `useWindowDimensions` is unavailable (e.g. a partial react-native mock),
+ * so callers never lose entries just because the width could not be read.
+ */
+const FALLBACK_WINDOW_WIDTH = 1200;
+function useSafeWindowWidth(): number {
+    try {
+        const hook = ReactNative.useWindowDimensions;
+        if (typeof hook !== 'function') return FALLBACK_WINDOW_WIDTH;
+        const width = hook().width;
+        return Number.isFinite(width) && width > 0 ? width : FALLBACK_WINDOW_WIDTH;
+    } catch {
+        return FALLBACK_WINDOW_WIDTH;
+    }
+}
+
 export function useSessionQuickActions(
     session: Session,
     options: UseSessionQuickActionsOptions = {},
 ) {
+    const windowWidth = useSafeWindowWidth();
     const {
         onAfterArchive,
         onAfterCopySessionMetadata,
@@ -448,7 +467,8 @@ export function useSessionQuickActions(
             { id: 'rename', icon: 'pencil-outline', label: t('localFeatures.renameSession'), onPress: renameSession },
             { id: 'details', icon: 'information-circle-outline', label: t('profile.details'), onPress: openDetails },
         ];
-        if (Platform.OS === 'web') {
+        // A side-by-side pane is unusable on narrow windows; the entry would be dead.
+        if (Platform.OS === 'web' && windowWidth >= SPLIT_PANE_MIN_WIDTH) {
             items.push({
                 id: 'open-split',
                 icon: 'browsers-outline',
@@ -533,6 +553,7 @@ export function useSessionQuickActions(
         session.id,
         splitSessionId,
         toggleSplitView,
+        windowWidth,
         isLocked,
         toggleLockSession,
     ]);

@@ -165,6 +165,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const [setupTicketNonce, setSetupTicketNonce] = React.useState(0);
     const [autoFilledReport, setAutoFilledReport] = React.useState<LanSshSetupReport | null>(null);
     const [profileLocalMsi, setProfileLocalMsi] = React.useState<{ available: boolean; path: string; sha256: string } | null>(null);
+    const [profileLocalNode, setProfileLocalNode] = React.useState<{ available: boolean; path: string; sha256: string; size: number } | null>(null);
 
     const [drafts, setDrafts] = React.useState<LanSshDraftRow[]>(() => [makeDraftRow('my-pc', 'windows')]);
     const scrollRef = React.useRef<ScrollView | null>(null);
@@ -213,6 +214,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             setPortableProfile(res.profile);
             setPortableHosts(res.hosts);
             setProfileLocalMsi(res.localWinOpenSshMsi?.available ? res.localWinOpenSshMsi : null);
+            setProfileLocalNode(res.localWinNodeZip?.available ? res.localWinNodeZip : null);
             if (res.profile) {
                 syncDraftAliases(res.profile.devices);
                 if (!autoCollapseDoneRef.current) {
@@ -457,6 +459,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const hasLocalMsiAcceleration = Boolean(
         targetOs === 'windows' && (setupTicket?.localMsiAvailable || profileLocalMsi?.available),
     );
+
+    // Portable Node.js (needed by Companion) is also served from the LAN host on Windows.
+    const hasLocalNodeAcceleration = Boolean(targetOs === 'windows' && profileLocalNode?.available);
 
     // Mint a short-lived 1-line setup ticket whenever Add PC is open with a valid public key.
     React.useEffect(() => {
@@ -1628,6 +1633,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         label={zh ? '内网直连加速 · 约 3 秒安装' : 'LAN Direct · ~3s install'}
                                                     />
                                                 )}
+                                                {hasLocalNodeAcceleration && (
+                                                    <SettingsBadge
+                                                        testID="lan-ssh-local-node-badge"
+                                                        tone="success"
+                                                        icon="flash-outline"
+                                                        label={zh ? 'Node.js 运行时内网加速' : 'Node.js LAN-accelerated'}
+                                                    />
+                                                )}
                                             </View>
                                             <SettingsSegmentedControl
                                                 value={targetOs}
@@ -1643,7 +1656,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 tone={hasLocalMsiAcceleration ? 'accent' : 'warning'}
                                                 icon={hasLocalMsiAcceleration ? 'flash-outline' : 'warning-outline'}
                                                 message={
-                                                    shortBootstrapCommand
+                                                    (shortBootstrapCommand
                                                         ? (zh
                                                             ? (hasLocalMsiAcceleration
                                                                 ? '以管理员身份打开 PowerShell 或 CMD，粘贴下方单行命令回车即可：自动从内网服务器直连下载并校验 OpenSSH 安装包（约 3 秒），装完后自动回填本机 IP 与用户名。'
@@ -1653,7 +1666,10 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                                 : 'Open Administrator PowerShell or CMD and paste this single line to configure OpenSSH and auto-fill LAN IP & username.'))
                                                         : (zh
                                                             ? '请使用「管理员 PowerShell」粘贴脚本（使用管理员 CMD 请点下方「复制 CMD 通用命令」）。脚本会优先尝试本机与 winget 快速安装 OpenSSH，再兜底 Windows 更新。'
-                                                            : 'Paste into Administrator PowerShell (or copy "CMD one-liner" for Admin CMD). Automatically configures OpenSSH Server.')
+                                                            : 'Paste into Administrator PowerShell (or copy "CMD one-liner" for Admin CMD). Automatically configures OpenSSH Server.'))
+                                                    + (hasLocalNodeAcceleration
+                                                        ? ' ' + (zh ? '内网服务器同时提供 Node.js 便携运行时（Companion 所需），缺失时无需外网下载或管理员授权。' : 'The LAN server also provides a portable Node.js runtime for Companion: no external download or admin prompt if Node is missing.')
+                                                        : '')
                                                 }
                                             />
                                         )}
@@ -1934,6 +1950,13 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         ? '仅监听 127.0.0.1 走加密 SSH 隧道（零 AI 凭证、无防火墙弹窗），解锁文件直读、本地预览、桌面控制与本机浏览器接管。'
                                                         : 'Binds 127.0.0.1 over encrypted SSH tunnel (zero AI credentials, zero firewall ports) for native files, preview, desktop & Chrome control.'}
                                                 </Text>
+                                                {profileLocalNode?.available && (
+                                                    <Text testID="lan-ssh-local-node-hint" style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                                        {zh
+                                                            ? 'Windows 若缺少 Node.js，将直接从内网服务器获取便携运行时，无需外网下载，也不会弹出管理员授权。'
+                                                            : 'On Windows, a missing Node.js is provided as a portable runtime from the LAN server: no external download and no admin prompt.'}
+                                                    </Text>
+                                                )}
                                             </View>
                                         </Pressable>
 

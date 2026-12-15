@@ -168,6 +168,7 @@ export function sharedSshHandler(deviceToken?: string) {
             downloadTicket?: unknown;
             mode?: unknown;
             reveal?: unknown;
+            localNodeWinX64?: unknown;
         } | null;
         if (!value || typeof value.accountId !== 'string' || !/^[\w-]{1,191}$/.test(value.accountId)) {
             throw new Error('Invalid shared SSH request');
@@ -276,6 +277,12 @@ export function sharedSshHandler(deviceToken?: string) {
                 throw new Error('Invalid Companion install payload');
             }
             const port = typeof value.port === 'number' ? value.port : undefined;
+            const localNodeWinX64 = (value.localNodeWinX64 && typeof value.localNodeWinX64 === 'object')
+                ? {
+                    url: String((value.localNodeWinX64 as Record<string, unknown>).url ?? ''),
+                    sha256: String((value.localNodeWinX64 as Record<string, unknown>).sha256 ?? ''),
+                }
+                : undefined;
             const res = await installLanCompanionViaSsh({
                 accountId,
                 accountUsername,
@@ -285,6 +292,7 @@ export function sharedSshHandler(deviceToken?: string) {
                 allowDesktop: value.allowDesktop !== false,
                 allowBrowser: value.allowBrowser !== false,
                 ...(value.policy && typeof value.policy === 'object' ? { policy: value.policy as any } : {}),
+                ...(localNodeWinX64 ? { localNodeWinX64 } : {}),
             });
             const portable = res.ok ? capturePortable() : null;
             return {

@@ -164,11 +164,11 @@ describe('MobileHeaderToolbox', () => {
     });
 
     it('filters visible workbench tools based on isSharedRestricted, canShowSidebar, and zenMode', () => {
+        // Phone default: the isolated browser is not offered proactively.
         expect(buildMobileToolboxItems(makeProps()).map((i) => i.id)).toEqual([
             'search',
             'preview',
             'terminal',
-            'browser',
             'files',
         ]);
 
@@ -180,14 +180,12 @@ describe('MobileHeaderToolbox', () => {
             'search',
             'preview',
             'terminal',
-            'browser',
         ]);
 
         expect(buildMobileToolboxItems(makeProps({ onOpenMarketplace: vi.fn() })).map((i) => i.id)).toEqual([
             'search',
             'preview',
             'terminal',
-            'browser',
             'files',
             'marketplace',
         ]);
@@ -196,7 +194,6 @@ describe('MobileHeaderToolbox', () => {
             'search',
             'preview',
             'terminal',
-            'browser',
             'files',
         ]);
 
@@ -208,6 +205,21 @@ describe('MobileHeaderToolbox', () => {
             id: 'viewMode',
             status: 'active',
         });
+    });
+
+    it('lists the isolated browser only while active, awaiting handoff, or explicitly included', () => {
+        const ids = (o: Partial<MobileHeaderToolboxProps>) => buildMobileToolboxItems(makeProps(o)).map((i) => i.id);
+        expect(ids({})).not.toContain('browser');
+        expect(ids({ browserActive: true })).toContain('browser');
+        expect(ids({ browserAwaitingHandoff: true })).toContain('browser');
+        expect(ids({ includeDesktopBrowser: true })).toContain('browser');
+        // Order is stable: browser sits between terminal and files.
+        expect(ids({ browserActive: true })).toEqual(['search', 'preview', 'terminal', 'browser', 'files']);
+        // Shared-restricted viewers never get workbench tools, even when the flags are set.
+        expect(ids({ isSharedRestricted: true, browserActive: true, includeDesktopBrowser: true })).toEqual(['search', 'files']);
+        const browser = buildMobileToolboxItems(makeProps({ browserAwaitingHandoff: true })).find((i) => i.id === 'browser');
+        expect(browser?.status).toBe('handoff');
+        expect(browser?.testID).toBe('mobile-toolbox-item-browser');
     });
 
     it('renders 36x36 grid-outline button with handoff amber dot, opens popover, invokes action, and closes on Escape', async () => {

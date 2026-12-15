@@ -55,7 +55,7 @@ import {
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { CHAT_HEADER_WEB_FEATHER_HEIGHT, ChatHeaderView } from '@/components/ChatHeaderView';
 import { HubWorkersHeaderPill } from '@/components/lmc/HubWorkersHeaderPill';
-import { MobileHeaderToolbox } from '@/components/lmc/MobileHeaderToolbox';
+import { buildMobileToolboxItems, resolveMobileToolboxDotTone, type MobileHeaderToolboxProps } from '@/components/lmc/MobileHeaderToolbox';
 import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
 import { ChatList } from '@/components/ChatList';
 import { SessionContentEnter, SessionContentSkeleton } from '@/components/lmc/SessionContentEnter';
@@ -777,6 +777,29 @@ export const SessionView = React.memo((props: { id: string }) => {
     const handleToggleViewMode = React.useCallback(() => {
         setWorkspaceViewMode(isConciseView ? 'engineering' : 'concise');
     }, [isConciseView, setWorkspaceViewMode]);
+    // Phone header: workbench tools fold into the single session menu. Marketplace is
+    // omitted on purpose — the composer already carries its own entry.
+    const mobileToolboxProps: MobileHeaderToolboxProps = {
+        inChatSearchOpen,
+        onToggleInChatSearch: handleToggleInChatSearch,
+        isSharedRestricted,
+        previewActive: showPreviewInSplit || livePreview?.status === 'running',
+        onOpenPreview: handleOpenPreview,
+        terminalActive: showTerminalInSplit,
+        terminalAwaitingHandoff: liveTerminal?.status === 'awaiting_handoff',
+        onOpenTerminal: handleOpenTerminal,
+        browserActive: showBrowserInSplit,
+        browserAwaitingHandoff: liveBrowserHandoff?.status === 'awaiting_handoff',
+        onOpenBrowser: handleOpenBrowser,
+        canShowSidebar,
+        filesActive: showSidebar,
+        onToggleFiles: handleToggleSidebar,
+        isConciseView,
+        viewModeLabel: viewModeToggleLabel,
+        onToggleViewMode: handleToggleViewMode,
+    };
+    const mobileToolboxItems = useMobileHeaderToolbox ? buildMobileToolboxItems(mobileToolboxProps) : undefined;
+    const mobileToolboxDotTone = useMobileHeaderToolbox ? resolveMobileToolboxDotTone(mobileToolboxProps) : undefined;
     const stageToggleLabel = getV280CopyB(getCurrentLanguage()).stage.toggle;
     const handleToggleStage = React.useCallback(() => {
         const bus = useWorkspaceBus.getState();
@@ -1041,27 +1064,13 @@ export const SessionView = React.memo((props: { id: string }) => {
                             useMobileHeaderToolbox ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
                                     <HubWorkersHeaderPill sessionId={sessionId} />
-                                    <MobileHeaderToolbox
-                                        inChatSearchOpen={inChatSearchOpen}
-                                        onToggleInChatSearch={handleToggleInChatSearch}
-                                        isSharedRestricted={isSharedRestricted}
-                                        previewActive={showPreviewInSplit || livePreview?.status === 'running'}
-                                        onOpenPreview={handleOpenPreview}
-                                        terminalActive={showTerminalInSplit}
-                                        terminalAwaitingHandoff={liveTerminal?.status === 'awaiting_handoff'}
-                                        onOpenTerminal={handleOpenTerminal}
-                                        browserActive={showBrowserInSplit}
-                                        browserAwaitingHandoff={liveBrowserHandoff?.status === 'awaiting_handoff'}
-                                        onOpenBrowser={handleOpenBrowser}
-                                        canShowSidebar={canShowSidebar}
-                                        filesActive={showSidebar}
-                                        onToggleFiles={handleToggleSidebar}
-                                        isConciseView={isConciseView}
-                                        viewModeLabel={viewModeToggleLabel}
-                                        onToggleViewMode={handleToggleViewMode}
-                                        onOpenMarketplace={() => openLmcSettings('marketplace')}
+                                    <SessionHeaderActions
+                                        key={sessionId}
+                                        sessionId={sessionId}
+                                        toolboxItems={mobileToolboxItems}
+                                        toolboxDotTone={mobileToolboxDotTone}
+                                        compact
                                     />
-                                    {headerRight}
                                 </View>
                             ) : !session && showsSessionHeader && (!isTablet || windowWidth < 680) ? (
                                 <View
@@ -1069,9 +1078,6 @@ export const SessionView = React.memo((props: { id: string }) => {
                                     accessibilityElementsHidden
                                     style={{ flexDirection: 'row', alignItems: 'center', gap: 2, opacity: 0.34 }}
                                 >
-                                    <View style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
-                                        <SidebarIcon name="grid-outline" size={19} color={theme.colors.header.tint} />
-                                    </View>
                                     <View style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
                                         <SidebarIcon name="ellipsis-horizontal" size={20} color={theme.colors.header.tint} />
                                     </View>

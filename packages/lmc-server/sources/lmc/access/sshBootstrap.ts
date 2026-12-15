@@ -13,17 +13,23 @@ export const SETUP_REPORT_HOSTNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const MIN_MSI_BYTES = 64 * 1024;
 const MAX_MSI_BYTES = 32 * 1024 * 1024;
 const OLE_MSI_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0]);
+const MIN_NODE_ZIP_BYTES = 1024 * 1024;
+const MAX_NODE_ZIP_BYTES = 128 * 1024 * 1024;
+const PK_ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const TICKET_TTL_MS = 15 * 60_000;
 const MAX_GLOBAL_TICKETS = 256;
 const MAX_USER_TICKETS = 8;
 const MAX_REPORTS_PER_TICKET = 5;
 
-export interface LocalWinOpenSshMsiInfo {
+export interface LocalLanAssetInfo {
     filePath: string;
     size: number;
     mtimeMs: number;
     sha256: string;
 }
+
+export type LocalWinOpenSshMsiInfo = LocalLanAssetInfo;
+export type LocalWinNodeZipInfo = LocalLanAssetInfo;
 
 export interface SshSetupReport {
     username: string;
@@ -46,6 +52,64 @@ export interface SshSetupTicket {
 }
 
 let cachedMsi: LocalWinOpenSshMsiInfo | null = null;
+let cachedNodeZip: LocalWinNodeZipInfo | null = null;
+
+function resolveVerifiedBinaryAsset(opts: {
+    filePath: string;
+    minBytes: number;
+    maxBytes: number;
+    magic: Buffer;
+    cached: LocalLanAssetInfo | null;
+    setCached: (next: LocalLanAssetInfo | null) => void;
+}): LocalLanAssetInfo | null {
+    let st;
+    try {
+        st = lstatSync(opts.filePath);
+    } catch {
+        opts.setCached(null);
+        return null;
+    }
+    if (st.isSymbolicLink() || !st.isFile() || st.size < opts.minBytes || st.size > opts.maxBytes) {
+        opts.setCached(null);
+        return null;
+    }
+    if (opts.cached && opts.cached.filePath === opts.filePath && opts.cached.size === st.size && opts.cached.mtimeMs === st.mtimeMs) {
+        return opts.cached;
+    }
+
+    const fd = openSync(opts.filePath, 'r');
+    try {
+        const magic = Buffer.alloc(opts.magic.length);
+        const n = readSync(fd, magic, 0, opts.magic.length, 0);
+        if (n < opts.magic.length || !magic.equals(opts.magic)) {
+            opts.setCached(null);
+            return null;
+        }
+        const hash = createHash('sha256');
+        hash.update(magic);
+        const chunk = Buffer.alloc(64 * 1024);
+        let offset = opts.magic.length;
+        while (offset < st.size) {
+            const read = readSync(fd, chunk, 0, chunk.length, offset);
+            if (read <= 0) break;
+            hash.update(read === chunk.length ? chunk : chunk.subarray(0, read));
+            offset += read;
+        }
+        const info: LocalLanAssetInfo = {
+            filePath: opts.filePath,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            sha256: hash.digest('hex'),
+        };
+        opts.setCached(info);
+        return info;
+    } catch {
+        opts.setCached(null);
+        return null;
+    } finally {
+        try { closeSync(fd); } catch {}
+    }
+}
 
 export function resolveLocalWinOpenSshMsiPath(env: NodeJS.ProcessEnv = process.env): string {
     const explicit = env.LMC_WIN_OPENSSH_MSI_PATH?.trim();
@@ -54,62 +118,70 @@ export function resolveLocalWinOpenSshMsiPath(env: NodeJS.ProcessEnv = process.e
     return resolve(join(dataDir, 'assets', 'OpenSSH-Win64.msi'));
 }
 
+export function resolveLocalWinNodeZipPath(env: NodeJS.ProcessEnv = process.env): string {
+    const explicit = env.LMC_WIN_NODE_ZIP_PATH?.trim();
+    if (explicit) return resolve(explicit);
+    const dataDir = env.DATA_DIR?.trim() || '/srv/data';
+    return resolve(join(dataDir, 'assets', 'node-win-x64.zip'));
+}
+
+/**
+ * Resolves the origin used for LAN-accelerated installer assets (`OpenSSH-Win64.msi`, `node-win-x64.zip`).
+ * Defaults to the server's public origin, or an explicit `LMC_LAN_ASSET_ORIGIN` override for LAN-only endpoints.
+ */
+export function resolveLanAssetOrigin(fallbackOrigin: string, env: NodeJS.ProcessEnv = process.env): string {
+    const explicit = env.LMC_LAN_ASSET_ORIGIN?.trim();
+    if (explicit) {
+        const safe = sanitizeBootstrapOrigin(explicit);
+        if (safe) return safe;
+    }
+    return sanitizeBootstrapOrigin(fallbackOrigin) ?? fallbackOrigin.replace(/\/+$/, '');
+}
+
 /**
  * Inspects the optional server-hosted official Windows OpenSSH MSI asset and caches its SHA-256.
  * Fails closed (returns null) if absent, symlinked, outside size bounds, or lacking OLE/MSI magic header.
  */
 export function resolveLocalWinOpenSshMsi(env: NodeJS.ProcessEnv = process.env): LocalWinOpenSshMsiInfo | null {
-    const filePath = resolveLocalWinOpenSshMsiPath(env);
-    let st;
-    try {
-        st = lstatSync(filePath);
-    } catch {
-        cachedMsi = null;
-        return null;
-    }
-    if (st.isSymbolicLink() || !st.isFile() || st.size < MIN_MSI_BYTES || st.size > MAX_MSI_BYTES) {
-        return null;
-    }
-    if (cachedMsi && cachedMsi.filePath === filePath && cachedMsi.size === st.size && cachedMsi.mtimeMs === st.mtimeMs) {
-        return cachedMsi;
-    }
+    return resolveVerifiedBinaryAsset({
+        filePath: resolveLocalWinOpenSshMsiPath(env),
+        minBytes: MIN_MSI_BYTES,
+        maxBytes: MAX_MSI_BYTES,
+        magic: OLE_MSI_MAGIC,
+        cached: cachedMsi,
+        setCached: (next) => { cachedMsi = next; },
+    });
+}
 
-    // Verify OLE compound document (MSI) magic header and compute SHA-256 in streaming chunks.
-    const fd = openSync(filePath, 'r');
-    try {
-        const magic = Buffer.alloc(4);
-        const n = readSync(fd, magic, 0, 4, 0);
-        if (n < 4 || !magic.equals(OLE_MSI_MAGIC)) return null;
-        const hash = createHash('sha256');
-        hash.update(magic);
-        const chunk = Buffer.alloc(64 * 1024);
-        let offset = 4;
-        while (offset < st.size) {
-            const read = readSync(fd, chunk, 0, chunk.length, offset);
-            if (read <= 0) break;
-            hash.update(read === chunk.length ? chunk : chunk.subarray(0, read));
-            offset += read;
-        }
-        cachedMsi = {
-            filePath,
-            size: st.size,
-            mtimeMs: st.mtimeMs,
-            sha256: hash.digest('hex'),
-        };
-        return cachedMsi;
-    } catch {
-        return null;
-    } finally {
-        try { closeSync(fd); } catch {}
-    }
+/**
+ * Inspects the optional server-hosted official Windows x64 Node.js portable ZIP asset and caches its SHA-256.
+ * Fails closed (returns null) if absent, symlinked, outside size bounds, or lacking PK ZIP magic header.
+ */
+export function resolveLocalWinNodeZip(env: NodeJS.ProcessEnv = process.env): LocalWinNodeZipInfo | null {
+    return resolveVerifiedBinaryAsset({
+        filePath: resolveLocalWinNodeZipPath(env),
+        minBytes: MIN_NODE_ZIP_BYTES,
+        maxBytes: MAX_NODE_ZIP_BYTES,
+        magic: PK_ZIP_MAGIC,
+        cached: cachedNodeZip,
+        setCached: (next) => { cachedNodeZip = next; },
+    });
 }
 
 export function createLocalWinOpenSshMsiStream(info: LocalWinOpenSshMsiInfo) {
     return createReadStream(info.filePath);
 }
 
+export function createLocalWinNodeZipStream(info: LocalWinNodeZipInfo) {
+    return createReadStream(info.filePath);
+}
+
 export function clearLocalWinOpenSshMsiCacheForTests(): void {
     cachedMsi = null;
+}
+
+export function clearLocalWinNodeZipCacheForTests(): void {
+    cachedNodeZip = null;
 }
 
 export function sanitizeBootstrapOrigin(rawOrigin: string): string | null {
@@ -298,12 +370,14 @@ export function buildShortBootstrapCommands(ticket: SshSetupTicket): {
 export function renderLanSshBootstrapScript(
     ticket: SshSetupTicket,
     msiInfo: LocalWinOpenSshMsiInfo | null,
+    assetOrigin?: string,
 ): string {
     const safeKey = ticket.publicKey.trim();
     const reportUrl = `${ticket.origin}/v1/lmc/ssh/setup/${ticket.token}/report`;
+    const resolvedAssetOrigin = sanitizeBootstrapOrigin(assetOrigin ?? ticket.origin) ?? ticket.origin;
 
     if (ticket.targetOs === 'windows') {
-        const msiUrl = msiInfo ? `${ticket.origin}/v1/lmc/ssh/assets/openssh-win64.msi` : null;
+        const msiUrl = msiInfo ? `${resolvedAssetOrigin}/v1/lmc/ssh/assets/openssh-win64.msi` : null;
         const lines: string[] = [
             `$pubKey = '${safeKey}'`,
             `$reportUrl = '${reportUrl}'`,

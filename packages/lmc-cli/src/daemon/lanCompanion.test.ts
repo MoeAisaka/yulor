@@ -6,13 +6,16 @@ import http from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import {
     buildWindowsEncodedPsCommand,
     buildWindowsInstallPs1,
     buildWindowsUninstallPs1,
     buildYulorCompanionScript,
     decodeWindowsSshOutput,
+    extractNodeExeFromZipBuffer,
     invokeLanCompanionAction,
+    sanitizeLocalWinNodeAsset,
     YULOR_COMPANION_VERSION,
 } from './lanCompanion';
 import { sanitizeLanDevicesForClient, writeSharedLanDevices } from './sharedUserEnv';
@@ -1688,4 +1691,81 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(outsideScan.ok).toBe(false);
         expect(String(outsideScan.error)).toContain('allowedRoots');
     }, 20_000);
+
+    it('sanitizes LAN Node.js assets, extracts node.exe from deflated ZIP buffers, and wires zero-UAC LAN Node acceleration into Windows scripts', () => {
+        const validSha = 'b'.repeat(64);
+        expect(sanitizeLocalWinNodeAsset({
+            url: 'https://yulor.example/v1/lmc/ssh/assets/node-win-x64.zip',
+            sha256: validSha.toUpperCase(),
+        })).toEqual({
+            url: 'https://yulor.example/v1/lmc/ssh/assets/node-win-x64.zip',
+            sha256: validSha,
+        });
+        expect(sanitizeLocalWinNodeAsset({ url: "https://yulor.example/'inject", sha256: validSha })).toBeNull();
+        expect(sanitizeLocalWinNodeAsset({ url: 'file:///etc/passwd', sha256: validSha })).toBeNull();
+        expect(sanitizeLocalWinNodeAsset({ url: 'https://yulor.example/a.zip', sha256: 'short' })).toBeNull();
+
+        // Build a valid deflated ZIP containing node-v22.14.0-win-x64/node.exe
+        const payload = Buffer.from('MZ-FAKE-PORTABLE-NODE-BINARY-' + 'X'.repeat(2048), 'utf8');
+        const compressed = deflateRawSync(payload);
+        const nameBuf = Buffer.from('node-v22.14.0-win-x64/node.exe', 'utf8');
+        const lfh = Buffer.alloc(30);
+        lfh.writeUInt32LE(0x04034b50, 0);
+        lfh.writeUInt16LE(20, 4);
+        lfh.writeUInt16LE(8, 8);
+        lfh.writeUInt32LE(compressed.length, 18);
+        lfh.writeUInt32LE(payload.length, 22);
+        lfh.writeUInt16LE(nameBuf.length, 26);
+
+        const cdOffset = lfh.length + nameBuf.length + compressed.length;
+        const cdh = Buffer.alloc(46);
+        cdh.writeUInt32LE(0x02014b50, 0);
+        cdh.writeUInt16LE(20, 4);
+        cdh.writeUInt16LE(20, 6);
+        cdh.writeUInt16LE(8, 10);
+        cdh.writeUInt32LE(compressed.length, 20);
+        cdh.writeUInt32LE(payload.length, 24);
+        cdh.writeUInt16LE(nameBuf.length, 28);
+        cdh.writeUInt32LE(0, 42);
+
+        const cdSize = cdh.length + nameBuf.length;
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(1, 8);
+        eocd.writeUInt16LE(1, 10);
+        eocd.writeUInt32LE(cdSize, 12);
+        eocd.writeUInt32LE(cdOffset, 16);
+
+        const zipBuf = Buffer.concat([lfh, nameBuf, compressed, cdh, nameBuf, eocd]);
+        const extracted = extractNodeExeFromZipBuffer(zipBuf, 1024);
+        expect(extracted?.equals(payload)).toBe(true);
+        // Rejects below minBytes threshold
+        expect(extractNodeExeFromZipBuffer(zipBuf, 1024 * 1024)).toBeNull();
+        expect(extractNodeExeFromZipBuffer(Buffer.from('not-a-zip'), 1)).toBeNull();
+
+        // Windows install script with LAN Node asset uses direct SHA-256 download + ZipFile extraction and omits winget
+        const psLan = buildWindowsInstallPs1({
+            stagedScriptName: 'yulor-companion.new-abc123.mjs',
+            upsertFileName: 'member-upsert-abc123.json',
+            localNodeWinX64: {
+                url: 'https://yulor.example/v1/lmc/ssh/assets/node-win-x64.zip',
+                sha256: validSha,
+            },
+        });
+        expect(psLan).toContain('Join-Path $base "runtime\\node.exe"');
+        expect(psLan).toContain('https://yulor.example/v1/lmc/ssh/assets/node-win-x64.zip');
+        expect(psLan).toContain(validSha);
+        expect(psLan).toContain('[System.IO.Compression.ZipFile]::OpenRead');
+        expect(psLan).toContain('LOCAL_NODE_FETCH_FAILED');
+        expect(psLan).not.toContain('OpenJS.NodeJS.LTS');
+
+        // Without LAN Node asset, keeps winget fallback and still checks private runtime\node.exe
+        const psFallback = buildWindowsInstallPs1();
+        expect(psFallback).toContain('Join-Path $base "runtime\\node.exe"');
+        expect(psFallback).toContain('OpenJS.NodeJS.LTS');
+
+        // Uninstall script also checks private runtime\node.exe for multi-member ref-count removal
+        const psUninstall = buildWindowsUninstallPs1({ removeFileName: 'member-remove-123.json' });
+        expect(psUninstall).toContain('Join-Path $base "runtime\\node.exe"');
+    });
 });

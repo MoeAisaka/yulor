@@ -787,4 +787,36 @@ describe('Yulor Agent MCP tools', () => {
         expect(memberRes.machines[0].concurrency.activeOwner).toBeUndefined();
         expect(memberRes.machines[0].concurrency.activeShared).toBeUndefined();
     });
+
+    it('uses LAN-accelerated 1-line setup ticket in manage_lan_ssh(get_setup_command) and falls back cleanly on legacy servers', async () => {
+        const pubKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleValidPublicKeyMaterial1234567890 user@yulor';
+        const ticketPort = makePort({
+            lanSshRequest: vi.fn(async () => ({ publicKey: pubKey, fingerprint: 'SHA256:abc', devices: [] })),
+            createSshSetupTicket: vi.fn(async () => ({
+                token: 'tok123456789012345678901234',
+                expiresAt: Date.now() + 600_000,
+                oneLiner: "irm 'https://yulor.example/v1/lmc/ssh/setup/tok.ps1' | iex",
+                cmdOneLiner: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://yulor.example/v1/lmc/ssh/setup/tok.ps1' | iex"`,
+                localMsiAvailable: true,
+                localNodeZipAvailable: true,
+            })),
+        });
+        const accelRes = await runManageLanSsh(ticketPort, { action: 'get_setup_command', os: 'windows' });
+        expect(accelRes.isError).toBe(false);
+        const accelBody = JSON.parse(accelRes.text);
+        expect(accelBody.localMsiAvailable).toBe(true);
+        expect(accelBody.localNodeZipAvailable).toBe(true);
+        expect(accelBody.command).toContain("irm 'https://yulor.example/v1/lmc/ssh/setup/tok.ps1' | iex");
+        expect(accelBody.fallbackOfflineScript).toContain(pubKey);
+
+        const legacyPort = makePort({
+            lanSshRequest: vi.fn(async () => ({ publicKey: pubKey, fingerprint: 'SHA256:abc', devices: [] })),
+            createSshSetupTicket: vi.fn(async () => { throw new Error('HTTP 403'); }),
+        });
+        const legacyRes = await runManageLanSsh(legacyPort, { action: 'get_setup_command', os: 'windows' });
+        expect(legacyRes.isError).toBe(false);
+        const legacyBody = JSON.parse(legacyRes.text);
+        expect(legacyBody.localMsiAvailable).toBe(false);
+        expect(legacyBody.command).toContain(pubKey);
+    });
 });

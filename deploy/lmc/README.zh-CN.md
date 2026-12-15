@@ -119,6 +119,16 @@ lmc agy
 
 登录限流依赖真实客户端 IP。默认仅回环代理（`127.0.0.1/32,::1/128`）提供的转发地址会被采信；若反向代理运行在容器网络中，请在 `.env` 中将 `LMC_TRUSTED_PROXIES` 设为实际代理 IP 或 CIDR（逗号分隔）。请勿填写全网通配 CIDR，并确保反向代理会覆盖来自不可信客户端的 `X-Forwarded-*` 头。
 
+### 可选局域网本地加速服务（Windows OpenSSH 与 Node.js）
+
+此项完全可选：不配置任何离线包时，个人电脑绑定与增强组件安装会自动走 `winget` / 系统默认通道。若企业内网访问外网下载较慢，只需在服务端数据目录执行一次官方拉取脚本：
+
+```sh
+DATA_DIR=/srv/data ./deploy/lmc/fetch-lan-assets.sh
+```
+
+脚本会校验并保存微软官方 `OpenSSH-Win64.msi` 与 Node.js 官方 `node-win-x64.zip`，直接由 Yulor 服务端原生接口 `/v1/lmc/ssh/assets/manifest`、`/v1/lmc/ssh/assets/openssh-win64.msi` 与 `/v1/lmc/ssh/assets/node-win-x64.zip` 提供带 SHA-256 校验的内网直连加速（无需额外端口或独立守护进程；客户机若无法直连 HTTPS 时，宿主机还会自动缓存并经既有 SSH 通道推送兜底）。仅当内网下载域名与公网入口不同时，再可选配置 `LMC_LAN_ASSET_ORIGIN`。
+
 ---
 
 [English](README.md)

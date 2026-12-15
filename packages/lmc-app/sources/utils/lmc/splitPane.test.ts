@@ -6,10 +6,14 @@ vi.mock('@/sync/storage', () => ({
         }),
     },
 }));
-import { resolveVisibleSplitSessionId } from './splitPane';
+import { resolveVisibleSplitSessionId, SPLIT_PANE_MIN_WIDTH } from './splitPane';
 import { buildStandaloneHtmlDocument, sanitizeHtmlFilename } from './artifactExport';
 
 describe('splitPane & artifactExport helpers', () => {
+    it('exports the split-pane minimum width used to hide dead narrow-screen entries', () => {
+        expect(SPLIT_PANE_MIN_WIDTH).toBe(960);
+    });
+
     it('resolves visible split session id while excluding primary, missing, and locked sessions', () => {
         const available = new Set(['s1', 's2', 's3']);
         const locked = new Set(['s3']);
