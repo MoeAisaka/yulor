@@ -7,10 +7,12 @@ import Fuse from 'fuse.js';
 import { storage } from './storage';
 import { getMarketplaceStoreSnapshot } from './apiMarketplace';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
+import { getCachedWorkspaceSkills, getConfiguredWorkspaceDirs, getWorkspaceSkillsEntry, refreshConfiguredWorkspaceSkills } from './workspaceSkillsStore';
 
 export interface CommandItem {
     command: string;        // The command without slash (e.g., "compact")
     description?: string;   // Optional description of what the command does
+    badge?: string;         // Optional origin label shown beside the row (for example Skill)
 }
 
 interface SearchOptions {
@@ -88,7 +90,7 @@ function getCommandsFromSession(sessionId: string): CommandItem[] {
     const session = state.sessions[sessionId];
     const commands: CommandItem[] = [...DEFAULT_COMMANDS];
 
-    const addCommand = (rawCmd: string | null | undefined, description?: string) => {
+    const addCommand = (rawCmd: string | null | undefined, description?: string, badge?: string) => {
         const cmd = (rawCmd ?? '').trim().replace(/^\/+/, '');
         if (!cmd || IGNORED_COMMANDS.includes(cmd)) return;
         const existing = commands.find((c) => c.command === cmd);
@@ -96,11 +98,14 @@ function getCommandsFromSession(sessionId: string): CommandItem[] {
             if (!existing.description && description) {
                 existing.description = description;
             }
+            // Built-ins keep their own identity: no origin badge, and the shared default objects are never mutated by it.
+            if (!existing.badge && badge && !DEFAULT_COMMANDS.some((d) => d.command === cmd)) existing.badge = badge;
             return;
         }
         commands.push({
             command: cmd,
             description: description || COMMAND_DESCRIPTIONS[cmd],
+            ...(badge ? { badge } : {}),
         });
     };
 
@@ -116,12 +121,26 @@ function getCommandsFromSession(sessionId: string): CommandItem[] {
     // so users can invoke them mid-typing without cluttering the composer bar.
     const marketplaceItems = getMarketplaceStoreSnapshot()?.data?.items ?? [];
     for (const item of marketplaceItems) {
+        if (item.kind === 'skill' && item.enabled && item.policy !== 'disabled') {
+            const title = isZh ? (item.name || item.nameEn) : (item.nameEn || item.name);
+            const desc = isZh ? (item.description || item.descriptionEn) : (item.descriptionEn || item.description);
+            addCommand(item.skill?.slug || item.id, desc ? `${title} · ${desc}` : title, isZh ? '技能' : 'Skill');
+            continue;
+        }
         if (item.kind !== 'workflow' || !item.enabled || item.policy === 'disabled') continue;
         const slash = item.workflow?.slashCommand || item.workflow?.slug;
         const title = isZh ? (item.name || item.nameEn) : (item.nameEn || item.name);
         const desc = isZh ? (item.description || item.descriptionEn) : (item.descriptionEn || item.description);
         const label = desc ? `${title} · ${desc}` : title;
         addCommand(slash, label);
+    }
+
+    // Skills found in project folders linked on bound personal PCs. A missing scan starts quietly in the background.
+    for (const skill of getCachedWorkspaceSkills()) {
+        addCommand(skill.name, skill.description || skill.relativePath, `${isZh ? '工作区' : 'Workspace'} · ${skill.alias}`);
+    }
+    if (getConfiguredWorkspaceDirs().some(({ alias, path }) => !getWorkspaceSkillsEntry(alias, path))) {
+        void refreshConfiguredWorkspaceSkills(false);
     }
 
     if (!session || !session.metadata) {
@@ -167,7 +186,8 @@ export async function searchCommands(
     const fuseOptions = {
         keys: [
             { name: 'command', weight: 0.7 },
-            { name: 'description', weight: 0.3 }
+            { name: 'description', weight: 0.3 },
+            { name: 'badge', weight: 0.15 }
         ],
         threshold,
         includeScore: true,

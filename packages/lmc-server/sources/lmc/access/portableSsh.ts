@@ -76,7 +76,7 @@ export interface PortableSshProfile {
     syncedHostVersions: Record<string, number>;
 }
 
-export const LATEST_PORTABLE_COMPANION_VERSION = '1.4.1';
+export const LATEST_PORTABLE_COMPANION_VERSION = '1.5.0';
 
 export type PortableSshTierId = 'basic' | 'plus' | 'pro';
 

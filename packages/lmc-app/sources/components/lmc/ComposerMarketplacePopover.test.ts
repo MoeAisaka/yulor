@@ -60,6 +60,7 @@ vi.mock('./settings/LmcSettingsDialog', () => ({
     openLmcSettings: vi.fn(),
 }));
 
+vi.mock('./PersonalPcWorkspaceSkillsSection', () => ({ PersonalPcWorkspaceSkillsSection: () => null }));
 vi.mock('./settings/MarketplaceOverlay', () => ({
     WorkflowRunOverlay: () => null,
 }));

@@ -79,6 +79,7 @@ export const SettingsSchema = z.object({
     machineDownloadDirs: z.record(z.string(), z.string()).describe('Per-machine preferred download directory overrides synced across browsers'),
     lastDownloadMachineId: z.string().nullable().describe('Most recently chosen target machine for saving published files'),
     sshDeviceDownloadDirs: z.record(z.string(), z.string()).describe('Per bound LAN SSH device default download folder synced across browsers'),
+    sshDeviceWorkspaceDirs: z.record(z.string(), z.array(z.string().max(1024)).max(8)).describe('Per bound LAN SSH device project folders scanned for workspace skills'),
     lastDownloadSshAlias: z.string().nullable().describe('Most recently chosen bound LAN SSH device alias for saving published files'),
 
     // Drives the archive-visibility toggle: it hides archived sessions, not
@@ -196,6 +197,7 @@ export const settingsDefaults: Settings = {
     machineDownloadDirs: {},
     lastDownloadMachineId: null,
     sshDeviceDownloadDirs: {},
+    sshDeviceWorkspaceDirs: {},
     lastDownloadSshAlias: null,
 
     hideInactiveSessions: true,

@@ -52,7 +52,7 @@ describe('resolveYulorTier', () => {
     });
 
     it('is plus with SSH only, including a companion record that is not installed', () => {
-        expect(resolveYulorTier([device('a'), device('b', '1.4.1', false)])).toEqual({
+        expect(resolveYulorTier([device('a'), device('b', '1.5.0', false)])).toEqual({
             tier: 'plus',
             boundDeviceCount: 2,
             companionDeviceCount: 0,
@@ -96,19 +96,19 @@ describe('resolveYulorTier', () => {
     });
 
     it('counts companions older than the latest version and offers the update', () => {
-        const summary = resolveYulorTier([device('a', '1.4.0'), device('b', '1.4.1'), device('c', '')]);
+        const summary = resolveYulorTier([device('a', '1.4.1'), device('b', '1.5.0'), device('c', '')]);
         expect(summary.tier).toBe('pro');
         expect(summary.outdatedCompanionCount).toBe(2);
         expect(summary.primaryAction).toBe('upgrade_companion');
     });
 
     it('compares versions numerically', () => {
-        expect(LATEST_COMPANION_VERSION).toBe('1.4.1');
+        expect(LATEST_COMPANION_VERSION).toBe('1.5.0');
         expect(isCompanionOutdated(undefined)).toBe(true);
         expect(isCompanionOutdated('  ')).toBe(true);
         expect(isCompanionOutdated('1.3.9')).toBe(true);
-        expect(isCompanionOutdated('1.4')).toBe(true);
-        expect(isCompanionOutdated('1.4.1')).toBe(false);
+        expect(isCompanionOutdated('1.4.1')).toBe(true);
+        expect(isCompanionOutdated('1.5.0')).toBe(false);
         expect(isCompanionOutdated('1.10.0')).toBe(false);
     });
 });
@@ -157,8 +157,8 @@ describe('yulorTierCopy', () => {
         const copy = YULOR_TIER_COPY.en;
         expect(formatYulorTierStatus(copy, resolveYulorTier([]))).toBe('No PC bound yet');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a')]))).toBe('PCs bound: 1');
-        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.4.1'), device('b')]))).toBe('Companion on 1/2 PCs');
-        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.4.1'), device('b', '1.4.1')]))).toBe('Companion on 2/2 PCs');
+        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.5.0'), device('b')]))).toBe('Companion on 1/2 PCs');
+        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.5.0'), device('b', '1.5.0')]))).toBe('Companion on 2/2 PCs');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.0.0')]))).toBe('Companion updates: 1');
     });
 
@@ -167,11 +167,11 @@ describe('yulorTierCopy', () => {
         const en = YULOR_TIER_COPY.en;
         expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([]))).toBe('基础版');
         expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a')]))).toBe('进阶版 · 0/1');
-        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a', '1.4.1'), device('b')]))).toBe('进阶版 · 1/2');
-        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a', '1.4.1'), device('b', '1.4.1')]))).toBe('专业版 · 2/2');
+        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a', '1.5.0'), device('b')]))).toBe('进阶版 · 1/2');
+        expect(formatYulorMemberTierBadgeLabel(zh, resolveYulorTier([device('a', '1.5.0'), device('b', '1.5.0')]))).toBe('专业版 · 2/2');
         expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([]))).toBe('Basic');
-        expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([device('a', '1.4.1'), device('b')]))).toBe('Plus · 1/2');
-        expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([device('a', '1.4.1')]))).toBe('Pro · 1/1');
+        expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([device('a', '1.5.0'), device('b')]))).toBe('Plus · 1/2');
+        expect(formatYulorMemberTierBadgeLabel(en, resolveYulorTier([device('a', '1.5.0')]))).toBe('Pro · 1/1');
     });
 });
 

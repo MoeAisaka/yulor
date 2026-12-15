@@ -1,4 +1,5 @@
 import { registerResourceHandlers, isWithinCanonicalRoot } from './resourceFiles';
+import { isAbsoluteAnyOsPath, tryReadPersonalPcFile } from './personalPcFileFallback';
 import type { CodexServiceTier } from '@/codex/serviceTier';
 import type { CodexContextLimits } from '@/codex/contextLimits';
 import { logger } from '@/ui/logger';
@@ -31,6 +32,7 @@ interface BashResponse {
 interface ReadFileRequest {
     path: string;
     __lmcSharedScope?: boolean;
+    __lmcCallerIsOwner?: boolean;
 }
 
 interface ReadFileResponse {
@@ -364,10 +366,31 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
     rpcHandlerManager.registerHandler<ReadFileRequest, ReadFileResponse>('readFile', async (data) => {
         logger.debug('Read file request:', data.path);
 
+        // Only the session owner may fall back to their own personal-PC Companion;
+        // shared collaborators (`__lmcSharedScope: true` without `__lmcCallerIsOwner: true`) stay strictly confined.
+        const allowPersonalPcFallback = !data?.__lmcSharedScope || data?.__lmcCallerIsOwner === true;
+
+        const tryPersonalPcFallback = async (localError: string): Promise<ReadFileResponse> => {
+            if (allowPersonalPcFallback && isAbsoluteAnyOsPath(data.path)) {
+                try {
+                    const pcRes = await tryReadPersonalPcFile(data.path, { maxBytes: 8 * 1024 * 1024 });
+                    if (pcRes?.ok) {
+                        return { success: true, content: pcRes.contentBase64 };
+                    }
+                    if (pcRes && !pcRes.ok && pcRes.blockedError) {
+                        return { success: false, error: pcRes.blockedError };
+                    }
+                } catch (fallbackErr) {
+                    logger.debug('Personal PC file read fallback failed:', fallbackErr);
+                }
+            }
+            return { success: false, error: localError };
+        };
+
         // Validate path is within working directory when shared/isolated
         const validation = await checkReadPath(data.path, data.__lmcSharedScope);
         if (!validation.valid) {
-            return { success: false, error: validation.error };
+            return await tryPersonalPcFallback(validation.error || 'Access denied');
         }
 
         try {
@@ -375,8 +398,13 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
             const content = buffer.toString('base64');
             return { success: true, content };
         } catch (error) {
+            const code = (error as NodeJS.ErrnoException | undefined)?.code;
+            const localErr = error instanceof Error ? error.message : 'Failed to read file';
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+                return await tryPersonalPcFallback(localErr);
+            }
             logger.debug('Failed to read file:', error);
-            return { success: false, error: error instanceof Error ? error.message : 'Failed to read file' };
+            return { success: false, error: localErr };
         }
     });
 

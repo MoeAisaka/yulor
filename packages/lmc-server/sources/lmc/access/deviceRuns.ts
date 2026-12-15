@@ -1789,6 +1789,34 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return { ...result, hostMachineId: host.id, hostLabel: host.label };
         });
 
+        scope.post('/v1/lmc/ssh/devices/:alias/scan-workspace-skills', { bodyLimit: 4096 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            const { alias } = z.object({
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            const input = z.object({
+                path: z.string().min(1).max(1024),
+                maxSkills: z.number().int().min(1).max(100).optional(),
+                hostMachineId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+            }).strict().parse(req.body ?? {});
+
+            const { host, deviceAlias } = await resolvePortableDeviceRelayHost(actor.userId, alias, input.hostMachineId);
+            await ensureHostSyncedBeforeSshOp(actor.userId, host.id, 'web');
+            const result = await callMachineSharedSshRpc(
+                actor.userId,
+                host.id,
+                {
+                    action: 'scan-workspace-skills',
+                    alias: deviceAlias,
+                    path: input.path,
+                    ...(input.maxSkills !== undefined ? { maxSkills: input.maxSkills } : {}),
+                },
+                25_000,
+                'web',
+            );
+            return { ...result, hostMachineId: host.id, hostLabel: host.label };
+        });
+
         const saveFileUploadAdmissions = new WeakMap<object, { actor: Awaited<ReturnType<typeof identity>>; reservation: SshRelayUploadReservation }>();
 
         scope.post('/v1/lmc/ssh/devices/:alias/save-file', {

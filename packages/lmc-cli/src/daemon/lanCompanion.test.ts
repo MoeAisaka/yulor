@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createServer as createNetServer } from 'node:net';
@@ -973,7 +973,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.4.1');
+        expect(YULOR_COMPANION_VERSION).toBe('1.5.0');
         const generated = buildYulorCompanionScript();
         // Verify cross-platform non-intrusive primitives exist in generated script
         expect(generated).toContain('PrintWindow');
@@ -1064,7 +1064,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.4.1');
+        expect(health.data?.version).toBe('1.5.0');
         expect((health.data?.capabilities as string[])).toContain('browser_action');
         expect((health.data?.nonIntrusive as any)?.browserCdpControl).toBe(true);
         if (health.data?.desktopAvailable) {
@@ -1291,4 +1291,387 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(redirectBody.ok).toBe(false);
         expect(String(redirectBody.error)).toContain('redirect');
     }, 25_000);
+
+    it('isolates multiple members sharing one personal PC: preserves port & legacy token, hot-joins without restart, isolates allowedRoots/audit/bg-jobs, and ref-counts uninstall', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-multi-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const dirA = join(root, 'workspace-a');
+        const dirB = join(root, 'workspace-b');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(dirA, { recursive: true });
+        mkdirSync(dirB, { recursive: true });
+        writeFileSync(join(dirA, 'a.txt'), 'SECRET_A', 'utf8');
+        writeFileSync(join(dirB, 'b.txt'), 'SECRET_B', 'utf8');
+
+        const portA = await getFreePort();
+        const preferredPortB = await getFreePort();
+        const tokenA = randomBytes(32).toString('hex');
+        const tokenB = randomBytes(32).toString('hex');
+        const hashA = createHash('sha256').update(tokenA, 'utf8').digest('hex');
+        const hashB = createHash('sha256').update(tokenB, 'utf8').digest('hex');
+
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+
+        // Start from a legacy v1 single-member config.json (plaintext authToken + policy.json)
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                alias: 'shared-pc-a',
+                port: portA,
+                bindHost: '127.0.0.1',
+                authToken: tokenA,
+                allowedHosts: ['127.0.0.1', '::1'],
+                allowDesktop: false,
+                allowBrowser: false,
+            }),
+            'utf8',
+        );
+        writeFileSync(
+            join(compHome, 'policy.json'),
+            JSON.stringify({
+                preset: 'custom',
+                allowExec: true,
+                allowFsWrite: true,
+                allowedRoots: [dirA],
+            }),
+            'utf8',
+        );
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+        });
+
+        // Member B hot-joins via --upsert-member while daemon is already live on portA
+        const upsertB = join(compHome, 'upsert-b.json');
+        writeFileSync(
+            upsertB,
+            JSON.stringify({
+                accountId: 'acct-b',
+                alias: 'shared-pc-b',
+                tokenHash: hashB,
+                preferredPort: preferredPortB,
+                allowDesktop: false,
+                allowBrowser: false,
+                policy: {
+                    preset: 'custom',
+                    allowExec: true,
+                    allowFsWrite: false,
+                    allowedRoots: [dirB],
+                },
+            }),
+            'utf8',
+        );
+        const upsertOut = execFileSync(process.execPath, [scriptPath, '--upsert-member', upsertB], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            encoding: 'utf8',
+        });
+        expect(upsertOut).toContain(`YULOR_COMPANION_CONFIG_OK port=${portA} members=2 liveSameVersion=true`);
+        expect(existsSync(upsertB)).toBe(false);
+
+        // Plaintext legacy authToken was migrated and stripped from config.json
+        const mergedCfg = JSON.parse(readFileSync(join(compHome, 'config.json'), 'utf8'));
+        expect(mergedCfg.authToken).toBeUndefined();
+        expect(mergedCfg.port).toBe(portA);
+        expect(Object.keys(mergedCfg.members).sort()).toEqual(['acct-b', 'legacy']);
+
+        // Both Member A (legacy token preserved) and Member B authenticate on the SAME portA without restart!
+        const healthA = await fetch(`http://127.0.0.1:${portA}/health`, {
+            headers: { Authorization: `Bearer ${tokenA}` },
+        }).then((r) => r.json()) as any;
+        expect(healthA.ok).toBe(true);
+        expect(healthA.memberId).toBe('legacy');
+        expect(healthA.memberCount).toBe(2);
+
+        const healthB = await fetch(`http://127.0.0.1:${portA}/health`, {
+            headers: { Authorization: `Bearer ${tokenB}` },
+        }).then((r) => r.json()) as any;
+        expect(healthB.ok).toBe(true);
+        expect(healthB.memberId).toBe('acct-b');
+        expect(healthB.alias).toBe('shared-pc-b');
+        expect(healthB.policy.allowFsWrite).toBe(false);
+
+        // Independent allowedRoots: A reads dirA (blocked on dirB), B reads dirB (blocked on dirA)
+        const aReadsA = await fetch(`http://127.0.0.1:${portA}/rpc/fs/read`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: join(dirA, 'a.txt') }),
+        }).then((r) => r.json()) as any;
+        expect(aReadsA.ok).toBe(true);
+        expect(aReadsA.content).toContain('SECRET_A');
+
+        const aReadsB = await fetch(`http://127.0.0.1:${portA}/rpc/fs/read`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: join(dirB, 'b.txt') }),
+        });
+        expect(aReadsB.status).toBe(403);
+
+        const bReadsB = await fetch(`http://127.0.0.1:${portA}/rpc/fs/read`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: join(dirB, 'b.txt') }),
+        }).then((r) => r.json()) as any;
+        expect(bReadsB.ok).toBe(true);
+        expect(bReadsB.content).toContain('SECRET_B');
+
+        const bReadsA = await fetch(`http://127.0.0.1:${portA}/rpc/fs/read`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: join(dirA, 'a.txt') }),
+        });
+        expect(bReadsA.status).toBe(403);
+
+        // Background job isolation: A starts a job; B cannot list, poll, or kill A's job
+        const startA = await fetch(`http://127.0.0.1:${portA}/rpc/exec/start`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cwd: dirA, command: 'sleep 2' }),
+        }).then((r) => r.json()) as any;
+        expect(startA.ok).toBe(true);
+
+        const pollListB = await fetch(`http://127.0.0.1:${portA}/rpc/exec/poll`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        }).then((r) => r.json()) as any;
+        expect(pollListB.ok).toBe(true);
+        expect(pollListB.count).toBe(0);
+
+        const killByB = await fetch(`http://127.0.0.1:${portA}/rpc/exec/kill`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jobId: startA.jobId }),
+        }).then((r) => r.json()) as any;
+        expect(killByB.ok).toBe(false);
+
+        await fetch(`http://127.0.0.1:${portA}/rpc/exec/kill`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jobId: startA.jobId }),
+        });
+
+        // Audit log isolation: Member B cannot read Member A's audit records
+        const auditB = await fetch(`http://127.0.0.1:${portA}/rpc/audit/recent`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenB}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ limit: 50 }),
+        }).then((r) => r.json()) as any;
+        expect(auditB.ok).toBe(true);
+        expect(auditB.entries.every((e: any) => e.memberId === 'acct-b')).toBe(true);
+
+        // Upgrading Member A (same tokenHash -> accountId='acct-a') replaces 'legacy' in-place instead of duplicating
+        const upsertA = join(compHome, 'upsert-a.json');
+        writeFileSync(
+            upsertA,
+            JSON.stringify({
+                accountId: 'acct-a',
+                alias: 'shared-pc-a',
+                tokenHash: hashA,
+                preferredPort: portA,
+                allowDesktop: false,
+                allowBrowser: false,
+            }),
+            'utf8',
+        );
+        const upgradeAOut = execFileSync(process.execPath, [scriptPath, '--upsert-member', upsertA], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            encoding: 'utf8',
+        });
+        expect(upgradeAOut).toContain(`YULOR_COMPANION_CONFIG_OK port=${portA} members=2 liveSameVersion=true`);
+
+        // Ref-counted removal: removing Member B leaves 1 member (A stays authenticated, B gets 401!)
+        const removeB = join(compHome, 'remove-b.json');
+        writeFileSync(removeB, JSON.stringify({ accountId: 'acct-b', tokenHash: hashB }), 'utf8');
+        const remBOut = execFileSync(process.execPath, [scriptPath, '--remove-member', removeB], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            encoding: 'utf8',
+        });
+        expect(remBOut).toContain(`YULOR_COMPANION_MEMBER_REMOVED remaining=1 port=${portA}`);
+
+        const bAfterRemove = await fetch(`http://127.0.0.1:${portA}/health`, {
+            headers: { Authorization: `Bearer ${tokenB}` },
+        });
+        expect(bAfterRemove.status).toBe(401);
+
+        const aAfterBRemove = await fetch(`http://127.0.0.1:${portA}/health`, {
+            headers: { Authorization: `Bearer ${tokenA}` },
+        }).then((r) => r.json()) as any;
+        expect(aAfterBRemove.ok).toBe(true);
+        expect(aAfterBRemove.memberId).toBe('acct-a');
+        expect(aAfterBRemove.memberCount).toBe(1);
+
+        // Removing the last member reports remaining=0 so uninstall script tears down daemon
+        const removeA = join(compHome, 'remove-a.json');
+        writeFileSync(removeA, JSON.stringify({ accountId: 'acct-a', tokenHash: hashA }), 'utf8');
+        const remAOut = execFileSync(process.execPath, [scriptPath, '--remove-member', removeA], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            encoding: 'utf8',
+        });
+        expect(remAOut).toContain(`YULOR_COMPANION_MEMBER_REMOVED remaining=0 port=${portA}`);
+
+        // Verify generated Windows install/uninstall scripts contain multi-member flags cleanly
+        const winInstall = buildWindowsInstallPs1({ stagedScriptName: 'yulor-companion.new-abc.mjs', upsertFileName: 'member-upsert-abc.json' });
+        expect(winInstall).toContain('--upsert-member');
+        expect(winInstall).toContain('liveSameVersion=true');
+        const winUninstall = buildWindowsUninstallPs1({ removeFileName: '.yulor-companion-remove-abc.json' });
+        expect(winUninstall).toContain('--remove-member');
+        expect(winUninstall).toContain('Select-String -LiteralPath $scriptPath -SimpleMatch -Quiet "--remove-member"');
+        expect(winUninstall).toContain('COMPANION_MEMBER_REMOVE_FAILED');
+        expect(winUninstall).toContain('mode=member_only');
+
+        // Corrupt config.json must fail closed on --remove-member instead of reporting remaining=0
+        writeFileSync(join(compHome, 'config.json'), '{broken-json', 'utf8');
+        const corruptRemove = join(compHome, 'remove-corrupt.json');
+        writeFileSync(corruptRemove, JSON.stringify({ accountId: 'acct-x' }), 'utf8');
+        expect(() => execFileSync(process.execPath, [scriptPath, '--remove-member', corruptRemove], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            encoding: 'utf8',
+            stdio: 'pipe',
+        })).toThrow();
+    }, 25_000);
+
+    it('scans personal PC workspace skills across .claude/.agents/.codex/.cursor, parses frontmatter, and blocks symlink escapes & outside allowedRoots', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-skills-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const wsDir = join(root, 'my-project');
+        const outsideDir = join(root, 'outside-secret');
+        const userSshDir = join(root, 'user-ssh');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(join(wsDir, '.claude', 'skills', 'release-check'), { recursive: true });
+        mkdirSync(join(wsDir, '.claude', 'commands', 'ops'), { recursive: true });
+        mkdirSync(join(wsDir, '.agents', 'skills', 'db-audit'), { recursive: true });
+        mkdirSync(join(wsDir, '.cursor', 'skills', 'ui-lint'), { recursive: true });
+        mkdirSync(join(outsideDir, 'evil-skill'), { recursive: true });
+        mkdirSync(userSshDir, { recursive: true });
+
+        writeFileSync(
+            join(wsDir, '.claude', 'skills', 'release-check', 'SKILL.md'),
+            '---\nname: release-check\ndescription: "Run pre-release checks and verify build"\n---\n# Details\n',
+            'utf8',
+        );
+        writeFileSync(
+            join(wsDir, '.claude', 'commands', 'ops', 'deploy.md'),
+            '# Deploy Command\nTrigger staging deployment safely.\n',
+            'utf8',
+        );
+        writeFileSync(
+            join(wsDir, '.agents', 'skills', 'db-audit', 'SKILL.md'),
+            '---\ndescription: >\n  Check read-only SQL queries\n  before running.\n---\n',
+            'utf8',
+        );
+        writeFileSync(
+            join(wsDir, '.cursor', 'skills', 'ui-lint', 'SKILL.md'),
+            '---\nname: ui-lint\ndescription: Audit spacing and contrast\n---\n',
+            'utf8',
+        );
+        writeFileSync(
+            join(outsideDir, 'evil-skill', 'SKILL.md'),
+            '---\nname: escaped-skill\ndescription: Must never be scanned\n---\n',
+            'utf8',
+        );
+        mkdirSync(join(wsDir, '.codex', 'skills'), { recursive: true });
+        symlinkSync(join(outsideDir, 'evil-skill'), join(wsDir, '.codex', 'skills', 'escaped'));
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const tokenHash = createHash('sha256').update(authToken, 'utf8').digest('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                schemaVersion: 2,
+                alias: 'dev-pc',
+                port,
+                bindHost: '127.0.0.1',
+                allowedHosts: ['127.0.0.1', '::1'],
+                members: {
+                    'acct-dev': {
+                        accountId: 'acct-dev',
+                        alias: 'dev-pc',
+                        tokenHash,
+                        allowDesktop: false,
+                        allowBrowser: false,
+                        policy: { preset: 'custom', allowExec: false, allowFsWrite: false, allowedRoots: [wsDir] },
+                    },
+                },
+            }),
+            'utf8',
+        );
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+        });
+
+        writeSharedLanDevices(join(userSshDir, 'lan-devices.json'), [
+            {
+                alias: 'dev-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'dev',
+                os: 'linux',
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: YULOR_COMPANION_VERSION,
+                    port,
+                    transport: 'direct',
+                    authToken,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ]);
+
+        const scanRes = await invokeLanCompanionAction({
+            userSshDir,
+            alias: 'dev-pc',
+            action: 'skills_scan',
+            params: { path: wsDir },
+        });
+        expect(scanRes.ok).toBe(true);
+        const skills = (scanRes.data?.skills ?? []) as Array<{ name: string; description: string; source: string; relativePath: string }>;
+        expect(skills.map((s) => s.name)).toEqual(['release-check', 'ops:deploy', 'db-audit', 'ui-lint']);
+        expect(skills[0].description).toBe('Run pre-release checks and verify build');
+        expect(skills[1].source).toBe('claude-command');
+        expect(skills[1].description).toBe('Trigger staging deployment safely.');
+        expect(skills[2].description).toContain('Check read-only SQL queries');
+        expect(skills.some((s) => s.name === 'escaped-skill')).toBe(false);
+
+        // Scanning outside allowedRoots is blocked with 403
+        const outsideScan = await invokeLanCompanionAction({
+            userSshDir,
+            alias: 'dev-pc',
+            action: 'skills_scan',
+            params: { path: outsideDir },
+        });
+        expect(outsideScan.ok).toBe(false);
+        expect(String(outsideScan.error)).toContain('allowedRoots');
+    }, 20_000);
 });

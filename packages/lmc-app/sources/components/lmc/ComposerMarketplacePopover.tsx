@@ -23,6 +23,7 @@ import {
     type MarketplaceItemView,
 } from '@/sync/apiMarketplace';
 import { WorkflowRunOverlay } from './settings/MarketplaceOverlay';
+import { PersonalPcWorkspaceSkillsSection } from './PersonalPcWorkspaceSkillsSection';
 
 export interface SessionMarketplaceSummaryProp {
     revision: number;
@@ -425,6 +426,8 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                             </View>
                         </View>
                     ) : null}
+
+                    <PersonalPcWorkspaceSkillsSection onInsert={onInsertWorkflowPrompt} onClose={() => setOpen(false)} />
                 </ScrollView>
 
                 {/* Footer CTA */}

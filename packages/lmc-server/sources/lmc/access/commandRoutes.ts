@@ -483,12 +483,14 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             isResourceChunkContinuation = true;
                         }
                         // Stamp authoritative server-side shared-access flag so the Agent confines reads/open-host to the session root.
-                        value = { ...parsed, __lmcSharedScope: true };
+                        const isSessionOwner = current.session.accountId === verified.userId;
+                        value = { ...parsed, __lmcSharedScope: true, ...(isSessionOwner ? { __lmcCallerIsOwner: true } : {}) };
                     } else {
                         const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
                             ? { ...(raw as Record<string, unknown>) }
                             : {};
                         delete obj.__lmcSharedScope;
+                        delete obj.__lmcCallerIsOwner;
                         if (
                             input.method === 'readFile'
                             || input.method === 'listDirectory'
@@ -496,6 +498,9 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             || input.method === 'ripgrep'
                         ) {
                             obj.__lmcSharedScope = true;
+                            if (current.session.accountId === verified.userId) {
+                                obj.__lmcCallerIsOwner = true;
+                            }
                         }
                         value = obj;
                         if (input.method === 'configure-session') {

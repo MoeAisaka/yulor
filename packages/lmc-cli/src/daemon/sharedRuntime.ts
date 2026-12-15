@@ -35,6 +35,7 @@ import {
 import {
     browseBoundLanDeviceDirectories,
     saveFileToBoundLanDevice,
+    scanBoundLanDeviceWorkspaceSkills,
 } from './lanDeviceFileTransfer';
 
 let runtime: SharedRuntime | null | undefined;
@@ -159,6 +160,7 @@ export function sharedSshHandler(deviceToken?: string) {
             fingerprint?: unknown;
             devices?: unknown;
             path?: unknown;
+            maxSkills?: unknown;
             targetDir?: unknown;
             defaultDownloadDir?: unknown;
             name?: unknown;
@@ -368,6 +370,20 @@ export function sharedSshHandler(deviceToken?: string) {
                 alias: value.alias,
                 path: typeof value.path === 'string' ? value.path : undefined,
                 defaultDownloadDir: typeof value.defaultDownloadDir === 'string' ? value.defaultDownloadDir : undefined,
+            });
+        }
+
+        if (action === 'scan-workspace-skills') {
+            if (typeof value.alias !== 'string' || !value.alias.trim() || typeof value.path !== 'string' || !value.path.trim()) {
+                throw new Error('Invalid bound device workspace skill scan payload');
+            }
+            return await scanBoundLanDeviceWorkspaceSkills({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias: value.alias,
+                path: value.path,
+                maxSkills: typeof value.maxSkills === 'number' ? value.maxSkills : undefined,
             });
         }
 

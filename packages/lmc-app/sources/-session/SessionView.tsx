@@ -1,3 +1,4 @@
+import { expandWorkspaceSkillPrompt, getCachedWorkspaceSkills } from '@/sync/workspaceSkillsStore';
 import { isSessionTurnRunning, resolveSessionSendIntent } from '@/sync/sessionState';
 import { iconActionFrame } from '@/components/interactionGeometry';
 import { openSessionFiles } from '@/components/lmc/SessionFilesDialog';
@@ -2033,7 +2034,7 @@ export function SessionViewLoaded({
                     // blocked, then dismiss the forms. This keeps the regular text
                     // available as the user's custom response before the agent is
                     // allowed to continue its turn.
-                    await sync.sendMessage(sendSessionId, finalMessage, {
+                    await sync.sendMessage(sendSessionId, expandWorkspaceSkillPrompt(finalMessage, getCachedWorkspaceSkills()), {
                         source: 'chat',
                         attachments,
                         awaitDelivery: communicationsToDismiss.length > 0,

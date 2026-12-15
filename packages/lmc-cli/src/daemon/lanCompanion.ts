@@ -128,13 +128,17 @@ export function buildYulorCompanionScript(): string {
 // Sessions remain 100% on the shared host. Zero AI credentials. Zero Yulor reverse-proxying.
 // Binds strictly to 127.0.0.1 by default (zero open LAN ports; accessed over encrypted SSH -L).
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   appendFileSync,
+  closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -155,6 +159,7 @@ const BASE_DIR = process.env.YULOR_COMPANION_HOME
   ? path.resolve(process.env.YULOR_COMPANION_HOME)
   : path.join(HOME_DIR, '.yulor-companion');
 const CONFIG_PATH = path.join(BASE_DIR, 'config.json');
+const CONFIG_LOCK_PATH = path.join(BASE_DIR, 'config.lock');
 const POLICY_PATH = path.join(BASE_DIR, 'policy.json');
 const POLICY_LOCK_PATH = path.join(BASE_DIR, 'policy.lock');
 const AUDIT_PATH = path.join(BASE_DIR, 'audit.jsonl');
@@ -197,18 +202,77 @@ function killTree(pid, detached) {
   try { process.kill(pid, 'SIGKILL'); } catch {}
 }
 
-function loadConfig() {
-  if (!existsSync(CONFIG_PATH)) {
-    throw new Error('Missing companion config: ' + CONFIG_PATH);
+function hashToken(token) {
+  return createHash('sha256').update(String(token || ''), 'utf8').digest('hex');
+}
+
+function sleepSyncMs(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {}
   }
-  const raw = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+}
+
+function withConfigLock(fn) {
+  mkdirSync(BASE_DIR, { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + 6000;
+  let fd = null;
+  while (true) {
+    try {
+      fd = openSync(CONFIG_LOCK_PATH, 'wx', 0o600);
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }) + '\\n', 'utf8');
+      break;
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        try {
+          const st = statSync(CONFIG_LOCK_PATH);
+          if (Date.now() - st.mtimeMs > 15_000) {
+            try { unlinkSync(CONFIG_LOCK_PATH); } catch {}
+            continue;
+          }
+        } catch {}
+        if (Date.now() >= deadline) {
+          throw new Error('Timed out waiting for companion config lock');
+        }
+        sleepSyncMs(40);
+        continue;
+      }
+      throw err;
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+    try { unlinkSync(CONFIG_LOCK_PATH); } catch {}
+  }
+}
+
+function writeConfigAtomic(obj) {
+  mkdirSync(BASE_DIR, { recursive: true, mode: 0o700 });
+  const tmpPath = CONFIG_PATH + '.tmp-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  writeFileSync(tmpPath, JSON.stringify(obj, null, 2) + '\\n', { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmpPath, CONFIG_PATH);
+}
+
+function loadLegacyPolicyRaw() {
+  try {
+    if (existsSync(POLICY_PATH)) {
+      const parsed = JSON.parse(readFileSync(POLICY_PATH, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function parseConfigObject(raw) {
   const port = Number(raw.port);
-  const authToken = typeof raw.authToken === 'string' ? raw.authToken.trim() : '';
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     throw new Error('Invalid companion port');
-  }
-  if (authToken.length < 32) {
-    throw new Error('Invalid companion authToken');
   }
   const allowedHosts = new Set(
     (Array.isArray(raw.allowedHosts) ? raw.allowedHosts : ['127.0.0.1', '::1'])
@@ -217,18 +281,138 @@ function loadConfig() {
   );
   allowedHosts.add('127.0.0.1');
   allowedHosts.add('::1');
+  const bindHost = typeof raw.bindHost === 'string' && raw.bindHost.trim() ? raw.bindHost.trim() : '127.0.0.1';
+  const defaultAlias = typeof raw.alias === 'string' && raw.alias.trim() ? raw.alias.trim() : 'my-pc';
+  const defaultAllowDesktop = raw.allowDesktop !== false;
+  const defaultAllowBrowser = raw.allowBrowser !== false;
+  const defaultAllowedRoots = Array.isArray(raw.allowedRoots)
+    ? raw.allowedRoots.map((r) => path.resolve(String(r || ''))).filter(Boolean)
+    : [];
+  const legacyPolicyRaw = loadLegacyPolicyRaw();
+
+  const members = new Map();
+  if (raw.members && typeof raw.members === 'object' && !Array.isArray(raw.members)) {
+    for (const [key, entry] of Object.entries(raw.members)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const memberId = String(entry.accountId || key || '').trim();
+      if (!memberId) continue;
+      const rawHash = typeof entry.tokenHash === 'string' ? entry.tokenHash.trim().toLowerCase() : '';
+      const rawPlain = typeof entry.authToken === 'string' ? entry.authToken.trim() : '';
+      const tokenHash = /^[0-9a-f]{64}$/.test(rawHash)
+        ? rawHash
+        : (rawPlain.length >= 32 ? hashToken(rawPlain) : '');
+      if (!tokenHash) continue;
+      const baseCfg = {
+        allowDesktop: entry.allowDesktop !== false,
+        allowBrowser: entry.allowBrowser !== false,
+        allowedRoots: defaultAllowedRoots,
+      };
+      const memberPolicy = normalizePolicy(
+        entry.policy && typeof entry.policy === 'object'
+          ? entry.policy
+          : (memberId === 'legacy' && legacyPolicyRaw ? legacyPolicyRaw : {}),
+        baseCfg,
+      );
+      members.set(memberId, {
+        memberId,
+        alias: typeof entry.alias === 'string' && entry.alias.trim() ? entry.alias.trim() : defaultAlias,
+        tokenHash,
+        allowDesktop: baseCfg.allowDesktop,
+        allowBrowser: baseCfg.allowBrowser,
+        policy: memberPolicy,
+        isLegacy: memberId === 'legacy',
+      });
+    }
+  }
+
+  const legacyAuthToken = typeof raw.authToken === 'string' ? raw.authToken.trim() : '';
+  if (legacyAuthToken.length >= 32) {
+    const legacyHash = hashToken(legacyAuthToken);
+    let alreadyPresent = false;
+    for (const m of members.values()) {
+      if (m.tokenHash === legacyHash) {
+        alreadyPresent = true;
+        break;
+      }
+    }
+    if (!alreadyPresent) {
+      const baseCfg = {
+        allowDesktop: defaultAllowDesktop,
+        allowBrowser: defaultAllowBrowser,
+        allowedRoots: defaultAllowedRoots,
+      };
+      members.set('legacy', {
+        memberId: 'legacy',
+        alias: defaultAlias,
+        tokenHash: legacyHash,
+        allowDesktop: defaultAllowDesktop,
+        allowBrowser: defaultAllowBrowser,
+        policy: normalizePolicy(legacyPolicyRaw || {}, baseCfg),
+        isLegacy: true,
+      });
+    }
+  }
+
+  if (members.size === 0) {
+    throw new Error('Invalid companion authToken');
+  }
+
   return {
-    alias: typeof raw.alias === 'string' && raw.alias.trim() ? raw.alias.trim() : 'my-pc',
+    alias: defaultAlias,
     port,
-    bindHost: typeof raw.bindHost === 'string' && raw.bindHost.trim() ? raw.bindHost.trim() : '127.0.0.1',
-    authToken,
+    bindHost,
     allowedHosts,
-    allowDesktop: raw.allowDesktop !== false,
-    allowBrowser: raw.allowBrowser !== false,
-    allowedRoots: Array.isArray(raw.allowedRoots)
-      ? raw.allowedRoots.map((r) => path.resolve(String(r || ''))).filter(Boolean)
-      : [],
+    allowDesktop: defaultAllowDesktop,
+    allowBrowser: defaultAllowBrowser,
+    allowedRoots: defaultAllowedRoots,
+    members,
+    hasLegacyTopLevelAuth: legacyAuthToken.length >= 32,
   };
+}
+
+let cachedConfigSig = '';
+let cachedConfigObj = null;
+
+function loadConfig() {
+  if (!existsSync(CONFIG_PATH)) {
+    throw new Error('Missing companion config: ' + CONFIG_PATH);
+  }
+  const raw = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+  return parseConfigObject(raw);
+}
+
+function getActiveConfig() {
+  try {
+    const cfgSt = statSync(CONFIG_PATH);
+    let polMtime = 0;
+    try {
+      if (existsSync(POLICY_PATH)) polMtime = statSync(POLICY_PATH).mtimeMs;
+    } catch {}
+    const sig = cfgSt.mtimeMs + ':' + cfgSt.size + ':' + polMtime;
+    if (cachedConfigObj && cachedConfigSig === sig) {
+      return cachedConfigObj;
+    }
+    const next = loadConfig();
+    cachedConfigSig = sig;
+    cachedConfigObj = next;
+    return next;
+  } catch (err) {
+    if (cachedConfigObj) return cachedConfigObj;
+    throw err;
+  }
+}
+
+function authenticateMember(token, cfg) {
+  const clean = String(token || '').trim();
+  if (!clean) return null;
+  const incomingHash = hashToken(clean);
+  let matched = null;
+  for (const member of cfg.members.values()) {
+    if (constantTimeEquals(incomingHash, member.tokenHash) && !matched) {
+      matched = member;
+    }
+  }
+  return matched;
 }
 
 function resolveCanonicalPath(inputPath) {
@@ -415,7 +599,7 @@ function evaluateExecPolicy(command, policy) {
   return { allowed: true };
 }
 
-function appendAuditEntry(policy, entry) {
+function appendAuditEntry(policy, entry, memberId) {
   if (!policy || policy.auditLog === false) return;
   try {
     mkdirSync(BASE_DIR, { recursive: true });
@@ -425,12 +609,13 @@ function appendAuditEntry(policy, entry) {
         try { renameSync(AUDIT_PATH, AUDIT_PATH + '.1'); } catch {}
       }
     }
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\\n';
+    const scoped = memberId && memberId !== 'legacy' ? { memberId, ...entry } : entry;
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...scoped }) + '\\n';
     appendFileSync(AUDIT_PATH, line, { encoding: 'utf8', mode: 0o600 });
   } catch {}
 }
 
-function readRecentAuditEntries(limit) {
+function readRecentAuditEntries(limit, memberId) {
   const capped = Math.min(100, Math.max(1, Number(limit) || 40));
   if (!existsSync(AUDIT_PATH)) return [];
   try {
@@ -440,7 +625,15 @@ function readRecentAuditEntries(limit) {
     for (let i = lines.length - 1; i >= 0 && out.length < capped; i -= 1) {
       try {
         const parsed = JSON.parse(lines[i]);
-        if (parsed && typeof parsed === 'object') out.push(parsed);
+        if (!parsed || typeof parsed !== 'object') continue;
+        if (memberId) {
+          if (memberId === 'legacy') {
+            if (parsed.memberId && parsed.memberId !== 'legacy') continue;
+          } else if (parsed.memberId !== memberId) {
+            continue;
+          }
+        }
+        out.push(parsed);
       } catch {}
     }
     return out;
@@ -903,6 +1096,241 @@ async function handleFsSearch(body, config) {
   return { ok: true, root, scannedFiles, count: matches.length, truncated: matches.length >= maxResults, matches };
 }
 
+function readHeadUtf8(filePath, maxBytes) {
+  let fd = null;
+  try {
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const n = readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, n).toString('utf8');
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+function sanitizeSkillSlug(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^\\/+/, '')
+    .replace(/[\\r\\n\\t]+/g, ' ')
+    .replace(/\\s+/g, '-')
+    .slice(0, 80);
+}
+
+function unquoteYamlScalar(raw) {
+  const s = String(raw || '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function parseSkillFrontmatter(rawText, fallbackName) {
+  const text = String(rawText || '').replace(/^\\uFEFF/, '');
+  const lines = text.split(/\\r?\\n/);
+  let fmName = '';
+  let fmDesc = '';
+  let bodyStart = 0;
+  if (lines.length > 0 && lines[0].trim() === '---') {
+    let closeIdx = -1;
+    for (let i = 1; i < lines.length; i += 1) {
+      if (lines[i].trim() === '---') {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx > 0) {
+      bodyStart = closeIdx + 1;
+      for (let i = 1; i < closeIdx; i += 1) {
+        const line = lines[i];
+        const m = /^([a-zA-Z0-9_-]+)\\s*:\\s*(.*)$/.exec(line);
+        if (!m) continue;
+        const key = m[1].toLowerCase();
+        const val = m[2].trim();
+        if (key === 'name' && !fmName) {
+          fmName = unquoteYamlScalar(val);
+        } else if (key === 'description' && !fmDesc) {
+          if (val === '|' || val === '>' || val === '|-' || val === '>-') {
+            const parts = [];
+            for (let j = i + 1; j < closeIdx; j += 1) {
+              if (/^\\s+\\S/.test(lines[j])) {
+                parts.push(lines[j].trim());
+                if (parts.join(' ').length >= 160) break;
+              } else if (lines[j].trim() === '') {
+                continue;
+              } else {
+                break;
+              }
+            }
+            fmDesc = parts.join(' ').trim();
+          } else {
+            fmDesc = unquoteYamlScalar(val);
+          }
+        }
+      }
+    }
+  }
+  let description = fmDesc.replace(/\\s+/g, ' ').trim();
+  if (!description) {
+    for (let i = bodyStart; i < lines.length; i += 1) {
+      const t = lines[i].trim();
+      if (!t || t.startsWith('#') || t.startsWith(String.fromCharCode(96, 96, 96)) || t === '---') continue;
+      description = t.replace(/^[-*>]\\s+/, '').replace(/\\s+/g, ' ').trim();
+      break;
+    }
+  }
+  return {
+    name: sanitizeSkillSlug(fmName || fallbackName),
+    description: description.slice(0, 160),
+  };
+}
+
+async function handleSkillsScan(body, policy) {
+  const root = resolveUserPath(body?.path);
+  assertAllowedClientRoot(policy, root);
+  if (isCompanionInternalPath(root) || isSensitiveCredentialPath(root)) {
+    return { ok: false, blocked: true, error: 'Refused: scanning sensitive or companion internal directory is blocked.' };
+  }
+  if (!existsSync(root)) {
+    return { ok: false, error: 'Workspace directory does not exist: ' + root };
+  }
+  let rootSt;
+  try {
+    rootSt = statSync(root);
+  } catch (err) {
+    return { ok: false, error: 'Cannot access workspace directory: ' + String(err?.message || err) };
+  }
+  if (!rootSt.isDirectory()) {
+    return { ok: false, error: 'Workspace path is not a directory: ' + root };
+  }
+  const canonicalRoot = resolveCanonicalPath(root);
+  const canonicalRootNorm = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
+  const isInsideWorkspace = (candidatePath) => {
+    if (isSensitiveCredentialPath(candidatePath)) return false;
+    try {
+      const canon = realpathSync(candidatePath);
+      const norm = process.platform === 'win32' ? canon.toLowerCase() : canon;
+      return norm === canonicalRootNorm || norm.startsWith(canonicalRootNorm + path.sep);
+    } catch {
+      return false;
+    }
+  };
+
+  const maxSkills = Math.min(100, Math.max(1, Number(body?.maxSkills) || 64));
+  const skills = [];
+  const seenNames = new Set();
+  let truncated = false;
+
+  const addSkillFile = (fullPath, source, fallbackName) => {
+    if (skills.length >= maxSkills) {
+      truncated = true;
+      return;
+    }
+    if (!isInsideWorkspace(fullPath)) return;
+    let st;
+    try {
+      st = statSync(fullPath);
+    } catch {
+      return;
+    }
+    if (!st.isFile()) return;
+    let rawHead = '';
+    try {
+      rawHead = readHeadUtf8(fullPath, 4096);
+    } catch {
+      return;
+    }
+    if (rawHead.includes('\\0')) return;
+    const parsed = parseSkillFrontmatter(rawHead, fallbackName);
+    if (!parsed.name) return;
+    const key = parsed.name.toLowerCase();
+    if (seenNames.has(key)) return;
+    seenNames.add(key);
+    const rel = path.relative(root, fullPath).split(path.sep).join('/');
+    skills.push({
+      name: parsed.name,
+      description: parsed.description,
+      source,
+      path: fullPath,
+      relativePath: rel,
+    });
+  };
+
+  const scanSkillDirs = (relDir, source) => {
+    const dir = path.join(root, ...relDir.split('/'));
+    if (!existsSync(dir) || !isInsideWorkspace(dir)) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (ent.name.startsWith('.')) continue;
+      const subDir = path.join(dir, ent.name);
+      if (!isInsideWorkspace(subDir)) continue;
+      let isDir = ent.isDirectory();
+      if (!isDir && ent.isSymbolicLink()) {
+        try { isDir = statSync(subDir).isDirectory(); } catch { isDir = false; }
+      }
+      if (!isDir) continue;
+      const skillFile = path.join(subDir, 'SKILL.md');
+      if (existsSync(skillFile)) {
+        addSkillFile(skillFile, source, ent.name);
+      }
+    }
+  };
+
+  const scanClaudeCommands = () => {
+    const cmdDir = path.join(root, '.claude', 'commands');
+    if (!existsSync(cmdDir) || !isInsideWorkspace(cmdDir)) return;
+    let entries;
+    try {
+      entries = readdirSync(cmdDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (ent.name.startsWith('.')) continue;
+      const full = path.join(cmdDir, ent.name);
+      if (!isInsideWorkspace(full)) continue;
+      if (ent.isFile() && ent.name.toLowerCase().endsWith('.md')) {
+        addSkillFile(full, 'claude-command', ent.name.slice(0, -3));
+      } else if (ent.isDirectory()) {
+        let subEntries;
+        try {
+          subEntries = readdirSync(full, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        subEntries.sort((a, b) => a.name.localeCompare(b.name));
+        for (const sub of subEntries) {
+          if (sub.name.startsWith('.') || !sub.isFile() || !sub.name.toLowerCase().endsWith('.md')) continue;
+          addSkillFile(path.join(full, sub.name), 'claude-command', ent.name + ':' + sub.name.slice(0, -3));
+        }
+      }
+    }
+  };
+
+  scanSkillDirs('.claude/skills', 'claude-skill');
+  scanClaudeCommands();
+  scanSkillDirs('.agents/skills', 'agents-skill');
+  scanSkillDirs('.codex/skills', 'codex-skill');
+  scanSkillDirs('.cursor/skills', 'cursor-skill');
+
+  return {
+    ok: true,
+    workspacePath: root,
+    skills,
+    truncated,
+    scannedAt: new Date().toISOString(),
+  };
+}
+
 async function handleGit(body, policy) {
   const cwd = resolveUserPath(body.cwd || body.path);
   assertAllowedClientRoot(policy, cwd);
@@ -1018,7 +1446,7 @@ function spawnShellCommand(command, cwd) {
   return { proc, detached };
 }
 
-async function handleExec(body, policy) {
+async function handleExec(body, policy, memberId) {
   const command = typeof body.command === 'string' ? body.command : '';
   if (!command.trim()) return { ok: false, error: 'Missing command' };
   const cwd = resolveUserPath(body.cwd);
@@ -1032,7 +1460,7 @@ async function handleExec(body, policy) {
       reason: verdict.reason,
       summary: command.slice(0, 260),
       cwd,
-    });
+    }, memberId);
     return { ok: false, blocked: true, ruleId: verdict.ruleId, cwd, error: verdict.reason };
   }
   const timeoutMs = Math.min(180_000, Math.max(1000, Number(body.timeoutMs) || 30_000));
@@ -1069,14 +1497,14 @@ async function handleExec(body, policy) {
     proc.on('error', (err) => {
       clearTimeout(timer);
       const durationMs = Date.now() - started;
-      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'error', reason: String(err.message || err), summary: command.slice(0, 260), cwd, exitCode: 1, durationMs });
+      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'error', reason: String(err.message || err), summary: command.slice(0, 260), cwd, exitCode: 1, durationMs }, memberId);
       resolveExec({ ok: false, cwd, exitCode: 1, stdout, stderr: String(err.message || err), durationMs });
     });
     proc.on('close', (code) => {
       clearTimeout(timer);
       const durationMs = Date.now() - started;
       const exitCode = typeof code === 'number' ? code : (timedOut ? 124 : 1);
-      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'allow', summary: command.slice(0, 260), cwd, exitCode, durationMs });
+      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'allow', summary: command.slice(0, 260), cwd, exitCode, durationMs }, memberId);
       resolveExec({
         ok: !timedOut && code === 0,
         cwd,
@@ -1102,7 +1530,7 @@ function pruneBgJobs() {
   }
 }
 
-async function handleExecStart(body, policy) {
+async function handleExecStart(body, policy, memberId) {
   pruneBgJobs();
   const command = typeof body.command === 'string' ? body.command : '';
   if (!command.trim()) return { ok: false, error: 'Missing command' };
@@ -1117,7 +1545,7 @@ async function handleExecStart(body, policy) {
       reason: verdict.reason,
       summary: command.slice(0, 260),
       cwd,
-    });
+    }, memberId);
     return { ok: false, blocked: true, ruleId: verdict.ruleId, cwd, error: verdict.reason };
   }
   let runningCount = 0;
@@ -1129,10 +1557,11 @@ async function handleExecStart(body, policy) {
   }
   const timeoutMs = Math.min(1_800_000, Math.max(5_000, Number(body.timeoutMs) || 600_000));
   const jobId = 'job-' + randomUUID().slice(0, 12);
-  appendAuditEntry(policy, { endpoint: '/rpc/exec/start', decision: 'allow', summary: command.slice(0, 260), cwd });
+  appendAuditEntry(policy, { endpoint: '/rpc/exec/start', decision: 'allow', summary: command.slice(0, 260), cwd }, memberId);
   const { proc, detached } = spawnShellCommand(command, cwd);
   const job = {
     jobId,
+    ownerId: memberId || 'legacy',
     pid: proc.pid,
     detached,
     command: command.slice(0, 400),
@@ -1191,27 +1620,30 @@ async function handleExecStart(body, policy) {
   return { ok: true, jobId, pid: job.pid, cwd, startedAt: job.startedAt, timeoutMs };
 }
 
-async function handleExecPoll(body) {
+async function handleExecPoll(body, memberId) {
   pruneBgJobs();
+  const owner = memberId || 'legacy';
   const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
   if (!jobId) {
-    const jobs = Array.from(BG_JOBS.values()).map((j) => ({
-      jobId: j.jobId,
-      pid: j.pid,
-      cwd: j.cwd,
-      command: j.command,
-      running: j.running,
-      exitCode: j.exitCode,
-      timedOut: j.timedOut,
-      killed: j.killed,
-      durationMs: (j.endedAt ?? Date.now()) - j.startedAt,
-      stdoutBytes: j.stdout.length,
-      stderrBytes: j.stderr.length,
-    }));
+    const jobs = Array.from(BG_JOBS.values())
+      .filter((j) => j.ownerId === owner)
+      .map((j) => ({
+        jobId: j.jobId,
+        pid: j.pid,
+        cwd: j.cwd,
+        command: j.command,
+        running: j.running,
+        exitCode: j.exitCode,
+        timedOut: j.timedOut,
+        killed: j.killed,
+        durationMs: (j.endedAt ?? Date.now()) - j.startedAt,
+        stdoutBytes: j.stdout.length,
+        stderrBytes: j.stderr.length,
+      }));
     return { ok: true, count: jobs.length, jobs };
   }
   const job = BG_JOBS.get(jobId);
-  if (!job) return { ok: false, error: 'Background job not found: ' + jobId };
+  if (!job || job.ownerId !== owner) return { ok: false, error: 'Background job not found: ' + jobId };
   const stdoutOffset = Math.max(0, Number(body.stdoutOffset) || 0);
   const stderrOffset = Math.max(0, Number(body.stderrOffset) || 0);
   return {
@@ -1232,11 +1664,12 @@ async function handleExecPoll(body) {
   };
 }
 
-async function handleExecKill(body) {
+async function handleExecKill(body, memberId) {
+  const owner = memberId || 'legacy';
   const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
   if (!jobId) return { ok: false, error: 'Missing jobId' };
   const job = BG_JOBS.get(jobId);
-  if (!job) return { ok: false, error: 'Background job not found: ' + jobId };
+  if (!job || job.ownerId !== owner) return { ok: false, error: 'Background job not found: ' + jobId };
   const wasRunning = job.running;
   if (wasRunning) {
     job.killed = true;
@@ -5031,13 +5464,246 @@ async function handleBrowserAction(config, body) {
   }
 }
 
-const config = loadConfig();
+function runCliUpsertMember(payloadPath) {
+  const rawPayload = JSON.parse(readFileSync(payloadPath, 'utf8'));
+  const accountId = typeof rawPayload?.accountId === 'string' ? rawPayload.accountId.trim() : '';
+  const alias = typeof rawPayload?.alias === 'string' && rawPayload.alias.trim() ? rawPayload.alias.trim() : 'my-pc';
+  const tokenHash = typeof rawPayload?.tokenHash === 'string' ? rawPayload.tokenHash.trim().toLowerCase() : '';
+  const preferredPort = Number(rawPayload?.preferredPort);
+  if (!accountId || !/^[0-9a-f]{64}$/.test(tokenHash)) {
+    throw new Error('Invalid member upsert payload');
+  }
+  if (!Number.isInteger(preferredPort) || preferredPort < 1024 || preferredPort > 65535) {
+    throw new Error('Invalid preferredPort');
+  }
+  const nowIso = new Date().toISOString();
+  const policyLocked = existsSync(POLICY_LOCK_PATH);
+
+  const outcome = withConfigLock(() => {
+    let existing = null;
+    if (existsSync(CONFIG_PATH)) {
+      try {
+        existing = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+      } catch {
+        existing = null;
+      }
+    }
+    const existingPort = Number(existing?.port);
+    const actualPort = (Number.isInteger(existingPort) && existingPort >= 1024 && existingPort <= 65535)
+      ? existingPort
+      : preferredPort;
+    const bindHost = typeof existing?.bindHost === 'string' && existing.bindHost.trim()
+      ? existing.bindHost.trim()
+      : '127.0.0.1';
+    const allowedHosts = Array.isArray(existing?.allowedHosts) && existing.allowedHosts.length > 0
+      ? Array.from(new Set([...existing.allowedHosts.map((x) => String(x || '')), '127.0.0.1', '::1']))
+      : ['127.0.0.1', '::1'];
+
+    const membersObj = {};
+    const legacyPolicyRaw = loadLegacyPolicyRaw();
+    if (existing?.members && typeof existing.members === 'object' && !Array.isArray(existing.members)) {
+      for (const [k, v] of Object.entries(existing.members)) {
+        if (v && typeof v === 'object') membersObj[k] = v;
+      }
+    }
+    // Preserve any legacy v1 single-member config token so upgrading or adding a second member never kicks them off.
+    let inheritedLegacyPolicy = null;
+    if (typeof existing?.authToken === 'string' && existing.authToken.trim().length >= 32) {
+      const legacyHash = hashToken(existing.authToken.trim());
+      if (legacyHash === tokenHash) {
+        inheritedLegacyPolicy = legacyPolicyRaw;
+      } else {
+        let alreadyMapped = false;
+        for (const v of Object.values(membersObj)) {
+          if (v && typeof v === 'object' && String(v.tokenHash || '').toLowerCase() === legacyHash) {
+            alreadyMapped = true;
+            break;
+          }
+        }
+        if (!alreadyMapped) {
+          const legacyBase = {
+            allowDesktop: existing.allowDesktop !== false,
+            allowBrowser: existing.allowBrowser !== false,
+            allowedRoots: Array.isArray(existing.allowedRoots) ? existing.allowedRoots : [],
+          };
+          membersObj.legacy = {
+            accountId: 'legacy',
+            alias: typeof existing.alias === 'string' && existing.alias.trim() ? existing.alias.trim() : 'my-pc',
+            tokenHash: legacyHash,
+            allowDesktop: legacyBase.allowDesktop,
+            allowBrowser: legacyBase.allowBrowser,
+            policy: normalizePolicy(legacyPolicyRaw || {}, legacyBase),
+            addedAt: nowIso,
+            updatedAt: nowIso,
+          };
+        }
+      }
+    }
+    // If migrating from a previously synthesized 'legacy' entry with the exact same tokenHash, upgrade it in-place.
+    if (membersObj.legacy && String(membersObj.legacy.tokenHash || '').toLowerCase() === tokenHash && accountId !== 'legacy') {
+      inheritedLegacyPolicy = membersObj.legacy.policy || inheritedLegacyPolicy;
+      delete membersObj.legacy;
+    }
+
+    const prevEntry = membersObj[accountId] && typeof membersObj[accountId] === 'object' ? membersObj[accountId] : null;
+    const allowDesktop = typeof rawPayload.allowDesktop === 'boolean'
+      ? rawPayload.allowDesktop
+      : (prevEntry ? prevEntry.allowDesktop !== false : true);
+    const allowBrowser = typeof rawPayload.allowBrowser === 'boolean'
+      ? rawPayload.allowBrowser
+      : (prevEntry ? prevEntry.allowBrowser !== false : true);
+    const baseCfg = { allowDesktop, allowBrowser, allowedRoots: [] };
+    let nextPolicy;
+    if (policyLocked && prevEntry?.policy) {
+      nextPolicy = normalizePolicy(prevEntry.policy, baseCfg);
+    } else if (!policyLocked && rawPayload.policy && typeof rawPayload.policy === 'object') {
+      nextPolicy = normalizePolicy(rawPayload.policy, baseCfg);
+    } else if (prevEntry?.policy) {
+      nextPolicy = normalizePolicy(prevEntry.policy, baseCfg);
+    } else if (inheritedLegacyPolicy) {
+      nextPolicy = normalizePolicy(inheritedLegacyPolicy, baseCfg);
+    } else {
+      nextPolicy = normalizePolicy({}, baseCfg);
+    }
+
+    membersObj[accountId] = {
+      accountId,
+      alias,
+      tokenHash,
+      allowDesktop,
+      allowBrowser,
+      policy: nextPolicy,
+      addedAt: prevEntry?.addedAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const nextConfig = {
+      schemaVersion: 2,
+      alias: typeof existing?.alias === 'string' && existing.alias.trim() ? existing.alias.trim() : alias,
+      port: actualPort,
+      bindHost,
+      allowedHosts,
+      members: membersObj,
+    };
+    writeConfigAtomic(nextConfig);
+    return { port: actualPort, members: Object.keys(membersObj).length };
+  });
+
+  try { unlinkSync(payloadPath); } catch {}
+
+  let liveSameVersion = false;
+  try {
+    const installedScript = path.join(BASE_DIR, 'yulor-companion.mjs');
+    const currentScript = process.argv[1] ? path.resolve(process.argv[1]) : installedScript;
+    if (existsSync(PID_PATH) && existsSync(installedScript)) {
+      const pid = Number(String(readFileSync(PID_PATH, 'utf8')).trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        process.kill(pid, 0);
+        const installedBytes = readFileSync(installedScript);
+        const currentBytes = readFileSync(currentScript);
+        if (installedBytes.equals(currentBytes)) {
+          liveSameVersion = true;
+        }
+      }
+    }
+  } catch {
+    liveSameVersion = false;
+  }
+
+  process.stdout.write(
+    'YULOR_COMPANION_CONFIG_OK port=' + outcome.port + ' members=' + outcome.members + ' liveSameVersion=' + String(liveSameVersion) + '\\n',
+  );
+  process.exit(0);
+}
+
+function runCliRemoveMember(payloadPath) {
+  const rawPayload = JSON.parse(readFileSync(payloadPath, 'utf8'));
+  const accountId = typeof rawPayload?.accountId === 'string' ? rawPayload.accountId.trim() : '';
+  const tokenHash = typeof rawPayload?.tokenHash === 'string' ? rawPayload.tokenHash.trim().toLowerCase() : '';
+  if (!accountId) {
+    throw new Error('Missing accountId for member removal');
+  }
+  const outcome = withConfigLock(() => {
+    if (!existsSync(CONFIG_PATH)) {
+      return { remaining: 0, port: 0 };
+    }
+    const existing = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+    if (!existing || typeof existing !== 'object') {
+      throw new Error('Corrupt companion config.json; refusing destructive teardown');
+    }
+    const port = Number(existing?.port) || 0;
+    const membersObj = {};
+    if (existing?.members && typeof existing.members === 'object' && !Array.isArray(existing.members)) {
+      for (const [k, v] of Object.entries(existing.members)) {
+        if (v && typeof v === 'object') membersObj[k] = v;
+      }
+    }
+    if (typeof existing?.authToken === 'string' && existing.authToken.trim().length >= 32) {
+      const legacyHash = hashToken(existing.authToken.trim());
+      if (!tokenHash || legacyHash !== tokenHash) {
+        let alreadyMapped = false;
+        for (const v of Object.values(membersObj)) {
+          if (v && typeof v === 'object' && String(v.tokenHash || '').toLowerCase() === legacyHash) {
+            alreadyMapped = true;
+            break;
+          }
+        }
+        if (!alreadyMapped) {
+          membersObj.legacy = {
+            accountId: 'legacy',
+            alias: typeof existing.alias === 'string' && existing.alias.trim() ? existing.alias.trim() : 'my-pc',
+            tokenHash: legacyHash,
+            allowDesktop: existing.allowDesktop !== false,
+            allowBrowser: existing.allowBrowser !== false,
+            policy: normalizePolicy(loadLegacyPolicyRaw() || {}, { allowDesktop: existing.allowDesktop !== false, allowBrowser: existing.allowBrowser !== false }),
+          };
+        }
+      }
+    }
+    delete membersObj[accountId];
+    if (tokenHash && membersObj.legacy && String(membersObj.legacy.tokenHash || '').toLowerCase() === tokenHash) {
+      delete membersObj.legacy;
+    }
+    const remaining = Object.keys(membersObj).length;
+    if (remaining > 0) {
+      const nextConfig = {
+        schemaVersion: 2,
+        alias: typeof existing?.alias === 'string' && existing.alias.trim() ? existing.alias.trim() : 'my-pc',
+        port,
+        bindHost: typeof existing?.bindHost === 'string' && existing.bindHost.trim() ? existing.bindHost.trim() : '127.0.0.1',
+        allowedHosts: Array.isArray(existing?.allowedHosts) && existing.allowedHosts.length > 0
+          ? existing.allowedHosts
+          : ['127.0.0.1', '::1'],
+        members: membersObj,
+      };
+      writeConfigAtomic(nextConfig);
+    }
+    return { remaining, port };
+  });
+  try { unlinkSync(payloadPath); } catch {}
+  process.stdout.write(
+    'YULOR_COMPANION_MEMBER_REMOVED remaining=' + outcome.remaining + ' port=' + outcome.port + '\\n',
+  );
+  process.exit(0);
+}
+
+if (process.argv[2] === '--upsert-member' && process.argv[3]) {
+  runCliUpsertMember(process.argv[3]);
+}
+if (process.argv[2] === '--remove-member' && process.argv[3]) {
+  runCliRemoveMember(process.argv[3]);
+}
+
+const bootConfig = loadConfig();
+cachedConfigObj = bootConfig;
 mkdirSync(BASE_DIR, { recursive: true });
 writeFileSync(PID_PATH, String(process.pid) + '\\n', 'utf8');
 
 const server = http.createServer(async (req, res) => {
   let activePolicy = null;
+  let activeMemberId = null;
   try {
+    const config = getActiveConfig();
     if (req.headers.origin) {
       return sendJson(res, 403, { ok: false, error: 'Forbidden origin' });
     }
@@ -5057,13 +5723,17 @@ const server = http.createServer(async (req, res) => {
     }
     const authHeader = String(req.headers.authorization || '');
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!constantTimeEquals(token, config.authToken)) {
+    const member = authenticateMember(token, config);
+    if (!member) {
       return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
     }
     const urlPath = (req.url || '/').split('?')[0];
     const paused = existsSync(PAUSED_MARKER_PATH);
-    const policy = loadEffectivePolicy(config);
+    const policy = member.isLegacy && config.hasLegacyTopLevelAuth
+      ? loadEffectivePolicy({ allowDesktop: member.allowDesktop, allowBrowser: member.allowBrowser, allowedRoots: config.allowedRoots })
+      : member.policy;
     activePolicy = policy;
+    activeMemberId = member.memberId;
     const policyLocked = existsSync(POLICY_LOCK_PATH);
 
     if (req.method === 'GET' && urlPath === '/health') {
@@ -5071,11 +5741,14 @@ const server = http.createServer(async (req, res) => {
       const browserBin = detectBrowserBinary();
       const desktopAvailable = detectDesktopAvailable(policy);
       let activeJobs = 0;
-      for (const j of BG_JOBS.values()) { if (j.running) activeJobs += 1; }
+      for (const j of BG_JOBS.values()) { if (j.running && j.ownerId === member.memberId) activeJobs += 1; }
       return sendJson(res, 200, {
         ok: true,
         version: VERSION,
-        alias: config.alias,
+        alias: member.alias,
+        memberId: member.memberId,
+        multiMember: true,
+        memberCount: config.members.size,
         transport: (config.bindHost === '127.0.0.1' || config.bindHost === '::1') ? 'ssh_tunnel' : 'direct',
         os: process.platform,
         hostname: os.hostname(),
@@ -5101,7 +5774,7 @@ const server = http.createServer(async (req, res) => {
           cursorRestoration: desktopAvailable,
         },
         capabilities: [
-          'fs_list', 'fs_read', 'fs_search', 'git', 'preview_inspect',
+          'fs_list', 'fs_read', 'fs_search', 'skills_scan', 'git', 'preview_inspect',
           ...(policy.allowFsWrite ? ['fs_write', 'fs_edit'] : []),
           ...(policy.allowExec ? ['exec', 'exec_start', 'exec_poll', 'exec_kill'] : []),
           ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_ui_inspect', 'desktop_ui_action', 'desktop_action'] : []),
@@ -5113,7 +5786,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && urlPath === '/rpc/audit/recent') {
       const body = await readJsonBody(req);
-      const entries = readRecentAuditEntries(body?.limit);
+      const entries = readRecentAuditEntries(body?.limit, member.memberId);
       return sendJson(res, 200, {
         ok: true,
         entries,
@@ -5131,18 +5804,33 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const body = await readJsonBody(req);
-      const nextPolicy = normalizePolicy(body?.policy ?? body, config);
+      const nextPolicy = normalizePolicy(body?.policy ?? body, { allowDesktop: member.allowDesktop, allowBrowser: member.allowBrowser, allowedRoots: config.allowedRoots });
       mkdirSync(BASE_DIR, { recursive: true });
-      const tmpPolicy = POLICY_PATH + '.tmp-' + process.pid + '-' + Date.now();
-      writeFileSync(tmpPolicy, JSON.stringify(nextPolicy, null, 2) + '\\n', { encoding: 'utf8', mode: 0o600 });
-      renameSync(tmpPolicy, POLICY_PATH);
-      cachedPolicyMtime = -1;
-      cachedPolicyObj = nextPolicy;
+      if (member.isLegacy && config.hasLegacyTopLevelAuth) {
+        const tmpPolicy = POLICY_PATH + '.tmp-' + process.pid + '-' + Date.now();
+        writeFileSync(tmpPolicy, JSON.stringify(nextPolicy, null, 2) + '\\n', { encoding: 'utf8', mode: 0o600 });
+        renameSync(tmpPolicy, POLICY_PATH);
+        cachedPolicyMtime = -1;
+        cachedPolicyObj = nextPolicy;
+      } else {
+        withConfigLock(() => {
+          const rawCfg = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+          if (rawCfg?.members && rawCfg.members[member.memberId]) {
+            rawCfg.members[member.memberId] = {
+              ...rawCfg.members[member.memberId],
+              policy: nextPolicy,
+              updatedAt: new Date().toISOString(),
+            };
+            writeConfigAtomic(rawCfg);
+          }
+        });
+      }
+      cachedConfigSig = '';
       appendAuditEntry(nextPolicy, {
         endpoint: '/rpc/policy/update',
         decision: 'allow',
         summary: 'preset=' + nextPolicy.preset + ' allowExec=' + nextPolicy.allowExec + ' blockDangerous=' + nextPolicy.blockDangerousCommands + ' roots=' + nextPolicy.allowedRoots.length,
-      });
+      }, member.memberId);
       return sendJson(res, 200, { ok: true, policy: nextPolicy, policyLocked: false });
     }
 
@@ -5161,51 +5849,52 @@ const server = http.createServer(async (req, res) => {
       case '/rpc/fs/read': result = await handleFsRead(body, policy); break;
       case '/rpc/fs/write':
         result = await handleFsWrite(body, policy);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: String(body.path || '').slice(0, 220), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: String(body.path || '').slice(0, 220), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/fs/edit':
         result = await handleFsEdit(body, policy);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: String(body.path || '').slice(0, 220), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: String(body.path || '').slice(0, 220), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/fs/search': result = await handleFsSearch(body, policy); break;
+      case '/rpc/skills/scan': result = await handleSkillsScan(body, policy); break;
       case '/rpc/git': result = await handleGit(body, policy); break;
-      case '/rpc/exec': result = await handleExec(body, policy); break;
-      case '/rpc/exec/start': result = await handleExecStart(body, policy); break;
-      case '/rpc/exec/poll': result = await handleExecPoll(body); break;
+      case '/rpc/exec': result = await handleExec(body, policy, member.memberId); break;
+      case '/rpc/exec/start': result = await handleExecStart(body, policy, member.memberId); break;
+      case '/rpc/exec/poll': result = await handleExecPoll(body, member.memberId); break;
       case '/rpc/exec/kill':
-        result = await handleExecKill(body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'error', summary: 'jobId=' + String(body.jobId || '') });
+        result = await handleExecKill(body, member.memberId);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'error', summary: 'jobId=' + String(body.jobId || '') }, member.memberId);
         break;
       case '/rpc/preview/inspect': result = await handlePreviewInspect(body); break;
       case '/rpc/desktop/windows': result = await handleDesktopWindows(policy); break;
       case '/rpc/desktop/screenshot':
         result = await handleDesktopScreenshot(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: 'desktop_screenshot' + (result.captureMode ? ' (' + result.captureMode + ')' : ''), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: 'desktop_screenshot' + (result.captureMode ? ' (' + result.captureMode + ')' : ''), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/desktop/ui_inspect':
         result = await handleDesktopUiInspect(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_inspect ' + String(body?.windowTitle || body?.app || body?.hwnd || 'foreground').slice(0, 80), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_inspect ' + String(body?.windowTitle || body?.app || body?.hwnd || 'foreground').slice(0, 80), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/desktop/ui_action':
         result = await handleDesktopUiAction(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_action ' + String(body?.op || body?.kind || 'invoke').slice(0, 40), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_action ' + String(body?.op || body?.kind || 'invoke').slice(0, 40), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/desktop/action':
         result = await handleDesktopAction(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: summarizeDesktopActionForAudit(body), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: summarizeDesktopActionForAudit(body), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/clipboard/read':
         result = await handleClipboardRead(policy);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_read' });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_read' }, member.memberId);
         break;
       case '/rpc/clipboard/write':
         result = await handleClipboardWrite(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_write' });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_write' }, member.memberId);
         break;
       case '/rpc/browser/tabs': result = await handleBrowserTabs(policy, body); break;
       case '/rpc/browser/action':
         result = await handleBrowserAction(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'browser_action ' + String(body?.op || body?.action || 'snapshot').slice(0, 40), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'browser_action ' + String(body?.op || body?.action || 'snapshot').slice(0, 40), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/file/open':
         result = await (async () => {
@@ -5225,10 +5914,9 @@ const server = http.createServer(async (req, res) => {
             return { ok: false, error: 'file_too_large' };
           }
           const dir = path.join(os.homedir(), 'Downloads', 'Yulor');
-          fs.mkdirSync(dir, { recursive: true });
+          mkdirSync(dir, { recursive: true });
           const targetPath = path.join(dir, safeName);
-          fs.writeFileSync(targetPath, buf);
-          const { execFile } = require('child_process');
+          writeFileSync(targetPath, buf);
           await new Promise((resolveLaunch, rejectLaunch) => {
             if (process.platform === 'darwin') {
               execFile('open', reveal ? ['-R', targetPath] : [targetPath], { timeout: 10000 }, (e) => e ? rejectLaunch(e) : resolveLaunch());
@@ -5244,7 +5932,7 @@ const server = http.createServer(async (req, res) => {
           });
           return { ok: true, path: targetPath, name: safeName, bytes: buf.length, revealed: reveal };
         })();
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'file_open ' + String(body?.name || '').slice(0, 80), reason: result.ok ? undefined : result.error });
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'file_open ' + String(body?.name || '').slice(0, 80), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       default:
         return sendJson(res, 404, { ok: false, error: 'Unknown companion RPC endpoint: ' + urlPath });
@@ -5258,14 +5946,14 @@ const server = http.createServer(async (req, res) => {
         decision: 'blocked',
         ruleId: 'allowed_roots',
         reason: String(err?.message || err).slice(0, 260),
-      });
+      }, activeMemberId);
     }
     return sendJson(res, code, { ok: false, error: String(err?.message || err) });
   }
 });
 
-server.listen(config.port, config.bindHost, () => {
-  process.stdout.write('YULOR_COMPANION_READY port=' + config.port + ' pid=' + process.pid + '\\n');
+server.listen(bootConfig.port, bootConfig.bindHost, () => {
+  process.stdout.write('YULOR_COMPANION_READY port=' + bootConfig.port + ' pid=' + process.pid + '\\n');
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
@@ -5281,7 +5969,49 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 `;
 }
 
-export function buildWindowsInstallPs1(): string {
+const SAFE_STAGE_FILENAME_RE = /^[a-zA-Z0-9._-]{1,120}$/;
+
+function assertSafeStageFileName(name: string): string {
+    if (!SAFE_STAGE_FILENAME_RE.test(name) || name.includes('..')) {
+        throw new Error(`Invalid companion staging filename: ${name}`);
+    }
+    return name;
+}
+
+export function buildWindowsInstallPs1(opts?: {
+    stagedScriptName?: string;
+    upsertFileName?: string;
+    forceRestart?: boolean;
+}): string {
+    const stagedScriptName = opts?.stagedScriptName ? assertSafeStageFileName(opts.stagedScriptName) : '';
+    const upsertFileName = opts?.upsertFileName ? assertSafeStageFileName(opts.upsertFileName) : '';
+    const forceRestart = opts?.forceRestart === true;
+    const upsertLines = upsertFileName
+        ? [
+            `$stagedPath = Join-Path $base ${JSON.stringify(stagedScriptName || 'yulor-companion.mjs')}`,
+            `$upsertPath = Join-Path $base ${JSON.stringify(upsertFileName)}`,
+            '$cfgOut = (& $node $stagedPath "--upsert-member" $upsertPath | Out-String)',
+            'if ($LASTEXITCODE -ne 0) { Write-Error ("COMPANION_CONFIG_MERGE_FAILED: " + $cfgOut.Trim()); exit 3 }',
+            'Write-Output $cfgOut.Trim()',
+            'if (Test-Path $cfg) {',
+            '  try { icacls.exe $cfg /inheritance:r /grant "$($env:USERNAME):F" /grant "*S-1-5-18:F" | Out-Null } catch {}',
+            '}',
+            ...(forceRestart
+                ? []
+                : [
+                    'if ($cfgOut -match "liveSameVersion=true") {',
+                    '  if ($stagedPath -ne (Join-Path $base "yulor-companion.mjs")) { Remove-Item -Force -ErrorAction SilentlyContinue $stagedPath }',
+                    '  Write-Output "YULOR_COMPANION_INSTALLED node=$node interactive=true hotJoined=true"',
+                    '  exit 0',
+                    '}',
+                ]),
+        ]
+        : [];
+    const promoteStagedLines = stagedScriptName && stagedScriptName !== 'yulor-companion.mjs'
+        ? [
+            'Move-Item -Force -Path $stagedPath -Destination $scriptPath',
+        ]
+        : [];
     return [
         '$ErrorActionPreference = "Stop"',
         'try { $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
@@ -5310,6 +6040,7 @@ export function buildWindowsInstallPs1(): string {
         '  Write-Error "NODE_NOT_FOUND: Please install Node.js 18+ on this Windows PC and retry."',
         '  exit 2',
         '}',
+        ...upsertLines,
         '# Stop previous companion PID if running and clear stale PID marker',
         '$pidFile = Join-Path $base "companion.pid"',
         'if (Test-Path $pidFile) {',
@@ -5322,6 +6053,7 @@ export function buildWindowsInstallPs1(): string {
         '  Remove-Item -Force -ErrorAction SilentlyContinue $pidFile',
         '}',
         '$scriptPath = Join-Path $base "yulor-companion.mjs"',
+        ...promoteStagedLines,
         '$vbsPath = Join-Path $base "run-companion.vbs"',
         '$vbsNode = ($node -replace \'"\', \'""\')',
         '$vbsScript = ($scriptPath -replace \'"\', \'""\')',
@@ -5360,10 +6092,47 @@ export function buildWindowsEncodedPsCommand(psBody: string): string {
     return `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`;
 }
 
-export function buildWindowsUninstallPs1(): string {
+export function buildWindowsUninstallPs1(opts?: { removeFileName?: string }): string {
+    const removeFileName = opts?.removeFileName ? assertSafeStageFileName(opts.removeFileName) : '';
+    const refCountLines = removeFileName
+        ? [
+            '$base = Join-Path $env:USERPROFILE ".yulor-companion"',
+            `$removePath = Join-Path $env:USERPROFILE ${JSON.stringify(removeFileName)}`,
+            '$scriptPath = Join-Path $base "yulor-companion.mjs"',
+            '$cfgPath = Join-Path $base "config.json"',
+            '$supportsMulti = (Test-Path $scriptPath) -and (Select-String -LiteralPath $scriptPath -SimpleMatch -Quiet "--remove-member")',
+            '$node = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)',
+            'if (-not $node) {',
+            '  foreach ($c in @("C:\\Program Files\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\nodejs\\node.exe", "$env:ProgramFiles\\nodejs\\node.exe")) {',
+            '    if (Test-Path $c) { $node = $c; break }',
+            '  }',
+            '}',
+            'if ($supportsMulti -and (Test-Path $cfgPath)) {',
+            '  if (-not $node -or -not (Test-Path $removePath)) {',
+            '    Write-Error "COMPANION_MEMBER_REMOVE_FAILED: refusing destructive teardown without node/payload on multi-member install"',
+            '    exit 4',
+            '  }',
+            '  $remOut = (& $node $scriptPath "--remove-member" $removePath 2>&1 | Out-String)',
+            '  $remCode = $LASTEXITCODE',
+            '  Remove-Item -Force -ErrorAction SilentlyContinue $removePath',
+            '  if ($remCode -ne 0 -or -not ($remOut -match "YULOR_COMPANION_MEMBER_REMOVED remaining=(\\d+)")) {',
+            '    Write-Error ("COMPANION_MEMBER_REMOVE_FAILED: " + $remOut.Trim())',
+            '    exit 4',
+            '  }',
+            '  $remCount = [int]$Matches[1]',
+            '  Write-Output $remOut.Trim()',
+            '  if ($remCount -gt 0) {',
+            '    Write-Output "YULOR_COMPANION_UNINSTALLED mode=member_only remaining=$remCount"',
+            '    exit 0',
+            '  }',
+            '}',
+            'Remove-Item -Force -ErrorAction SilentlyContinue $removePath',
+        ]
+        : [];
     return [
         '$ErrorActionPreference = "SilentlyContinue"',
         'try { $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
+        ...refCountLines,
         'Stop-ScheduledTask -TaskName "YulorCompanion"',
         'Unregister-ScheduledTask -TaskName "YulorCompanion" -Confirm:$false',
         '$base = Join-Path $env:USERPROFILE ".yulor-companion"',
@@ -5382,7 +6151,36 @@ export function buildWindowsUninstallPs1(): string {
     ].join('\r\n');
 }
 
-function buildPosixInstallSh(targetOs: 'macos' | 'linux'): string {
+function buildPosixInstallSh(
+    targetOs: 'macos' | 'linux',
+    opts?: { stagedScriptName?: string; upsertFileName?: string; forceRestart?: boolean },
+): string {
+    const stagedScriptName = opts?.stagedScriptName ? assertSafeStageFileName(opts.stagedScriptName) : '';
+    const upsertFileName = opts?.upsertFileName ? assertSafeStageFileName(opts.upsertFileName) : '';
+    const forceRestart = opts?.forceRestart === true;
+    const upsertLines = upsertFileName
+        ? [
+            `STAGED_SCRIPT="$BASE/${stagedScriptName || 'yulor-companion.mjs'}"`,
+            `UPSERT_JSON="$BASE/${upsertFileName}"`,
+            'CFG_OUT="$("$NODE_BIN" "$STAGED_SCRIPT" --upsert-member "$UPSERT_JSON")"',
+            'printf "%s\\n" "$CFG_OUT"',
+            '[ -f "$BASE/config.json" ] && chmod 600 "$BASE/config.json"',
+            ...(forceRestart
+                ? []
+                : [
+                    'case "$CFG_OUT" in',
+                    '  *liveSameVersion=true*)',
+                    '    [ "$STAGED_SCRIPT" != "$BASE/yulor-companion.mjs" ] && rm -f "$STAGED_SCRIPT"',
+                    '    echo "YULOR_COMPANION_INSTALLED node=$NODE_BIN hotJoined=true"',
+                    '    exit 0',
+                    '    ;;',
+                    'esac',
+                ]),
+        ]
+        : [];
+    const promoteLines = stagedScriptName && stagedScriptName !== 'yulor-companion.mjs'
+        ? ['mv -f "$STAGED_SCRIPT" "$BASE/yulor-companion.mjs"']
+        : [];
     const commonHeader = [
         '#!/bin/sh',
         'set -e',
@@ -5398,10 +6196,12 @@ function buildPosixInstallSh(targetOs: 'macos' | 'linux'): string {
         '  echo "NODE_NOT_FOUND: Please install Node.js 18+ on this computer and retry." >&2',
         '  exit 2',
         'fi',
+        ...upsertLines,
         'if [ -f "$BASE/companion.pid" ]; then',
         '  OLD_PID="$(cat "$BASE/companion.pid" 2>/dev/null || true)"',
         '  if [ -n "$OLD_PID" ]; then kill "$OLD_PID" 2>/dev/null || true; sleep 0.3; fi',
         'fi',
+        ...promoteLines,
     ];
     if (targetOs === 'macos') {
         return [
@@ -5475,10 +6275,43 @@ function buildPosixInstallSh(targetOs: 'macos' | 'linux'): string {
     ].join('\n');
 }
 
-function buildPosixUninstallSh(targetOs: 'macos' | 'linux'): string {
+function buildPosixUninstallSh(targetOs: 'macos' | 'linux', opts?: { removeFileName?: string }): string {
+    const removeFileName = opts?.removeFileName ? assertSafeStageFileName(opts.removeFileName) : '';
+    const refCountLines = removeFileName
+        ? [
+            `REMOVE_JSON="$HOME/${removeFileName}"`,
+            'NODE_BIN=""',
+            'for c in "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node "$HOME/.nvm/current/bin/node"; do',
+            '  if [ -n "$c" ] && [ -x "$c" ]; then NODE_BIN="$c"; break; fi',
+            'done',
+            'if [ -f "$BASE/yulor-companion.mjs" ] && grep -q -- "--remove-member" "$BASE/yulor-companion.mjs" 2>/dev/null && [ -f "$BASE/config.json" ]; then',
+            '  if [ -z "$NODE_BIN" ] || [ ! -f "$REMOVE_JSON" ]; then',
+            '    echo "COMPANION_MEMBER_REMOVE_FAILED: refusing destructive teardown without node/payload on multi-member install" >&2',
+            '    exit 4',
+            '  fi',
+            '  set +e',
+            '  REM_OUT="$("$NODE_BIN" "$BASE/yulor-companion.mjs" --remove-member "$REMOVE_JSON" 2>&1)"',
+            '  REM_RC=$?',
+            '  set -e',
+            '  rm -f "$REMOVE_JSON"',
+            '  REM_COUNT="$(printf "%s" "$REM_OUT" | sed -n "s/.*YULOR_COMPANION_MEMBER_REMOVED remaining=\\([0-9][0-9]*\\).*/\\1/p" | head -n 1)"',
+            '  if [ "$REM_RC" -ne 0 ] || [ -z "$REM_COUNT" ]; then',
+            '    printf "COMPANION_MEMBER_REMOVE_FAILED: %s\\n" "$REM_OUT" >&2',
+            '    exit 4',
+            '  fi',
+            '  printf "%s\\n" "$REM_OUT"',
+            '  if [ "$REM_COUNT" -gt 0 ] 2>/dev/null; then',
+            '    echo "YULOR_COMPANION_UNINSTALLED mode=member_only remaining=$REM_COUNT"',
+            '    exit 0',
+            '  fi',
+            'fi',
+            'rm -f "$REMOVE_JSON"',
+        ]
+        : [];
     return [
         '#!/bin/sh',
         'BASE="$HOME/.yulor-companion"',
+        ...refCountLines,
         ...(targetOs === 'macos'
             ? [
                 'UID_NUM="$(id -u)"',
@@ -5800,18 +6633,19 @@ export async function installLanCompanionViaSsh(opts: {
         };
     }
 
-    const companionPort = typeof opts.port === 'number' && Number.isInteger(opts.port) && opts.port >= 1024 && opts.port <= 65535
+    const preferredPort = typeof opts.port === 'number' && Number.isInteger(opts.port) && opts.port >= 1024 && opts.port <= 65535
         ? opts.port
         : (device.companion?.port ?? deriveCompanionPort(opts.accountId, device.alias));
     const authToken = device.companion?.authToken || randomBytes(32).toString('hex');
-    const companionConfig = {
+    const tokenHash = createHash('sha256').update(authToken, 'utf8').digest('hex');
+    const memberUpsertPayload = {
+        accountId: opts.accountId,
         alias: device.alias,
-        port: companionPort,
-        bindHost: '127.0.0.1',
-        authToken,
-        allowedHosts: ['127.0.0.1', '::1'],
+        tokenHash,
+        preferredPort,
         allowDesktop: opts.allowDesktop !== false,
         allowBrowser: opts.allowBrowser !== false,
+        ...(opts.policy ? { policy: opts.policy } : {}),
     };
 
     const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
@@ -5819,108 +6653,137 @@ export async function installLanCompanionViaSsh(opts: {
     const baseArgs = buildIsolatedOpenSshBaseArgs(sshInfo, device);
     const remoteTarget = `${device.username}@${device.host}`;
     const env = cleanSshExecEnv();
+    const targetOs: SharedLanDeviceOs = device.os;
 
-    const stagingDir = mkdtempSync(join(os.tmpdir(), 'yulor-companion-stage-'));
-    try {
-        const scriptFile = join(stagingDir, 'yulor-companion.mjs');
-        const configFile = join(stagingDir, 'config.json');
-        writeFileSync(scriptFile, buildYulorCompanionScript(), { mode: 0o600 });
-        writeFileSync(configFile, JSON.stringify(companionConfig, null, 2) + '\n', { mode: 0o600 });
+    const pushAndRunInstaller = async (forceRestart: boolean): Promise<{ ok: true; actualPort: number; hotJoined: boolean } | { ok: false; error: string; detail: string }> => {
+        const stagingDir = mkdtempSync(join(os.tmpdir(), 'yulor-companion-stage-'));
+        const nonce = randomBytes(6).toString('hex');
+        const stagedScriptName = `yulor-companion.new-${nonce}.mjs`;
+        const upsertFileName = `member-upsert-${nonce}.json`;
+        try {
+            const scriptFile = join(stagingDir, stagedScriptName);
+            const upsertFile = join(stagingDir, upsertFileName);
+            writeFileSync(scriptFile, buildYulorCompanionScript(), { mode: 0o600 });
+            writeFileSync(upsertFile, JSON.stringify(memberUpsertPayload, null, 2) + '\n', { mode: 0o600 });
 
-        const targetOs: SharedLanDeviceOs = device.os;
-        if (targetOs === 'windows') {
-            const installPs1 = join(stagingDir, 'install.ps1');
-            writeFileSync(installPs1, buildWindowsInstallPs1(), { mode: 0o600 });
-            // 1. Ensure remote directory exists (EncodedCommand works identically under cmd.exe and PowerShell default SSH shells)
-            await execFileAsync(
-                sshBin,
-                [
-                    ...baseArgs,
-                    '-p',
-                    String(device.port),
-                    remoteTarget,
-                    buildWindowsEncodedPsCommand('New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ".yulor-companion") | Out-Null'),
-                ],
-                { timeout: 20_000, env, windowsHide: true },
-            );
-            // 2. Copy script, config, and installer via scp (zero stdin piping deadlock)
-            await execFileAsync(
-                scpBin,
-                [...baseArgs, '-P', String(device.port), scriptFile, configFile, installPs1, `${remoteTarget}:.yulor-companion/`],
-                { timeout: 30_000, env, windowsHide: true },
-            );
-            // 3. Execute installer script via shell-agnostic EncodedCommand
-            const { stdout, stderr } = await execFileAsync(
-                sshBin,
-                [
-                    ...baseArgs,
-                    '-p',
-                    String(device.port),
-                    remoteTarget,
-                    buildWindowsEncodedPsCommand('& (Join-Path $env:USERPROFILE ".yulor-companion\\install.ps1")'),
-                ],
-                { timeout: 90_000, maxBuffer: 512 * 1024, env, windowsHide: true },
-            );
-            if (!String(stdout).includes('YULOR_COMPANION_INSTALLED')) {
-                return {
-                    ok: false,
-                    alias: device.alias,
-                    devices: sanitizeLanDevicesForClient(sshInfo.devices),
-                    error: 'Windows 客户机增强组件安装脚本未完成，请检查客户机是否已安装 Node.js 18+。',
-                    detail: String(stderr || stdout).trim().slice(0, 500),
-                    latencyMs: Date.now() - startedAt,
-                };
+            let stdout = '';
+            let stderr = '';
+            if (targetOs === 'windows') {
+                const installName = `install-${nonce}.ps1`;
+                const installPs1 = join(stagingDir, installName);
+                writeFileSync(
+                    installPs1,
+                    buildWindowsInstallPs1({ stagedScriptName, upsertFileName, forceRestart }),
+                    { mode: 0o600 },
+                );
+                await execFileAsync(
+                    sshBin,
+                    [
+                        ...baseArgs,
+                        '-p',
+                        String(device.port),
+                        remoteTarget,
+                        buildWindowsEncodedPsCommand('New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ".yulor-companion") | Out-Null'),
+                    ],
+                    { timeout: 20_000, env, windowsHide: true },
+                );
+                await execFileAsync(
+                    scpBin,
+                    [...baseArgs, '-P', String(device.port), scriptFile, upsertFile, installPs1, `${remoteTarget}:.yulor-companion/`],
+                    { timeout: 30_000, env, windowsHide: true },
+                );
+                const res = await execFileAsync(
+                    sshBin,
+                    [
+                        ...baseArgs,
+                        '-p',
+                        String(device.port),
+                        remoteTarget,
+                        buildWindowsEncodedPsCommand(`$i = Join-Path $env:USERPROFILE ".yulor-companion\\${installName}"; try { & $i } finally { Remove-Item -Force -ErrorAction SilentlyContinue $i }`),
+                    ],
+                    { timeout: 90_000, maxBuffer: 512 * 1024, env, windowsHide: true },
+                );
+                stdout = String(res.stdout || '');
+                stderr = String(res.stderr || '');
+                if (!stdout.includes('YULOR_COMPANION_INSTALLED')) {
+                    return {
+                        ok: false,
+                        error: 'Windows 客户机增强组件安装脚本未完成，请检查客户机是否已安装 Node.js 18+。',
+                        detail: String(stderr || stdout).trim().slice(0, 500),
+                    };
+                }
+            } else {
+                const installName = `install-${nonce}.sh`;
+                const installSh = join(stagingDir, installName);
+                writeFileSync(
+                    installSh,
+                    buildPosixInstallSh(targetOs, { stagedScriptName, upsertFileName, forceRestart }),
+                    { mode: 0o700 },
+                );
+                await execFileAsync(
+                    sshBin,
+                    [...baseArgs, '-p', String(device.port), remoteTarget, 'mkdir -p ~/.yulor-companion && chmod 700 ~/.yulor-companion'],
+                    { timeout: 20_000, env, windowsHide: true },
+                );
+                await execFileAsync(
+                    scpBin,
+                    [...baseArgs, '-P', String(device.port), scriptFile, upsertFile, installSh, `${remoteTarget}:.yulor-companion/`],
+                    { timeout: 30_000, env, windowsHide: true },
+                );
+                const res = await execFileAsync(
+                    sshBin,
+                    [...baseArgs, '-p', String(device.port), remoteTarget, `sh ~/.yulor-companion/${installName}; rc=$?; rm -f ~/.yulor-companion/${installName}; exit $rc`],
+                    { timeout: 60_000, maxBuffer: 512 * 1024, env, windowsHide: true },
+                );
+                stdout = String(res.stdout || '');
+                stderr = String(res.stderr || '');
+                if (!stdout.includes('YULOR_COMPANION_INSTALLED')) {
+                    return {
+                        ok: false,
+                        error: '客户机增强组件安装未完成，请确认目标电脑已安装 Node.js 18+。',
+                        detail: String(stderr || stdout).trim().slice(0, 500),
+                    };
+                }
             }
-        } else {
-            const installSh = join(stagingDir, 'install.sh');
-            writeFileSync(installSh, buildPosixInstallSh(targetOs), { mode: 0o700 });
-            await execFileAsync(
-                sshBin,
-                [...baseArgs, '-p', String(device.port), remoteTarget, 'mkdir -p ~/.yulor-companion && chmod 700 ~/.yulor-companion'],
-                { timeout: 20_000, env, windowsHide: true },
-            );
-            await execFileAsync(
-                scpBin,
-                [...baseArgs, '-P', String(device.port), scriptFile, configFile, installSh, `${remoteTarget}:.yulor-companion/`],
-                { timeout: 30_000, env, windowsHide: true },
-            );
-            const { stdout, stderr } = await execFileAsync(
-                sshBin,
-                [...baseArgs, '-p', String(device.port), remoteTarget, 'sh ~/.yulor-companion/install.sh'],
-                { timeout: 60_000, maxBuffer: 512 * 1024, env, windowsHide: true },
-            );
-            if (!String(stdout).includes('YULOR_COMPANION_INSTALLED')) {
-                return {
-                    ok: false,
-                    alias: device.alias,
-                    devices: sanitizeLanDevicesForClient(sshInfo.devices),
-                    error: '客户机增强组件安装未完成，请确认目标电脑已安装 Node.js 18+。',
-                    detail: String(stderr || stdout).trim().slice(0, 500),
-                    latencyMs: Date.now() - startedAt,
-                };
-            }
+            const portMatch = /YULOR_COMPANION_CONFIG_OK\s+port=(\d+)/.exec(stdout);
+            const parsedPort = portMatch ? Number(portMatch[1]) : preferredPort;
+            const actualPort = (Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535)
+                ? parsedPort
+                : preferredPort;
+            const hotJoined = stdout.includes('hotJoined=true');
+            return { ok: true, actualPort, hotJoined };
+        } catch (error) {
+            const execErr = error as Error & { stderr?: string; stdout?: string };
+            const detail = String(execErr.stderr || execErr.stdout || execErr.message || '').trim().slice(0, 500);
+            const missingNode = detail.includes('NODE_NOT_FOUND');
+            return {
+                ok: false,
+                error: missingNode
+                    ? '目标电脑尚未安装 Node.js 18+，请先安装 Node.js LTS 后再点击一键安装。'
+                    : '通过 SSH 推送并启动客户机增强组件失败，请检查 SSH 连通性与权限。',
+                detail,
+            };
+        } finally {
+            try { rmSync(stagingDir, { recursive: true, force: true }); } catch {}
         }
-    } catch (error) {
-        const execErr = error as Error & { stderr?: string; stdout?: string };
-        const detail = String(execErr.stderr || execErr.stdout || execErr.message || '').trim().slice(0, 500);
-        const missingNode = detail.includes('NODE_NOT_FOUND');
+    };
+
+    const installRun = await pushAndRunInstaller(false);
+    if (!installRun.ok) {
         return {
             ok: false,
             alias: device.alias,
             devices: sanitizeLanDevicesForClient(sshInfo.devices),
-            error: missingNode
-                ? '目标电脑尚未安装 Node.js 18+，请先安装 Node.js LTS 后再点击一键安装。'
-                : '通过 SSH 推送并启动客户机增强组件失败，请检查 SSH 连通性与权限。',
-            detail,
+            error: installRun.error,
+            detail: installRun.detail,
             latencyMs: Date.now() - startedAt,
         };
-    } finally {
-        try { rmSync(stagingDir, { recursive: true, force: true }); } catch {}
     }
 
+    let companionPort = installRun.actualPort;
     // 4. Verify encrypted SSH-tunneled health check from host -> client 127.0.0.1:<port> (zero open LAN ports)
     closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
-    const endpoint = await resolveCompanionBaseUrl({
+    let endpoint = await resolveCompanionBaseUrl({
         userSshDir: sshInfo.sshDir,
         device,
         companionPort,
@@ -5937,7 +6800,25 @@ export async function installLanCompanionViaSsh(opts: {
             latencyMs: Date.now() - startedAt,
         };
     }
-    const probe = await pollCompanionHealth(endpoint.baseUrl, authToken, 12_000);
+    let probe = await pollCompanionHealth(endpoint.baseUrl, authToken, installRun.hotJoined ? 4_000 : 12_000);
+    if (!probe.ok && installRun.hotJoined) {
+        // Stale PID reuse or hung process prevented hot-join: restart cleanly on preserved port once.
+        closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
+        const restartRun = await pushAndRunInstaller(true);
+        if (restartRun.ok) {
+            companionPort = restartRun.actualPort;
+            endpoint = await resolveCompanionBaseUrl({
+                userSshDir: sshInfo.sshDir,
+                device,
+                companionPort,
+                transport: 'ssh_tunnel',
+                platform: opts.platform,
+            });
+            if (endpoint.ok) {
+                probe = await pollCompanionHealth(endpoint.baseUrl, authToken, 12_000);
+            }
+        }
+    }
     if (!probe.ok) {
         closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
         return {
@@ -5961,7 +6842,7 @@ export async function installLanCompanionViaSsh(opts: {
     const liveAuditLogPath = typeof probe.health.auditLogPath === 'string' ? probe.health.auditLogPath : device.companion?.auditLogPath;
 
     // If caller explicitly passed an initial policy and remote PC is not locked, push it immediately
-    if (opts.policy && !livePolicyLocked) {
+    if (opts.policy && !livePolicyLocked && endpoint.ok) {
         try {
             const nextPol = normalizeLanCompanionSecurityPolicy(opts.policy, livePolicy);
             const polRes = await fetch(`${endpoint.baseUrl}/rpc/policy/update`, {
@@ -6388,14 +7269,26 @@ export async function uninstallLanCompanionViaSsh(opts: {
     const remoteTarget = `${device.username}@${device.host}`;
     const env = cleanSshExecEnv();
     const stagingDir = mkdtempSync(join(os.tmpdir(), 'yulor-companion-uninst-'));
+    const nonce = randomBytes(6).toString('hex');
+    const removeFileName = `.yulor-companion-remove-${nonce}.json`;
+    const tokenHash = device.companion?.authToken
+        ? createHash('sha256').update(device.companion.authToken, 'utf8').digest('hex')
+        : '';
     let remoteError: string | undefined;
     try {
+        const removeFile = join(stagingDir, removeFileName);
+        writeFileSync(
+            removeFile,
+            JSON.stringify({ accountId: opts.accountId, ...(tokenHash ? { tokenHash } : {}) }) + '\n',
+            { mode: 0o600 },
+        );
         if (device.os === 'windows') {
-            const uninstPs1 = join(stagingDir, 'uninstall.ps1');
-            writeFileSync(uninstPs1, buildWindowsUninstallPs1(), { mode: 0o600 });
+            const uninstName = `yulor-companion-uninstall-${nonce}.ps1`;
+            const uninstPs1 = join(stagingDir, uninstName);
+            writeFileSync(uninstPs1, buildWindowsUninstallPs1({ removeFileName }), { mode: 0o600 });
             await execFileAsync(
                 scpBin,
-                [...baseArgs, '-P', String(device.port), uninstPs1, `${remoteTarget}:yulor-companion-uninstall.ps1`],
+                [...baseArgs, '-P', String(device.port), removeFile, uninstPs1, `${remoteTarget}:`],
                 { timeout: 20_000, env, windowsHide: true },
             );
             await execFileAsync(
@@ -6405,21 +7298,22 @@ export async function uninstallLanCompanionViaSsh(opts: {
                     '-p',
                     String(device.port),
                     remoteTarget,
-                    buildWindowsEncodedPsCommand('$u = Join-Path $env:USERPROFILE "yulor-companion-uninstall.ps1"; & $u; Remove-Item -Force -ErrorAction SilentlyContinue $u'),
+                    buildWindowsEncodedPsCommand(`$u = Join-Path $env:USERPROFILE "${uninstName}"; $r = Join-Path $env:USERPROFILE "${removeFileName}"; try { & $u } finally { Remove-Item -Force -ErrorAction SilentlyContinue $u, $r }`),
                 ],
                 { timeout: 30_000, env, windowsHide: true },
             );
         } else {
-            const uninstSh = join(stagingDir, 'uninstall.sh');
-            writeFileSync(uninstSh, buildPosixUninstallSh(device.os), { mode: 0o700 });
+            const uninstName = `.yulor-companion-uninstall-${nonce}.sh`;
+            const uninstSh = join(stagingDir, uninstName);
+            writeFileSync(uninstSh, buildPosixUninstallSh(device.os, { removeFileName }), { mode: 0o700 });
             await execFileAsync(
                 scpBin,
-                [...baseArgs, '-P', String(device.port), uninstSh, `${remoteTarget}:.yulor-companion-uninstall.sh`],
+                [...baseArgs, '-P', String(device.port), removeFile, uninstSh, `${remoteTarget}:`],
                 { timeout: 20_000, env, windowsHide: true },
             );
             await execFileAsync(
                 sshBin,
-                [...baseArgs, '-p', String(device.port), remoteTarget, 'sh ~/.yulor-companion-uninstall.sh; rm -f ~/.yulor-companion-uninstall.sh'],
+                [...baseArgs, '-p', String(device.port), remoteTarget, `sh ~/${uninstName}; rm -f ~/${uninstName} ~/${removeFileName}`],
                 { timeout: 30_000, env, windowsHide: true },
             );
         }
@@ -6456,6 +7350,7 @@ export type LanCompanionAction =
     | 'fs_write'
     | 'fs_edit'
     | 'fs_search'
+    | 'skills_scan'
     | 'git'
     | 'exec'
     | 'exec_start'
@@ -6481,6 +7376,7 @@ const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_t
     fs_write: '/rpc/fs/write',
     fs_edit: '/rpc/fs/edit',
     fs_search: '/rpc/fs/search',
+    skills_scan: '/rpc/skills/scan',
     git: '/rpc/git',
     exec: '/rpc/exec',
     exec_start: '/rpc/exec/start',

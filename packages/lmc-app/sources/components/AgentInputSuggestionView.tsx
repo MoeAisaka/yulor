@@ -9,9 +9,11 @@ import { t } from '@/text';
 interface CommandSuggestionProps {
     command: string;
     description?: string;
+    /** Origin label (for example Skill, or the workspace and PC it comes from). */
+    badge?: string;
 }
 
-export const CommandSuggestion = React.memo(({ command, description }: CommandSuggestionProps) => {
+export const CommandSuggestion = React.memo(({ command, description, badge }: CommandSuggestionProps) => {
     return (
         <View style={styles.suggestionContainer}>
             <Text 
@@ -27,6 +29,12 @@ export const CommandSuggestion = React.memo(({ command, description }: CommandSu
                     {description}
                 </Text>
             )}
+            {!description && badge ? <View style={{ flex: 1 }} /> : null}
+            {badge ? (
+                <View testID="command-suggestion-badge" style={styles.badge}>
+                    <Text numberOfLines={1} style={styles.badgeText}>{badge}</Text>
+                </View>
+            ) : null}
         </View>
     );
 });
@@ -72,6 +80,24 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 14,
         color: theme.colors.text,
         fontWeight: '600',
+        ...Typography.default('semiBold'),
+    },
+    // Restrained hairline micro-badge: the row keeps its fixed 48px height.
+    badge: {
+        marginLeft: 10,
+        height: 18,
+        maxWidth: 150,
+        paddingHorizontal: 6,
+        borderRadius: 999,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        justifyContent: 'center',
+        flexShrink: 0,
+    },
+    badgeText: {
+        fontSize: 10.5,
+        lineHeight: 14,
+        color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
     },
     descriptionText: {

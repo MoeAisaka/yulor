@@ -925,40 +925,39 @@ function CompactEnvelopeCard({
 
     return (
         <View {...{ dataSet: { lmcMail: envelope.kind } }} style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
+            {/* One Pressable covers the whole collapsed card, so hover/press lights it uniformly with no seam. */}
             <Pressable
+                testID={expanded ? 'compact-envelope-head' : 'compact-envelope-collapsed'}
                 accessibilityRole="button"
                 accessibilityState={{ expanded }}
                 aria-expanded={expanded}
                 onPress={() => setExpanded((v) => !v)}
-                style={({ pressed }) => [styles.compactHead, pressed && { opacity: 0.78 }]}
+                style={({ pressed }) => [expanded ? styles.compactHead : styles.compactCollapsed, pressed && { opacity: 0.78 }]}
             >
-                <View style={styles.compactHeadLeft}>
-                    <Text numberOfLines={1} style={[styles.headText, { color: accent }]}>
-                        {arrow} {kind}{attemptLabel}
-                    </Text>
-                    <Text numberOfLines={1} style={[styles.identity, { color: theme.colors.textSecondary }]}>
-                        {envelope.id}{counterpartLabel && direction === 'in' ? ` · ${counterpartLabel}` : ''}
-                    </Text>
-                </View>
-                <View style={styles.inlineHeadRight}>
-                    {status && pill && (
-                        <View style={[styles.pill, { backgroundColor: pill.bg }]}>
-                            <Text style={[styles.pillText, { color: pill.fg }]}>{tk(`lmc.orchestration.state.${status}`)}</Text>
-                        </View>
-                    )}
-                    <SmoothChevron expanded={expanded} mode="forward-down" size={14} color={theme.colors.textSecondary} />
-                </View>
-            </Pressable>
-
-            {!!previewText && (
-                <SmoothCollapsible expanded={!expanded}>
-                    <Pressable onPress={() => setExpanded(true)} style={styles.collapsedPreview}>
-                        <Text numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
-                            {previewText}
+                <View style={styles.compactHeadRow}>
+                    <View style={styles.compactHeadLeft}>
+                        <Text numberOfLines={1} style={[styles.headText, { color: accent }]}>
+                            {arrow} {kind}{attemptLabel}
                         </Text>
-                    </Pressable>
-                </SmoothCollapsible>
-            )}
+                        <Text numberOfLines={1} style={[styles.identity, { color: theme.colors.textSecondary }]}>
+                            {envelope.id}{counterpartLabel && direction === 'in' ? ` · ${counterpartLabel}` : ''}
+                        </Text>
+                    </View>
+                    <View style={styles.inlineHeadRight}>
+                        {status && pill && (
+                            <View style={[styles.pill, { backgroundColor: pill.bg }]}>
+                                <Text style={[styles.pillText, { color: pill.fg }]}>{tk(`lmc.orchestration.state.${status}`)}</Text>
+                            </View>
+                        )}
+                        <SmoothChevron expanded={expanded} mode="forward-down" size={14} color={theme.colors.textSecondary} />
+                    </View>
+                </View>
+                {!expanded && !!previewText && (
+                    <Text testID="compact-envelope-preview" numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>
+                        {previewText}
+                    </Text>
+                )}
+            </Pressable>
 
             <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
                 <View style={[styles.compactBody, { borderTopColor: theme.colors.divider }]}>
@@ -1110,11 +1109,6 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 0,
         ...Typography.default(),
     },
-    collapsedPreview: {
-        paddingHorizontal: 12,
-        paddingBottom: 9,
-        paddingTop: 0,
-    },
     summaryText: {
         fontSize: 11.5,
         lineHeight: 16,
@@ -1257,12 +1251,20 @@ const styles = StyleSheet.create((theme) => ({
         minWidth: 0,
     },
     compactHead: {
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+    },
+    // Collapsed: header row and one-line summary share a single, symmetric 10px top/bottom rhythm.
+    compactCollapsed: {
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        gap: 5,
+    },
+    compactHeadRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 9,
     },
     compactHeadLeft: {
         flexDirection: 'row',

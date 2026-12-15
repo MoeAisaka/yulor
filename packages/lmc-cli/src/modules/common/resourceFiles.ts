@@ -3,6 +3,7 @@ import { basename, extname, resolve, relative, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { isAbsoluteAnyOsPath, tryReadPersonalPcFile } from './personalPcFileFallback';
 const execFileAsync = promisify(execFile);
 export const RESOURCE_LIMIT = 32 * 1024 * 1024;
 const BLOCKED_SHARED_OPEN_EXTENSIONS = new Set([
@@ -119,7 +120,7 @@ export async function readResourceChunk(
     } finally { await handle.close(); }
 }
 export function registerResourceHandlers(manager: RpcHandlerManager, root: string | null) {
-    manager.registerHandler('resource-file', async (data: { path: string; action: 'download' | 'open-host'; offset?: number; revision?: string; __lmcSharedScope?: boolean }) => {
+    manager.registerHandler('resource-file', async (data: { path: string; action: 'download' | 'open-host'; offset?: number; revision?: string; __lmcSharedScope?: boolean; __lmcCallerIsOwner?: boolean }) => {
         try {
             const sharedEnvRoots = [
                 process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
@@ -138,7 +139,44 @@ export function registerResourceHandlers(manager: RpcHandlerManager, root: strin
                 ? { confineToRoot: true, allowedRoots: sharedEnvRoots }
                 : undefined;
             if (data?.action === 'download') {
-                return { success: true, ...await readResourceChunk(root ?? '/', data.path, data.offset, data.revision, 192 * 1024, confineOpts) };
+                const offset = data.offset ?? 0;
+                const chunkSize = 192 * 1024;
+                try {
+                    return { success: true, ...await readResourceChunk(root ?? '/', data.path, offset, data.revision, chunkSize, confineOpts) };
+                } catch (localErr) {
+                    // Only the session owner may fall back to their own personal-PC Companion;
+                    // shared collaborators stay strictly confined to the session root.
+                    const allowPersonalPcFallback = !data?.__lmcSharedScope || data?.__lmcCallerIsOwner === true;
+                    if (allowPersonalPcFallback && isAbsoluteAnyOsPath(data.path)) {
+                        if (!Number.isSafeInteger(offset) || offset < 0 || offset > RESOURCE_LIMIT) {
+                            throw new Error('无效的下载位置');
+                        }
+                        if (confined && offset > 0 && (!data.revision || !data.revision.trim())) {
+                            throw new Error('分段下载必须提供有效文件版本校验');
+                        }
+                        const pcRes = await tryReadPersonalPcFile(data.path, { maxBytes: RESOURCE_LIMIT, useCache: true });
+                        if (pcRes?.ok) {
+                            if (data.revision !== undefined && data.revision !== pcRes.revision) {
+                                throw new Error('文件已变化，请重新下载');
+                            }
+                            const buf = Buffer.from(pcRes.contentBase64, 'base64');
+                            if (offset > buf.length) throw new Error('无效的下载位置');
+                            const slice = buf.subarray(offset, Math.min(buf.length, offset + chunkSize));
+                            return {
+                                success: true,
+                                name: pcRes.name,
+                                content: slice.toString('base64'),
+                                size: buf.length,
+                                revision: pcRes.revision,
+                                nextOffset: offset + slice.length < buf.length ? offset + slice.length : null,
+                            };
+                        }
+                        if (pcRes && !pcRes.ok && pcRes.blockedError) {
+                            throw new Error(pcRes.blockedError);
+                        }
+                    }
+                    throw localErr;
+                }
             }
             if (data?.action !== 'open-host') throw new Error('不支持的文件操作');
             if (process.platform !== 'darwin') throw new Error('当前设备尚不支持默认应用打开，请下载文件');

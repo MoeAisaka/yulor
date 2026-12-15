@@ -992,3 +992,292 @@ export async function saveFileToBoundLanDevice(opts: {
         ...(notice ? { notice } : {}),
     };
 }
+
+export interface WorkspaceSkillItem {
+    name: string;
+    description: string;
+    source: 'claude-skill' | 'claude-command' | 'agents-skill' | 'codex-skill' | 'cursor-skill';
+    path: string;
+    relativePath: string;
+}
+
+export type LanDeviceScanWorkspaceSkillsResult =
+    | {
+        ok: true;
+        alias: string;
+        workspacePath: string;
+        skills: WorkspaceSkillItem[];
+        truncated: boolean;
+        transport: 'companion' | 'ssh';
+        scannedAt: string;
+    }
+    | {
+        ok: false;
+        error: string;
+        blocked?: boolean;
+    };
+
+function normalizePathForRootCompare(raw: string, isWin: boolean): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    const resolved = isWin
+        ? path.win32.resolve(trimmed.replace(/\//g, '\\'))
+        : path.posix.resolve(trimmed.replace(/\\/g, '/'));
+    const stripped = resolved.replace(/[\\/]+$/, '');
+    return isWin ? stripped.toLowerCase() : stripped;
+}
+
+function isPathAllowedByConfiguredRoots(targetPath: string, allowedRoots: string[] | undefined, isWin: boolean): boolean {
+    if (!allowedRoots || allowedRoots.length === 0) return true;
+    // Reject explicit parent traversal segments before root comparison.
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(targetPath)) return false;
+    const normTarget = normalizePathForRootCompare(targetPath, isWin);
+    if (!normTarget) return false;
+    const sepChar = isWin ? '\\' : '/';
+    return allowedRoots.some((root) => {
+        const normRoot = normalizePathForRootCompare(root, isWin);
+        if (!normRoot) return false;
+        return normTarget === normRoot || normTarget.startsWith(normRoot + sepChar);
+    });
+}
+
+function buildWindowsSkillScanScript(opts: { workspacePath: string; maxSkills: number }): string {
+    const targetB64 = Buffer.from(opts.workspacePath, 'utf8').toString('base64');
+    return [
+        '$ErrorActionPreference = "Stop"',
+        'try { $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
+        `$rawPath = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${targetB64}'))`,
+        `$maxSkills = ${opts.maxSkills}`,
+        'if ($rawPath -eq "~") { $rawPath = $env:USERPROFILE }',
+        'elseif ($rawPath.StartsWith("~/") -or $rawPath.StartsWith("~\\")) { $rawPath = Join-Path $env:USERPROFILE $rawPath.Substring(2) }',
+        'if (-not (Test-Path -LiteralPath $rawPath -PathType Container)) {',
+        `  Write-Output ('${JSON_MARKER}' + (@{ ok = $false; error = ('Workspace directory does not exist: ' + $rawPath) } | ConvertTo-Json -Compress))`,
+        '  exit 0',
+        '}',
+        '$rootItem = Get-Item -LiteralPath $rawPath',
+        '$rootFull = $rootItem.FullName.TrimEnd("\\")',
+        '$rootLower = $rootFull.ToLowerInvariant()',
+        'function Test-InsideRoot([string]$candidate) {',
+        '  try {',
+        '    $item = Get-Item -LiteralPath $candidate -Force -ErrorAction Stop',
+        '    $full = $item.FullName.TrimEnd("\\")',
+        '    $fullLower = $full.ToLowerInvariant()',
+        '    if (-not ($fullLower -eq $rootLower -or $fullLower.StartsWith($rootLower + "\\"))) { return $false }',
+        '    $cursor = $full',
+        '    while ($true) {',
+        '      $ci = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop',
+        '      if (($ci.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }',
+        '      if ($cursor.ToLowerInvariant() -eq $rootLower) { break }',
+        '      $parent = [System.IO.Path]::GetDirectoryName($cursor)',
+        '      if (-not $parent -or $parent -eq $cursor) { return $false }',
+        '      $cursor = $parent.TrimEnd("\\")',
+        '    }',
+        '    return $true',
+        '  } catch { return $false }',
+        '}',
+        'function Parse-SkillHead([string]$filePath, [string]$fallbackName) {',
+        '  $fs = [System.IO.File]::Open($filePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)',
+        '  try {',
+        '    $buf = New-Object byte[] 4096',
+        '    $n = $fs.Read($buf, 0, $buf.Length)',
+        '    if ($n -le 0) { return @{ name = $fallbackName; description = "" } }',
+        '    $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)',
+        '  } finally { $fs.Dispose() }',
+        '  if ($text.IndexOf([char]0) -ge 0) { return $null }',
+        '  $text = $text.TrimStart([char]0xFEFF)',
+        '  $lines = $text -split "`r?`n"',
+        '  $fmName = ""; $fmDesc = ""; $bodyStart = 0',
+        '  if ($lines.Length -gt 0 -and $lines[0].Trim() -eq "---") {',
+        '    $closeIdx = -1',
+        '    for ($i = 1; $i -lt $lines.Length; $i++) { if ($lines[$i].Trim() -eq "---") { $closeIdx = $i; break } }',
+        '    if ($closeIdx -gt 0) {',
+        '      $bodyStart = $closeIdx + 1',
+        '      for ($i = 1; $i -lt $closeIdx; $i++) {',
+        '        if ($lines[$i] -match "^([a-zA-Z0-9_-]+)\\s*:\\s*(.*)$") {',
+        '          $k = $Matches[1].ToLowerInvariant(); $v = $Matches[2].Trim()',
+        '          if (($v.StartsWith(\'"\') -and $v.EndsWith(\'"\')) -or ($v.StartsWith("\'") -and $v.EndsWith("\'"))) { $v = $v.Substring(1, $v.Length - 2).Trim() }',
+        '          if ($k -eq "name" -and -not $fmName) { $fmName = $v }',
+        '          elseif ($k -eq "description" -and -not $fmDesc -and $v -ne "|" -and $v -ne ">" -and $v -ne "|-" -and $v -ne ">-") { $fmDesc = $v }',
+        '        }',
+        '      }',
+        '    }',
+        '  }',
+        '  if (-not $fmDesc) {',
+        '    for ($i = $bodyStart; $i -lt $lines.Length; $i++) {',
+        '      $t = $lines[$i].Trim()',
+        '      if (-not $t -or $t.StartsWith("#") -or $t.StartsWith("```") -or $t -eq "---") { continue }',
+        '      $fmDesc = ($t -replace "^[-*>]\\s+", "")',
+        '      break',
+        '    }',
+        '  }',
+        '  $rawName = if ($fmName) { $fmName } else { $fallbackName }',
+        '  $cleanName = ($rawName -replace "^/+", "" -replace "\\s+", "-").Trim()',
+        '  if ($cleanName.Length -gt 80) { $cleanName = $cleanName.Substring(0, 80) }',
+        '  $cleanDesc = ($fmDesc -replace "\\s+", " ").Trim()',
+        '  if ($cleanDesc.Length -gt 160) { $cleanDesc = $cleanDesc.Substring(0, 160) }',
+        '  return @{ name = $cleanName; description = $cleanDesc }',
+        '}',
+        '$skills = New-Object System.Collections.ArrayList',
+        '$seen = @{}',
+        '$truncated = $false',
+        'function Add-Skill([string]$fp, [string]$src, [string]$fallback) {',
+        '  if ($skills.Count -ge $maxSkills) { $script:truncated = $true; return }',
+        '  if (-not (Test-InsideRoot $fp)) { return }',
+        '  $p = Parse-SkillHead $fp $fallback',
+        '  if (-not $p -or -not $p.name) { return }',
+        '  $k = $p.name.ToLowerInvariant()',
+        '  if ($seen.ContainsKey($k)) { return }',
+        '  $seen[$k] = $true',
+        '  $rel = $fp.Substring($rootFull.Length).TrimStart("\\").Replace("\\", "/")',
+        '  [void]$skills.Add(@{ name = $p.name; description = $p.description; source = $src; path = $fp; relativePath = $rel })',
+        '}',
+        'function Scan-SkillDir([string]$relSub, [string]$src) {',
+        '  $d = Join-Path $rootFull $relSub',
+        '  if (-not (Test-Path -LiteralPath $d -PathType Container) -or -not (Test-InsideRoot $d)) { return }',
+        '  foreach ($sub in (Get-ChildItem -LiteralPath $d -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {',
+        '    if ($sub.Name.StartsWith(".")) { continue }',
+        '    if (-not (Test-InsideRoot $sub.FullName)) { continue }',
+        '    $sf = Join-Path $sub.FullName "SKILL.md"',
+        '    if (Test-Path -LiteralPath $sf -PathType Leaf) { Add-Skill $sf $src $sub.Name }',
+        '  }',
+        '}',
+        'Scan-SkillDir ".claude\\skills" "claude-skill"',
+        '$cmdDir = Join-Path $rootFull ".claude\\commands"',
+        'if ((Test-Path -LiteralPath $cmdDir -PathType Container) -and (Test-InsideRoot $cmdDir)) {',
+        '  foreach ($it in (Get-ChildItem -LiteralPath $cmdDir -ErrorAction SilentlyContinue | Sort-Object Name)) {',
+        '    if ($it.Name.StartsWith(".")) { continue }',
+        '    if (-not (Test-InsideRoot $it.FullName)) { continue }',
+        '    if (-not $it.PSIsContainer -and $it.Name.ToLowerInvariant().EndsWith(".md")) {',
+        '      Add-Skill $it.FullName "claude-command" $it.BaseName',
+        '    } elseif ($it.PSIsContainer) {',
+        '      foreach ($sub in (Get-ChildItem -LiteralPath $it.FullName -File -ErrorAction SilentlyContinue | Sort-Object Name)) {',
+        '        if ($sub.Name.StartsWith(".") -or -not $sub.Name.ToLowerInvariant().EndsWith(".md")) { continue }',
+        '        Add-Skill $sub.FullName "claude-command" ($it.Name + ":" + $sub.BaseName)',
+        '      }',
+        '    }',
+        '  }',
+        '}',
+        'Scan-SkillDir ".agents\\skills" "agents-skill"',
+        'Scan-SkillDir ".codex\\skills" "codex-skill"',
+        'Scan-SkillDir ".cursor\\skills" "cursor-skill"',
+        `$out = @{ ok = $true; workspacePath = $rootFull; skills = @($skills); truncated = $truncated; scannedAt = [DateTime]::UtcNow.ToString('o') }`,
+        `Write-Output ('${JSON_MARKER}' + ($out | ConvertTo-Json -Depth 5 -Compress))`,
+    ].join('\n');
+}
+
+function buildPosixSkillScanCommand(opts: { workspacePath: string; maxSkills: number }): string {
+    const targetB64 = Buffer.from(opts.workspacePath, 'utf8').toString('base64');
+    const nodeCode = `
+const fs=require('fs'),path=require('path'),os=require('os');
+let raw=Buffer.from(${JSON.stringify(targetB64)},'base64').toString('utf8').trim();
+if(raw==='~') raw=os.homedir();
+else if(raw.startsWith('~/')) raw=path.join(os.homedir(),raw.slice(2));
+const root=path.resolve(raw);
+if(!fs.existsSync(root)||!fs.statSync(root).isDirectory()){console.log(${JSON.stringify(JSON_MARKER)}+JSON.stringify({ok:false,error:'Workspace directory does not exist: '+root}));process.exit(0);}
+const canonRoot=fs.realpathSync(root);
+const inside=(p)=>{try{const c=fs.realpathSync(p);return c===canonRoot||c.startsWith(canonRoot+path.sep);}catch{return false;}};
+const maxSkills=${opts.maxSkills};
+const skills=[],seen=new Set();let truncated=false;
+const parse=(fp,fb)=>{const fd=fs.openSync(fp,'r');let text='';try{const b=Buffer.allocUnsafe(4096);const n=fs.readSync(fd,b,0,4096,0);text=b.subarray(0,n).toString('utf8');}finally{fs.closeSync(fd);}if(text.includes('\\0'))return null;text=text.replace(/^\\uFEFF/,'');const ls=text.split(/\\r?\\n/);let nm='',ds='',bs=0;if(ls[0]&&ls[0].trim()==='---'){const ci=ls.slice(1).findIndex(l=>l.trim()==='---');if(ci>=0){bs=ci+2;for(let i=1;i<=ci;i++){const m=/^([a-zA-Z0-9_-]+)\\s*:\\s*(.*)$/.exec(ls[i]);if(!m)continue;const k=m[1].toLowerCase();let v=m[2].trim();if((v.startsWith('"')&&v.endsWith('"'))||(v.startsWith("'")&&v.endsWith("'")))v=v.slice(1,-1).trim();if(k==='name'&&!nm)nm=v;if(k==='description'&&!ds&&!/^[|>]-?$/.test(v))ds=v;}}}if(!ds){for(let i=bs;i<ls.length;i++){const t=ls[i].trim();if(!t||t.startsWith('#')||t.startsWith('\`\`\`')||t==='---')continue;ds=t.replace(/^[-*>]\\s+/,'');break;}}const name=(nm||fb).trim().replace(/^\\/+/, '').replace(/\\s+/g,'-').slice(0,80);return{name,description:ds.replace(/\\s+/g,' ').trim().slice(0,160)};};
+const add=(fp,src,fb)=>{if(skills.length>=maxSkills){truncated=true;return;}if(!inside(fp))return;let st;try{st=fs.statSync(fp);}catch{return;}if(!st.isFile())return;const p=parse(fp,fb);if(!p||!p.name)return;const k=p.name.toLowerCase();if(seen.has(k))return;seen.add(k);skills.push({name:p.name,description:p.description,source:src,path:fp,relativePath:path.relative(root,fp).split(path.sep).join('/')});};
+const scan=(sub,src)=>{const d=path.join(root,...sub.split('/'));if(!fs.existsSync(d)||!inside(d))return;for(const e of fs.readdirSync(d,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){if(e.name.startsWith('.'))continue;const sd=path.join(d,e.name);if(!inside(sd))continue;let isD=e.isDirectory();if(!isD&&e.isSymbolicLink()){try{isD=fs.statSync(sd).isDirectory();}catch{isD=false;}}if(!isD)continue;const sf=path.join(sd,'SKILL.md');if(fs.existsSync(sf))add(sf,src,e.name);}};
+scan('.claude/skills','claude-skill');
+const cd=path.join(root,'.claude','commands');
+if(fs.existsSync(cd)&&inside(cd)){for(const e of fs.readdirSync(cd,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){if(e.name.startsWith('.'))continue;const fp=path.join(cd,e.name);if(!inside(fp))continue;if(e.isFile()&&e.name.toLowerCase().endsWith('.md'))add(fp,'claude-command',e.name.slice(0,-3));else if(e.isDirectory()){for(const s of fs.readdirSync(fp,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){if(s.name.startsWith('.')||!s.isFile()||!s.name.toLowerCase().endsWith('.md'))continue;add(path.join(fp,s.name),'claude-command',e.name+':'+s.name.slice(0,-3));}}}}
+scan('.agents/skills','agents-skill');scan('.codex/skills','codex-skill');scan('.cursor/skills','cursor-skill');
+console.log(${JSON.stringify(JSON_MARKER)}+JSON.stringify({ok:true,workspacePath:root,skills,truncated,scannedAt:new Date().toISOString()}));
+`.trim();
+    const codeB64 = Buffer.from(nodeCode, 'utf8').toString('base64');
+    return `sh -c 'NODE_BIN=""; for c in "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do [ -n "$c" ] && [ -x "$c" ] && NODE_BIN="$c" && break; done; if [ -n "$NODE_BIN" ]; then "$NODE_BIN" -e "$(printf %s "${codeB64}" | base64 -d)"; else printf "%s\\n" "${JSON_MARKER}{\\"ok\\":false,\\"error\\":\\"Node.js is required on this computer to scan workspace skills over SSH\\"}"; fi'`;
+}
+
+export async function scanBoundLanDeviceWorkspaceSkills(opts: {
+    accountId: string;
+    accountUsername?: string;
+    lmcHomeDir: string;
+    alias: string;
+    path: string;
+    maxSkills?: number;
+}): Promise<LanDeviceScanWorkspaceSkillsResult> {
+    const resolved = resolveMemberLanDevice(opts);
+    if (!resolved.ok) return resolved;
+    const { sshInfo, device } = resolved;
+    const rawPath = String(opts.path || '').trim();
+    if (!rawPath || rawPath.length > 1024 || rawPath.includes('\0')) {
+        return { ok: false, error: '无效的工作区目录路径' };
+    }
+    const maxSkills = Math.min(100, Math.max(1, Number(opts.maxSkills) || 64));
+
+    // 1. Prefer Yulor Companion fast RPC when installed.
+    if (device.companion?.installed && device.companion.authToken) {
+        const res = await invokeLanCompanionAction({
+            userSshDir: sshInfo.sshDir,
+            alias: device.alias,
+            action: 'skills_scan',
+            params: { path: rawPath, maxSkills },
+            timeoutMs: 12_000,
+        });
+        if (res.ok && res.data && Array.isArray(res.data.skills)) {
+            return {
+                ok: true,
+                alias: device.alias,
+                workspacePath: typeof res.data.workspacePath === 'string' ? res.data.workspacePath : rawPath,
+                skills: res.data.skills as WorkspaceSkillItem[],
+                truncated: res.data.truncated === true,
+                transport: 'companion',
+                scannedAt: typeof res.data.scannedAt === 'string' ? res.data.scannedAt : new Date().toISOString(),
+            };
+        }
+        // Never bypass Companion security policy / allowedRoots / paused kill-switch via raw SSH.
+        if (res.error && /allowedRoots|sensitive|paused|blocked|Forbidden|self-protection/i.test(res.error)) {
+            return { ok: false, blocked: true, error: res.error };
+        }
+        const isLegacyUnsupportedEndpoint = Boolean(res.error && /Unknown companion RPC endpoint|HTTP 404/i.test(res.error));
+        if (device.companion.policy?.allowedRoots && device.companion.policy.allowedRoots.length > 0) {
+            if (!isLegacyUnsupportedEndpoint) {
+                return { ok: false, blocked: true, error: res.error || 'Companion unavailable under configured allowedRoots policy; refusing raw SSH fallback.' };
+            }
+            if (!isPathAllowedByConfiguredRoots(rawPath, device.companion.policy.allowedRoots, device.os === 'windows')) {
+                return { ok: false, blocked: true, error: 'Path is outside configured companion allowedRoots: ' + rawPath };
+            }
+        }
+        // If Companion returned a clear non-404 directory error, surface it directly.
+        if (res.error && /does not exist|not a directory/i.test(res.error)) {
+            return { ok: false, error: res.error };
+        }
+    }
+
+    // 2. Fallback read-only bounded SSH scan (for pure-SSH PCs or pre-v1.5.0 Companion).
+    const remoteCommand = device.os === 'windows'
+        ? `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand(buildWindowsSkillScanScript({ workspacePath: rawPath, maxSkills }))}`
+        : buildPosixSkillScanCommand({ workspacePath: rawPath, maxSkills });
+
+    const sshRes = await runSshCommand({
+        configPath: sshInfo.configPath,
+        alias: device.alias,
+        remoteCommand,
+        timeoutMs: 20_000,
+    });
+    if (sshRes.timedOut) {
+        return { ok: false, error: `扫描「${device.alias}」工作区 Skill 超时，请检查网络连接后重试` };
+    }
+    const parsed = parseMarkedJson(sshRes.stdout);
+    if (!parsed) {
+        return {
+            ok: false,
+            error: sshRes.stderr.trim().split(/\r?\n/)[0] || `扫描「${device.alias}」工作区 Skill 失败`,
+        };
+    }
+    if (parsed.ok !== true || !Array.isArray(parsed.skills)) {
+        return { ok: false, error: typeof parsed.error === 'string' ? parsed.error : '工作区 Skill 扫描失败' };
+    }
+    return {
+        ok: true,
+        alias: device.alias,
+        workspacePath: typeof parsed.workspacePath === 'string' ? parsed.workspacePath : rawPath,
+        skills: parsed.skills as WorkspaceSkillItem[],
+        truncated: parsed.truncated === true,
+        transport: 'ssh',
+        scannedAt: typeof parsed.scannedAt === 'string' ? parsed.scannedAt : new Date().toISOString(),
+    };
+}

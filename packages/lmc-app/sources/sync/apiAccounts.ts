@@ -722,6 +722,44 @@ export const browseBoundSshDeviceDirectories = (
         },
     );
 
+export type WorkspaceSkillSource = 'claude-skill' | 'claude-command' | 'agents-skill' | 'codex-skill' | 'cursor-skill';
+
+export interface WorkspaceSkillItem {
+    name: string;
+    description: string;
+    source: WorkspaceSkillSource;
+    path: string;
+    relativePath: string;
+}
+
+export type BoundSshScanWorkspaceSkillsResponse =
+    | {
+        ok: true;
+        alias: string;
+        workspacePath: string;
+        skills: WorkspaceSkillItem[];
+        truncated: boolean;
+        transport: 'companion' | 'ssh';
+        scannedAt: string;
+        hostMachineId?: string;
+        hostLabel?: string;
+    }
+    | { ok: false; error: string; blocked?: boolean };
+
+/** Lists the skills and commands found under a project folder on a bound personal PC. */
+export const scanBoundSshDeviceWorkspaceSkills = (
+    alias: string,
+    payload: { path: string; maxSkills?: number; hostMachineId?: string },
+) =>
+    accountRequest<BoundSshScanWorkspaceSkillsResponse>(
+        '/v1/lmc/ssh/devices/' + encodeURIComponent(alias) + '/scan-workspace-skills',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(30_000),
+            body: JSON.stringify(payload),
+        },
+    );
+
 export const saveFileToBoundSshDevice = (
     alias: string,
     payload: {
